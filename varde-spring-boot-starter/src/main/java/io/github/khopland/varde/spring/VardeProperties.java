@@ -40,6 +40,8 @@ public class VardeProperties {
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
     private Duration nodeRetention = Duration.ofDays(7);
+    /** How long finished (completed or cancelled) batches are kept. */
+    private Duration batchRetention = Duration.ofDays(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     private int maxDbInFlight = 16;
     private int maxPayloadBytes = 0;
@@ -797,6 +799,14 @@ public class VardeProperties {
 
     public void setNodeRetention(Duration nodeRetention) {
         this.nodeRetention = nodeRetention;
+    }
+
+    public Duration getBatchRetention() {
+        return batchRetention;
+    }
+
+    public void setBatchRetention(Duration batchRetention) {
+        this.batchRetention = batchRetention;
     }
 
     public Duration getShutdownDrainTimeout() {

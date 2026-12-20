@@ -8,6 +8,7 @@ import { FlowsPage } from '@/pages/FlowsPage';
 import { FeedsPage } from '@/pages/FeedsPage';
 import { SchedulesPage } from '@/pages/SchedulesPage';
 import { ClusterPage } from '@/pages/ClusterPage';
+import { BatchesPage } from '@/pages/BatchesPage';
 
 const rootRoute = createRootRoute({
   component: () => (
@@ -59,6 +60,12 @@ const schedulesRoute = createRoute({
   component: SchedulesPage,
 });
 
+const batchesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/batches',
+  component: BatchesPage,
+});
+
 const clusterRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/cluster',
@@ -73,6 +80,7 @@ const routeTree = rootRoute.addChildren([
   flowsRoute,
   feedsRoute,
   schedulesRoute,
+  batchesRoute,
   clusterRoute,
 ]);
 

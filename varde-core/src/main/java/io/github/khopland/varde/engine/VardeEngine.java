@@ -35,6 +35,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.BatchTopicHandler;
+import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Pipeline;
@@ -105,6 +106,7 @@ public final class VardeEngine implements Varde {
     final Duration heartbeatInterval;
     final Duration nodeLease;
     final Duration nodeRetention;
+    final Duration batchRetention;
     final Duration shutdownDrainTimeout;
     final int maxDbInFlight;
     final int maxPayloadBytes;
@@ -214,6 +216,7 @@ public final class VardeEngine implements Varde {
         this.heartbeatInterval = config.heartbeatInterval();
         this.nodeLease = config.nodeLease();
         this.nodeRetention = config.nodeRetention();
+        this.batchRetention = config.batchRetention();
         this.shutdownDrainTimeout = config.shutdownDrainTimeout();
         this.maxDbInFlight = config.maxDbInFlight();
         this.maxPayloadBytes = config.maxPayloadBytes();
@@ -584,6 +587,8 @@ public final class VardeEngine implements Varde {
         return new Pusher() {
             // Pushes made inside the caller's open transaction, announced by afterCommit()
             private final java.util.Queue<PushPath.PushOutcome> pending = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            // Wake-ups of batch operations made inside the caller's open transaction, run by afterCommit()
+            private final java.util.Queue<Runnable> pendingWakeUps = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
             @Override
             public <T> PushResult push(TaskDraft<T> draft) {
@@ -623,11 +628,27 @@ public final class VardeEngine implements Varde {
             }
 
             @Override
+            public Batches batches() {
+                return new EngineBatches(VardeEngine.this, connection, wakeUp -> {
+                    if (PushPath.isAutoCommit(connection)) {
+                        wakeUp.run();
+                    } else {
+                        pendingWakeUps.add(wakeUp);
+                    }
+                });
+            }
+
+            @Override
             public void afterCommit() {
                 PushPath.PushOutcome outcome = pending.poll();
                 while (outcome != null) {
                     pushes.announceCommitted(outcome);
                     outcome = pending.poll();
+                }
+                Runnable wakeUp = pendingWakeUps.poll();
+                while (wakeUp != null) {
+                    wakeUp.run();
+                    wakeUp = pendingWakeUps.poll();
                 }
             }
         };
@@ -636,6 +657,11 @@ public final class VardeEngine implements Varde {
     @Override
     public VardeAdmin admin() {
         return new EngineAdmin(VardeEngine.this);
+    }
+
+    @Override
+    public Batches batches() {
+        return new EngineBatches(this);
     }
 
     /**
@@ -768,6 +794,16 @@ public final class VardeEngine implements Varde {
     /** Deletes ended {@code dedupKey(key, window)} windows. Returns the number deleted. */
     public int pruneDedupWindowsOnce() {
         return housekeeper.pruneDedupWindowsOnce();
+    }
+
+    /** Completes sealed batches with nothing pending that were left uncompleted. Returns the batches completed. */
+    public int completeReadyBatchesOnce() {
+        return housekeeper.completeReadyBatchesOnce();
+    }
+
+    /** Deletes batches that finished longer than the batch retention ago. Returns the rows deleted. */
+    public int pruneFinishedBatchesOnce() {
+        return housekeeper.pruneFinishedBatchesOnce();
     }
 
     /** Current simulated DB clock offset (zero unless a test clock is attached). */

@@ -30,6 +30,7 @@ public final class TaskDraft<T> {
     private final Map<String, String> headers;
     private final boolean suspended;
     private final @Nullable String suspendReason;
+    private final @Nullable Long batchId;
 
     private TaskDraft(Builder<T> b) {
         this.topicName = b.topicName;
@@ -46,6 +47,7 @@ public final class TaskDraft<T> {
         this.headers = b.headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(b.headers));
         this.suspended = b.suspended;
         this.suspendReason = b.suspendReason;
+        this.batchId = b.batchId;
     }
 
     public static <T> TaskDraft<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
@@ -144,6 +146,11 @@ public final class TaskDraft<T> {
         return suspendReason;
     }
 
+    /** The batch this task joins, or {@code null}. See {@link Builder#batch(long)}. */
+    public @Nullable Long batchId() {
+        return batchId;
+    }
+
     /**
      * A builder pre-filled with this draft's values, for producing a modified copy (for example in a
      * {@link io.github.khopland.varde.extension.PushInterceptor}).
@@ -161,6 +168,7 @@ public final class TaskDraft<T> {
         b.headers.putAll(headers);
         b.suspended = suspended;
         b.suspendReason = suspendReason;
+        b.batchId = batchId;
         return b;
     }
 
@@ -179,6 +187,7 @@ public final class TaskDraft<T> {
         private final Map<String, String> headers = new LinkedHashMap<>();
         private boolean suspended;
         private @Nullable String suspendReason;
+        private @Nullable Long batchId;
 
         private Builder(String topicName, TypeRef<T> payloadType, String identifier) {
             Objects.requireNonNull(topicName, "topicName");
@@ -338,12 +347,36 @@ public final class TaskDraft<T> {
         }
 
         /**
+         * Adds this task to the batch {@code batchId} (see {@link Varde#batches()}): the batch completes, and pushes
+         * its {@code onComplete} task, once it is sealed and every member has finished. The push fails unless the
+         * batch is open. A handler may also add follow-ups to its own task's batch ({@link Task#batchId()}) after the
+         * batch was sealed: the batch then waits for them as well.
+         *
+         * <p>Batch members are plain appends: a draft with a batch cannot use {@code dedupKey}, {@code COALESCE},
+         * {@code REPLACE} or {@code SUPERSEDE}.
+         */
+        public Builder<T> batch(long batchId) {
+            if (batchId <= 0) {
+                throw new IllegalArgumentException("batchId must be > 0");
+            }
+            this.batchId = batchId;
+            return this;
+        }
+
+        /** Takes this task out of any batch set with {@link #batch(long)}. */
+        public Builder<T> noBatch() {
+            this.batchId = null;
+            return this;
+        }
+
+        /**
          * Builds the draft.
          *
          * @throws IllegalArgumentException if the draft combines options that contradict each other:
          *     {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or {@code SUPERSEDE} (each is its own
          *     answer to "what if such a task is already waiting?"), or {@code suspended} with {@code COALESCE}
-         *     (later pushes could not merge into a suspended task)
+         *     (later pushes could not merge into a suspended task), or a {@code batch} with {@code dedupKey} or
+         *     any insertion other than {@code APPEND}
          */
         public TaskDraft<T> build() {
             if (dedupKey != null && insertion != Insertion.APPEND) {
@@ -353,6 +386,10 @@ public final class TaskDraft<T> {
             if (suspended && insertion == Insertion.COALESCE) {
                 throw new IllegalArgumentException("A suspended task cannot be pushed with COALESCE"
                     + " (topic '" + topicName + "', identifier '" + identifier + "')");
+            }
+            if (batchId != null && (dedupKey != null || insertion != Insertion.APPEND)) {
+                throw new IllegalArgumentException("A batch member must be a plain append, without dedupKey, "
+                    + "COALESCE, REPLACE or SUPERSEDE (topic '" + topicName + "', identifier '" + identifier + "')");
             }
             return new TaskDraft<>(this);
         }

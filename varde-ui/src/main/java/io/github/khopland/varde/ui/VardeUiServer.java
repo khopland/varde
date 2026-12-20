@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -403,6 +404,25 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, UiJson.nodes(admin().nodes()));
             return true;
         }
+        if ("/api/batches".equals(path)) {
+            String query = ex.getRequestURI().getRawQuery();
+            boolean running = "true".equals(UiHttp.parseQueryParam(query, "running"));
+            String before = UiHttp.parseQueryParam(query, "before");
+            int limit = UiHttp.parseQueryInt(query, "limit", 100);
+            UiHttp.sendJson(ex, 200, UiJson.batches(
+                admin().batches(running, before != null && !before.isBlank() ? parseId(before) : null, limit)));
+            return true;
+        }
+        if (path.startsWith("/api/batches/") && path.indexOf('/', "/api/batches/".length()) < 0) {
+            long id = parseId(path.substring("/api/batches/".length()));
+            Optional<BatchInfo> batch = admin().batch(id);
+            if (batch.isEmpty()) {
+                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+                return true;
+            }
+            UiHttp.sendJson(ex, 200, UiJson.batch(batch.get()));
+            return true;
+        }
         if ("/api/flows/counts".equals(path)) {
             UiQueries.Capabilities caps = capabilities();
             if (!caps.flow()) {
@@ -609,6 +629,12 @@ public final class VardeUiServer implements AutoCloseable {
         if (discardIdStr != null) {
             int discarded = admin.discardDeadLetters(Long.parseLong(discardIdStr));
             UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
+            return true;
+        }
+        String cancelBatchId = UiHttp.extractMiddle(path, "/api/batches/", "/cancel");
+        if (cancelBatchId != null) {
+            boolean cancelled = admin.cancelBatch(parseId(cancelBatchId));
+            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
             return true;
         }
         String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");

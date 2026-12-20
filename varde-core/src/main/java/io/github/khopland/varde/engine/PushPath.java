@@ -260,6 +260,22 @@ final class PushPath {
         @Nullable Long rootId,
         @Nullable String systemMetaJson
     ) {
+        return encodeDraft(topicName, codec, draft, parentId, rootId, systemMetaJson, null);
+    }
+
+    /**
+     * Encodes {@code draft}. {@code parentBatchId} is the batch of the task pushing it from its handler, or null: a
+     * follow-up joining that same batch may do so after the batch was sealed.
+     */
+    <T> EncodedDraft encodeDraft(
+        String topicName,
+        PayloadCodec<T> codec,
+        TaskDraft<T> draft,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable String systemMetaJson,
+        @Nullable Long parentBatchId
+    ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
         if (draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.SUPERSEDE) {
             // Only a topic this node owns has known options; a producer-only registration falls back to a scan
@@ -317,7 +333,9 @@ final class PushPath {
             ttlMicros,
             suspended,
             suspendReason,
-            dedupWindowMicros
+            dedupWindowMicros,
+            draft.batchId(),
+            draft.batchId() != null && draft.batchId().equals(parentBatchId)
         );
         return new EncodedDraft(encoded, ready, due);
     }
@@ -328,7 +346,13 @@ final class PushPath {
     }
 
     <C> PushOutcome pushStaged(Connection conn, StagedPush<C> staged) {
-        return executePush(conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()));
+        if (staged.parentBatchId() == null) {
+            return executePush(conn, preparePush(staged.drafts(), staged.parentId(), staged.rootId(), staged.systemMeta()));
+        }
+        List<StagedPush<?>> group = List.of(staged);
+        List<PushOutcome> out = new ArrayList<>(1);
+        pushStagedGroup(conn, staged.drafts().getFirst().topicName(), group, out);
+        return out.getFirst();
     }
 
     /**
@@ -414,7 +438,7 @@ final class PushPath {
         @Nullable String systemMetaJson = HeadersJson.encodeNullable(staged.systemMeta());
         for (TaskDraft<C> draft : staged.drafts()) {
             EncodedDraft ed = encodeDraft(
-                topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson
+                topicName, codec, draft, staged.parentId(), staged.rootId(), systemMetaJson, staged.parentBatchId()
             );
             hasReady |= ed.ready();
             nextDue = Housekeeper.NextDue.earliest(nextDue, ed.due());
@@ -489,6 +513,7 @@ final class PushPath {
         private final List<TaskDraft<C>> drafts;
         private final long parentId;
         private final long rootId;
+        private final @Nullable Long parentBatchId;
         private final Map<String, String> systemMeta;
         private final VardeObserver.PushScope pushScope;
         private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
@@ -497,12 +522,14 @@ final class PushPath {
             List<TaskDraft<C>> drafts,
             long parentId,
             long rootId,
+            @Nullable Long parentBatchId,
             Map<String, String> systemMeta,
             VardeObserver.PushScope pushScope
         ) {
             this.drafts = drafts;
             this.parentId = parentId;
             this.rootId = rootId;
+            this.parentBatchId = parentBatchId;
             this.systemMeta = systemMeta;
             this.pushScope = pushScope;
         }
@@ -517,6 +544,11 @@ final class PushPath {
 
         long rootId() {
             return rootId;
+        }
+
+        /** The batch of the task that staged this push, or null: its follow-ups may join that batch once sealed. */
+        @Nullable Long parentBatchId() {
+            return parentBatchId;
         }
 
         Map<String, String> systemMeta() {

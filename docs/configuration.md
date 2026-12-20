@@ -24,6 +24,7 @@ properties are applied, in `@Order`.
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
+| `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
 | `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
 | `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off); at most one bloated index is rebuilt per pass |
 | `varde.reindex-bloat-threshold` | `0.7` | Estimated dead space at which an index of at least 64 MiB is rebuilt |

@@ -14,11 +14,28 @@ schema; the release's section says what changed and what to do about it.
   the task that took the window. Works with `push`, `pushAll` and `varde.on(conn)`; a push that rolls back leaves the key
   free. Windows live in the new `varde.dedup_window` table, and maintenance deletes ended ones. `dedupKey(key)` is
   unchanged and never writes there. See [tasks](docs/tasks.md#pushing).
+- Fan-in batches: `varde.batches()` (and `varde.on(conn).batches()`) creates a batch with an `onComplete` task, members
+  join with `TaskDraft.Builder.batch(id)` over as many pushes and transactions as needed, and `seal(id)` lets it
+  complete. The `onComplete` task is pushed exactly once when every member has finished, and reads the counts in
+  `Task.batchSummary()`. Follow-ups pushed by members join their batch, revived dead letters rejoin it, and
+  `pushAll(name, drafts, onComplete)` does it all in one transaction. `get` and `cancel` manage a batch; `VardeAdmin`
+  gains `batches`, `batch` and `cancelBatch`, `/varde/admin/batches` and the dashboard list them. Finished batches are
+  kept for `Varde.Builder.batchRetention` (`varde.batch-retention`, 30 days). Pushes without a batch are unchanged. See
+  [tasks](docs/tasks.md#batches).
+
+### Changed
+
+- **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
+  of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
+  `onComplete` task to.
 
 ### Schema
 
 - `V005__varde_dedup_window.sql` adds `varde.dedup_window`. `varde.migrate-schema`, the Flyway location and the
   Liquibase changelog apply it; it does not touch existing tables.
+- `V006__varde_task_batch.sql` adds `varde.task_batch` and a nullable `batch_id` column to `run_queue`, `dead_letter`
+  and `task_outcome`, with a partial index on `run_queue (batch_id)` that holds only batch members. Adding a nullable
+  column without a default rewrites no table.
 
 ## [0.2.0] - 2026-12-20
 

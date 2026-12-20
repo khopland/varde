@@ -43,16 +43,16 @@ del AS (
     WHERE (SELECT g.matched = g.expected FROM gate g)
       AND q.task_id = ANY (ARRAY(SELECT l.task_id FROM locked l))
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 ins_done AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT d.task_id, d.created_at, (SELECT tx_now FROM ts),
            d.topic_id, d.identifier, 1, d.claims, d.failures,
-           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id, d.batch_id
     FROM del d
     WHERE (SELECT c.record_succeeded FROM ctx c)
 ),

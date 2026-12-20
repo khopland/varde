@@ -17,6 +17,7 @@ you call them from a service that doesn't process the topic.
 | Remove work | `cancel`, `discardDeadLetters` (with optional `reason` and `discardedBy`), `deleteTopic` |
 | Limit work | `setRateLimit`, `clearRateLimit`, `rateLimit`, `rateLimits` |
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
+| Look at batches | `batches`, `batch`, `cancelBatch` |
 
 Every action on task ids also takes the topic, as a name or a `TopicSpec` class, and then ignores ids of other topics.
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
@@ -47,19 +48,28 @@ while (admin.reschedule(queued, runAt) > 0) { }
 with `completedBetween` (or `completedAfter` and `completedBefore`). A filter that makes no sense for an action is refused,
 and so is a range whose lower bound is past its upper one.
 
+### Batches
+
+`batches(runningOnly, beforeBatchId, limit)` lists [batches](tasks.md#batches), newest first, and `batch(id)` shows one
+with its counts. `cancelBatch(id)` cancels the waiting members of a batch that has not completed, asks running ones to
+stop, and makes sure its `onComplete` task never runs. A batch completes in the transaction that finishes its last
+member; if a node dies between that and pushing `onComplete`, the housekeeper completes it within a minute. Maintenance
+deletes batches that finished more than `batchRetention` (default 30 days) ago.
+
 ### Deleting a topic
 
 `deleteTopic` removes the topic, its dead letters, its outcomes, its `dedupKey(key, window)` windows, its rate-limit
 override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
-registers the topic, while tasks are queued, or while a schedule targets it. Postgres does not know which topics other
+registers the topic, while tasks are queued, while a schedule targets it, or while a batch that has not completed
+would push its `onComplete` task to it. Postgres does not know which topics other
 nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR`.
 
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows topics, tasks and
-their lineage, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
-tasks, one at a time or in bulk, pause topics, feeds and schedules, set rate limits and delete retired topics.
+their lineage, batches, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
+tasks, one at a time or in bulk, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
 
 It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on anything but loopback without one.
 `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
@@ -98,6 +108,8 @@ With the Spring starter:
     headers for optimistic concurrency (`304 Not Modified` on `GET`, `412 Precondition Failed` on write mismatch). The
     existing `expectedRevision` field continues to return `409 Conflict` when used without precondition headers. An
     `expectedRevision` of `0` creates the override only if none exists, so of two concurrent creates one gets the `409`.
+  - `GET /varde/admin/batches` (`running`, `before`, `limit`), `GET /varde/admin/batches/{id}` and
+    `POST /varde/admin/batches/{id}/cancel` list, show and cancel batches.
   - `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`; a body without it is a `400 Bad Request` rather
     than a reset that drops the whole journal. Send `{"upToSeq": 0}` to replay from the start.
 

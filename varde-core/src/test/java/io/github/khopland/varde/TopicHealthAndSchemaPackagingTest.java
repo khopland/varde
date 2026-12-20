@@ -25,6 +25,6 @@ class TopicHealthAndSchemaPackagingTest {
         }
         // Only the core is on this module's class path; the starter's VardeSchemaMigrationTest covers every module
         assertThat(SchemaMigrator.scriptNames()).containsExactly(
-            "V001__varde_schema.sql", "V005__varde_dedup_window.sql");
+            "V001__varde_schema.sql", "V005__varde_dedup_window.sql", "V006__varde_task_batch.sql");
     }
 }

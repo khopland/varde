@@ -9,6 +9,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -33,9 +34,11 @@ final class AdminStore {
     private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
 
     private final DbClock clock;
+    private final BatchStore batches;
 
-    AdminStore(DbClock clock) {
+    AdminStore(DbClock clock, BatchStore batches) {
         this.clock = clock;
+        this.batches = batches;
     }
 
     TopicEffect cancelTasks(Connection conn, AdminTarget target) throws SQLException {
@@ -49,7 +52,46 @@ final class AdminStore {
         String sql = Sql.load("admin/cancel_tasks").formatted(targetSql);
         params.add(ts);
         params.add(ts);
-        return executeTopicEffect(conn, sql, params);
+        return executeCancel(conn, sql, params);
+    }
+
+    /**
+     * Runs {@code admin/cancel_tasks} with a {@code target} that has already been rendered, then completes the
+     * batches whose last pending members it cancelled, on the same connection.
+     */
+    private TopicEffect executeCancel(Connection conn, String sql, List<Object> params) throws SQLException {
+        int total = 0;
+        Set<Integer> topics = new LinkedHashSet<>();
+        Set<Long> ready = new LinkedHashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            AdminTarget.bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    topics.add(rs.getInt(1));
+                    total += rs.getInt(2);
+                    ready.addAll(Arrays.asList(TaskClaimer.readLongArray(rs, 3)));
+                }
+            }
+        }
+        if (!ready.isEmpty()) {
+            topics.addAll(batches.completeReady(conn, ready));
+        }
+        return new TopicEffect(total, Collections.unmodifiableSet(topics));
+    }
+
+    /**
+     * Cancels up to {@code limit} members of a batch: waiting ones are cancelled, running ones asked to stop. Returns
+     * how many it affected; 0 once none is left to cancel.
+     */
+    TopicEffect cancelBatchMembers(Connection conn, long batchId, int limit) throws SQLException {
+        Timestamp ts = Timestamp.from(clock.txNow(conn));
+        List<Object> params = new ArrayList<>();
+        params.add(batchId);
+        params.add(limit);
+        String sql = Sql.load("admin/cancel_tasks").formatted(BatchStore.SQL_CANCEL_MEMBERS_TARGET);
+        params.add(ts);
+        params.add(ts);
+        return executeCancel(conn, sql, params);
     }
 
     /**
@@ -69,7 +111,9 @@ final class AdminStore {
             ps.setTimestamp(6, Timestamp.from(now));
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                return rs.getInt(1);
+                int cancelled = rs.getInt(1);
+                batches.completeReady(conn, rs, 2);
+                return cancelled;
             }
         }
     }
@@ -128,32 +172,33 @@ final class AdminStore {
         // Elevated priority (1) so revived dead letters run ahead of tasks queued behind them
         String insertQueue = Sql.load("admin/revive_edited_insert_queue");
         try (PreparedStatement ps = conn.prepareStatement(insertQueue)) {
-            ps.setTimestamp(1, ts);
-            ps.setInt(2, row.topicId());
+            setNullableLong(ps, 1, row.batchId());
+            ps.setTimestamp(2, ts);
             ps.setInt(3, row.topicId());
-            ps.setString(4, row.identifier());
+            ps.setInt(4, row.topicId());
             ps.setString(5, row.identifier());
-            ps.setInt(6, row.topicId());
-            ps.setTimestamp(7, ts);
-            ps.setString(8, contentType);
+            ps.setString(6, row.identifier());
+            ps.setInt(7, row.topicId());
+            ps.setTimestamp(8, ts);
+            ps.setString(9, contentType);
             if (payload != null) {
-                ps.setBytes(9, payload);
+                ps.setBytes(10, payload);
             } else {
-                ps.setNull(9, Types.BINARY);
+                ps.setNull(10, Types.BINARY);
             }
             if (row.headersJson() != null) {
-                ps.setString(10, row.headersJson());
-            } else {
-                ps.setNull(10, Types.VARCHAR);
-            }
-            if (row.systemMetaJson() != null) {
-                ps.setString(11, row.systemMetaJson());
+                ps.setString(11, row.headersJson());
             } else {
                 ps.setNull(11, Types.VARCHAR);
             }
-            ps.setLong(12, row.taskId());
-            setNullableLong(ps, 13, row.parentId());
-            setNullableLong(ps, 14, row.rootId());
+            if (row.systemMetaJson() != null) {
+                ps.setString(12, row.systemMetaJson());
+            } else {
+                ps.setNull(12, Types.VARCHAR);
+            }
+            ps.setLong(13, row.taskId());
+            setNullableLong(ps, 14, row.parentId());
+            setNullableLong(ps, 15, row.rootId());
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -477,6 +522,18 @@ final class AdminStore {
             }
         }
 
+        try (PreparedStatement ps = conn.prepareStatement(Sql.load("admin/drop_topic_running_batches"))) {
+            ps.setInt(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                if (rs.getBoolean(1)) {
+                    throw new VardeAdmin.TopicInUseException("Topic '" + name
+                        + "' receives the onComplete task of a batch that has not completed; seal and finish or "
+                        + "cancel the batch before deleting the topic");
+                }
+            }
+        }
+
         List<String> schedules = schedulesTargeting(conn, name);
         if (!schedules.isEmpty()) {
             throw new VardeAdmin.TopicInUseException("Topic '" + name
@@ -659,6 +716,8 @@ final class AdminStore {
         Long parentId = rs.wasNull() ? null : rawParent;
         long rawRoot = rs.getLong(9);
         Long rootId = rs.wasNull() ? null : rawRoot;
+        long rawBatch = rs.getLong(10);
+        Long batchId = rs.wasNull() ? null : rawBatch;
         return new RevivedRow(
             rs.getLong(1),
             rs.getInt(2),
@@ -668,7 +727,8 @@ final class AdminStore {
             rs.getString(6),
             rs.getString(7),
             parentId,
-            rootId
+            rootId,
+            batchId
         );
     }
 
@@ -690,6 +750,7 @@ final class AdminStore {
         @Nullable String headersJson,
         @Nullable String systemMetaJson,
         @Nullable Long parentId,
-        @Nullable Long rootId
+        @Nullable Long rootId,
+        @Nullable Long batchId
     ) {}
 }

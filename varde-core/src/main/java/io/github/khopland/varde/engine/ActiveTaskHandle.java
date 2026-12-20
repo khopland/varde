@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -223,6 +224,17 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     @Override
+    public @Nullable Long batchId() {
+        return row.batchId();
+    }
+
+    @Override
+    public @Nullable BatchSummary batchSummary() {
+        Map<String, String> meta = row.systemMeta();
+        return meta.isEmpty() ? null : BatchSummary.fromSystemMeta(meta);
+    }
+
+    @Override
     public @Nullable Long revivedFrom() {
         String raw = row.systemMeta().get("revived_from");
         if (raw == null) {
@@ -361,7 +373,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(List.of(draft), new PushInterceptor.PushContext(row.taskId(), root));
         VardeObserver.PushScope pushScope = engine.safeOpenPushScope(draft.topicName());
         pushScope.detachScope();
-        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, pushScope.systemMeta(), pushScope));
+        writableStaged().add(new PushPath.StagedPush<>(
+            List.copyOf(intercepted), row.taskId(), root, row.batchId(), pushScope.systemMeta(), pushScope));
     }
 
     @Override
@@ -381,6 +394,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
         List<TaskDraft<C>> intercepted = engine.pushes.interceptPush(copy, new PushInterceptor.PushContext(row.taskId(), root));
         VardeObserver.PushScope pushScope = engine.safeOpenPushScope(firstTopic);
         pushScope.detachScope();
-        writableStaged().add(new PushPath.StagedPush<>(List.copyOf(intercepted), row.taskId(), root, pushScope.systemMeta(), pushScope));
+        writableStaged().add(new PushPath.StagedPush<>(
+            List.copyOf(intercepted), row.taskId(), root, row.batchId(), pushScope.systemMeta(), pushScope));
     }
 }

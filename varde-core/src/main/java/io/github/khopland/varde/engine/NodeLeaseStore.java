@@ -19,9 +19,11 @@ import io.github.khopland.varde.engine.PostgresProtocol.TickResult;
 final class NodeLeaseStore {
 
     private final DbClock clock;
+    private final BatchStore batches;
 
-    NodeLeaseStore(DbClock clock) {
+    NodeLeaseStore(DbClock clock, BatchStore batches) {
         this.clock = clock;
+        this.batches = batches;
     }
 
     long registerNode(Connection conn, String name, Duration lease) throws SQLException {
@@ -47,7 +49,13 @@ final class NodeLeaseStore {
             ps.setLong(3, nodeId);
             ps.setLong(4, nodeId);
             ps.setLong(5, nodeId);
-            return ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                int requeued = rs.getInt(1);
+                // Cancelled tasks of batches: complete the batches they were the last pending members of
+                batches.completeReady(conn, rs, 2);
+                return requeued;
+            }
         }
     }
 
@@ -114,7 +122,12 @@ final class NodeLeaseStore {
             ps.setLong(3, nodeId);
             ps.setLong(4, offsetMicros);
             ps.setLong(5, nodeId);
-            return ps.executeUpdate();
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                int requeued = rs.getInt(1);
+                batches.completeReady(conn, rs, 2);
+                return requeued;
+            }
         }
     }
 

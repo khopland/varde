@@ -19,7 +19,7 @@ rq AS (
            s.identifier, NULL, false, COALESCE(t.replaceable, false), 0, 0, ?,
            s.content_type, s.payload,
            s.headers,
-           COALESCE(s.system_meta, '{}'::jsonb) || jsonb_build_object('replayed_from', s.task_id),
+           (COALESCE(s.system_meta, '{}'::jsonb) - 'batch_id') || jsonb_build_object('replayed_from', s.task_id),
            s.task_id, COALESCE(s.root_id, s.task_id)
     FROM src s
     LEFT JOIN varde.topic t ON t.id = s.topic_id

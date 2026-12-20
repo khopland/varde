@@ -106,6 +106,50 @@ public Decision handle(Task<OrderPlaced> task) {
 `task.push(...)` does the same explicitly, and `Decision.next(ShipmentsHandler.class, payload)` pushes with the same
 identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdmin.lineage` follows.
 
+## Batches
+
+A batch groups tasks and pushes one `onComplete` task once all of them have finished, however each one ended. Open it,
+add tasks in as many pushes and transactions as you like, then seal it:
+
+```java
+long batch = varde.batches().create("import-2026-12")
+    .onComplete(ImportDoneHandler.class, "import-2026-12", new ImportDone(fileId))
+    .open();
+for (List<TaskDraft<Row>> chunk : chunks) {
+    varde.pushAll(chunk.stream().map(d -> d.toBuilder().batch(batch).build()).toList());
+}
+varde.batches().seal(batch);
+```
+
+`varde.batches().pushAll(name, drafts, onComplete)` does all three in one transaction. `varde.on(conn).batches()` works
+in your transaction, and inside a `TransactionBinding` transaction `varde.batches()` joins it.
+
+The `onComplete` task is pushed exactly once, in the transaction that finishes the last member, or in the seal when no
+member is pending. An empty batch completes when it is sealed. Its handler reads how the members ended:
+
+```java
+@Override
+public Decision handle(Task<ImportDone> task) {
+    BatchSummary summary = task.batchSummary(); // total, succeeded, deadLettered, cancelled, filtered, expired
+    return summary.allSucceeded() ? Decision.success() : Decision.deadLetter("import incomplete: " + summary);
+}
+```
+
+- A member counts once it is finished: succeeded, filtered, cancelled, expired or dead-lettered. Retries, `later` and
+  suspended members keep the batch waiting.
+- Follow-ups that a member pushes from its handler join its batch (`task.batchId()`), even after the seal, and are
+  counted before the member that pushed them, so the batch cannot complete early. Other pushes into a sealed batch fail.
+- Reviving a dead letter of a batch that has not completed takes it back into the batch. After the batch completed it
+  runs on its own.
+- Members are plain appends: a draft with `batch(id)` cannot use `dedupKey`, `COALESCE`, `REPLACE` or `SUPERSEDE`.
+  The `onComplete` draft cannot be delayed, prioritised, suspended or deduplicated.
+- `varde.batches().cancel(id)` stops a batch that has not completed: waiting members are cancelled, running ones are asked
+  to stop, and `onComplete` never runs.
+- `get(id)` returns a `BatchInfo` with its state (`OPEN`, `SEALED`, `COMPLETED`, `CANCELLED`) and counts. Maintenance
+  deletes finished batches after `Varde.Builder.batchRetention(...)` (30 days by default, `varde.batch-retention`).
+
+Tasks that are not in a batch never touch the batch table.
+
 ## Decisions
 
 | Decision | Effect |

@@ -27,6 +27,7 @@ const STATE_VARIANT: Record<string, BadgeProps['variant']> = {
   SKIPPED: 'canceled',
   PAUSED: 'paused',
   SUSPENDED: 'paused',
+  SEALED: 'running',
 };
 
 const STATE_DOT: Record<string, string> = {
@@ -52,6 +53,7 @@ const STATE_DOT: Record<string, string> = {
   SKIPPED: 'bg-zinc-400',
   PAUSED: 'bg-purple-500',
   SUSPENDED: 'bg-violet-500',
+  SEALED: 'bg-emerald-500',
 };
 
 export function StatusBadge({

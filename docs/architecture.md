@@ -6,7 +6,7 @@ The core's schema is [one DDL script](../varde-core/src/main/resources/io/github
 tables, indexes, constraints, a sequence and a view, with no functions. `varde-recurring`, `varde-feed` and
 `varde-workflow` each add a script of their own (`V002` to `V004`) to the same schema, which `SchemaMigrator` applies
 with the core's when the module is on the class path. Later core scripts take the next free number: `V005` adds
-`dedup_window`.
+`dedup_window`, `V006` adds `task_batch`.
 
 | Table | Holds |
 |---|---|
@@ -15,6 +15,7 @@ with the core's when the module is on the class path. Later core scripts take th
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
 | `task_attempt_error` | The latest 20 errors of each task |
 | `dedup_window` | Keys taken by `dedupKey(key, window)` pushes, until their window ends |
+| `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
 | `topic`, `topic_rate_limit` | Stored topic settings and live rate limits |
 | `rate_limit_bucket` | Token buckets of rate limits shared across nodes (`varde-resilience`) |
 | `node` | One row per worker node, with its lease |
@@ -42,6 +43,13 @@ the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khop
 however slow your transaction is. A `dedupKey(key, window)` push also claims its key in `dedup_window` with
 `INSERT ... ON CONFLICT DO UPDATE ... WHERE` the window has ended, in the same statement, and inserts its task only if
 the claim succeeded.
+
+**Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
+and `pending_count` in the same statement, which fails if the batch is sealed. Every statement that finishes tasks carries
+`batch_id` along, so statements run by housekeeping and admin actions update the counters themselves. When a worker
+commits, it adds up each batch's counters in Java, follow-ups included, and updates them at the end of the transaction,
+locking batch rows in id order. A batch whose `pending_count` reaches 0 after it is sealed moves to completed and pushes its
+`onComplete` task in a single statement. That row lock makes the push happen once. Rows without `batch_id` skip all of it.
 
 **Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
 lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from

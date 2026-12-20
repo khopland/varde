@@ -76,7 +76,7 @@ superseded AS (
     WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
       AND q.state IN (0, 2, 3)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 dead_lock AS MATERIALIZED (
     SELECT d.task_id
@@ -91,27 +91,36 @@ dead_cleared AS (
     DELETE FROM varde.dead_letter d
     WHERE d.task_id = ANY (ARRAY(SELECT dl.task_id FROM dead_lock dl))
     RETURNING d.task_id, d.created_at, d.topic_id, d.identifier, d.claims, d.failures,
-              d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id,
+              d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id, d.batch_id,
               d.last_error
 ),
 ins_superseded AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, last_error,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT s.task_id, s.created_at, (SELECT ts_now FROM ctx),
            s.topic_id, s.identifier, 2, s.claims, s.failures, s.last_error,
-           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id
+           s.content_type, s.payload, s.headers, s.system_meta, s.parent_id, s.root_id, s.batch_id
     FROM (
         SELECT task_id, created_at, topic_id, identifier, claims, failures, NULL::text AS last_error,
-               content_type, payload, headers, system_meta, parent_id, root_id
+               content_type, payload, headers, system_meta, parent_id, root_id, batch_id
         FROM superseded
         UNION ALL
         SELECT task_id, created_at, topic_id, identifier, claims, failures, last_error,
-               content_type, payload, headers, system_meta, parent_id, root_id
+               content_type, payload, headers, system_meta, parent_id, root_id, batch_id
         FROM dead_cleared
     ) s
     WHERE (SELECT record_cancelled FROM ctx)
+),
+-- Batch members only: plain tasks have no batch_id, so this updates nothing for them
+batch_counts AS (
+    UPDATE varde.task_batch b
+    SET cancelled_count = b.cancelled_count + x.n,
+        pending_count = b.pending_count - x.n
+    FROM (SELECT y.batch_id, count(*)::int AS n FROM superseded y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+    WHERE b.batch_id = x.batch_id
+    RETURNING b.batch_id, b.state, b.pending_count
 ),
 ins_queue AS (
     INSERT INTO varde.run_queue (
@@ -129,7 +138,7 @@ ins_queue AS (
     FROM items i
     RETURNING task_id
 )
-SELECT i.idx, i.id
+SELECT i.idx, i.id, ARRAY(SELECT bc.batch_id FROM batch_counts bc WHERE bc.state = 1 AND bc.pending_count = 0) AS ready_batches
 FROM items i
 JOIN ins_queue q ON q.task_id = i.id
 ORDER BY i.idx

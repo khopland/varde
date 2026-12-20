@@ -4,6 +4,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  Boxes,
   CalendarClock,
   GitBranch,
   KeyRound,
@@ -136,6 +137,13 @@ export function CommandPalette() {
                   <span>Schedules</span>
                 </Command.Item>
               )}
+              <Command.Item
+                onSelect={() => go('/batches')}
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-accent"
+              >
+                <Boxes className="h-3.5 w-3.5 text-muted-foreground" />
+                <span>Batches</span>
+              </Command.Item>
               <Command.Item
                 onSelect={() => go('/cluster')}
                 className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-accent"

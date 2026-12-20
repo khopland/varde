@@ -30,9 +30,11 @@ import org.jspecify.annotations.Nullable;
 final class HousekeepingStore {
 
     private final DbClock clock;
+    private final BatchStore batches;
 
-    HousekeepingStore(DbClock clock) {
+    HousekeepingStore(DbClock clock, BatchStore batches) {
         this.clock = clock;
+        this.batches = batches;
     }
 
     /**
@@ -90,6 +92,7 @@ final class HousekeepingStore {
         List<Integer> deadClaims = new ArrayList<>();
         List<Long> crashIds = new ArrayList<>();
         List<Integer> crashClaims = new ArrayList<>();
+        Long[] readyBatches;
         try (PreparedStatement ps = HotPlan.prepare(conn, HOUSEKEEP)) {
             ps.setLong(1, offsetMicros);
             ps.setLong(2, offsetMicros);
@@ -125,7 +128,12 @@ final class HousekeepingStore {
                 Timestamp wake = rs.getTimestamp(7);
                 nextWakeAt = wake != null ? wake.toInstant() : null;
                 serverNow = rs.getTimestamp(8).toInstant();
+                readyBatches = TaskClaimer.readLongArray(rs, 9);
             }
+        }
+        if (readyBatches.length > 0) {
+            // Expired tasks were the last pending members of sealed batches
+            wokenTopics.addAll(batches.completeReady(conn, List.of(readyBatches)));
         }
 
         int requeued = 0;
@@ -143,6 +151,7 @@ final class HousekeepingStore {
                     requeued = rs.getInt(1);
                     addTopics(rs.getArray(2), wokenTopics);
                     reclaimed = rs.getInt(3);
+                    wokenTopics.addAll(batches.completeReady(conn, rs, 4));
                 }
             }
         }

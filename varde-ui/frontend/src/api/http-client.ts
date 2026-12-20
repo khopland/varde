@@ -1,4 +1,5 @@
 import type {
+  BatchSummary,
   AttemptSummary,
   BulkAction,
   BulkPreview,
@@ -268,6 +269,14 @@ export const httpClient = {
       live: n.alive,
     }));
   },
+
+  batches: async (runningOnly = false): Promise<BatchSummary[]> =>
+    request<BatchSummary[]>(`/api/batches?running=${runningOnly}&limit=200`),
+
+  batch: async (batchId: number): Promise<BatchSummary> => request<BatchSummary>(`/api/batches/${batchId}`),
+
+  cancelBatch: async (batchId: number): Promise<{ cancelled: boolean }> =>
+    request<{ cancelled: boolean }>(`/api/batches/${batchId}/cancel`, 'POST'),
 
   indexStats: async (): Promise<IndexStats[]> => {
     const raw = await request<

@@ -175,6 +175,14 @@ public interface Varde extends AutoCloseable {
     /** Administrative and inspection operations. */
     VardeAdmin admin();
 
+    /**
+     * Fan-in batches: groups of tasks that push one {@code onComplete} task once all of them have finished. Joins the
+     * active {@link TransactionBinding} transaction when there is one.
+     */
+    default Batches batches() {
+        throw new UnsupportedOperationException("batches() is not supported by " + getClass().getName());
+    }
+
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
 
@@ -235,6 +243,14 @@ public interface Varde extends AutoCloseable {
         int cancelPending(String topicName, String identifier);
 
         /**
+         * {@link Varde#batches()} on this pusher's connection: opening, sealing and cancelling batches commit with the
+         * caller's transaction, and {@link #afterCommit()} wakes the workers for any {@code onComplete} task pushed.
+         */
+        default Batches batches() {
+            throw new UnsupportedOperationException("batches() is not supported by " + getClass().getName());
+        }
+
+        /**
          * Wakes workers (on this node and, via {@code NOTIFY}, on other nodes) for everything pushed
          * through this pusher since the last call. Call it after committing the connection; calling it
          * before commit or after a rollback only causes a harmless empty poll. Not needed in
@@ -275,6 +291,7 @@ public interface Varde extends AutoCloseable {
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private Duration nodeLease = Duration.ofSeconds(30);
         private Duration nodeRetention = Duration.ofDays(7);
+        private Duration batchRetention = Duration.ofDays(30);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
         private int maxDbInFlight = 16;
         private int maxPayloadBytes = 0;
@@ -500,6 +517,19 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * How long a batch's row ({@link Batches#get}) is kept after it completed or was cancelled; maintenance deletes
+         * older ones. Default 30 days.
+         */
+        public Builder batchRetention(Duration batchRetention) {
+            Objects.requireNonNull(batchRetention, "batchRetention");
+            if (batchRetention.isNegative()) {
+                throw new IllegalArgumentException("batchRetention must be >= 0");
+            }
+            this.batchRetention = batchRetention;
+            return this;
+        }
+
         public Builder shutdownDrainTimeout(Duration shutdownDrainTimeout) {
             Objects.requireNonNull(shutdownDrainTimeout, "shutdownDrainTimeout");
             if (shutdownDrainTimeout.isNegative()) {
@@ -710,6 +740,7 @@ public interface Varde extends AutoCloseable {
                 heartbeatInterval,
                 nodeLease,
                 nodeRetention,
+                batchRetention,
                 shutdownDrainTimeout,
                 maxDbInFlight,
                 maxPayloadBytes,

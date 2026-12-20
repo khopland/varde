@@ -30,23 +30,37 @@ cancelled AS (
       AND q.state   = 1
       AND q.cancel_requested_at IS NOT NULL
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 ins_cancelled AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT d.task_id, d.created_at, (SELECT ts FROM clk),
            d.topic_id, d.identifier, 2, d.claims, d.failures,
-           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id
+           d.content_type, d.payload, d.headers, d.system_meta, d.parent_id, d.root_id, d.batch_id
     FROM cancelled d
     JOIN varde.topic t ON t.id = d.topic_id
     WHERE t.cancelled_retention_days > 0
+),
+-- Batch members only: plain tasks have no batch_id, so this updates nothing for them
+batch_counts AS (
+    UPDATE varde.task_batch b
+    SET cancelled_count = b.cancelled_count + x.n,
+        pending_count = b.pending_count - x.n
+    FROM (SELECT y.batch_id, count(*)::int AS n FROM cancelled y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+    WHERE b.batch_id = x.batch_id
+    RETURNING b.batch_id, b.state, b.pending_count
+),
+requeued AS (
+    UPDATE varde.run_queue
+    SET state   = 0,
+        node_id = NULL
+    WHERE node_id = ?
+      AND state   = 1
+      AND cancel_requested_at IS NULL
+    RETURNING task_id
 )
-UPDATE varde.run_queue
-SET state   = 0,
-    node_id = NULL
-WHERE node_id = ?
-  AND state   = 1
-  AND cancel_requested_at IS NULL
+SELECT (SELECT count(*) FROM requeued)::int AS requeued,
+       ARRAY(SELECT bc.batch_id FROM batch_counts bc WHERE bc.state = 1 AND bc.pending_count = 0) AS ready_batches

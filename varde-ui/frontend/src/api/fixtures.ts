@@ -1,4 +1,5 @@
 import type {
+  BatchSummary,
   AttemptSummary,
   BulkAction,
   BulkPreview,
@@ -480,6 +481,57 @@ export function getFixtureTree(id: number): TaskSummary[] {
   if (!target) return [];
   const root = target.rootId ?? target.id;
   return fixtureTasksData.filter((t) => (t.rootId ?? t.id) === root);
+}
+
+const fixtureBatches: BatchSummary[] = [
+  {
+    batchId: 42,
+    name: 'nightly-import-2026-12-20',
+    state: 'SEALED',
+    total: 1200,
+    pending: 37,
+    succeeded: 1150,
+    deadLettered: 3,
+    cancelled: 0,
+    filtered: 10,
+    expired: 0,
+    onCompleteTopic: 'import-finished',
+    onCompleteIdentifier: 'nightly-import-2026-12-20',
+    createdAt: new Date(Date.now() - 40 * 60_000).toISOString(),
+    sealedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+    completedAt: null,
+  },
+  {
+    batchId: 41,
+    name: 'invoice-run-december',
+    state: 'COMPLETED',
+    total: 320,
+    pending: 0,
+    succeeded: 318,
+    deadLettered: 2,
+    cancelled: 0,
+    filtered: 0,
+    expired: 0,
+    onCompleteTopic: 'invoices-sent',
+    onCompleteIdentifier: 'december',
+    createdAt: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+    sealedAt: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+    completedAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+  },
+];
+
+export function getFixtureBatches(): BatchSummary[] {
+  return fixtureBatches;
+}
+
+export function cancelFixtureBatch(batchId: number): boolean {
+  const batch = fixtureBatches.find((b) => b.batchId === batchId);
+  if (!batch || (batch.state !== 'OPEN' && batch.state !== 'SEALED')) return false;
+  batch.cancelled += batch.pending;
+  batch.pending = 0;
+  batch.state = 'CANCELLED';
+  batch.completedAt = new Date().toISOString();
+  return true;
 }
 
 export function getFixtureNodes(): NodeSummary[] {

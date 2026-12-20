@@ -49,6 +49,10 @@ class HotStatementPlanTest {
     private static final int CANCEL_REQUESTED = 1_000;
     private static final int OUTCOMES = 100_000;
     private static final int DEDUP_WINDOWS = 100_000;
+    /** Batches, nearly all finished; the first {@link #RUNNING_BATCHES} still running, with members in the queue. */
+    private static final int BATCHES = 100_000;
+    private static final int RUNNING_BATCHES = 1_000;
+    private static final int BATCH_MEMBERS = 20_000;
 
     /** Tables holding at least 1000 rows after the seed. A seq scan on an empty partition costs nothing. */
     private static final TreeSet<String> POPULATED = new TreeSet<>();
@@ -134,6 +138,13 @@ class HotStatementPlanTest {
             byKey("push: supersede batch", TaskPusher.SQL_PUSH_SUPERSEDE_BATCH),
             byKey("cancel pending", Sql.load("admin/cancel_pending")),
             plain("prune dedup windows", Sql.load("housekeeping/prune_dedup_windows"), "dedup_window_expires_idx"),
+            plain("push: into a batch", TaskPusher.SQL_PUSH_BATCH_APPEND, "task_batch_pkey"),
+            plain("batch: apply deltas", BatchStore.SQL_APPLY_DELTAS, "task_batch_pkey"),
+            plain("batch: complete ready", BatchStore.SQL_COMPLETE_READY, "task_batch_running_idx"),
+            plain("batch: find ready", BatchStore.SQL_FIND_READY, "task_batch_running_idx"),
+            plain("batch: prune finished", BatchStore.SQL_PRUNE_FINISHED, "task_batch_finished_idx"),
+            plain("batch: cancel members",
+                Sql.load("admin/cancel_tasks").formatted(BatchStore.SQL_CANCEL_MEMBERS_TARGET), "run_queue_batch_idx"),
             plain("purge outcomes", Sql.load("housekeeping/purge_short_retention_delete_outcomes"),
                 "task_outcome_topic_outcome_idx")
         );
@@ -243,6 +254,17 @@ class HotStatementPlanTest {
                 SELECT %d, 'w-' || g, now() + (g - 100) * interval '1 second', g
                 FROM generate_series(1, %d) g
                 """.formatted(fifo, DEDUP_WINDOWS));
+            // Batches: nearly all completed long ago, a few running whose members wait in the FIFO queue
+            st.execute("""
+                INSERT INTO varde.task_batch
+                    (batch_id, name, state, total_count, pending_count, succeeded_count, created_at, completed_at)
+                SELECT g, 'b-' || g, CASE WHEN g <= %1$d THEN 1 ELSE 2 END, 20, CASE WHEN g <= %1$d THEN 20 ELSE 0 END,
+                       CASE WHEN g <= %1$d THEN 0 ELSE 20 END, now() - interval '40 days',
+                       CASE WHEN g <= %1$d THEN NULL ELSE now() - (g %% 60) * interval '1 day' END
+                FROM generate_series(1, %2$d) g
+                """.formatted(RUNNING_BATCHES, BATCHES));
+            st.execute("UPDATE varde.run_queue SET batch_id = 1 + task_id %% %d WHERE task_id <= %d"
+                .formatted(RUNNING_BATCHES, BATCH_MEMBERS));
             st.execute("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE state = 1 AND task_id <= "
                 + (READY + SINGULAR_READY + CANCEL_REQUESTED));
             st.execute("SELECT setval('varde.task_id_seq', " + (total + DEAD_LETTERS) + ")");
@@ -253,6 +275,7 @@ class HotStatementPlanTest {
             st.execute("ANALYZE varde.task_attempt_error");
             st.execute("VACUUM ANALYZE varde.task_outcome");
             st.execute("VACUUM ANALYZE varde.dedup_window");
+            st.execute("VACUUM ANALYZE varde.task_batch");
             st.execute("ANALYZE varde.singular_shard");
             try (ResultSet rs = st.executeQuery("""
                 SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -263,7 +286,8 @@ class HotStatementPlanTest {
                 }
             }
         }
-        assertThat(POPULATED).contains("run_queue", "dead_letter", "task_attempt_error", "task_outcome", "dedup_window");
+        assertThat(POPULATED).contains(
+            "run_queue", "dead_letter", "task_attempt_error", "task_outcome", "dedup_window", "task_batch");
     }
 
     @AfterAll

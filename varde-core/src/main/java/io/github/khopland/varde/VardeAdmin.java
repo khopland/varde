@@ -460,6 +460,20 @@ public interface VardeAdmin {
     /** Lists registered worker nodes (active and recently stopped) ordered by id descending. */
     List<NodeInfo> nodes();
 
+    /**
+     * Lists one page of batches ({@link Varde#batches()}), newest first. Pass {@code null} as {@code beforeBatchId}
+     * for the first page, then the last returned {@link BatchInfo#batchId()} for the next.
+     *
+     * @param runningOnly only batches that are open or sealed
+     */
+    List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit);
+
+    /** One batch as it stands now; empty if there is no such batch (or it was pruned after finishing). */
+    Optional<BatchInfo> batch(long batchId);
+
+    /** Same as {@link Batches#cancel(long)}. */
+    boolean cancelBatch(long batchId);
+
     /** Lists currently active tasks on a topic, including progress and cancel-request state. */
     default List<ActiveTaskInfo> activeTasks(Class<? extends TopicSpec<?>> topic, int limit) {
         return activeTasks(SpecResolver.topicName(topic), limit);

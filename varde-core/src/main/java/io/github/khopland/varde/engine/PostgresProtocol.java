@@ -43,6 +43,7 @@ public final class PostgresProtocol {
     private final HousekeepingStore housekeepingStore;
     private final AdminStore adminStore;
     private final AdminQueries adminQueries;
+    private final BatchStore batchStore;
 
     PostgresProtocol(Supplier<Duration> clockOffsetSupplier) {
         this(clockOffsetSupplier, false);
@@ -50,14 +51,15 @@ public final class PostgresProtocol {
 
     PostgresProtocol(Supplier<Duration> clockOffsetSupplier, boolean startNewTopicsPaused) {
         this.clock = new DbClock(clockOffsetSupplier);
+        this.batchStore = new BatchStore(clock);
         this.topicStore = new TopicStore(clock, startNewTopicsPaused);
-        this.nodeLeaseStore = new NodeLeaseStore(clock);
-        this.pusher = new TaskPusher(clock);
+        this.nodeLeaseStore = new NodeLeaseStore(clock, batchStore);
+        this.pusher = new TaskPusher(clock, batchStore);
         this.claimer = new TaskClaimer(clock);
         this.completer = new TaskCompleter(clock, claimer);
         this.failer = new TaskFailer(clock);
-        this.housekeepingStore = new HousekeepingStore(clock);
-        this.adminStore = new AdminStore(clock);
+        this.housekeepingStore = new HousekeepingStore(clock, batchStore);
+        this.adminStore = new AdminStore(clock, batchStore);
         this.adminQueries = new AdminQueries(clock);
     }
 
@@ -69,6 +71,11 @@ public final class PostgresProtocol {
     /** The admin writes, for {@link EngineAdmin}. */
     AdminStore adminStore() {
         return adminStore;
+    }
+
+    /** Fan-in batches. */
+    BatchStore batchStore() {
+        return batchStore;
     }
 
     /** The admin reads, for {@link EngineAdmin}. */
@@ -460,6 +467,7 @@ public final class PostgresProtocol {
         Long parentId = rs.wasNull() ? null : rawParent;
         long rawRoot = rs.getLong(11);
         Long rootId = rs.wasNull() ? null : rawRoot;
+        Map<String, String> systemMeta = HeadersJson.decode(rs.getString(9));
         return new ClaimedRow(
             rs.getLong(1),
             rs.getTimestamp(2).toInstant(),
@@ -469,9 +477,10 @@ public final class PostgresProtocol {
             rs.getString(6),
             rs.getBytes(7),
             HeadersJson.decode(rs.getString(8)),
-            HeadersJson.decode(rs.getString(9)),
+            systemMeta,
             parentId,
-            rootId
+            rootId,
+            ClaimedRow.batchIdOf(systemMeta)
         );
     }
 
@@ -518,13 +527,42 @@ public final class PostgresProtocol {
         @Nullable Long ttlMicros,
         boolean suspended,
         @Nullable String suspendReason,
-        @Nullable Long dedupWindowMicros
+        @Nullable Long dedupWindowMicros,
+        @Nullable Long batchId,
+        boolean batchSealedOk
     ) {
         public EncodedPush {
             java.util.Objects.requireNonNull(insertion, "insertion");
             if (dedupWindowMicros != null && dedupKey == null) {
                 throw new IllegalArgumentException("dedupWindowMicros requires a dedupKey");
             }
+            if (batchId != null && (dedupKey != null || insertion != Insertion.APPEND)) {
+                throw new IllegalArgumentException("A batch member must be a plain append");
+            }
+        }
+
+        public EncodedPush(
+            String identifier,
+            String contentType,
+            byte @Nullable [] payload,
+            @Nullable String headersJson,
+            @Nullable String systemMetaJson,
+            Insertion insertion,
+            short priority,
+            @Nullable String dedupKey,
+            @Nullable Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            @Nullable Long delayMicros,
+            @Nullable Long ttlMicros,
+            boolean suspended,
+            @Nullable String suspendReason,
+            @Nullable Long dedupWindowMicros
+        ) {
+            this(identifier, contentType, payload, headersJson, systemMetaJson, insertion, priority, dedupKey, runAt,
+                expiresAt, parentId, rootId, delayMicros, ttlMicros, suspended, suspendReason, dedupWindowMicros,
+                null, false);
         }
 
         public EncodedPush(
@@ -546,7 +584,7 @@ public final class PostgresProtocol {
             @Nullable String suspendReason
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson, insertion, priority, dedupKey, runAt,
-                expiresAt, parentId, rootId, delayMicros, ttlMicros, suspended, suspendReason, null);
+                expiresAt, parentId, rootId, delayMicros, ttlMicros, suspended, suspendReason, null, null, false);
         }
 
         public EncodedPush(
@@ -566,7 +604,7 @@ public final class PostgresProtocol {
             @Nullable Long ttlMicros
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
-                insertion, priority, dedupKey, runAt, expiresAt, parentId, rootId, delayMicros, ttlMicros, false, null, null);
+                insertion, priority, dedupKey, runAt, expiresAt, parentId, rootId, delayMicros, ttlMicros, false, null, null, null, false);
         }
 
         public EncodedPush(
@@ -585,7 +623,7 @@ public final class PostgresProtocol {
         ) {
             this(identifier, contentType, payload, headersJson, systemMetaJson,
                 coalescable ? Insertion.COALESCE : Insertion.APPEND,
-                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null, null);
+                priority, dedupKey, runAt, expiresAt, parentId, rootId, null, null, false, null, null, null, false);
         }
     }
 
@@ -601,13 +639,33 @@ public final class PostgresProtocol {
         Map<String, String> headers,
         Map<String, String> systemMeta,
         @Nullable Long parentId,
-        @Nullable Long rootId
+        @Nullable Long rootId,
+        @Nullable Long batchId
     ) {
+        /** System-metadata key holding a batch member's batch id; the push into a batch writes it. */
+        static final String BATCH_ID_KEY = "batch_id";
+
         /** This row without its encoded payload, for holding on to after the payload has been decoded. */
         ClaimedRow withoutPayload() {
             return payload == null ? this : new ClaimedRow(
                 taskId, createdAt, identifier, claimToken, failures, contentType, null,
-                headers, systemMeta, parentId, rootId);
+                headers, systemMeta, parentId, rootId, batchId);
+        }
+
+        /** The batch id in {@code systemMeta}, or null: plain tasks have no system metadata to look in. */
+        static @Nullable Long batchIdOf(Map<String, String> systemMeta) {
+            if (systemMeta.isEmpty()) {
+                return null;
+            }
+            String raw = systemMeta.get(BATCH_ID_KEY);
+            if (raw == null) {
+                return null;
+            }
+            try {
+                return Long.valueOf(raw);
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
     }
 

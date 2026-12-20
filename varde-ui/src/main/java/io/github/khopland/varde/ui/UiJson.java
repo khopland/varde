@@ -3,6 +3,7 @@ package io.github.khopland.varde.ui;
 import java.time.Instant;
 import java.util.List;
 
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
@@ -151,6 +152,14 @@ final class UiJson {
 
     static String nodes(List<VardeAdmin.NodeInfo> list) {
         return write(list);
+    }
+
+    static String batches(List<BatchInfo> list) {
+        return write(list);
+    }
+
+    static String batch(BatchInfo batch) {
+        return write(batch);
     }
 
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {

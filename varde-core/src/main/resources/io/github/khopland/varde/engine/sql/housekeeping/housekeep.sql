@@ -36,19 +36,28 @@ expired AS (
     WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM ttl x))
       AND q.state IN (0, 2)
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
-              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id
+              q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
 expired_out AS (
     INSERT INTO varde.task_outcome (
         task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures,
-        content_type, payload, headers, system_meta, parent_id, root_id
+        content_type, payload, headers, system_meta, parent_id, root_id, batch_id
     )
     SELECT e.task_id, e.created_at, (SELECT c.tx_now FROM clk c), e.topic_id, e.identifier, 3, e.claims, e.failures,
-           e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id
+           e.content_type, e.payload, e.headers, e.system_meta, e.parent_id, e.root_id, e.batch_id
     FROM expired e
     JOIN varde.topic t ON t.id = e.topic_id
     WHERE t.expired_retention_days > 0
     RETURNING topic_id
+),
+-- Batch members only: plain tasks have no batch_id, so this updates nothing for them
+batch_counts AS (
+    UPDATE varde.task_batch b
+    SET expired_count = b.expired_count + x.n,
+        pending_count = b.pending_count - x.n
+    FROM (SELECT y.batch_id, count(*)::int AS n FROM expired y WHERE y.batch_id IS NOT NULL GROUP BY y.batch_id) x
+    WHERE b.batch_id = x.batch_id
+    RETURNING b.batch_id, b.state, b.pending_count
 ),
 stopped AS (
     UPDATE varde.node n
@@ -163,5 +172,6 @@ SELECT
         (SELECT min(n.expires_at) FROM varde.node n
          WHERE n.stopped_at IS NULL AND n.expires_at > (SELECT c2.clock_now FROM clk c2))
     )                                       AS next_wake_at,
-    c.clock_now                             AS server_now
+    c.clock_now                             AS server_now,
+    ARRAY(SELECT bc.batch_id FROM batch_counts bc WHERE bc.state = 1 AND bc.pending_count = 0) AS ready_batches
 FROM clk c, dead_agg da

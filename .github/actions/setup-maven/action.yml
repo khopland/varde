@@ -5,7 +5,7 @@ description: >-
 
 inputs:
   restore-cache:
-    description: Restore the shared varde-maven-v3 repository cache
+    description: Restore the shared varde-maven-v4 repository cache
     required: false
     default: 'true'
   offline:
@@ -33,8 +33,9 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.m2/repository
-        key: varde-maven-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+        key: varde-maven-v4-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
         restore-keys: |
+          varde-maven-v4-${{ runner.os }}-
           varde-maven-v3-${{ runner.os }}-
           varde-maven-v2-${{ runner.os }}-
 

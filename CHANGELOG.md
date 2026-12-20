@@ -38,6 +38,9 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- Lowered the minimum supported Postgres version from 17 to **Postgres 15+**, with CI verifying core behavior,
+  randomized state-machine tests and hot-statement query plans against Postgres 15 alongside Postgres 17. Java 25,
+  Spring Boot 4 and Jackson 3 remain required.
 - **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
   of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
   `onComplete` task to.

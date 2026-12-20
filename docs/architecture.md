@@ -96,4 +96,4 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 - **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
   `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.
-- **Recent platforms only.** Nothing older than Java 25, Postgres 17, Spring Boot 4 or Jackson 3 is tested.
+- **Recent platforms only.** Nothing older than Java 25, Postgres 15, Spring Boot 4 or Jackson 3 is tested.

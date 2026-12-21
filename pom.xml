@@ -74,7 +74,7 @@
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
     <embedded-postgres-binaries.version>17.12.0</embedded-postgres-binaries.version>
     <flyway.version>13.15.0</flyway.version>
-    <errorprone.version>2.53.0</errorprone.version>
+    <errorprone.version>2.54.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
     <micrometer.version>1.18.1</micrometer.version>
     <kafka.version>4.4.0</kafka.version>

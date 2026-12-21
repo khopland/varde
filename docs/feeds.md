@@ -57,6 +57,7 @@ While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `va
 | `varde-feed` | `SqlFeeds` (a database table; implements `ReverseCursorSource`) |
 | `varde-feed-web` | `WebFeeds`: Atom, RFC 5005 archive Atom (`atomArchive`), sequence-paged published feeds (`publishedFeed`), RSS, JSON Feed, JSON text sequences, NDJSON, server-sent events and HTTP APIs |
 | `varde-feed-kafka` | `KafkaFeeds` (implements `ReverseCursorSource`) |
+| `varde-feed-nats` | `NatsFeeds` over NATS JetStream (implements `ReverseCursorSource`) |
 | `varde-feed-rabbitmq` | `RabbitFeeds` |
 | `varde-feed-sqs` | `SqsFeeds` |
 | `varde-feed-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
@@ -100,6 +101,27 @@ Documents, API responses and server-sent events may each be 8 MiB, and records o
 
 Consumers are pooled and not shared between threads. Give your own deserializers as suppliers, so that each consumer gets its
 own. Instances you pass are used by all of them at the same time, and closed with the source.
+
+### NATS JetStream
+
+`varde-feed-nats` reads one JetStream stream as one partition (`"0"`):
+
+```java
+JetStreamSource orders = NatsFeeds.messages(connection, "ORDERS");
+Feeds.of(Feed.builder("orders", orders)
+    .into(ORDERS, message -> Creation.of(message.subject(), message.dataAsString()))
+    .build());
+```
+
+The cursor is the stream sequence, so it can be sought, replayed and shown as lag in the same way as a Kafka offset.
+A read fetches messages by sequence; it keeps no consumer on the server and never acknowledges messages. Source backward
+reads, bounds, time seek and `peekAt`/`replay` work as they do for Kafka sources. `NatsFeeds.text` decodes payloads as UTF-8;
+`NatsFeeds.messages(...).map(message -> ...)` gives handlers your own type. Use `.subjectFilter("orders.>")` to read only
+part of a stream; returned cursors still use the stream's sequence.
+
+Use a stream with **Limits** retention; the source checks the policy and rejects WorkQueue and Interest streams because it
+never acks. Deleted messages are skipped. Core NATS has no durable position and can only be an at-most-once `LiveSource`
+wrapped in `LiveBridge`; it is not a `CursorSource`.
 
 ### Database tables
 
@@ -197,7 +219,13 @@ lost. On a thread the handler started, Varde can't tell which task it belongs to
 ### Sinks
 
 `to(name, sink)` pushes every event to another system, in order and at least once. `FeedEvent.id()`, the `varde-event-id`
-header in Kafka, stays the same when an event is sent again.
+header in Kafka or `Nats-Msg-Id` in NATS, stays the same when an event is sent again.
+
+`NatsSink.subject(connection, "orders.events")` publishes to JetStream. It waits for each publish acknowledgement, sets
+`Nats-Msg-Id` to the event id, and adds `Varde-Feed` and `Varde-Position` headers. The stream's duplicate window must be
+longer than the sink's longest retry gap, or a re-sent event after a long outage will be stored again; consumers should
+also drop repeats by event id. `NatsSink.builder(connection, subject)` can derive the subject per event, write a different
+body, or expect a particular stream.
 
 Each sink is a feed of its own named `<feed>-to-<name>`, such as `order-events-to-kafka`. It has its own position, retries,
 metrics and settings (`varde.feed.feeds.order-events-to-kafka.*`), and you operate it with

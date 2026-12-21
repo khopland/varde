@@ -9,6 +9,9 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- New `varde-feed-nats` module: `NatsFeeds` reads a NATS JetStream stream as a seekable `CursorSource` with the stream
+  sequence as its cursor, and `NatsSink` publishes feed events with a stable `Nats-Msg-Id`. The source supports backward
+  reads, bounds, time seek and lag; it reads only streams with Limits retention. See [feeds](docs/feeds.md#nats-jetstream).
 - `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
   default methods, letting codecs inspect the persisted `content_type` (for format evolution, compression, or envelope
   encryption) and select codecs per topic.

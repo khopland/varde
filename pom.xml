@@ -45,6 +45,7 @@
     <module>varde-feed-kafka</module>
     <module>varde-feed-rabbitmq</module>
     <module>varde-feed-sqs</module>
+    <module>varde-feed-nats</module>
     <module>varde-feed-test</module>
     <module>varde-workflow</module>
     <module>varde-micrometer</module>
@@ -72,7 +73,7 @@
     <junit.version>6.1.3</junit.version>
     <assertj.version>3.27.7</assertj.version>
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
-    <embedded-postgres-binaries.version>17.12.0</embedded-postgres-binaries.version>
+    <embedded-postgres-binaries.version>19.0.0</embedded-postgres-binaries.version>
     <flyway.version>13.15.0</flyway.version>
     <errorprone.version>2.53.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
@@ -80,6 +81,8 @@
     <kafka.version>4.4.0</kafka.version>
     <rabbitmq.version>5.39.0</rabbitmq.version>
     <awssdk.version>2.61.4</awssdk.version>
+    <jnats.version>2.27.0</jnats.version>
+    <testcontainers.version>2.0.5</testcontainers.version>
   </properties>
 
   <dependencyManagement>
@@ -163,6 +166,11 @@
         <version>${project.version}</version>
       </dependency>
       <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-nats</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-clients</artifactId>
         <version>${kafka.version}</version>
@@ -176,6 +184,16 @@
         <groupId>software.amazon.awssdk</groupId>
         <artifactId>sqs</artifactId>
         <version>${awssdk.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.nats</groupId>
+        <artifactId>jnats</artifactId>
+        <version>${jnats.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>testcontainers</artifactId>
+        <version>${testcontainers.version}</version>
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>

@@ -115,7 +115,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-workflow` | Durable workflows |
 | `varde-feed` | Durable feed reading and publishing, with SQL sources built in |
-| `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits |
+| `varde-feed-web`, `-kafka`, `-nats`, `-rabbitmq`, `-sqs` | Feed sources, plus Kafka and NATS sinks and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-resilience` | `RateLimit` and `CircuitBreaker` |
 | `varde-ui` | Admin HTTP API and web dashboard |

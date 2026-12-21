@@ -93,6 +93,11 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-feed-nats</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-feed-test</artifactId>
         <version>${project.version}</version>
       </dependency>

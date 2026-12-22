@@ -29,6 +29,8 @@ final class FeedStore {
     /** How many events or keys one statement deletes or goes through. */
     static final int BATCH = 5_000;
     private static final int MIN_NUMBERED = 1_000;
+    /** Gives all events that have no position yet one. */
+    static final int NUMBER_ALL = Integer.MAX_VALUE;
 
     private static final Sql ROWS = sql("rows", "which", "p.feed_name = ANY(:feeds::text[])");
     private static final Sql ROW = sql("rows", "which",
@@ -344,36 +346,43 @@ final class FeedStore {
     /**
      * Up to {@code limit} events in {@code (after, upto]}, oldest or newest first.
      *
-     * @param number how many of the events that have no position yet to give one first, at least; negative for none
+     * @param number how many of the events that have no position yet to give one first, at least: as many as are to be read,
+     *               0 for none, or {@link #NUMBER_ALL} to know the end
      */
     Events events(long log, long after, long upto, int limit, boolean newestFirst, int number) {
+        List<Db.Call> calls = new ArrayList<>(3);
+        if (number > 0) {
+            calls.add(db.sql(EVENT_LOCK).set("log", log));
+            calls.add(db.sql(EVENT_NUMBER).set("log", log).set("limit", number == NUMBER_ALL ? BATCH : Math.max(MIN_NUMBERED, number)));
+        }
+        calls.add(db.sql(newestFirst ? EVENTS_BACKWARD : EVENTS_FORWARD).set("log", log).set("after", Math.max(0, after))
+            .set("upto", upto).set("limit", limit));
         return auto("read a published feed", conn -> {
-            List<Db.Call> calls = new ArrayList<>(3);
-            if (number >= 0) {
-                calls.add(db.sql(EVENT_LOCK).set("log", log));
-                calls.add(db.sql(EVENT_NUMBER).set("log", log).set("limit", Math.max(MIN_NUMBERED, number)));
-            }
-            calls.add(db.sql(newestFirst ? EVENTS_BACKWARD : EVENTS_FORWARD).set("log", log).set("after", Math.max(0, after))
-                .set("upto", upto).set("limit", limit));
-            try (Db.Results results = db.run(conn, calls)) {
-                for (int i = 1; i < calls.size(); i++) {
-                    results.skip();
-                }
-                List<Event> rows = new ArrayList<>();
-                List<Events> state = results.list(rs -> {
-                    long position = rs.getLong("position");
-                    if (!rs.wasNull()) {
-                        rows.add(new Event(position, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
-                            rs.getString("content_type"), rs.getBytes("payload"), Db.time(rs, "appended_at"),
-                            Db.time(rs, "published_at")));
+            while (true) {
+                try (Db.Results results = db.run(conn, calls)) {
+                    boolean more = false;
+                    if (number > 0) {
+                        results.skip();
+                        more = results.list(rs -> rs.getBoolean("more")).contains(true);
                     }
-                    return new Events(rs.getLong("trimmed_position"), rs.getLong("last_position"),
-                        Db.time(rs, "created_at"), rows);
-                });
-                if (state.isEmpty()) {
-                    throw new VardeException("The published feed has no row in varde.feed");
+                    List<Event> rows = new ArrayList<>();
+                    List<Events> state = results.list(rs -> {
+                        long position = rs.getLong("position");
+                        if (!rs.wasNull()) {
+                            rows.add(new Event(position, rs.getObject("event_id", UUID.class), rs.getString("event_key"),
+                                rs.getString("content_type"), rs.getBytes("payload"), Db.time(rs, "appended_at"),
+                                Db.time(rs, "published_at")));
+                        }
+                        return new Events(rs.getLong("trimmed_position"), rs.getLong("last_position"),
+                            Db.time(rs, "created_at"), rows);
+                    });
+                    if (state.isEmpty()) {
+                        throw new VardeException("The published feed has no row in varde.feed");
+                    }
+                    if (!more || number != NUMBER_ALL) {
+                        return state.getFirst();
+                    }
                 }
-                return state.getFirst();
             }
         });
     }

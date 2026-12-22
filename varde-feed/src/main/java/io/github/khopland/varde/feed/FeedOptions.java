@@ -62,7 +62,7 @@ public record FeedOptions(
     }
 
     public static final class Builder {
-        private int pageSize = 100;
+        private int pageSize = 500;
         private Duration pollInterval = Duration.ofSeconds(5);
         private int concurrency = 4;
         private PoisonPolicy poisonPolicy = PoisonPolicy.HALT;
@@ -78,7 +78,10 @@ public record FeedOptions(
 
         private Builder() {}
 
-        /** How many entries are read, and handled in one transaction, at a time (default 100). */
+        /**
+         * How many entries are read, and handled in one transaction, at a time (default 500). Larger pages are faster.
+         * Set a smaller one if the handler is slow, or if the source refuses to give so many.
+         */
         public Builder pageSize(int pageSize) {
             this.pageSize = pageSize;
             return this;

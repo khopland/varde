@@ -11,8 +11,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.FeedSource;
@@ -50,6 +53,33 @@ class WebSourceBoundsTest {
         try (HttpApiSource<String, Long> fits = api(HttpOption.maxSize(8)); HttpApiSource<String, Long> over = api(HttpOption.maxSize(7))) {
             assertThat(fits.read(P, 0L, 10).entries()).containsExactly("æøå45");
             assertThatThrownBy(() -> over.read(P, 0L, 10)).isInstanceOf(IOException.class).hasMessageContaining("more than 7 bytes");
+        }
+    }
+
+    @Test
+    void aPageThatIsTooLargeIsReadInSmallerOnes() throws Exception {
+        List<Integer> asked = new ArrayList<>();
+        server.on("/feed", exchange -> {
+            String[] query = exchange.getRequestURI().getQuery().split("[=&]");
+            int limit = Integer.parseInt(query[1]);
+            int after = Integer.parseInt(query[3]);
+            asked.add(limit);
+            String events = IntStream.rangeClosed(after + 1, Math.min(10, after + limit))
+                .mapToObj(i -> """
+                    {"position":%d,"id":"%s","payload":"event"}""".formatted(i, new UUID(0, i)))
+                .collect(Collectors.joining(","));
+            StubServer.send(exchange, 200, "application/json",
+                """
+                {"events":[%s],"trimmed":0,"last":10,"more":%b}""".formatted(events, after + limit < 10));
+        });
+        try (PublishedFeedSource<String> source = PublishedFeedSource.of(server.uri("/feed").toString(), String.class, HttpOption.maxSize(500))) {
+            Page<PublishedEntry<String>, Long> page = source.read(P, 0L, 16);
+            assertThat(page.entries()).extracting(PublishedEntry::position).containsExactly(1L, 2L, 3L, 4L);
+            assertThat(page.more()).isTrue();
+            assertThat(asked).containsExactly(16, 8, 4);
+        }
+        try (PublishedFeedSource<String> source = PublishedFeedSource.of(server.uri("/feed").toString(), String.class, HttpOption.maxSize(100))) {
+            assertThatThrownBy(() -> source.read(P, 0L, 2)).isInstanceOf(IOException.class).hasMessageContaining("more than 100 bytes");
         }
     }
 

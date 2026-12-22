@@ -20,5 +20,6 @@ numbered AS (
 )
 UPDATE varde.feed f
 SET last_position = n.last_position, last_published_at = n.last_published_at
-FROM (SELECT max(position) AS last_position, max(published_at) AS last_published_at FROM numbered) n
-WHERE f.id = :log::bigint AND n.last_position IS NOT NULL
+FROM (SELECT max(position) AS last_position, max(published_at) AS last_published_at, count(*) AS events FROM numbered) n
+WHERE f.id = :log::bigint AND n.events > 0
+RETURNING n.events = :limit::int AS more

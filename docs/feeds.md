@@ -48,10 +48,11 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
 | `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |
-| `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
+| `configure` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
 
 A page is one transaction. The tasks it pushes go to Postgres together when the handler is done with it, and a partition
-reads on, page after page, until it has caught up. If the handler fails and the feed can reject entries
+reads on, page after page, until it has caught up. Larger pages are faster, but set a smaller `pageSize` if the handler is
+slow, so that transactions stay short, or if the API behind an `HttpApiSource` refuses to give 500 entries. If the handler fails and the feed can reject entries
 (`PoisonPolicy.DEAD_LETTER`, an `AckSource`, or after `skipFailing`), Varde runs the page again in halves until the failing
 entries are alone. The handler then sees good entries more than once, but what it wrote for them is committed once, so keep
 anything else it does repeatable.
@@ -124,7 +125,8 @@ lag reporting.
 `ByteLog.http(address)` reads one over HTTP, by range.
 
 Documents, API responses and server-sent events may each be 8 MiB, and records of a log 16 MiB. Raise it with
-`HttpOption.maxSize` or `LogSource.withSizes`.
+`HttpOption.maxSize` or `LogSource.withSizes`. `PublishedFeedSource` and `HttpApiSource` ask for a page of half as many
+entries when an answer is larger.
 
 ### Kafka
 

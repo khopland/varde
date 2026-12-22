@@ -3,8 +3,6 @@ package io.github.khopland.varde.feed;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
 
 /** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link VardeFeeds#admin()}. */
 public final class FeedAdmin {
@@ -33,11 +31,12 @@ public final class FeedAdmin {
         return new FeedClient<>(feeds.require(name), running, store, null);
     }
 
-    /** The status of every feed, in the order they were registered. */
+    /**
+     * The status of every feed, in the order they were registered. The lags of a source that takes more than five seconds
+     * to tell them are unknown.
+     */
     public List<FeedStatus> statuses() {
-        Map<String, List<FeedRow>> rows = store.rows(feeds.feeds().stream().map(Feed::name).toList()).stream()
-            .collect(Collectors.groupingBy(FeedRow::feed));
-        return feeds.feeds().stream().map(feed -> feed.status(rows.getOrDefault(feed.name(), List.of()))).toList();
+        return Feed.statuses(feeds.feeds(), store.rows(feeds.feeds().stream().map(Feed::name).toList()), Feed.LAG_TIMEOUT);
     }
 
     /**

@@ -38,13 +38,13 @@ record FeedLogSource<E>(FeedLogs.Log<E> log, FeedSink<E> sink)
 
     @Override
     public Long beginning(String partition) {
-        return log.events(0, 0, 0, false, -1).trimmed();
+        return log.events(0, 0, 0, false, 0).trimmed();
     }
 
     @Override
     public Long latest(String partition) {
         // The state read with the numbering is from after it
-        return log.events(0, 0, 0, false, 0).last();
+        return log.events(0, 0, 0, false, FeedStore.NUMBER_ALL).last();
     }
 
     @Override

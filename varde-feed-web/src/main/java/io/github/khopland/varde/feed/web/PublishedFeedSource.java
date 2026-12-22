@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -67,17 +66,17 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     @Override
     public Long beginning(String partition) throws Exception {
-        return fetch("limit=0").trimmed();
+        return fetch("", 0).trimmed();
     }
 
     @Override
     public Long latest(String partition) throws Exception {
-        return fetch("limit=0").last();
+        return fetch("", 0).last();
     }
 
     @Override
     public Long at(String partition, Instant time) throws Exception {
-        Long position = fetch("limit=0&at=" + time).atPosition();
+        Long position = fetch("&at=" + time, 0).atPosition();
         if (position == null) {
             throw new IOException(description() + " doesn't tell the position at a time");
         }
@@ -96,7 +95,7 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     @Override
     public Page<PublishedEntry<E>, Long> read(String partition, Long cursor, int max) throws Exception {
-        Document<E> document = fetch("after=" + cursor + "&limit=" + max);
+        Document<E> document = fetch("&after=" + cursor, max);
         if (cursor < document.trimmed()) {
             throw new IllegalStateException("Events " + (cursor + 1) + " to " + document.trimmed() + " of " + description()
                 + " were deleted by its retention before they were read here. Reset to the beginning to go on with the oldest left");
@@ -107,16 +106,16 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     @Override
     public Page<PublishedEntry<E>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws Exception {
-        Document<E> document = fetch("before=" + (cursor + 1) + "&limit=" + max);
+        Document<E> document = fetch("&before=" + (cursor + 1), max);
         long floor = Math.max(document.trimmed(), stopAfter != null ? stopAfter : 0);
         List<PublishedEntry<E>> events = document.events().stream().takeWhile(event -> event.position() > floor).toList();
         long next = events.isEmpty() ? floor : Math.max(floor, events.getLast().position() - 1);
         return Page.of(events, next, document.more() && next > floor);
     }
 
-    private Document<E> fetch(String query) throws Exception {
-        String address = endpoint.toString();
-        URI uri = URI.create(address + (address.contains("?") ? "&" : "?") + query);
-        return mapper.readValue(http.body(http.get(uri, Map.of("Accept", "application/json")), http.maxSize, 200), type);
+    private Document<E> fetch(String query, int max) throws Exception {
+        String address = endpoint + (endpoint.toString().contains("?") ? "&" : "?") + "limit=";
+        return http.page(size -> URI.create(address + size + query), max,
+            response -> mapper.readValue(http.body(response, http.maxSize, 200), type));
     }
 }

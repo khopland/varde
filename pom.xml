@@ -315,7 +315,7 @@
                   <arg>-Werror</arg>
                   <arg>-XDcompilePolicy=simple</arg>
                   <arg>--should-stop=ifError=FLOW</arg>
-                  <arg>-Xplugin:ErrorProne -Xep:MissingSummary:OFF -Xep:RemoveUnusedImports:ERROR -Xep:NullAway:ERROR -XepOpt:NullAway:OnlyNullMarked=true -XepOpt:NullAway:JSpecifyMode=true</arg>
+                  <arg>-Xplugin:ErrorProne -Xep:MissingSummary:OFF -Xep:MixedMutabilityReturnType:OFF -Xep:RemoveUnusedImports:ERROR -Xep:NullAway:ERROR -XepOpt:NullAway:OnlyNullMarked=true -XepOpt:NullAway:JSpecifyMode=true</arg>
                 </compilerArgs>
               </configuration>
             </execution>

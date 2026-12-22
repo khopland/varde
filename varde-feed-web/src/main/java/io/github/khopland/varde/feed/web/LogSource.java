@@ -198,8 +198,11 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
 
     private long lastEnd(String partition) throws Exception {
         long length = log.length(partition);
+        if (length <= 0) {
+            return 0L;
+        }
         int window = chunkSize;
-        while (length > 0) {
+        while (true) {
             long from = Math.max(0, length - window);
             byte[] tail = log.read(partition, from, (int) (length - from));
             int end = framing.lastEnd(tail);
@@ -207,14 +210,13 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
                 return from + end;
             }
             if (from == 0) {
-                break;
+                return 0L;
             }
             if (window >= maxChunk) {
                 throw new IllegalStateException("No record ends in the last " + window + " bytes of partition " + partition + " of " + log);
             }
             window = (int) Math.min((long) window * 2, maxChunk);
         }
-        return 0L;
     }
 
     /** Walks the frames from the start of the log, without decoding them. */

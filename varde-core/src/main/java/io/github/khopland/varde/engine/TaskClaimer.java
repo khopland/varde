@@ -37,7 +37,8 @@ final class TaskClaimer {
     static final String SQL_CLAIM_FIFO_WITH_CONTEXT = Sql.load("claim/claim_fifo_with_context");
 
     /** Leases/renews (and optionally steals ready) SINGULAR shards in {@code varde.singular_shard}. */
-    static final String SQL_ACQUIRE_SINGULAR_SHARDS = Sql.load("claim/acquire_singular_shards");
+    static final String SQL_ACQUIRE_SINGULAR_SHARDS = acquireShardsSql(
+        Sql.load("claim/fragment_singular_runnable_key"), "AND q.lane_shard IS NOT NULL AND q.fairness_key IS NULL");
 
     static final String SQL_CLAIM_SINGULAR_OWNED_LEAN = singularOwnedClaimSql(LaneBlocking.NONE);
     static final String SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER =
@@ -46,7 +47,8 @@ final class TaskClaimer {
         singularOwnedClaimSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
     /** Leases/renews (and optionally steals ready) shards of a FAIR topic; binds like the SINGULAR one. */
-    static final String SQL_ACQUIRE_FAIR_SHARDS = Sql.load("claim/acquire_fair_shards");
+    static final String SQL_ACQUIRE_FAIR_SHARDS = acquireShardsSql(
+        Sql.load("claim/fragment_fair_runnable_key"), "AND q.fairness_key IS NOT NULL");
     /** 1-RTT auto-commit FAIR claim on the shards this node has leased. */
     static final String SQL_CLAIM_FAIR_OWNED_LEAN = Sql.expand(Sql.load("claim/claim_fair_owned_lean"),
         Map.of("pick_and_claim", fairOwnedPickAndClaim("")));
@@ -66,6 +68,15 @@ final class TaskClaimer {
     private static final int MAX_STEAL_ATTEMPTS = 3;
     /** Runs out only if the ordering is switched during every attempt; the worker then claims again. */
     private static final int MAX_CLAIM_ATTEMPTS = 3;
+
+    /**
+     * Both orderings lease shards the same way. They differ in which key makes a shard worth stealing, and in the
+     * filter that lets a look for ready rows use the ordering's own partial index.
+     */
+    private static String acquireShardsSql(String runnableKey, String readyFilter) {
+        return Sql.expand(Sql.load("claim/acquire_shards"), Map.of(
+            "runnable_key", runnableKey, "ready_filter", readyFilter));
+    }
 
     /** Optional candidate predicates implementing {@link LaneBlocking} with zero overhead when {@code NONE}. */
     static String laneBlockingPredicates(LaneBlocking laneBlocking) {
@@ -455,7 +466,7 @@ final class TaskClaimer {
         // Work-steal if another node holds shards with ready work (or re-acquire evicted and expired shards).
         // Shards fenced before the claim reached them were not searched, so "empty" would be wrong: try again.
         // Back off briefly after an empty steal probe so idle pollers in multi-node clusters do not hammer
-        // acquire_*_shards on every empty claim.
+        // acquire_shards on every empty claim.
         long offsetMicros = clock.offsetMicros();
         if (!l.canSteal(offsetMicros)) {
             return List.of();

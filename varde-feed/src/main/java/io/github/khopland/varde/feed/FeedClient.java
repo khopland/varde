@@ -230,9 +230,9 @@ public final class FeedClient<E> {
     // Status and history
     // -------------------------------------------------------------------------
 
-    /** The feed and its partitions as they are now. */
+    /** The feed and its partitions as they are now. A lag that the source takes more than five seconds to tell is unknown. */
     public FeedStatus status() {
-        return feed.status(store.rows(List.of(feed.name())));
+        return Feed.statuses(List.of(feed), store.rows(List.of(feed.name())), Feed.LAG_TIMEOUT).getFirst();
     }
 
     /** The latest of the last 100 actions on this feed, newest first. */

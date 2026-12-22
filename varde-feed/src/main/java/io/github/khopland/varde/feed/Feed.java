@@ -3,10 +3,17 @@ package io.github.khopland.varde.feed;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
@@ -45,6 +52,9 @@ public final class Feed<E> {
         + "write on ctx.connection()";
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
     private static final Duration DEDUP_REFRESH = Duration.ofDays(1);
+    /** How long a status waits for the sources to say how far behind the feeds are, and how many it asks at once. */
+    static final Duration LAG_TIMEOUT = Duration.ofSeconds(5);
+    private static final int LAG_READERS = 4;
     private static final Logger log = LoggerFactory.getLogger(Feed.class);
 
     private final String name;
@@ -339,13 +349,38 @@ public final class Feed<E> {
         }
     }
 
-    /** The status in these rows of the feed, of which the first is its own. */
-    FeedStatus status(List<FeedRow> rows) {
+    /**
+     * The status of feeds in these rows, of which the first of a feed is its own. It asks the sources for the lags, a few
+     * at once, and leaves out those of one that takes too long.
+     */
+    static List<FeedStatus> statuses(Collection<? extends Feed<?>> feeds, List<FeedRow> rows, Duration lagTimeout) {
+        Map<String, List<FeedRow>> byFeed = rows.stream().collect(Collectors.groupingBy(FeedRow::feed));
+        Map<Long, Long> lags = new ConcurrentHashMap<>();
+        long end = System.nanoTime() + lagTimeout.toNanos();
+        ExecutorService threads = Executors.newFixedThreadPool(LAG_READERS, Thread.ofVirtual().factory());
+        try {
+            threads.invokeAll(feeds.stream().map(feed -> Executors.callable(() -> {
+                for (FeedRow row : byFeed.getOrDefault(feed.name(), List.of())) {
+                    Long lag = row.isPartition() && System.nanoTime() - end < 0 ? feed.lag(row.partition(), row.cursor()) : null;
+                    if (lag != null) {
+                        lags.put(row.id(), lag);
+                    }
+                }
+            })).toList(), lagTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            threads.shutdownNow();
+        }
+        return feeds.stream().map(feed -> feed.status(byFeed.getOrDefault(feed.name(), List.of()), lags)).toList();
+    }
+
+    FeedStatus status(List<FeedRow> rows, Map<Long, Long> lags) {
         FeedRow self = rows.isEmpty() ? null : rows.getFirst();
         Instant pausedAt = self != null ? self.pausedAt() : null;
         return new FeedStatus(name, pausedAt != null, pausedAt, self != null ? self.pausedReason() : null,
             self != null ? self.pausedBy() : null, direction, deduplicates(),
-            rows.stream().filter(FeedRow::isPartition).map(row -> row.status(lag(row.partition(), row.cursor()))).toList());
+            rows.stream().filter(FeedRow::isPartition).map(row -> row.status(lags.get(row.id()))).toList());
     }
 
     /** How many entries come after {@code cursor}, or null if the source doesn't tell. */

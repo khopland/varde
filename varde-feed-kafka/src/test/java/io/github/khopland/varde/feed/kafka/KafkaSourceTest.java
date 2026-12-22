@@ -248,6 +248,43 @@ class KafkaSourceTest {
     }
 
     @Test
+    void aBackwardReadFetchesOnceForSeveralPagesAndFailsRatherThanSkipWhatIsLate() throws Exception {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        AtomicInteger arrived = new AtomicInteger(2);
+        AtomicInteger seeks = new AtomicInteger();
+        KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", () -> {
+            MockConsumer<String, String> mock = new MockConsumer<>("earliest") {
+                @Override
+                public synchronized void seek(TopicPartition partition, long offset) {
+                    super.seek(partition, offset);
+                    seeks.incrementAndGet();
+                    for (long at = offset; at < arrived.get(); at++) {
+                        addRecord(new ConsumerRecord<>("orders", 0, at, "k", "v" + at));
+                    }
+                }
+            };
+            mock.updateBeginningOffsets(Map.of(tp, 0L));
+            mock.updateEndOffsets(Map.of(tp, 5L));
+            return mock;
+        }).pollTimeout(Duration.ofMillis(20));
+        source.open();
+        assertThatThrownBy(() -> source.readBackward("0", 5L, 2)).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("before offset 5");
+
+        arrived.set(5);
+        seeks.set(0);
+        List<String> values = new ArrayList<>();
+        Page<ConsumerRecord<String, String>, Long> page = Page.of(List.of(), 5L, true);
+        while (page.more()) {
+            page = source.readBackward("0", page.next(), 2);
+            page.entries().forEach(entry -> values.add(entry.value()));
+        }
+        assertThat(values).containsExactly("v4", "v3", "v2", "v1", "v0");
+        assertThat(seeks).hasValue(1);
+        source.close();
+    }
+
+    @Test
     void suppliedDeserializersBelongToOneConsumerEach() {
         List<Closable> keys = new ArrayList<>();
         KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", NOWHERE, () -> {

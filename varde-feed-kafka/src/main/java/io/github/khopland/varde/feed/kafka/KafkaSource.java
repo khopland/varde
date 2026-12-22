@@ -66,6 +66,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSource.class);
     private static final Duration POLL_STEP = Duration.ofMillis(50);
+    private static final int BACKWARD_CHUNK = 1_000;
 
     private final String topic;
     private final Supplier<? extends Consumer<K, V>> consumers;
@@ -240,29 +241,48 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         });
     }
 
+    /** Fetches more records than one page has, and gives the rest to the pages before it. */
     @Override
     public Page<ConsumerRecord<K, V>, Long> readBackward(String partition, Long cursor, @Nullable Long stopAfter, int max) throws Exception {
         TopicPartition tp = partition(partition);
-        return use(null, reader -> {
-            long earliest = beginning(reader.consumer, tp);
-            long floor = stopAfter != null ? Math.max(earliest, stopAfter) : earliest;
-            long end = Math.min(cursor, end(reader.consumer, tp));
-            if (end <= floor) {
-                return Page.empty(stopAfter != null && cursor <= stopAfter ? stopAfter : floor);
+        return use(tp, reader -> {
+            Chunk<K, V> chunk = reader.chunk;
+            if (chunk == null || chunk.end != cursor || !Objects.equals(chunk.stopAfter, stopAfter)) {
+                chunk = chunk(reader, tp, cursor, stopAfter, Math.max(max, BACKWARD_CHUNK));
             }
-            long from = Math.max(floor, end - max);
-            reader.seek(tp, from);
-            List<ConsumerRecord<K, V>> records = new ArrayList<>();
-            while (true) {
-                List<ConsumerRecord<K, V>> polled = poll(reader.consumer, tp, end);
-                polled.stream().filter(record -> record.offset() < end).forEach(records::add);
-                if (polled.isEmpty() || polled.getLast().offset() >= end - 1) {
-                    break;
-                }
-            }
-            reader.next = Reader.NOWHERE;
-            return Page.of(records.reversed(), from, from > floor);
+            int size = Math.min(max, chunk.records.size());
+            List<ConsumerRecord<K, V>> page = List.copyOf(chunk.records.subList(0, size));
+            List<ConsumerRecord<K, V>> rest = chunk.records.subList(size, chunk.records.size());
+            long next = rest.isEmpty() ? chunk.from : page.getLast().offset();
+            reader.chunk = rest.isEmpty() ? null : new Chunk<>(next, stopAfter, rest, chunk.from, chunk.floor);
+            return Page.of(page, next, next > chunk.floor);
         });
+    }
+
+    /** The records in the offsets before {@code cursor}, newest first. */
+    private Chunk<K, V> chunk(Reader<K, V> reader, TopicPartition tp, long cursor, @Nullable Long stopAfter, int max) {
+        long earliest = beginning(reader.consumer, tp);
+        long floor = stopAfter != null ? Math.max(earliest, stopAfter) : earliest;
+        long end = Math.min(cursor, end(reader.consumer, tp));
+        if (end <= floor) {
+            floor = stopAfter != null && cursor <= stopAfter ? stopAfter : floor;
+            return new Chunk<>(cursor, stopAfter, List.of(), floor, floor);
+        }
+        long from = Math.max(floor, end - max);
+        reader.seek(tp, from);
+        reader.next = Reader.NOWHERE;
+        List<ConsumerRecord<K, V>> records = new ArrayList<>();
+        while (records.isEmpty() || records.getLast().offset() < end - 1) {
+            List<ConsumerRecord<K, V>> polled = poll(reader.consumer, tp, end);
+            if (polled.isEmpty()) {
+                if (reader.consumer.position(tp, requestTimeout) < end) {
+                    throw new IllegalStateException("Kafka gave no more of " + tp + " before offset " + end + " within " + pollTimeout);
+                }
+                break; // the last offsets have no records, such as transaction markers
+            }
+            records.addAll(polled);
+        }
+        return new Chunk<>(cursor, stopAfter, records.stream().filter(record -> record.offset() < end).toList().reversed(), from, floor);
     }
 
     /**
@@ -306,6 +326,9 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         }
     }
 
+    /** What is left of a backward read of the offsets from {@code from} up to {@code end}, newest first. */
+    private record Chunk<K, V>(long end, @Nullable Long stopAfter, List<ConsumerRecord<K, V>> records, long from, long floor) {}
+
     /** A consumer, the partition it reads, and what it polled beyond the pages given. */
     private static final class Reader<K, V> {
 
@@ -314,6 +337,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
         private final Consumer<K, V> consumer;
         private @Nullable TopicPartition partition;
         private List<ConsumerRecord<K, V>> ahead = List.of();
+        private @Nullable Chunk<K, V> chunk;
         /** The offset a read can go on from as the consumer is. */
         private long next = NOWHERE;
 
@@ -330,6 +354,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
             consumer.seek(tp, offset);
             partition = tp;
             ahead = List.of();
+            chunk = null;
             next = offset;
         }
     }

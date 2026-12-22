@@ -87,14 +87,22 @@ tasks first, then drop the schema or give this version another schema name. See
 - A feed that reads a `CursorSource` no longer waits for its commits to reach the disk, unless the handler asks for
   `ctx.connection()`. After a Postgres crash, a page that was just read may be read again, and what it pushed is pushed
   again; before, both were kept.
+- **Breaking:** a feed's default `pageSize` is 500 instead of 100, since larger pages are read up to twice as fast, and more
+  than that over a network. A handler gets five times as many entries in one transaction. Set
+  `varde.feed.defaults.page-size: 100`, or `defaultFeedOptions(o -> o.pageSize(100))`, to keep the old size, as you must if
+  the API behind an `HttpApiSource` refuses to give 500 entries.
+- A sink of a published feed gets an event as soon as it has committed, instead of 100 ms later. Many events in a row are
+  still sent together, about every 100 ms, and so are those appended in a task or on a connection of yours.
 - `skipFailing` and `PoisonPolicy.DEAD_LETTER` also work in replays.
 - The admin API and the dashboard show the latest 100 actions of a feed's history, and replays for 30 days after they
   ended. `last polled` is updated at most once a minute while a partition has nothing new.
 - `varde-feed-kafka`: a node keeps a consumer for each partition it reads, up to `maxIdleConsumers` (8), and records that
-  Kafka has sent beyond a page are kept for the next one. A read of a partition that is caught up takes one fetch.
+  Kafka has sent beyond a page are kept for the next one. A read of a partition that is caught up takes one fetch, and one
+  backward takes at least 1,000 records in a fetch.
 - `varde-feed-rabbitmq`: when many messages wait, a consumer takes them, instead of one request for each message.
 - `varde-feed-web`: `HttpApiSource` and the other web sources give up on an answer after 30 seconds unless told otherwise.
-  `AtomArchiveSource` follows a document's `prev-archive` link before its `next` link.
+  `AtomArchiveSource` follows a document's `prev-archive` link before its `next` link. `PublishedFeedSource` and
+  `HttpApiSource` ask for fewer entries when an answer is larger than `HttpOption.maxSize`, instead of failing.
 - **Breaking:** a source is made with `of(...)` on its class and changed with methods that return a new one, instead of
   builders and facades. Web sources take `HttpOption`s:
 
@@ -168,6 +176,17 @@ tasks first, then drop the schema or give this version another schema name. See
   `maintenanceDataSource`, and `varde.reindex-interval` and `varde.reindex-bloat-threshold`, are gone.
   `VardeAdmin.indexStats()` and the index gauges stay, and [operations](docs/operations.md#indexes) says how to rebuild
   an index yourself.
+
+### Fixed
+
+- `varde-feed`: the document of a published feed, and `latest`, showed old events as the newest when more than 1,000 had
+  been appended since they were last read. A feed without sinks that got more events than that a minute never reached the
+  end of its retention.
+- `varde-feed`: a source that doesn't answer, such as a Kafka cluster that is down, held up the feed health indicator, the
+  feed gauges and `FeedAdmin.statuses()` for up to 30 seconds for each of its partitions. They now wait at most 5 seconds
+  for the lags, and show those they didn't get as unknown.
+- `varde-feed-kafka`: a backward read that timed out after some of its records skipped the rest of them. It now fails and is
+  tried again.
 
 ### Schema
 

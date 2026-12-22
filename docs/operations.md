@@ -147,7 +147,8 @@ With `varde-feed`, a `vardeFeed` indicator reports failing and paused feeds. Eac
 health via `healthOnError`, a `FeedHealthAction` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or
 `IGNORE`) and `healthGracePeriod` to tolerate transient errors before changing status. `degraded` stays `true` while
 another feed is `DOWN`, and each status query is limited to 5 seconds, so a locked or slow database reports `DOWN`
-instead of hanging the health endpoint. To also surface paused feeds or
+instead of hanging the health endpoint. The sources get 5 seconds together to tell how far behind they are, and the lags
+of those that don't answer are left out. To also surface paused feeds or
 non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
 `DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 

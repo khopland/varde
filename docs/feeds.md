@@ -125,7 +125,8 @@ lag reporting.
 `ByteLog.http(address)` reads one over HTTP, by range.
 
 Documents, API responses and server-sent events may each be 8 MiB, and records of a log 16 MiB. Raise it with
-`HttpOption.maxSize` or `LogSource.withSizes`.
+`HttpOption.maxSize` or `LogSource.withSizes`. `PublishedFeedSource` and `HttpApiSource` ask for a page of half as many
+entries when an answer is larger.
 
 ### Kafka
 

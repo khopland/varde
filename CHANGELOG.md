@@ -55,6 +55,10 @@ schema; the release's section says what changed and what to do about it.
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,
   instead of leaving housekeeping to repair them.
+- `SINGULAR` topics that keep succeeded tasks, and `SINGULAR` batches with commit hooks or staged pushes, now claim the
+  next batch in a statement of its own instead of in the transaction that commits the last one. On a topic that keeps
+  succeeded tasks this reads about half as many buffers per task and uses the same number of round trips, but commits
+  twice per batch instead of once. A rolling upgrade is safe.
 - **Breaking:** `VardeAdmin.setRateLimit` now requires the topic to exist in `varde.topic` (throwing
   `IllegalArgumentException` for unknown topics), because live rate-limit overrides are stored in
   `varde.topic.rate_limit`.

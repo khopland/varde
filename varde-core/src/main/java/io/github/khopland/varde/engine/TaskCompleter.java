@@ -166,15 +166,6 @@ final class TaskCompleter {
      */
     static final String SQL_COMPLETE_AND_CLAIM_FIFO_LEAN = Sql.load("complete/complete_and_claim_fifo_lean");
 
-    /**
-     * Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics (full path).
-     */
-    static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR = Sql.load("complete/complete_and_lock_shards_singular");
-
-    /** Lean Statement 1 of 2-RTT {@code completeAndClaim} for SINGULAR topics (no outcomes). */
-    static final String SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN =
-        Sql.load("complete/complete_and_lock_shards_singular_lean");
-
     /** 1-RTT auto-commit E1 {@code completeAndClaim} for SINGULAR topics using leased {@code varde.singular_shard} rows. */
     static final String SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN =
         singularOwnedCompleteAndClaimSql(LaneBlocking.NONE);
@@ -192,9 +183,6 @@ final class TaskCompleter {
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO);
     private static final HotPlan.Pinned COMPLETE_AND_CLAIM_FIFO_LEAN = HotPlan.pin(SQL_COMPLETE_AND_CLAIM_FIFO_LEAN);
-    private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR = HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR);
-    private static final HotPlan.Pinned COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN =
-        HotPlan.pin(SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN);
     private static final HotPlan.Pinned[] COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN = new HotPlan.Pinned[] {
         HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN),
         HotPlan.pin(SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER),
@@ -210,69 +198,25 @@ final class TaskCompleter {
             "pick_and_claim", TaskClaimer.singularOwnedPickAndClaim(laneBlocking)));
     }
 
+    /**
+     * Completes the batch in the caller's transaction, all of it or (fenced) none, and claims the next one there if
+     * the topic is FIFO. SINGULAR and FAIR topics claim nothing here: their claims commit by themselves (see
+     * {@link TaskClaimer#claimSingularSingleStatement}), so the worker loop makes one after this transaction.
+     */
     List<ClaimedRow> completeAndClaim(
-        Connection conn,
-        long nodeId,
-        long[] doneTaskIds,
-        int[] doneClaims,
-        int topicId,
-        int claimLimit,
-        int startShard
+        Connection conn, long nodeId, long[] doneTaskIds, int[] doneClaims, int topicId, int claimLimit
     ) throws SQLException {
         int expected = countUnique(doneTaskIds);
-        if (expected == 0) {
-            return claimer.claim(conn, topicId, nodeId, claimLimit, startShard);
+        if (expected > 0 && claimLimit > 0 && claimer.isFifoHint(topicId)) {
+            List<ClaimedRow> next = completeAndClaimFifoSingleStatement(
+                conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, true);
+            return next != null ? next : List.of();
         }
-        if (claimLimit <= 0) {
-            int done = completeBatch(conn, nodeId, topicId, doneTaskIds, doneClaims);
-            if (done < expected) {
-                throw fencedException(expected, done);
-            }
-            return List.of();
+        int done = completeBatch(conn, nodeId, topicId, doneTaskIds, doneClaims);
+        if (done < expected) {
+            throw fencedException(expected, done);
         }
-        long offsetMicros = clock.offsetMicros();
-        short hint = claimer.orderingHint(topicId);
-        if (hint == 2) {
-            // FAIR claims only run auto-committed (see TaskClaimer#claim): complete here, claim in the worker loop
-            int done = completeBatch(conn, nodeId, topicId, doneTaskIds, doneClaims);
-            if (done < expected) {
-                throw fencedException(expected, done);
-            }
-            return List.of();
-        }
-        if (hint == 1) {
-            return completeAndClaimSingular(
-                conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
-            );
-        }
-        return completeAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, startShard, offsetMicros
-        );
-    }
-
-    private List<ClaimedRow> completeAndClaimFifo(
-        Connection conn,
-        long nodeId,
-        long[] doneTaskIds,
-        int[] doneClaims,
-        int expected,
-        int topicId,
-        int claimLimit,
-        int startShard,
-        long offsetMicros
-    ) throws SQLException {
-        FifoCompleteAndClaim res = runCompleteAndClaimFifo(
-            conn, nodeId, doneTaskIds, doneClaims, expected, topicId, claimLimit, offsetMicros, true
-        );
-        Short redirectOrdering = res.redirectOrdering();
-        if (redirectOrdering != null) {
-            claimer.recordOrderingHint(topicId, redirectOrdering);
-            if (redirectOrdering == 2) {
-                return List.of();
-            }
-            return claimer.claimSingular(conn, topicId, nodeId, claimLimit, startShard);
-        }
-        return res.rows();
+        return List.of();
     }
 
     @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
@@ -457,6 +401,7 @@ final class TaskCompleter {
         int startShard,
         boolean synchronousCommit
     ) throws SQLException {
+        TaskClaimer.requireAutoCommit(conn);
         if (doneTaskIds.length == 0) {
             return claimer.claimSingularSingleStatement(
                 conn, topicId, nodeId, claimLimit, startShard, synchronousCommit);
@@ -551,7 +496,7 @@ final class TaskCompleter {
                 throw fencedException(expected, doneCount);
             }
             if (!leanOk) {
-                // Zero writes occurred; caller falls back to transactional completeAndClaim
+                // Zero writes occurred; caller completes in a transaction with completeAndClaim
                 return null;
             }
             if (canClaim && actualOrdering == (fair ? 1 : 2) && claimLimit > 0) {
@@ -578,113 +523,6 @@ final class TaskCompleter {
         }
         return claimer.claimSingularSingleStatement(
             conn, topicId, nodeId, claimLimit, startShard, synchronousCommit);
-    }
-
-    private List<ClaimedRow> completeAndClaimSingular(
-        Connection conn,
-        long nodeId,
-        long[] doneTaskIds,
-        int[] doneClaims,
-        int expected,
-        int topicId,
-        int claimLimit,
-        int startShard,
-        long offsetMicros
-    ) throws SQLException {
-        int start = startShard & 63;
-        int budget = TaskClaimer.shardBudget(claimLimit);
-
-        int doneCount = 0;
-        Short ordering = null;
-        boolean canClaim = false;
-        Short[] lockedShards = new Short[0];
-        int lastOff = -1;
-        boolean completed = false;
-        LaneBlocking laneBlocking = LaneBlocking.NONE;
-
-        if (!claimer.recordSucceededHint(topicId)) {
-            boolean leanOk;
-            boolean recordSucceeded;
-            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR_LEAN)) {
-                ps.setLong(1, offsetMicros);
-                ps.setLong(2, offsetMicros);
-                ps.setLong(3, nodeId);
-                ps.setInt(4, topicId);
-                ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
-                ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
-                ps.setLong(7, nodeId);
-                ps.setInt(8, expected);
-                ps.setInt(9, start);
-                ps.setInt(10, topicId);
-                ps.setInt(11, topicId);
-                ps.setInt(12, budget);
-                ps.setLong(13, nodeId);
-                try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                    rs.next();
-                    doneCount = rs.getInt(1);
-                    Object ordObj = rs.getObject(2);
-                    ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                    canClaim = rs.getBoolean(3);
-                    lockedShards = TaskClaimer.readShortArray(rs, 5);
-                    lastOff = rs.getInt(6);
-                    leanOk = rs.getBoolean(7);
-                    recordSucceeded = rs.getBoolean(8);
-                    laneBlocking = LaneBlocking.fromCode(rs.getShort(9));
-                }
-            }
-            if (recordSucceeded) {
-                claimer.recordSucceededHint(topicId, true);
-            }
-            completed = leanOk;
-        }
-
-        if (!completed) {
-            try (PreparedStatement ps = HotPlan.prepare(conn, COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
-                ps.setLong(1, offsetMicros);
-                ps.setLong(2, offsetMicros);
-                ps.setLong(3, nodeId);
-                ps.setInt(4, topicId);
-                ps.setArray(5, conn.createArrayOf("bigint", PostgresProtocol.boxLongs(doneTaskIds)));
-                ps.setArray(6, conn.createArrayOf("int4", PostgresProtocol.boxInts(doneClaims)));
-                ps.setLong(7, nodeId);
-                ps.setInt(8, expected);
-                ps.setInt(9, start);
-                ps.setInt(10, topicId);
-                ps.setInt(11, topicId);
-                ps.setInt(12, budget);
-                ps.setLong(13, nodeId);
-                try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                    rs.next();
-                    doneCount = rs.getInt(1);
-                    Object ordObj = rs.getObject(2);
-                    ordering = ordObj == null ? null : ((Number) ordObj).shortValue();
-                    canClaim = rs.getBoolean(3);
-                    lockedShards = TaskClaimer.readShortArray(rs, 5);
-                    lastOff = rs.getInt(6);
-                    claimer.recordSucceededHint(topicId, rs.getBoolean(7));
-                    laneBlocking = LaneBlocking.fromCode(rs.getShort(8));
-                }
-            }
-        }
-
-        if (doneCount < expected) {
-            throw fencedException(expected, doneCount);
-        }
-        if (ordering == null || !canClaim) {
-            return List.of();
-        }
-        if (ordering == 0) {
-            claimer.recordOrderingHint(topicId, (short) 0);
-            return claimer.claimFifoBody(conn, topicId, nodeId, claimLimit);
-        }
-        if (ordering == 2) {
-            claimer.recordOrderingHint(topicId, (short) 2);
-            return List.of();
-        }
-        claimer.recordLaneBlockingHint(topicId, laneBlocking);
-        return claimer.claimSingularFromLockedShards(
-            conn, topicId, nodeId, claimLimit, start, lockedShards, lastOff, budget, laneBlocking
-        );
     }
 
     private static SQLException fencedException(int expected, int done) {

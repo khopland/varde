@@ -149,19 +149,25 @@ public final class PostgresProtocol {
         return pusher.pushBatch(conn, topicId, items, synchronousCommit, wokenTopics);
     }
 
+    /** {@link #claim(Connection, int, long, int, int, boolean)} with {@code synchronous_commit} on. */
     public List<ClaimedRow> claim(Connection conn, int topicId, long nodeId, int limit, int startShard)
             throws SQLException {
-        return claimer.claim(conn, topicId, nodeId, limit, startShard);
+        return claim(conn, topicId, nodeId, limit, startShard, true);
+    }
+
+    /**
+     * Claims up to {@code limit} tasks of a topic of any ordering. {@code conn} must be in auto-commit mode: a
+     * SINGULAR or FAIR claim refuses to run in a transaction.
+     */
+    List<ClaimedRow> claim(
+        Connection conn, int topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
+    ) throws SQLException {
+        return claimer.claim(conn, topicId, nodeId, limit, startShard, synchronousCommit);
     }
 
     /** True when this node's ordering hint says {@code topicId} is FIFO (claims are then one statement). */
     boolean isFifoHint(int topicId) {
         return claimer.isFifoHint(topicId);
-    }
-
-    /** True when the (non-authoritative) ordering hint says the topic is FAIR. */
-    boolean isFairHint(int topicId) {
-        return claimer.orderingHint(topicId) == 2;
     }
 
     boolean recordSucceededHint(int topicId) {
@@ -170,7 +176,7 @@ public final class PostgresProtocol {
 
     /**
      * Single-statement FIFO claim for {@code autoCommit = true} connections; {@code null} means the topic
-     * is SINGULAR (nothing changed) and the claim must be repeated via SINGULAR.
+     * is not FIFO (nothing changed) and the claim must be repeated; {@link #claim} does that.
      */
     @Nullable List<ClaimedRow> claimFifoSingleStatement(
         Connection conn, int topicId, long nodeId, int limit, boolean synchronousCommit
@@ -180,8 +186,8 @@ public final class PostgresProtocol {
 
     /**
      * Single-statement SINGULAR or FAIR claim for {@code autoCommit = true} connections using leased shards in
-     * {@code varde.singular_shard}; {@code null} means fallback to transactional claim is needed. FAIR topics
-     * claim only here: the transactional {@link #claim} claims nothing for them.
+     * {@code varde.singular_shard}; {@code null} means the topic is FIFO (nothing changed) and the claim must be
+     * repeated; {@link #claim} does that.
      */
     public @Nullable List<ClaimedRow> claimSingularSingleStatement(
         Connection conn, int topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
@@ -211,7 +217,7 @@ public final class PostgresProtocol {
     /**
      * Single-statement FIFO E1 {@code completeAndClaim} for {@code autoCommit = true} connections: a fenced
      * batch throws {@code SQLSTATE_FENCED} with zero changes made. {@code null} means the batch completed but
-     * the topic is SINGULAR, so the next batch must be claimed separately inside an explicit transaction.
+     * the topic is not FIFO, so the next batch must be claimed separately.
      */
     @Nullable List<ClaimedRow> completeAndClaimFifoSingleStatement(
         Connection conn,
@@ -274,16 +280,15 @@ public final class PostgresProtocol {
         return completer.filterBatch(conn, nodeId, taskIds, claims, reasons);
     }
 
+    /**
+     * Completes a batch in the caller's transaction, throwing {@code SQLSTATE_FENCED} unless every task is still
+     * owned, and claims the next one if the topic is FIFO. For SINGULAR and FAIR topics it returns no tasks,
+     * which says nothing about the queue: {@link #claim} after the commit.
+     */
     public List<ClaimedRow> completeAndClaim(
-        Connection conn,
-        long nodeId,
-        long[] doneTaskIds,
-        int[] doneClaims,
-        int topicId,
-        int claimLimit,
-        int startShard
+        Connection conn, long nodeId, long[] doneTaskIds, int[] doneClaims, int topicId, int claimLimit
     ) throws SQLException {
-        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit, startShard);
+        return completer.completeAndClaim(conn, nodeId, doneTaskIds, doneClaims, topicId, claimLimit);
     }
 
     public int failBatch(

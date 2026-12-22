@@ -42,8 +42,9 @@ import org.junit.jupiter.api.TestFactory;
  * probes with stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code dead_letter}, {@code task_outcome}, and node liveness with the model.
  *
- * <p>FIFO and SINGULAR claims are predicted exactly. A FAIR claim depends on the node's shard leases and its rotating
- * key cursor, so the model checks the rules any correct one obeys (see {@code checkFairClaim}) and then applies it;
+ * <p>FIFO claims are predicted exactly. SINGULAR and FAIR claims depend on the node's shard leases, and FAIR also on
+ * its rotating key cursor, so the model checks the rules any correct one obeys (see {@code checkSingularClaim} and
+ * {@code checkFairClaim}) and then applies it;
  * every row's {@code lane_shard} and {@code fairness_key} is still compared exactly, which covers each path that
  * requeues or re-inserts a task.
  */
@@ -79,6 +80,11 @@ class SqlStateMachineRandomTest {
 
         boolean fair() {
             return ordering == Ordering.FAIR;
+        }
+
+        /** Claimed on leased shards, by a statement that commits by itself. */
+        boolean sharded() {
+            return ordering != Ordering.FIFO;
         }
 
         TopicOptions toOptions() {
@@ -128,8 +134,8 @@ class SqlStateMachineRandomTest {
         "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
         "housekeep.promoted", "housekeep.expired", "housekeep.requeued", "housekeep.node-stopped",
         "unregister.requeued", "complete-and-claim.ok", "complete-and-claim.rolled-back",
-        "push.fairness-key", "claim.fair", "claim.fair-at-limit", "claim.fair-same-key", "claim.fair-transactional",
-        "complete-and-claim.fair", "complete-and-claim.fair-lean");
+        "push.fairness-key", "claim.fair", "claim.fair-at-limit", "claim.fair-same-key", "claim.singular", "claim.singular-empty",
+        "complete-and-claim.fused", "complete-and-claim.fused-lean", "complete-and-claim.transactional");
 
     private static final Map<String, Integer> COVERAGE = new TreeMap<>();
 
@@ -597,18 +603,21 @@ class SqlStateMachineRandomTest {
             int limit = 1 + rnd.nextInt(3);
             int startShard = rnd.nextInt(64);
             note("claim %s node=%d limit=%d shard=%d".formatted(TOPICS.get(t).name(), node, limit, startShard));
-            if (TOPICS.get(t).fair() && rnd.nextInt(4) != 0) {
-                // FAIR claims run as one auto-committed statement on the node's leased shards
-                List<PostgresProtocol.ClaimedRow> rows = opAutoCommit(c -> protocol.claimSingularSingleStatement(
-                    c, topicIds[t], node, limit, startShard, true));
-                checkFairClaim(t, node, limit, rows == null ? List.of() : rows);
+            if (TOPICS.get(t).sharded()) {
+                // One auto-committed statement on the node's leased shards
+                List<PostgresProtocol.ClaimedRow> rows = opAutoCommit(c -> protocol.claim(
+                    c, topicIds[t], node, limit, startShard));
+                checkShardedClaim(t, node, limit, rows);
+                if (rows.isEmpty() && !TOPICS.get(t).fair() && isAlive(node) && !paused[t]) {
+                    checkNothingClaimableOnHeldShards(t, node);
+                }
                 return;
             }
             List<String> got = op(c -> protocol.claim(c, topicIds[t], node, limit, startShard).stream()
                 .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
                 .map(r -> r.taskId() + ":" + r.claimToken())
                 .toList());
-            expect("claimed tasks", modelClaim(t, node, limit, startShard), got);
+            expect("claimed tasks", modelFifoClaim(t, node, limit), got);
         }
 
         private void complete() throws SQLException {
@@ -1054,14 +1063,14 @@ class SqlStateMachineRandomTest {
             note("completeAndClaim %s then claim %s limit=%d shard=%d".formatted(tok, TOPICS.get(t).name(), limit, startShard));
             // A forged node id cannot lease shards (singular_shard.node_id references varde.node): such a token
             // goes the transactional way, which fences it before claiming anything
-            if (TOPICS.get(t).fair() && nodes.containsKey(tok.node()) && rnd.nextBoolean()) {
-                completeAndClaimFair(tok, t, limit, startShard);
+            if (TOPICS.get(t).sharded() && nodes.containsKey(tok.node()) && rnd.nextBoolean()) {
+                completeAndClaimFused(tok, t, limit, startShard);
                 return;
             }
             @Nullable List<String> got;
             try {
                 got = op(c -> protocol.completeAndClaim(
-                    c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }, topicIds[t], limit, startShard
+                    c, tok.node(), new long[] { tok.id() }, new int[] { tok.claims() }, topicIds[t], limit
                 ).stream()
                     .sorted(Comparator.comparingLong(PostgresProtocol.ClaimedRow::taskId))
                     .map(r -> r.taskId() + ":" + r.claimToken())
@@ -1080,16 +1089,31 @@ class SqlStateMachineRandomTest {
             }
             finish(row, 1);
             hit("complete-and-claim.ok");
-            expect("complete_and_claim claimed tasks", modelClaim(t, tok.node(), limit, startShard), got);
+            if (TOPICS.get(t).sharded()) {
+                expect("transactional complete_and_claim of a sharded topic claims nothing", List.of(), got);
+                hit("complete-and-claim.transactional");
+            } else {
+                expect("complete_and_claim claimed tasks", modelFifoClaim(t, tok.node(), limit), got);
+            }
         }
 
         // -------------------------------------------------------------------------------------------
         // Model claim (mirrors TaskClaimer)
         // -------------------------------------------------------------------------------------------
 
-        private List<String> modelClaim(int t, long nodeId, int limit, int startShard) {
+        private List<String> modelFifoClaim(int t, long nodeId, int limit) {
+            hitUnclaimable(t, nodeId);
+            if (!isAlive(nodeId) || paused[t]) {
+                return List.of();
+            }
             List<Row> picked = new ArrayList<>();
-            TopicConf conf = TOPICS.get(t);
+            for (Row r : ready(t).sorted(CLAIM_ORDER).limit(limit).toList()) {
+                activate(r, nodeId, picked);
+            }
+            return picked.stream().sorted(Comparator.comparingLong(r -> r.id)).map(r -> r.id + ":" + r.claims).toList();
+        }
+
+        private void hitUnclaimable(int t, long nodeId) {
             if (ready(t).findAny().isPresent()) {
                 if (!isAlive(nodeId)) {
                     hit("claim.dead-node");
@@ -1097,69 +1121,13 @@ class SqlStateMachineRandomTest {
                     hit("claim.paused");
                 }
             }
-            if (limit <= 0 || !isAlive(nodeId) || paused[t]) {
-                return List.of();
-            }
-            if (conf.fair()) {
-                // The transactional claim leaves FAIR topics to the auto-committed one (see checkFairClaim)
-                if (ready(t).findAny().isPresent()) {
-                    hit("claim.fair-transactional");
-                }
-            } else if (conf.ordering() == Ordering.FIFO) {
-                for (Row r : ready(t).sorted(CLAIM_ORDER).limit(limit).toList()) {
-                    activate(r, nodeId, picked);
-                }
-            } else {
-                if (ready(t).findAny().isEmpty()) {
-                    return List.of();
-                }
-                int start = startShard & 63;
-                int fromOffset = 0;
-                while (picked.size() < limit && fromOffset <= 63) {
-                    int remaining = limit - picked.size();
-                    int budget = Math.min(64, Math.max(2, remaining));
-                    List<Integer> lockedShards = new ArrayList<>(budget);
-                    int lastOff = -1;
-                    for (int offset = fromOffset; offset < 64 && lockedShards.size() < budget; offset++) {
-                        int shard = (start + offset) & 63;
-                        if (ready(t).anyMatch(r -> shard(r.ident) == shard)) {
-                            lockedShards.add(shard);
-                            lastOff = offset;
-                        }
-                    }
-                    if (lockedShards.isEmpty()) {
-                        break;
-                    }
-                    int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.size() - 1) / lockedShards.size());
-                    List<Row> heads = new ArrayList<>();
-                    for (int shard : lockedShards) {
-                        List<Row> candidates = singularCandidates(t, shard, perShardLimit);
-                        List<String> seen = new ArrayList<>();
-                        for (Row r : candidates) {
-                            if (seen.contains(r.ident)) {
-                                continue;
-                            }
-                            seen.add(r.ident);
-                            heads.add(r);
-                        }
-                    }
-                    for (int i = 0; i < Math.min(remaining, heads.size()); i++) {
-                        activate(heads.get(i), nodeId, picked);
-                    }
-                    if (picked.size() >= limit || lockedShards.size() < budget || lastOff >= 63) {
-                        break;
-                    }
-                    fromOffset = lastOff + 1;
-                }
-            }
-            return picked.stream().sorted(Comparator.comparingLong(r -> r.id)).map(r -> r.id + ":" + r.claims).toList();
         }
 
         /**
-         * The fused FAIR {@code completeAndClaim}, as a worker runs it: one auto-committed statement, falling back
-         * to the transactional one (which completes but claims nothing for FAIR) when the lean statement declines.
+         * The fused SINGULAR or FAIR {@code completeAndClaim}, as a worker runs it: one auto-committed statement,
+         * falling back to the transactional one (which only completes) when the lean statement declines.
          */
-        private void completeAndClaimFair(Token tok, int t, int limit, int startShard) throws SQLException {
+        private void completeAndClaimFused(Token tok, int t, int limit, int startShard) throws SQLException {
             long[] ids = { tok.id() };
             int[] claims = { tok.claims() };
             @Nullable List<PostgresProtocol.ClaimedRow> got;
@@ -1169,7 +1137,7 @@ class SqlStateMachineRandomTest {
                     c, tok.node(), ids, claims, topicIds[t], limit, startShard, true));
                 if (got == null) {
                     lean = false;
-                    got = op(c -> protocol.completeAndClaim(c, tok.node(), ids, claims, topicIds[t], limit, startShard));
+                    got = op(c -> protocol.completeAndClaim(c, tok.node(), ids, claims, topicIds[t], limit));
                 }
             } catch (SQLException e) {
                 if (!"P0409".equals(e.getSQLState())) {
@@ -1189,13 +1157,69 @@ class SqlStateMachineRandomTest {
             }
             finish(row, 1);
             hit("complete-and-claim.ok");
-            hit("complete-and-claim.fair");
+            hit("complete-and-claim.fused");
             if (lean) {
-                hit("complete-and-claim.fair-lean");
-                checkFairClaim(t, tok.node(), limit, got);
+                hit("complete-and-claim.fused-lean");
+                checkShardedClaim(t, tok.node(), limit, got);
             } else {
-                expect("transactional FAIR complete_and_claim claims nothing", List.of(), claimedTokens(got));
+                expect("transactional complete_and_claim of a sharded topic claims nothing", List.of(), claimedTokens(got));
             }
+        }
+
+        private void checkShardedClaim(int t, long nodeId, int limit, List<PostgresProtocol.ClaimedRow> rows) {
+            hitUnclaimable(t, nodeId);
+            if (TOPICS.get(t).fair()) {
+                checkFairClaim(t, nodeId, limit, rows);
+            } else {
+                checkSingularClaim(t, nodeId, limit, rows);
+            }
+        }
+
+        /**
+         * Which shards a SINGULAR claim searches depends on the node's leases, so the model checks what any correct
+         * claim must satisfy instead of predicting the rows: each row is the first one of its key that may run now,
+         * so no key gets two, and no more than {@code limit} rows are claimed. It then applies the claim.
+         */
+        private void checkSingularClaim(int t, long nodeId, int limit, List<PostgresProtocol.ClaimedRow> rows) {
+            List<String> got = claimedTokens(rows);
+            if (!isAlive(nodeId) || paused[t]) {
+                expect("SINGULAR claim on a dead node or paused topic", List.of(), got);
+                return;
+            }
+            if (rows.size() > limit) {
+                fail("SINGULAR claim took " + rows.size() + " rows, limit " + limit + ": " + got);
+            }
+            Map<Long, Row> heads = singularHeads(t);
+            List<Row> picked = new ArrayList<>();
+            for (PostgresProtocol.ClaimedRow c : rows) {
+                Row r = heads.remove(c.taskId());
+                if (r == null) {
+                    fail("SINGULAR claim took #" + c.taskId() + ", which is not the next task of its key: " + got);
+                    return;
+                }
+                activate(r, nodeId, picked);
+                expect("claim token of #" + r.id, r.claims, c.claimToken());
+                hit("claim.singular");
+            }
+        }
+
+        /**
+         * A worker idles after an empty claim, so one may only come back empty when nothing can run on the shards
+         * the node holds. Tasks on another node's shards are that node's to claim.
+         */
+        private void checkNothingClaimableOnHeldShards(int t, long nodeId) throws SQLException {
+            Map<Long, Row> heads = singularHeads(t);
+            List<Integer> held;
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT lane_shard FROM varde.singular_shard WHERE topic_id = ? AND node_id = ? AND lease_until > ?")) {
+                ps.setInt(1, topicIds[t]);
+                ps.setLong(2, nodeId);
+                ps.setTimestamp(3, Timestamp.from(baseInstant.plusMillis(now + 1_000)));
+                held = rows(ps, rs -> rs.getInt(1));
+            }
+            expect("claimable tasks left behind by an empty SINGULAR claim", List.of(),
+                heads.values().stream().filter(r -> held.contains(shard(r.ident))).map(r -> r.id).toList());
+            hit("claim.singular-empty");
         }
 
         /**
@@ -1266,9 +1290,10 @@ class SqlStateMachineRandomTest {
                 .toList();
         }
 
-        private List<Row> singularCandidates(int t, int shard, int limit) {
+        /** The task of each key that a SINGULAR claim may take now, by id. */
+        private Map<Long, Row> singularHeads(int t) {
             LaneBlocking lb = TOPICS.get(t).laneBlocking();
-            for (Row q : ready(t).filter(q -> shard(q.ident) == shard).toList()) {
+            for (Row q : ready(t).toList()) {
                 if (queue.values().stream().anyMatch(o -> o.topic == t && o.ident.equals(q.ident)
                     && (o.state == 1 || (o.state == 2 && o.claims > 0 && CLAIM_ORDER.compare(o, q) < 0)))) {
                     hit("claim.singular-blocked");
@@ -1282,8 +1307,8 @@ class SqlStateMachineRandomTest {
                     hit("claim.lane-blocked-suspended");
                 }
             }
-            return ready(t)
-                .filter(q -> shard(q.ident) == shard)
+            Map<String, Row> heads = new TreeMap<>();
+            ready(t)
                 .filter(q -> queue.values().stream().noneMatch(a -> a.topic == t && a.ident.equals(q.ident) && a.state == 1))
                 .filter(q -> queue.values().stream().noneMatch(w -> w.topic == t && w.ident.equals(q.ident)
                     && w.state == 2 && w.claims > 0 && CLAIM_ORDER.compare(w, q) < 0))
@@ -1292,8 +1317,10 @@ class SqlStateMachineRandomTest {
                 .filter(q -> lb != LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED
                     || queue.values().stream().noneMatch(s -> s.topic == t && s.ident.equals(q.ident) && s.state == 3))
                 .sorted(CLAIM_ORDER)
-                .limit(limit)
-                .toList();
+                .forEach(q -> heads.putIfAbsent(q.ident, q));
+            Map<Long, Row> byId = new TreeMap<>();
+            heads.values().forEach(q -> byId.put(q.id, q));
+            return byId;
         }
 
         private Stream<Row> ready(int t) {

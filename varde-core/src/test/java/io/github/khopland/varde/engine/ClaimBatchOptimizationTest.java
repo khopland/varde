@@ -144,73 +144,6 @@ class ClaimBatchOptimizationTest {
                 try (Statement st = conn.createStatement()) {
                     st.execute("SET plan_cache_mode = 'force_generic_plan'");
                 }
-
-                // 3) SINGULAR Statement 1 (context + shard discovery + singular_shard row lock)
-                String singularLockPlan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_LOCK_SHARDS_WITH_CONTEXT)) {
-                    ps.setLong(1, 0L);
-                    ps.setLong(2, 0L);
-                    ps.setLong(3, nodeId);
-                    ps.setInt(4, singularTopic);
-                    ps.setInt(5, 0);
-                    ps.setInt(6, singularTopic);
-                    ps.setInt(7, singularTopic);
-                    ps.setInt(8, 10);
-                    ps.setLong(9, nodeId);
-                    singularLockPlan = readPlan(ps);
-                }
-                assertThat(singularLockPlan)
-                    .contains("run_queue_shard_ready_idx")
-                    .doesNotContain("run_queue_fifo_ready_idx")
-                    .doesNotContain("run_queue_topic_state_id_idx")
-                    .doesNotContain("Seq Scan on run_queue");
-
-                // 4) SINGULAR completeAndClaim Statement 1
-                String singularCompleteLockPlan;
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "EXPLAIN (COSTS OFF) " + TaskCompleter.SQL_COMPLETE_AND_LOCK_SHARDS_SINGULAR)) {
-                    ps.setLong(1, 0L);
-                    ps.setLong(2, 0L);
-                    ps.setLong(3, nodeId);
-                    ps.setInt(4, singularTopic);
-                    ps.setArray(5, conn.createArrayOf("bigint", new Long[] { 1L }));
-                    ps.setArray(6, conn.createArrayOf("int4", new Integer[] { 1 }));
-                    ps.setLong(7, nodeId);
-                    ps.setInt(8, 1);
-                    ps.setInt(9, 0);
-                    ps.setInt(10, singularTopic);
-                    ps.setInt(11, singularTopic);
-                    ps.setInt(12, 10);
-                    ps.setLong(13, nodeId);
-                    singularCompleteLockPlan = readPlan(ps);
-                }
-                assertThat(singularCompleteLockPlan)
-                    .contains("run_queue_shard_ready_idx")
-                    .doesNotContain("run_queue_topic_state_id_idx")
-                    .doesNotContain("Seq Scan on run_queue");
-
-                // 5) SINGULAR Statement 2 (batched candidates + heads + lock + activate + body join)
-                String singularBatchPlan;
-                try (PreparedStatement ps = conn.prepareStatement("EXPLAIN (COSTS OFF) " + TaskClaimer.SQL_CLAIM_SINGULAR_BATCH)) {
-                    var shards = conn.createArrayOf("smallint", new Short[] { 0, 1, 2, 3, 4 });
-                    ps.setInt(1, singularTopic);
-                    ps.setArray(2, shards);
-                    ps.setInt(3, singularTopic);
-                    ps.setArray(4, shards);
-                    ps.setInt(5, singularTopic);
-                    ps.setInt(6, singularTopic);
-                    ps.setInt(7, 10);
-                    ps.setInt(8, singularTopic);
-                    ps.setInt(9, 10);
-                    ps.setLong(10, nodeId);
-                    singularBatchPlan = readPlan(ps);
-                }
-                assertThat(singularBatchPlan)
-                    .contains("run_queue_shard_ready_idx")
-                    .contains("run_queue_active_ident_idx")
-                    .contains("run_queue_lane_wait_idx")
-                    .contains("run_queue_pkey")
-                    .doesNotContain("Seq Scan on run_queue");
             } finally {
                 conn.rollback();
             }
@@ -249,30 +182,39 @@ class ClaimBatchOptimizationTest {
                 counting, nodeId,
                 fifo1.stream().mapToLong(ClaimedRow::taskId).toArray(),
                 fifo1.stream().mapToInt(ClaimedRow::claimToken).toArray(),
-                fifoTopic, 10, 0
+                fifoTopic, 10
             );
             assertThat(fifo2).hasSize(10);
             assertThat(rtts.get()).isEqualTo(1);
 
-            // Warm SINGULAR hint with 1st claim, then assert steady-state 2 RTTs for 10 tasks across multiple shards
+            // Warm the SINGULAR hint and lease the shards with the 1st claim; from then on every step is 1 RTT
             List<ClaimedRow> warm = protocol.claim(raw, singularTopic, nodeId, 1, 0);
             assertThat(warm).hasSize(1);
 
             rtts.set(0);
             List<ClaimedRow> sing1 = protocol.claim(counting, singularTopic, nodeId, 10, 0);
-            assertThat(sing1).hasSize(10);
-            assertThat(rtts.get()).isEqualTo(2);
+            assertThat(sing1).isNotEmpty();
+            assertThat(rtts.get()).isEqualTo(1);
 
-            // SINGULAR completeAndClaim: 2 RTTs
             rtts.set(0);
-            List<ClaimedRow> sing2 = protocol.completeAndClaim(
+            List<ClaimedRow> sing2 = protocol.completeAndClaimSingularSingleStatement(
                 counting, nodeId,
                 sing1.stream().mapToLong(ClaimedRow::taskId).toArray(),
                 sing1.stream().mapToInt(ClaimedRow::claimToken).toArray(),
-                singularTopic, 10, 17
+                singularTopic, 10, 17, true
             );
-            assertThat(sing2).hasSize(10);
-            assertThat(rtts.get()).isEqualTo(2);
+            assertThat(sing2).isNotEmpty();
+            assertThat(rtts.get()).isEqualTo(1);
+
+            // In a transaction a SINGULAR batch is only completed, in 1 RTT
+            rtts.set(0);
+            assertThat(protocol.completeAndClaim(
+                counting, nodeId,
+                sing2.stream().mapToLong(ClaimedRow::taskId).toArray(),
+                sing2.stream().mapToInt(ClaimedRow::claimToken).toArray(),
+                singularTopic, 10
+            )).isEmpty();
+            assertThat(rtts.get()).isEqualTo(1);
         }
     }
 
@@ -294,7 +236,7 @@ class ClaimBatchOptimizationTest {
                 pushItem(keyB, (short) 0)
             )).stream().map(r -> r.taskId()).toList();
 
-            List<ClaimedRow> claimed = protocol.claim(conn, topic, node, 10, 0);
+            List<ClaimedRow> claimed = claimAll(protocol, conn, topic, node);
             assertThat(claimed).extracting(ClaimedRow::taskId).containsExactlyInAnyOrder(ids.get(1), ids.get(2));
             assertThat(queueStateOf(conn, ids.get(0))).isEqualTo((short) 0);
             assertThat(queueStateOf(conn, ids.get(3))).isEqualTo((short) 0);
@@ -320,7 +262,7 @@ class ClaimBatchOptimizationTest {
                 pushItem("free-k", (short) 0)
             )).stream().map(r -> r.taskId()).toList();
 
-            List<ClaimedRow> first = protocol.claim(conn, singTopic, node, 10, 0);
+            List<ClaimedRow> first = claimAll(protocol, conn, singTopic, node);
             assertThat(first).extracting(ClaimedRow::taskId).containsExactlyInAnyOrder(dlIds.get(0), dlIds.get(2));
 
             protocol.failBatch(conn, node, new long[] { dlIds.get(0) }, new int[] { 1 },
@@ -341,7 +283,7 @@ class ClaimBatchOptimizationTest {
 
             protocol.pauseTopic(conn, singTopic);
             List<ClaimedRow> pausedRes = protocol.completeAndClaim(
-                conn, node, new long[] { claimedId }, new int[] { 1 }, singTopic, 10, 0);
+                conn, node, new long[] { claimedId }, new int[] { 1 }, singTopic, 10);
             assertThat(pausedRes).isEmpty();
             assertThat(queueStateOf(conn, claimedId)).isNull();
             assertThat(queueStateOf(conn, otherFree)).isEqualTo((short) 0);
@@ -362,7 +304,7 @@ class ClaimBatchOptimizationTest {
                 conn, node,
                 new long[] { fActive.get(0).taskId(), fActive.get(1).taskId() },
                 new int[] { fActive.get(0).claimToken(), 999 },
-                fifoTopic, 10, 0
+                fifoTopic, 10
             )).isInstanceOf(SQLException.class)
               .extracting(e -> ((SQLException) e).getSQLState())
               .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
@@ -384,7 +326,7 @@ class ClaimBatchOptimizationTest {
                 conn, node,
                 new long[] { otherFree },
                 new int[] { 777 },
-                singTopic, 10, 0
+                singTopic, 10
             )).isInstanceOf(SQLException.class)
               .extracting(e -> ((SQLException) e).getSQLState())
               .isEqualTo(PostgresProtocol.SQLSTATE_FENCED);
@@ -412,17 +354,32 @@ class ClaimBatchOptimizationTest {
 
             // Switch FIFO -> SINGULAR while hint still says FIFO, then call completeAndClaim
             protocol.ensureTopic(conn, "opt-switch", TopicOptions.builder().ordering(Ordering.SINGULAR).settingsVersion(1).build());
-            List<ClaimedRow> c2 = protocol.completeAndClaim(
-                conn, node, new long[] { t1 }, new int[] { 1 }, topic, 5, 0);
+            assertThat(protocol.completeAndClaim(
+                conn, node, new long[] { t1 }, new int[] { 1 }, topic, 5)).isEmpty();
+            assertThat(protocol.isFifoHint(topic)).isFalse();
+            List<ClaimedRow> c2 = protocol.claim(conn, topic, node, 5, 0);
             assertThat(c2).extracting(ClaimedRow::taskId).containsExactly(t2);
 
             // Switch SINGULAR -> FIFO while hint now says SINGULAR, then call completeAndClaim
             long t3 = protocol.pushBatch(conn, topic, List.of(pushItem("k3", (short) 0))).getFirst().taskId();
             protocol.ensureTopic(conn, "opt-switch", TopicOptions.builder().ordering(Ordering.FIFO).settingsVersion(2).build());
-            List<ClaimedRow> c3 = protocol.completeAndClaim(
-                conn, node, new long[] { t2 }, new int[] { 1 }, topic, 5, 0);
+            assertThat(protocol.completeAndClaim(
+                conn, node, new long[] { t2 }, new int[] { 1 }, topic, 5)).isEmpty();
+            List<ClaimedRow> c3 = protocol.claim(conn, topic, node, 5, 0);
+            assertThat(protocol.isFifoHint(topic)).isTrue();
             assertThat(c3).extracting(ClaimedRow::taskId).containsExactly(t3);
         }
+    }
+
+    /** Claims until nothing is left: one SINGULAR claim may return only what a few of the shards hold. */
+    private static List<ClaimedRow> claimAll(PostgresProtocol protocol, Connection conn, int topic, long node)
+            throws SQLException {
+        List<ClaimedRow> all = new ArrayList<>();
+        List<ClaimedRow> rows;
+        while (!(rows = protocol.claim(conn, topic, node, 10, 0)).isEmpty()) {
+            all.addAll(rows);
+        }
+        return all;
     }
 
     private static EncodedPush pushItem(String ident, short priority) {

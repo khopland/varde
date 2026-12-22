@@ -239,9 +239,8 @@ priority order, then push order, but several may run at once and finish in any o
 order, use `SINGULAR`.
 
 `FAIR` topics claim like `SINGULAR` ones, from 64 shards of the key's hash that nodes lease, so the limit holds across
-the cluster without a lock per key. Topics that are not `FAIR` pay nothing for it. A worker of a `FAIR` topic claims in
-its own auto-committed statements; a `completeAndClaim` inside your own transaction completes the tasks and leaves the
-claiming to the worker's next poll.
+the cluster without a lock per key. Topics that are not `FAIR` pay nothing for it. Workers of
+`SINGULAR` and `FAIR` topics always claim in a statement of its own, never in the transaction that commits a batch.
 
 ## Retention
 

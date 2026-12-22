@@ -38,7 +38,8 @@ import org.jspecify.annotations.Nullable;
  * <ul>
  *   <li>{@code fifo} 40%: plain FIFO tasks</li>
  *   <li>{@code retry} 10%: FIFO tasks that fail once and are retried at once</li>
- *   <li>{@code singular} 30%: SINGULAR tasks over one key per six tasks</li>
+ *   <li>{@code singular} 35%: SINGULAR tasks over one key per six tasks</li>
+ *   <li>{@code singular-kept} 10% on top: the same on a topic that keeps succeeded outcomes</li>
  *   <li>{@code coalesce} 10%: COALESCE pushes, 20 per key (most merge into a pending task)</li>
  *   <li>{@code batch} 10%: fan-in batches of 100 children, each with an {@code onCompleted} callback</li>
  * </ul>
@@ -135,8 +136,9 @@ final class CostScenario {
                 List<Phase> phases = new ArrayList<>();
                 phases.add(fifoPhase("fifo", db, probe, producer, opt, payload, fifo, false));
                 phases.add(fifoPhase("retry", db, probe, producer, opt, payload, retry, true));
-                phases.add(singularPhase(db, probe, producer, opt, payload, singular));
+                phases.add(singularPhase("singular", db, probe, producer, opt, payload, singular, 0));
                 phases.add(coalescePhase(db, probe, producer, opt, payload, coalesce));
+                phases.add(singularPhase("singular-kept", db, probe, producer, opt, payload, share(opt.tasks(), 10), 1));
 
                 return new Result("cost", opt, probe.walinspectAvailable(), probe.statementsAvailable(),
                     flatten(phases), List.copyOf(phases), List.copyOf(notes));
@@ -172,17 +174,20 @@ final class CostScenario {
     }
 
     private static Phase singularPhase(
-        BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count
+        String name, BenchDb db, CostProbe probe, Varde producer, Options opt, byte[] payload, int count,
+        int keepSucceededDays
     ) throws Exception {
-        String topic = "cost-singular";
+        String topic = "cost-" + name;
+        TopicOptions options = topicOptions(opt, Ordering.SINGULAR).toBuilder()
+            .succeededRetentionDays(keepSucceededDays).build();
         int keys = Math.max(1, count / 6);
         List<TaskDraft<byte[]>> drafts = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             drafts.add(TaskDraft.ofInternal(topic, BYTES, "s-" + (i % keys), payload));
         }
         AtomicLong executed = new AtomicLong();
-        return measure("singular", db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
-            b -> b.internalTopic(topic(topic, opt, Ordering.SINGULAR, task -> {
+        return measure(name, db, probe, opt, drafts.size(), () -> pushChunks(producer, drafts),
+            b -> b.internalTopic(topic(topic, opt, options, task -> {
                 executed.incrementAndGet();
                 return Decision.success();
             })), executed);
@@ -231,10 +236,16 @@ final class CostScenario {
      * task of the claimed batch.
      */
     private static InternalTopic<byte[]> topic(String name, Options opt, Ordering ordering, TaskHandler<byte[]> handler) {
+        return topic(name, opt, topicOptions(opt, ordering), handler);
+    }
+
+    private static InternalTopic<byte[]> topic(
+        String name, Options opt, TopicOptions options, TaskHandler<byte[]> handler
+    ) {
         if (!opt.batchHandler()) {
-            return InternalTopic.of(name, BYTES, topicOptions(opt, ordering), handler);
+            return InternalTopic.of(name, BYTES, options, handler);
         }
-        return InternalTopic.batch(name, BYTES, topicOptions(opt, ordering), batch -> {
+        return InternalTopic.batch(name, BYTES, options, batch -> {
             Map<Long, Decision> decisions = HashMap.newHashMap(batch.size());
             for (Task<byte[]> task : batch) {
                 decisions.put(task.id(), handler.handle(task));

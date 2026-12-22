@@ -140,7 +140,7 @@ class TlaCounterexampleReplayTest {
             conn.commit();
 
             assertThatThrownBy(() -> PROTOCOL.completeAndClaim(
-                conn, nodeId, new long[] { t1 }, new int[] { 777 }, topicId, 1, 0
+                conn, nodeId, new long[] { t1 }, new int[] { 777 }, topicId, 1
             )).isInstanceOf(SQLException.class)
               .extracting(e -> ((SQLException) e).getSQLState())
               .isEqualTo("P0409");

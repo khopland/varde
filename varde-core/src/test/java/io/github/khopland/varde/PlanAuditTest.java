@@ -95,7 +95,7 @@ class PlanAuditTest {
             }
 
             List<PostgresProtocol.ClaimedRow> next = PROTOCOL.completeAndClaim(
-                conn, nodeId, new long[] { lastFifoId }, new int[] { lastFifoClaim }, fifoTopic, 5, 0);
+                conn, nodeId, new long[] { lastFifoId }, new int[] { lastFifoClaim }, fifoTopic, 5);
             assertThat(next).isNotEmpty();
 
             // Seed waiting-retry rows so partial indexes have realistic non-empty stats too

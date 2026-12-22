@@ -136,7 +136,7 @@ class VardeSqlInvariantsTest {
 
             // Attempt completeAndClaim with stale claimToken=99 -> must fail with P0409 and NOT claim k2!
             assertThatThrownBy(() -> PROTOCOL.completeAndClaim(
-                conn, nodeId, new long[] { task1 }, new int[] { 99 }, topicId, 1, 0
+                conn, nodeId, new long[] { task1 }, new int[] { 99 }, topicId, 1
             )).isInstanceOf(SQLException.class)
               .extracting(e -> ((SQLException) e).getSQLState())
               .isEqualTo("P0409");

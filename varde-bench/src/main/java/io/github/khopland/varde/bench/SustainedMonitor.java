@@ -99,8 +99,8 @@ final class SustainedMonitor {
             long bytes;
             long dead;
             try (ResultSet rs = st.executeQuery("""
-                /*bench*/ SELECT count(*) FILTER (WHERE state = 0), count(*) FILTER (WHERE state = 1),
-                       count(*) FILTER (WHERE state = 2), pg_total_relation_size('varde.run_queue'),
+                /*bench*/ SELECT count(*) FILTER (WHERE stage = 0 AND node_id IS NULL), count(*) FILTER (WHERE node_id IS NOT NULL),
+                       count(*) FILTER (WHERE stage = 2), pg_total_relation_size('varde.run_queue'),
                        (SELECT n_dead_tup FROM pg_stat_user_tables WHERE relid = 'varde.run_queue'::regclass)
                 FROM varde.run_queue
                 """)) {

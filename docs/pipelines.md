@@ -97,10 +97,9 @@ public class OrdersHandler implements PipelineHandler<Order> {
 - `register(Type.class, value)`, `require(Type.class)`, `probe(Type.class)` for batch-wide values. `require` and `probe`
   also resolve any registered `BatchContext`.
 - `register(task, Type.class, value)`, `require(task, Type.class)`, `probe(task, Type.class)` for per-task values.
-- When a pipeline stores multiple values of the same Java type, qualify them with a `String` qualifier
-  (`register(task, Part.class, "payer", p)` / `require(task, Part.class, "payer")`) or a reusable
-  `Pipeline.Context.Key<C>` (`var PAYER = Pipeline.Context.Key.of("payer", Part.class); ctx.register(task, PAYER, p)`).
-  A `Key` of `(name, type)` and the `(type, name)` overloads address the same slot.
+- To store several values of the same Java type, name each with a `Pipeline.Context.Key`
+  (`var PAYER = Pipeline.Context.Key.of("payer", Part.class); ctx.register(task, PAYER, p); ctx.require(task, PAYER)`).
+  Two keys with the same name and type are the same key.
 - Safe for concurrent calls from `parallel(...)`, `withEachConcurrent(...)`, and `doEachConcurrent(...)` steps.
 
 - **Step names power observability and failure diagnostics.** Every step opens

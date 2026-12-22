@@ -35,7 +35,6 @@ public record TopicHealthPolicy(
     public static final long DEFAULT_MIN_SAMPLES = 1L;
 
     public TopicHealthPolicy {
-        Objects.requireNonNull(failureWindow, "failureWindow");
         if (maxFailureRate == null && maxIdleTime == null && maxQueueSize == null) {
             throw new IllegalArgumentException(
                 "At least one of maxFailureRate, maxIdleTime, or maxQueueSize must be set");
@@ -43,27 +42,14 @@ public record TopicHealthPolicy(
         if (maxFailureRate != null && (!Double.isFinite(maxFailureRate) || maxFailureRate < 0.0 || maxFailureRate >= 1.0)) {
             throw new IllegalArgumentException("maxFailureRate must be in [0.0, 1.0), got " + maxFailureRate);
         }
-        if (maxIdleTime != null && (maxIdleTime.isZero() || maxIdleTime.isNegative())) {
-            throw new IllegalArgumentException("maxIdleTime must be > 0, got " + maxIdleTime);
+        if (maxIdleTime != null) {
+            Checks.positive(maxIdleTime, "maxIdleTime");
         }
-        if (failureWindow.isZero() || failureWindow.isNegative()) {
-            throw new IllegalArgumentException("failureWindow must be > 0, got " + failureWindow);
+        Checks.positive(failureWindow, "failureWindow");
+        Checks.atLeast(1, minSamples, "minSamples");
+        if (maxQueueSize != null) {
+            Checks.atLeast(0, maxQueueSize, "maxQueueSize");
         }
-        if (minSamples < 1L) {
-            throw new IllegalArgumentException("minSamples must be >= 1, got " + minSamples);
-        }
-        if (maxQueueSize != null && maxQueueSize < 0L) {
-            throw new IllegalArgumentException("maxQueueSize must be >= 0, got " + maxQueueSize);
-        }
-    }
-
-    public TopicHealthPolicy(
-        @Nullable Double maxFailureRate,
-        @Nullable Duration maxIdleTime,
-        Duration failureWindow,
-        long minSamples
-    ) {
-        this(maxFailureRate, maxIdleTime, failureWindow, minSamples, null);
     }
 
     public static Builder builder() {
@@ -87,18 +73,10 @@ public record TopicHealthPolicy(
 
     /** Returns a builder pre-filled with this policy's values. */
     public Builder toBuilder() {
-        Builder b = new Builder()
-            .failureWindow(failureWindow)
-            .minSamples(minSamples);
-        if (maxFailureRate != null) {
-            b.maxFailureRate(maxFailureRate);
-        }
-        if (maxIdleTime != null) {
-            b.maxIdleTime(maxIdleTime);
-        }
-        if (maxQueueSize != null) {
-            b.maxQueueSize(maxQueueSize);
-        }
+        Builder b = new Builder().failureWindow(failureWindow).minSamples(minSamples);
+        b.maxFailureRate = maxFailureRate;
+        b.maxIdleTime = maxIdleTime;
+        b.maxQueueSize = maxQueueSize;
         return b;
     }
 

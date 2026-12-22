@@ -18,6 +18,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
@@ -37,6 +38,14 @@ class DedupWindowTest {
     @VardeName("dw-worked")
     interface WorkedTopic extends TopicHandler<String> {}
 
+    @VardeName("dw-forgotten")
+    interface ForgottenTopic extends TopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.succeededRetentionDays(0);
+        }
+    }
+
     @VardeName("dw-retired")
     interface RetiredTopic extends TopicSpec<String> {}
 
@@ -47,7 +56,8 @@ class DedupWindowTest {
         .handler((WorkedTopic) _ -> {
             runs.incrementAndGet();
             return Decision.success();
-        }));
+        })
+        .handler((ForgottenTopic) _ -> Decision.success()));
 
     private static TaskDraft<String> windowed(String identifier, String key) {
         return TaskDraft.builder(WorkedTopic.class, identifier).payload(identifier).dedupKey(key, WINDOW).build();
@@ -147,7 +157,7 @@ class DedupWindowTest {
     }
 
     @Test
-    void plainDedupKeysNeverWriteWindows() {
+    void plainDedupKeysEndWithTheirTask() {
         Varde varde = ext.varde();
         varde.push(TaskDraft.builder(WorkedTopic.class, "a").payload("a").dedupKey("k").build());
         assertThat(varde.push(TaskDraft.builder(WorkedTopic.class, "b").payload("b").dedupKey("k").build()).status())
@@ -165,17 +175,20 @@ class DedupWindowTest {
     @Test
     void housekeepingPrunesEndedWindows() {
         Varde varde = ext.varde();
-        varde.push(windowed("a", "k1"));
-        varde.push(TaskDraft.builder(WorkedTopic.class, "b").payload("b").dedupKey("k2", WINDOW.multipliedBy(3)).build());
-        ext.tester().drain(WorkedTopic.class);
+        varde.push(TaskDraft.builder(ForgottenTopic.class, "a").payload("a").dedupKey("k1", WINDOW).build());
+        varde.push(TaskDraft.builder(ForgottenTopic.class, "b").payload("b").dedupKey("k2", WINDOW.multipliedBy(3)).build());
+        ext.tester().drain(ForgottenTopic.class);
+        assertThat(varde.push(TaskDraft.builder(ForgottenTopic.class, "c").payload("c").dedupKey("k1", WINDOW).build()).status())
+            .isEqualTo(PushResult.Status.DEDUPLICATED);
         VardeEngine engine = (VardeEngine) varde;
 
-        assertThat(engine.pruneDedupWindowsOnce()).isZero();
+        engine.purgeOnce();
+        assertThat(windowRows()).isEqualTo(2);
         ext.tester().advanceClock(WINDOW);
-        assertThat(engine.pruneDedupWindowsOnce()).isEqualTo(1);
+        engine.purgeOnce();
         assertThat(windowRows()).isEqualTo(1);
         ext.tester().advanceClock(WINDOW.multipliedBy(2));
-        assertThat(engine.pruneDedupWindowsOnce()).isEqualTo(1);
+        engine.purgeOnce();
         assertThat(windowRows()).isZero();
     }
 
@@ -299,7 +312,10 @@ class DedupWindowTest {
 
     private int windowRows() {
         try (Connection conn = ext.dataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM varde.dedup_window");
+             PreparedStatement ps = conn.prepareStatement("""
+                 SELECT (SELECT count(*) FROM varde.run_queue WHERE dedup_until IS NOT NULL)
+                     + (SELECT count(*) FROM varde.task_outcome WHERE dedup_until IS NOT NULL)
+                 """);
              ResultSet rs = ps.executeQuery()) {
             rs.next();
             return rs.getInt(1);

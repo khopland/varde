@@ -2,80 +2,96 @@
 
 ## Tables
 
-The core's schema starts in [V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql):
-tables, indexes, constraints, a sequence and a view, with no functions. Companion modules (`varde-recurring`,
-`varde-feed`, `varde-workflow`, `varde-resilience`) each add scripts of their own to the same schema, which
-`SchemaMigrator` applies with the core's when the module is on the class path. Later scripts take the next free
-number: `V005` adds `dedup_window`, `V006` adds `task_batch`, `V007` adds `FAIR` ordering (a `fairness_key` column and
-two partial indexes on `run_queue`, and `max_concurrency_per_key` on `topic`), `V008` folds `topic_rate_limit` into
-`topic.rate_limit` and moves `rate_limit_bucket` out of core into `varde-resilience` (`V009`), `V010` folds
-`workflow_state` into `workflow_run.state_json` and `workflow_signal` into `workflow_event`, and `V011` folds
-`feed_replay` into `feed_partition`.
+The core's schema is one script,
+[V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql): tables, indexes, a sequence
+and a view, with no functions. Companion modules (`varde-recurring`, `varde-feed`, `varde-workflow`, `varde-resilience`)
+each add scripts of their own to the same schema, which `SchemaMigrator` applies with the core's when the module is on
+the class path. A new script takes the next free number across all modules.
 
 | Table | Holds |
 |---|---|
-| `run_queue` | Every waiting, running and suspended task, payload included |
-| `dead_letter` | Tasks that gave up, kept out of the hot table |
-| `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay |
-| `task_attempt_error` | The latest 20 errors of each task |
-| `dedup_window` | Keys taken by `dedupKey(key, window)` pushes, until their window ends |
+| `run_queue` | Every waiting, running and suspended task, with its payload and latest 20 errors |
+| `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic` | Stored topic settings and live rate-limit overrides (`rate_limit` JSONB) |
+| `topic` | Each topic's settings (`settings`, JSONB) and live rate limit (`rate_limit`, JSONB) |
 | `node` | One row per worker node, with its lease |
-| `singular_shard` | Leases on the 64 shards of each `SINGULAR` or `FAIR` topic |
-| `maintenance_lock` | Which node runs periodic maintenance |
 | `schema_version` | Which schema scripts have run, the modules' included |
+
+The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
 Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`),
 `schedule` (`varde-recurring`), `workflow_run` and `workflow_event` (`varde-workflow`), and `feed`, `feed_partition`
 (live partitions and range replays), `feed_seen_key`, `feed_history`, `feed_log`, `feed_log_event` (`varde-feed`,
 where `feed_log` and `feed_log_event` back `PublishedFeed` event logs).
 
+**A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
+suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
+while it holds that key back. The unique index `run_queue_lane_uq` over key and slot is what keeps two tasks of a key
+apart, whatever claims run at the same time.
+
+**A row in `task_outcome`** has an `outcome` from 1 to 6, where 6 is a dead letter. Outcome 0 is no task to show: it only
+keeps the `dedupKey(key, window)` of a finished task taken until the window ends.
+
 ## Engine
 
 All queue logic is Java in [`varde-core/.../engine`](../varde-core/src/main/java/io/github/khopland/varde/engine), running
-the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khopland/varde/engine/sql), one file each:
+the statements in [`engine/sql`](../varde-core/src/main/resources/io/github/khopland/varde/engine/sql), one file each. A
+statement may include a part it shares with others: `{{> claim/context}}` stands for `claim/context.sql`.
 
 | Class | Job |
 |---|---|
-| `TaskPusher` | Insert, coalesce and replace |
-| `TaskClaimer` | Hand ready tasks to workers |
-| `TaskCompleter`, `TaskFailer` | Finish tasks, or send them to retry or dead letter |
-| `NodeLeaseStore` | Heartbeats and leases |
-| `HousekeepingStore`, `Housekeeper` | Promote due tasks, requeue tasks of dead nodes, prune |
-| `IndexMaintenance` | Rebuild bloated indexes |
-| `TopicStore`, `AdminStore`, `AdminQueries` | Topic settings and `VardeAdmin` |
-| `TopicWorker`, `WakeUpBus` | Run handlers, and wake workers across nodes |
+| `VardeEngine`, `EngineLifecycle` | The `Varde` of one node: registers topics, starts and stops |
+| `PushPath` | Turns drafts into rows, and wakes workers |
+| `TaskStore` | The statements that push, claim and finish tasks |
+| `TopicWorker` | Runs one topic's handlers on this node |
+| `Committer` | Shares round trips between a topic's finished tasks and its next claims |
+| `FifoCursor` | Where the next claim on a `FIFO` topic starts |
+| `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
+| `NodeLease` | Heartbeats, and fencing when they stop |
+| `WakeUpBus` | Wakes workers across nodes |
+| `TopicStore`, `BatchStore`, `EngineAdmin` | Topic settings, batches and `VardeAdmin` |
+| `Db`, `Sql` | Load, bind and run statements |
 
 **Push.** An append is a plain `INSERT` that takes no locks, so pushes never deadlock each other or hold up completions,
-however slow your transaction is. A `dedupKey(key, window)` push also claims its key in `dedup_window` with
-`INSERT ... ON CONFLICT DO UPDATE ... WHERE` the window has ended, in the same statement, and inserts its task only if
-the claim succeeded.
+however slow your transaction is. `COALESCE` and `dedupKey` are the same `INSERT` with `ON CONFLICT` on a partial unique
+index that holds only the tasks that use them.
 
-**Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
-and `pending_count` in the same statement, which fails if the batch is sealed. Every statement that finishes tasks carries
-`batch_id` along, so statements run by housekeeping and admin actions update the counters themselves. When a worker
-commits, it adds up each batch's counters in Java, follow-ups included, and updates them at the end of the transaction,
-locking batch rows in id order. A batch whose `pending_count` reaches 0 after it is sealed moves to completed and pushes its
-`onComplete` task in a single statement. That row lock makes the push happen once. Rows without `batch_id` skip all of it.
+**Claim.** Every claim is one statement that locks what it takes with `SKIP LOCKED`.
 
-**Claim.** `FIFO` workers take ready rows with `SKIP LOCKED`. For `SINGULAR`, identifiers hash to 64 shards that nodes
-lease, and a claim takes the first task of each free key. An `epoch` on each lease rejects claims that were working from
-an old snapshot. `FAIR` topics use the same leases, hashing the fairness key instead of the identifier. A claim walks the
-distinct keys waiting in each leased shard with a loose index scan (a recursive query that seeks from key to key, so a
-key's backlog costs one index lookup however long it is), starting after a cursor that rotates between claims. It counts
-each key's running tasks, takes at most `maxConcurrencyPerKey` minus that from each key, and serves the least busy keys
-first. Leases serialize a shard's claims, which is what keeps the limit across nodes. A node hands each leased shard to one claim
-at a time, and only until its statement returns, so these claims always commit by themselves. Only `FAIR` rows have a `fairness_key`, and the `SINGULAR` ready index skips them, so non-FAIR
-topics write nothing extra.
+- `FIFO` takes the first ready tasks. The row keeps its `stage`, so a claim changes no index. Finished tasks stay in the
+  index until the next vacuum, so each worker goes on from where its last claim ended (`FifoCursor`) and only now and
+  then starts over, for tasks that have turned up behind it.
+- `SINGULAR` visits the waiting keys in order, going on from the last one visited, with one index lookup per key however
+  long the key's backlog is. It takes the first task of each key that nothing holds back. Keys of prioritized tasks go
+  first.
+- `FAIR` visits a few times as many keys as it needs, counts each key's running tasks, and shares the claim out so that
+  the least busy keys catch up first. With `maxConcurrencyPerKey`, running tasks take the slots 1 to that limit, so the
+  unique index enforces it across nodes.
+
+An advisory lock per key, which a claim only tries to take, sends claims that run at the same time to different keys. It
+is not needed for correctness: a claim that picked a taken slot fails on the unique index, and is tried again.
+
+A claim reads a snapshot, so on a topic with [lane blocking](tasks.md#options) a dead letter may have blocked a
+key after the claim started. `lane_check.sql` runs after the claim in the same transaction and round trip, sees the
+newer state, and puts such tasks back.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
 match and change nothing. A node that can't renew its lease also fences itself.
 
-**Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. Without hooks or pushes, a
-single statement completes the finished tasks and claims the next ones. For `SINGULAR` and `FAIR` that statement covers
-topics that keep no succeeded outcomes; everywhere else the worker claims in a statement after the commit.
+**Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. Everything else that
+finishes on a topic is collected by its `Committer`: while up to four round trips are on their way, finished tasks and
+free slots gather, and the next round trip commits all of them and claims the next tasks. The busier the topic, the more
+tasks share a round trip.
+
+A claim that commits nothing else is not flushed to disk on a `FIFO` topic, or a `FAIR` one without a limit: if Postgres
+crashes right then, the task is ready again when it comes back.
+
+**Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
+and `pending_count`, which fails if the batch is sealed. Every statement that finishes tasks returns their batches, and
+the transaction updates each batch's counters once at the end, in id order. A batch whose `pending_count` reaches 0 after
+it is sealed moves to completed and pushes its `onComplete` task in a single statement. That row lock makes the push
+happen once. Rows without `batch_id` skip all of it.
 
 **Wake up.** After a commit, a node sends at most one `NOTIFY` per 10 ms, and other nodes wake the workers concerned.
 Polling is only a safety net. The housekeeper sleeps until the next delayed task is due.
@@ -86,7 +102,7 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 ## Correctness
 
 - `SqlStateMachineRandomTest` runs random operations and compares every row with a small in-memory model.
-- [`model/Shards.tla`](../model/README.md) is a TLA+ model of `SINGULAR` and `FAIR` claims, which checks races between
+- [`model/Claims.tla`](../model/README.md) is a TLA+ model of `SINGULAR` and `FAIR` claims, which checks races between
   transactions.
 
 ## Deliberate limits

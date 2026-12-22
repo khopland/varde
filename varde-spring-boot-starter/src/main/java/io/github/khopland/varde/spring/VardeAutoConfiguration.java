@@ -67,8 +67,6 @@ public class VardeAutoConfiguration {
             .migrateSchema(properties.isMigrateSchema())
             .schema(properties.getSchema())
             .synchronousCommit(properties.isSynchronousCommit())
-            .reindexInterval(properties.getReindexInterval())
-            .reindexBloatThreshold(properties.getReindexBloatThreshold())
             .listenNotifications(properties.isListenNotifications())
             .processingEnabled(properties.getProcessing().isEnabled())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())

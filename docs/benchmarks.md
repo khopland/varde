@@ -82,7 +82,8 @@ java -jar varde-bench/target/varde-bench.jar report --out=docs/benchmark-report.
 [`bench-results`](https://github.com/khopland/varde/tree/bench-results) branch, under `mac/`. Its header names the commits it
 measured.
 
-The report checked in now measures `2a6af1f`, the `main` that becomes 0.2.0, on 19 and 20 December 2026. The harness ran on
+The report checked in now measures `2a6af1f`, the `main` that becomes 0.2.0, on 19 and 20 December 2026. The engine has
+been rewritten since, so the numbers below say nothing about later versions. The harness ran on
 an Apple M4 (10 cores, 16 GB) against Postgres 17.12 in Docker on the same machine, with 2 vCPUs and 2 GB of memory,
 `shared_buffers` 512 MB, `max_wal_size` 8 GB, and `fsync`, `full_page_writes` and `synchronous_commit` on. The load runs
 are shorter than their presets so the set fits in one evening:

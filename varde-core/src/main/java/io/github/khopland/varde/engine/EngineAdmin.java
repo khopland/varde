@@ -1,690 +1,797 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.LaneBlocking;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import javax.sql.DataSource;
-
-import io.github.khopland.varde.BatchInfo;
-import io.github.khopland.varde.PayloadCodec;
-import io.github.khopland.varde.Insertion;
-import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.SpecResolver;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeObserver;
-
 import org.jspecify.annotations.Nullable;
+import org.postgresql.util.PSQLState;
 
-// -----------------------------------------------------------------------
-// Admin implementation
-// -----------------------------------------------------------------------
+/** {@link VardeAdmin} for one node. Its writes commit on their own, whatever transaction the caller has open. */
 final class EngineAdmin implements VardeAdmin {
 
-    private final VardeEngine engine;
-    private final DataSource dataSource;
+    private static final int CHUNK = 5_000;
+    private static final int MAX_NODES = 200;
+    private static final String WAITING = "q.node_id IS NULL AND q.stage IN (0, 2)";
 
-    EngineAdmin(VardeEngine engine) {
-        this(engine, engine.dataSource);
+    /** One statement for tasks named by id, which waits for them, and one for tasks that a selector picks. */
+    private record Op(Sql byId, Sql bulk) {
+        /** Changes queued tasks that match {@code eligible}. */
+        static Op change(String set, String eligible) {
+            return new Op(change(set, eligible, ""), change(set, eligible, "SKIP LOCKED"));
+        }
+
+        private static Sql change(String set, String eligible, String wait) {
+            return target("admin/change", "run_queue", eligible + " AND {{> admin/queued}}", "wait", wait, "set", set);
+        }
+
+        /** Changes dead letters. */
+        static Op dead(String file, String... slots) {
+            return new Op(deadSql(file, "", slots), deadSql(file, "SKIP LOCKED", slots));
+        }
+
+        private static Sql deadSql(String file, String wait, String... slots) {
+            String[] all = Arrays.copyOf(slots, slots.length + 2);
+            all[slots.length] = "wait";
+            all[slots.length + 1] = wait;
+            return target(file, "task_outcome", "q.outcome = 6 AND {{> admin/finished}}", all);
+        }
+
+        Sql of(AdminTarget target) {
+            return target.isBulk() ? bulk : byId;
+        }
     }
 
-    private EngineAdmin(VardeEngine engine, DataSource dataSource) {
+    /** Loads a statement whose {@code target} slot selects tasks from {@code table}. */
+    private static Sql target(String file, String table, String where, String... slots) {
+        return targetSorted("ASC", file, table, where, slots);
+    }
+
+    private static Sql targetSorted(String direction, String file, String table, String where, String... slots) {
+        List<String> all = new ArrayList<>(List.of(slots));
+        all.addAll(List.of("target", "{{> admin/selector}}", "table", table, "where", where, "direction", direction));
+        return Sql.load(file, all.toArray(String[]::new));
+    }
+
+    private static Sql requestCancel(String wait, String where) {
+        return target("task/request_cancel", "run_queue", where + "{{> admin/queued}}", "wait", wait, "returning",
+            "RETURNING q.task_id, q.topic_id, q.node_id IS NOT NULL AS running");
+    }
+
+    private static final Op SUSPEND = Op.change("stage = 3, suspend_reason = :reason::text, "
+        + "lane_slot = CASE WHEN t.ordering = 1 THEN -q.task_id END", WAITING);
+    private static final Op RESUME = Op.change("{{> admin/resume}}", "q.stage = 3");
+    /** To a time that has passed: runs scheduled tasks now. */
+    private static final Op RESCHEDULE = Op.change("""
+        stage = CASE WHEN :run_at::timestamptz > :now THEN 2 ELSE 0 END, run_at = GREATEST(:run_at::timestamptz, :now),
+            lane_slot = CASE WHEN t.ordering = 1 AND q.claims > 0 AND :run_at::timestamptz > :now THEN -q.task_id END""",
+        "q.node_id IS NULL AND q.stage IN (0, 2) AND CASE WHEN :run_at::timestamptz > :now "
+            + "THEN q.stage = 0 OR q.run_at <> :run_at::timestamptz ELSE q.stage = 2 END");
+    private static final Op REPRIORITIZE = Op.change("priority = :priority::smallint", WAITING
+        + " AND q.priority <> :priority::smallint AND NOT EXISTS (SELECT 1 FROM varde.topic s WHERE s.id = q.topic_id AND s.ordering = 1)");
+    private static final Op REQUEST_CANCEL = new Op(requestCancel("", ""),
+        requestCancel("SKIP LOCKED", "(q.node_id IS NULL OR q.cancel_requested_at IS NULL) AND "));
+    private static final Sql CANCEL_WAITING = TaskStore.finish("2", "q.task_id = ANY (:ids::bigint[])", "q.task_id", "");
+
+    private static final Op DISCARD = Op.dead("admin/discard");
+    private static final Op REVIVE = Op.dead("task/copy", "source", "{{> task/dead_source}}",
+        "pick", "{{target}} FOR UPDATE OF q {{wait}}", "revives", "0");
+    private static final Sql REPLAY = target("task/copy", "task_outcome", "{{> admin/finished}}", "source", "{{> admin/replay_source}}");
+    private static final Sql NEW_PAYLOAD = Sql.load("admin/new_payload");
+
+    private static final Map<SelectorScope, Sql> COUNT = new EnumMap<>(SelectorScope.class);
+    private static final Map<SelectorScope, Sql> LIST = new EnumMap<>(SelectorScope.class);
+    private static final Map<SelectorScope, Sql> LIST_NEWEST_FIRST = new EnumMap<>(SelectorScope.class);
+
+    static {
+        for (SelectorScope scope : SelectorScope.values()) {
+            String table = scope == SelectorScope.QUEUE ? "run_queue" : "task_outcome";
+            String where = scope == SelectorScope.QUEUE ? "{{> admin/queued}}"
+                : scope == SelectorScope.DEAD_LETTER ? "q.outcome = 6 AND {{> admin/finished}}" : "{{> admin/finished}}";
+            COUNT.put(scope, target("admin/count", table, where));
+            LIST.put(scope, target("admin/tasks", table, where, "where", "v.id = ANY (ARRAY({{target}}))", "order", "ASC"));
+            LIST_NEWEST_FIRST.put(scope, targetSorted("DESC", "admin/tasks", table, where,
+                "where", "v.id = ANY (ARRAY({{target}}))", "order", "DESC"));
+        }
+    }
+
+    private static final Sql FIND = tasks("v.id = :task::bigint", "ASC");
+    private static final Sql LINEAGE = tasks("v.id = :task::bigint OR v.root_id = :task::bigint", "ASC");
+    private static final Sql SEARCH = tasks("v.identifier = :identifier::text", "DESC");
+    private static final Sql HISTORY = Sql.load("admin/history");
+    private static final Sql DEAD_LETTERS_AFTER = Sql.load("admin/dead_letters_after");
+    private static final Sql OUTCOME_COUNTS = Sql.load("admin/outcome_counts");
+    private static final Sql SNAPSHOTS = Sql.load("admin/queue_snapshots");
+    private static final Sql TOPICS = Sql.load("admin/topics");
+    private static final Sql NODES = Sql.load("node/list");
+    private static final Sql ATTEMPT_ERRORS = Sql.load("admin/attempt_errors");
+    private static final Sql TASK_BEFORE = Sql.load("admin/nearest_task", "side", "<=", "order", "DESC");
+    private static final Sql TASK_AFTER = Sql.load("admin/nearest_task", "side", ">=", "order", "ASC");
+    private static final Sql INDEX_STATS = Sql.load("admin/index_stats");
+    private static final Sql RATE_LIMITS = Sql.load("admin/rate_limits");
+    private static final Sql SET_RATE_LIMIT = Sql.load("admin/set_rate_limit");
+    private static final Sql CLEAR_RATE_LIMIT = Sql.load("admin/clear_rate_limit");
+    private static final Sql PAUSE = Sql.load("topic/pause");
+    private static final Sql RESUME_TOPIC = Sql.load("topic/resume");
+    private static final Sql IN_USE = Sql.load("topic/in_use");
+    private static final Sql SCHEDULES = Sql.load("topic/schedules");
+    private static final Sql DELETE_BUCKETS = Sql.load("topic/delete_buckets");
+    private static final Sql DELETE_TOPIC = Sql.load("topic/delete");
+    private static final Sql DELETE_HISTORY = Sql.load("topic/delete_history");
+
+    private static Sql tasks(String where, String order) {
+        return Sql.load("admin/tasks", "where", where, "order", order);
+    }
+
+    private final VardeEngine engine;
+    private final EngineTx tx;
+    private final Db db;
+
+    EngineAdmin(VardeEngine engine) {
+        this(engine, engine.tx);
+    }
+
+    private EngineAdmin(VardeEngine engine, EngineTx tx) {
         this.engine = engine;
-        this.dataSource = dataSource;
+        this.tx = tx;
+        this.db = engine.db;
     }
 
     @Override
     public VardeAdmin withQueryTimeout(Duration timeout) {
-        return new EngineAdmin(engine, QueryTimeouts.wrap(engine.dataSource, timeout));
+        return new EngineAdmin(engine, tx.withQueryTimeout(timeout));
     }
 
-    @Override
-    public TopicStats stats(String topic) {
-        Objects.requireNonNull(topic, "topic");
-        return forTopicRead(topic, new TopicStats(0, 0, 0, 0, 0), (conn, tid) -> queries().topicStats(conn, tid));
-    }
-
-    @Override
-    public List<DeadLetterTask> deadLetters(String topic, int limit) {
-        Objects.requireNonNull(topic, "topic");
-        checkLimit(limit);
-        return forTopicRead(topic, List.of(), (conn, tid) -> queries().deadLetters(conn, tid, topic, limit));
-    }
-
-    @Override
-    public List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit) {
-        Objects.requireNonNull(topic, "topic");
-        checkLimit(limit);
-        return forTopicRead(topic, List.of(),
-            (conn, tid) -> queries().deadLetters(conn, tid, topic, afterTaskId, limit));
-    }
-
-    /** Runs a bulk mutation on the selector's topic (validated first); an unknown topic affects nothing. */
-    PostgresProtocol.TopicEffect bulk(
-        Selector selector, AdminTarget.Kind kind, TargetWork work
-    ) {
-        return bulk(selector, kind, false, work);
-    }
-
-    PostgresProtocol.TopicEffect bulk(
-        Selector selector, AdminTarget.Kind kind, boolean allowSuspendReason, TargetWork work
-    ) {
-        Objects.requireNonNull(selector, "selector");
-        AdminTarget.validate(selector, kind, allowSuspendReason);
-        return engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
-            if (tid == null) {
-                return new PostgresProtocol.TopicEffect(0, Set.of());
-            }
-            return work.apply(conn, AdminTarget.selector(tid, selector));
-        });
-    }
-
-    /** Runs an explicit-id mutation scoped to {@code topic}; an unknown topic or ids from other topics affect nothing. */
-    PostgresProtocol.TopicEffect byTopicIds(String topic, long[] taskIds, TargetWork work) {
-        Objects.requireNonNull(topic, "topic");
-        if (topic.isBlank()) {
+    private static String checkTopic(String topic) {
+        if (Objects.requireNonNull(topic, "topic").isBlank()) {
             throw new IllegalArgumentException("topic must not be blank");
         }
-        Objects.requireNonNull(taskIds, "taskIds");
-        if (taskIds.length == 0) {
-            return new PostgresProtocol.TopicEffect(0, Set.of());
+        return topic;
+    }
+
+    private static int checkLimit(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
         }
-        return engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            if (tid == null) {
-                return new PostgresProtocol.TopicEffect(0, Set.of());
-            }
-            return work.apply(conn, AdminTarget.idsForTopic(tid, taskIds));
-        });
+        return limit;
     }
 
-    @Override
-    public int reviveDeadLetters(String topic, long... taskIds) {
-        return announce(byTopicIds(topic, taskIds, engine.protocol::reviveDeadLetters));
+    private <R> List<R> list(Db.Call call, Db.Row<R> row) {
+        return tx.auto(conn -> call.list(conn, row));
     }
 
-    @Override
-    public int reviveDeadLetters(Selector selector) {
-        return announce(bulk(selector, AdminTarget.Kind.DEAD_LETTER, engine.protocol::reviveDeadLetters));
+    private static <R> Optional<R> first(List<R> rows) {
+        return rows.stream().findFirst();
     }
 
-    @Override
-    public int discardDeadLetters(String topic, long... taskIds) {
-        return discardDeadLetters(topic, null, null, taskIds);
+    // ---- queued tasks ----
+
+    @FunctionalInterface
+    private interface Change {
+        TaskStore.Effect apply(Connection conn, AdminTarget target) throws SQLException;
     }
 
-    @Override
-    public int discardDeadLetters(
-        String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
-    ) {
-        return announce(byTopicIds(topic, taskIds,
-            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
+    private int change(AdminTarget target, Change change) {
+        if (target.isEmpty()) {
+            return 0;
+        }
+        TaskStore.Effect effect = tx.tx(conn -> engine.completing(conn, change.apply(conn, target)));
+        engine.announce(effect.topics());
+        return effect.tasks();
     }
 
-    @Override
-    public int discardDeadLetters(Selector selector) {
-        return discardDeadLetters(selector, null, null);
+    private static AdminTarget queued(@Nullable String topic, long... taskIds) {
+        return AdminTarget.ids(SelectorScope.QUEUE, topic, taskIds);
     }
 
-    @Override
-    public int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
-        return announce(bulk(selector, AdminTarget.Kind.DEAD_LETTER,
-            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
+    private static AdminTarget queued(Selector selector) {
+        return AdminTarget.of(SelectorScope.QUEUE, selector);
     }
 
-    @Override
-    public int runNow(String topic, long... taskIds) {
-        return announce(byTopicIds(topic, taskIds, engine.protocol::runNow));
+    private TaskStore.Effect run(Connection conn, Op op, AdminTarget target, String name, @Nullable Object value)
+            throws SQLException {
+        return TaskStore.Effect.of(target.bind(db.sql(op.of(target))).set(name, value).list(conn, TaskStore.Effect::read));
     }
 
-    @Override
-    public int runNow(Selector selector) {
-        return announce(bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::runNow));
+    private static @Nullable String text(@Nullable String text) {
+        return text != null ? EngineSupport.formatText(text) : null;
     }
 
-    @Override
-    public int cancel(String topic, long... taskIds) {
-        return announce(byTopicIds(topic, taskIds, engine.protocol::cancelTasks));
-    }
-
-    @Override
-    public int cancel(Selector selector) {
-        return announce(bulk(selector, AdminTarget.Kind.QUEUE, engine.protocol::cancelTasks));
+    private int suspend(AdminTarget target, @Nullable String reason) {
+        return change(target, (conn, t) -> run(conn, SUSPEND, t, "reason", text(reason)));
     }
 
     @Override
     public int suspend(@Nullable String reason, long... taskIds) {
-        return announce(byIds(taskIds, (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
+        return suspend(queued(null, taskIds), reason);
     }
 
     @Override
     public int suspend(String topic, @Nullable String reason, long... taskIds) {
-        return announce(byTopicIds(topic, taskIds,
-            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
+        return suspend(queued(checkTopic(topic), taskIds), reason);
     }
 
     @Override
     public int suspend(Selector selector, @Nullable String reason) {
-        return announce(bulk(selector, AdminTarget.Kind.QUEUE,
-            (conn, target) -> engine.protocol.suspendTasks(conn, target, reason)));
+        return suspend(queued(selector), reason);
+    }
+
+    private int resume(AdminTarget target) {
+        return change(target, (conn, t) -> {
+            Savepoint before = conn.setSavepoint();
+            try {
+                return run(conn, RESUME, t, "coalesces", true);
+            } catch (SQLException e) {
+                if (!PSQLState.UNIQUE_VIOLATION.getState().equals(e.getSQLState())) {
+                    throw e;
+                }
+                conn.rollback(before); // a COALESCE push came in between, so these run as tasks of their own
+                return run(conn, RESUME, t, "coalesces", false);
+            }
+        });
     }
 
     @Override
     public int resumeSuspended(long... taskIds) {
-        return announce(byIds(taskIds, (conn, target) -> engine.protocol.resumeSuspended(conn, target)));
+        return resume(queued(null, taskIds));
     }
 
     @Override
     public int resumeSuspended(String topic, long... taskIds) {
-        return announce(byTopicIds(topic, taskIds, engine.protocol::resumeSuspended));
+        return resume(queued(checkTopic(topic), taskIds));
     }
 
     @Override
     public int resumeSuspended(Selector selector) {
-        return announce(bulk(selector, AdminTarget.Kind.QUEUE, true, engine.protocol::resumeSuspended));
+        return resume(AdminTarget.of(SelectorScope.QUEUE, Objects.requireNonNull(selector, "selector"), true));
     }
 
-    @Override
-    public List<Long> pushRaw(String topic, List<ManualTask> tasks) {
-        Objects.requireNonNull(topic, "topic");
-        if (topic.isBlank()) {
-            throw new IllegalArgumentException("topic must not be blank");
+    private int reschedule(AdminTarget target, Instant runAt) {
+        int changed = change(target, (conn, t) -> run(conn, RESCHEDULE, t, "run_at", runAt));
+        if (changed > 0) {
+            engine.housekeeper.dueAt(runAt);
         }
-        Objects.requireNonNull(tasks, "tasks");
-        if (tasks.isEmpty()) {
-            return List.of();
-        }
-        VardeObserver.PushScope pushScope = engine.safeOpenPushScope(topic);
-        try {
-            String systemMetaJson = HeadersJson.encode(pushScope.systemMeta());
-            List<PostgresProtocol.EncodedPush> encoded = new ArrayList<>(tasks.size());
-            boolean hasReady = false;
-            Housekeeper.NextDue nextDue = null;
-            for (ManualTask task : tasks) {
-                Objects.requireNonNull(task, "task");
-                EngineSupport.validateNoNul(task.identifier(), "identifier");
-                byte[] payload = task.payload();
-                if (engine.maxPayloadBytes > 0 && payload != null && payload.length > engine.maxPayloadBytes) {
-                    throw new IllegalArgumentException(
-                        "Encoded payload for topic '" + topic + "' is " + payload.length
-                            + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
-                }
-                boolean suspended = task.suspended();
-                if (suspended && task.insertion() == Insertion.COALESCE) {
-                    throw new IllegalArgumentException(
-                        "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
-                }
-                if (!suspended) {
-                    if (task.runAt() == null) {
-                        hasReady = true;
-                    } else {
-                        nextDue = Housekeeper.NextDue.earliest(nextDue, Housekeeper.NextDue.at(task.runAt()));
-                    }
-                }
-                encoded.add(new PostgresProtocol.EncodedPush(
-                    task.identifier(),
-                    task.contentType(),
-                    payload,
-                    HeadersJson.encode(task.headers()),
-                    systemMetaJson,
-                    task.insertion(),
-                    (short) 0,
-                    null,
-                    task.runAt(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    suspended,
-                    suspended && task.suspendReason() != null ? EngineSupport.formatReason(task.suspendReason()) : null
-                ));
-            }
-            PushPath.EncodedPushResult pushed = engine.tx.inTransaction(dataSource,
-                conn -> engine.pushes.pushEncoded(conn, topic, encoded, true));
-            engine.topicIds.putIfAbsent(topic, pushed.topicId());
-            if (hasReady) {
-                engine.announceTopic(pushed.topicId());
-            }
-            if (nextDue != null) {
-                engine.wakeHousekeeperFor(nextDue);
-            }
-            return pushed.results().stream().map(PushResult::taskId).toList();
-        } catch (Throwable t) {
-            engine.safeScopeError(pushScope, t);
-            throw t;
-        } finally {
-            engine.safeCloseScope(pushScope);
-        }
+        return changed;
     }
 
     @Override
     public int reschedule(Instant runAt, long... taskIds) {
-        Objects.requireNonNull(runAt, "runAt");
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        return afterReschedule(engine.tx.inTransaction(dataSource,
-            conn -> engine.protocol.reschedule(conn, AdminTarget.ids(taskIds), runAt)));
+        return reschedule(queued(null, taskIds), Objects.requireNonNull(runAt, "runAt"));
     }
 
     @Override
     public int reschedule(Selector selector, Instant runAt) {
-        Objects.requireNonNull(runAt, "runAt");
-        return afterReschedule(bulk(selector, AdminTarget.Kind.QUEUE,
-            (conn, target) -> engine.protocol.reschedule(conn, target, runAt)));
-    }
-
-    int afterReschedule(PostgresProtocol.TopicEffect moved) {
-        if (moved.affected() > 0) {
-            // Tasks moved to now (or earlier) are ready: wake workers everywhere. Tasks moved to a time before
-            // the housekeeper's next planned wake-up need it to recompute next_wake_at.
-            engine.announceTopics(moved.topicIds());
-            engine.wakeHousekeeper();
-        }
-        return moved.affected();
-    }
-
-    @Override
-    public int reprioritize(int priority, long... taskIds) {
-        short p = checkPriority(priority);
-        if (taskIds.length == 0) {
-            return 0;
-        }
-        return engine.tx.inTransaction(dataSource, conn -> engine.protocol.reprioritize(conn, AdminTarget.ids(taskIds), p))
-            .affected();
-    }
-
-    @Override
-    public int reprioritize(Selector selector, int priority) {
-        short p = checkPriority(priority);
-        Objects.requireNonNull(selector, "selector");
-        AdminTarget.validate(selector, AdminTarget.Kind.QUEUE);
-        Optional<Integer> changed = engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
-            if (tid == null) {
-                return Optional.of(0);
-            }
-            if (queries().topicOrdering(conn, tid).orElse((short) 0) == 1) {
-                return Optional.<Integer>empty();
-            }
-            return Optional.of(engine.protocol.reprioritize(conn, AdminTarget.selector(tid, selector), p).affected());
-        });
-        return changed.orElseThrow(() -> new IllegalArgumentException(
-            "reprioritize is not supported on SINGULAR topic '" + selector.topic()
-                + "': per-key order is (priority, task id) and must not change once pushed"));
-    }
-
-    static short checkPriority(int priority) {
-        if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
-            throw new IllegalArgumentException("priority out of smallint range: " + priority);
-        }
-        return (short) priority;
-    }
-
-    @Override
-    public ReplayResult replay(Selector selector) {
-        Objects.requireNonNull(selector, "selector");
-        AdminTarget.validate(selector, AdminTarget.Kind.OUTCOME);
-        List<PostgresProtocol.Replayed> replayed = engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
-            if (tid == null) {
-                return List.<PostgresProtocol.Replayed>of();
-            }
-            return store().replayOutcomes(conn, AdminTarget.selector(tid, selector));
-        });
-        if (replayed.isEmpty()) {
-            return new ReplayResult(0, selector.afterTaskId());
-        }
-        engine.announceTopic(replayed.getFirst().topicId());
-        long lastTaskId = replayed.getLast().originalTaskId();
-        return new ReplayResult(replayed.size(), lastTaskId);
-    }
-
-    @Override
-    public int reviveDeadLetters(long... taskIds) {
-        return announce(byIds(taskIds, engine.protocol::reviveDeadLetters));
-    }
-
-    @Override
-    public <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload) {
-        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(desc.name(), desc.payloadType());
-        byte[] encoded = newPayload != null ? codec.encode(newPayload) : null;
-        if (engine.maxPayloadBytes > 0 && encoded != null && encoded.length > engine.maxPayloadBytes) {
-            throw new IllegalArgumentException(
-                "Encoded payload for topic '" + desc.name() + "' is " + encoded.length
-                    + " bytes, exceeding maxPayloadBytes=" + engine.maxPayloadBytes);
-        }
-        if (encoded != null) {
-            // Round-trip decode check before mutating Postgres
-            codec.decode(encoded, codec.contentType());
-        }
-        Optional<PostgresProtocol.NewTask> revived = engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, desc.name());
-            if (tid == null) {
-                return Optional.empty();
-            }
-            return store().reviveDeadLetterWithPayload(conn, tid, taskId, codec.contentType(), encoded)
-                .map(newId -> new PostgresProtocol.NewTask(newId, tid));
-        });
-        revived.ifPresent(r -> engine.announceTopic(r.topicId()));
-        return revived.map(PostgresProtocol.NewTask::taskId);
-    }
-
-    @Override
-    public int discardDeadLetters(long... taskIds) {
-        return discardDeadLetters(null, null, taskIds);
-    }
-
-    @Override
-    public int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
-        // A discarded dead letter can unblock queued SINGULAR tasks under LaneBlocking
-        return announce(byIds(taskIds,
-            (conn, target) -> engine.protocol.discardDeadLetters(conn, target, reason, discardedBy)));
+        return reschedule(queued(selector), Objects.requireNonNull(runAt, "runAt"));
     }
 
     @Override
     public int runNow(long... taskIds) {
-        return announce(byIds(taskIds, engine.protocol::runNow));
+        return reschedule(queued(null, taskIds), Instant.EPOCH);
+    }
+
+    @Override
+    public int runNow(String topic, long... taskIds) {
+        return reschedule(queued(checkTopic(topic), taskIds), Instant.EPOCH);
+    }
+
+    @Override
+    public int runNow(Selector selector) {
+        return reschedule(queued(selector), Instant.EPOCH);
+    }
+
+    private int reprioritize(AdminTarget target, int priority) {
+        if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("priority out of smallint range: " + priority);
+        }
+        return change(target, (conn, t) -> run(conn, REPRIORITIZE, t, "priority", (short) priority));
+    }
+
+    @Override
+    public int reprioritize(int priority, long... taskIds) {
+        return reprioritize(queued(null, taskIds), priority);
+    }
+
+    @Override
+    public int reprioritize(Selector selector, int priority) {
+        AdminTarget target = queued(selector);
+        TopicStore.Stored topic = tx.<TopicStore.@Nullable Stored>auto(conn -> engine.topicStore.find(conn, selector.topic()));
+        if (topic != null && Ordering.SINGULAR.name().equals(topic.settings().get("ordering"))) {
+            throw new IllegalArgumentException("reprioritize is not supported on SINGULAR topic '" + selector.topic()
+                + "': per-key order is (priority, task id) and must not change once pushed");
+        }
+        return reprioritize(target, priority);
+    }
+
+    private record Marked(long taskId, int topicId, boolean running) {}
+
+    private int cancel(AdminTarget target) {
+        return change(target, (conn, t) -> {
+            List<Marked> marked = t.bind(db.sql(REQUEST_CANCEL.of(t))).list(conn,
+                rs -> new Marked(rs.getLong("task_id"), rs.getInt("topic_id"), rs.getBoolean("running")));
+            List<Long> waiting = marked.stream().filter(m -> !m.running).map(Marked::taskId).toList();
+            TaskStore.Effect finished = waiting.isEmpty() ? TaskStore.Effect.NONE : TaskStore.Effect.of(
+                db.sql(CANCEL_WAITING).set("ids", waiting).set("limit", null).list(conn, TaskStore.Effect::read));
+            return new TaskStore.Effect(finished.tasks() + marked.size() - waiting.size(), finished.topics(), finished.readyBatches());
+        });
     }
 
     @Override
     public int cancel(long... taskIds) {
-        // A cancelled queued task can free its SINGULAR key for the next task on any node
-        return announce(byIds(taskIds, engine.protocol::cancelTasks));
+        return cancel(queued(null, taskIds));
     }
 
     @Override
-    public boolean pause(String topic) {
-        return pause(topic, null, null);
+    public int cancel(String topic, long... taskIds) {
+        return cancel(queued(checkTopic(topic), taskIds));
     }
 
     @Override
-    public boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
-        Objects.requireNonNull(topic, "topic");
-        return engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            return tid != null && engine.protocol.pauseTopic(conn, tid, reason, pausedBy);
-        });
+    public int cancel(Selector selector) {
+        return cancel(queued(selector));
     }
 
     @Override
-    public boolean resume(String topic) {
-        Objects.requireNonNull(topic, "topic");
-        Optional<Integer> resumed = engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            return tid != null && engine.protocol.resumeTopic(conn, tid) ? Optional.of(tid) : Optional.<Integer>empty();
-        });
-        resumed.ifPresent(engine::announceTopic);
-        return resumed.isPresent();
-    }
-
-    @Override
-    public Optional<DeletedTopic> deleteTopic(String topic) {
-        Objects.requireNonNull(topic, "topic");
-        if (engine.registrations.containsKey(topic)) {
-            throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
-                + " remove it from every node's configuration before deleting it");
+    public List<Long> pushRaw(String topic, List<ManualTask> tasks) {
+        checkTopic(topic);
+        if (Objects.requireNonNull(tasks, "tasks").isEmpty()) {
+            return List.of();
         }
-        Optional<AdminStore.DroppedTopic> maybeDropped =
-            engine.tx.inTransaction(dataSource, conn -> store().dropTopic(conn, topic));
-        if (maybeDropped.isEmpty()) {
-            return Optional.empty();
+        VardeObserver.PushScope scope = engine.pushes.openScope(topic);
+        try {
+            String meta = HeadersJson.encodeNullable(scope.systemMeta());
+            PushPath.Prepared prepared =
+                new PushPath.Prepared(topic, List.of(), tasks.stream().map(task -> encode(topic, task, meta)).toList());
+            PushPath.Pushed pushed = tx.tx(conn -> engine.pushes.write(conn, prepared, true));
+            engine.pushes.announce(pushed);
+            engine.pushes.close(scope, null);
+            return pushed.results().stream().map(PushResult::taskId).toList();
+        } catch (Throwable t) {
+            engine.pushes.close(scope, t);
+            throw t;
         }
-        AdminStore.DroppedTopic dropped = maybeDropped.get();
-        // Forget the cached id so a later push to this name creates a fresh topic row
-        engine.topicIds.remove(topic, dropped.topicId());
-        long outcomes = 0;
-        int batch;
-        do {
-            batch = engine.tx.inAutoCommit(dataSource,
-                conn -> store().purgeDroppedTopicAttemptErrors(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
-        } while (batch == VardeEngine.PURGE_BATCH);
-        do {
-            batch = engine.tx.inTransaction(dataSource,
-                conn -> store().purgeDroppedTopicOutcomes(conn, dropped.topicId(), VardeEngine.PURGE_BATCH));
-            outcomes += batch;
-        } while (batch == VardeEngine.PURGE_BATCH);
-        return Optional.of(new DeletedTopic(topic, dropped.deadLetters(), outcomes));
+    }
+
+    private EncodedPush encode(String topic, ManualTask task, @Nullable String meta) {
+        EngineSupport.validateNoNul(Objects.requireNonNull(task, "task").identifier(), "identifier");
+        engine.pushes.checkSize(topic, task.payload());
+        if (task.suspended() && task.insertion() == Insertion.COALESCE) {
+            throw new IllegalArgumentException(
+                "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
+        }
+        return new EncodedPush(task.identifier(), task.contentType(), task.payload(), HeadersJson.encodeNullable(task.headers()),
+            meta, task.insertion(), (short) 0, null, null, task.runAt(), null, null, null, null, task.suspended(),
+            task.suspended() ? text(task.suspendReason()) : null, null, false);
+    }
+
+    // ---- dead letters and other finished tasks ----
+
+    private record Copied(long taskId, long copyId, int topicId) {
+        static Copied read(ResultSet rs) throws SQLException {
+            return new Copied(rs.getLong("task_id"), rs.getLong("copy_id"), rs.getInt("topic_id"));
+        }
+    }
+
+    private List<Copied> announceCopies(List<Copied> copies) {
+        engine.announce(copies.stream().map(Copied::topicId).toList());
+        return copies;
+    }
+
+    private static AdminTarget dead(@Nullable String topic, long... taskIds) {
+        return AdminTarget.ids(SelectorScope.DEAD_LETTER, topic, taskIds);
+    }
+
+    private int revive(AdminTarget target) {
+        return target.isEmpty() ? 0
+            : announceCopies(tx.tx(conn -> target.bind(db.sql(REVIVE.of(target))).list(conn, Copied::read))).size();
+    }
+
+    @Override
+    public int reviveDeadLetters(long... taskIds) {
+        return revive(dead(null, taskIds));
+    }
+
+    @Override
+    public int reviveDeadLetters(String topic, long... taskIds) {
+        return revive(dead(checkTopic(topic), taskIds));
+    }
+
+    @Override
+    public int reviveDeadLetters(Selector selector) {
+        return revive(AdminTarget.of(SelectorScope.DEAD_LETTER, selector));
+    }
+
+    @Override
+    public <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload) {
+        SpecResolver.TopicDescriptor<T> resolved = SpecResolver.resolveTopic(topic);
+        PayloadCodec<T> codec = engine.pushes.codec(resolved.name(), resolved.payloadType());
+        byte[] payload = newPayload != null ? codec.encode(newPayload) : null;
+        engine.pushes.checkSize(resolved.name(), payload);
+        if (payload != null) {
+            codec.decode(payload, codec.contentType()); // a payload that its handler cannot read would only die again
+        }
+        AdminTarget target = dead(resolved.name(), taskId);
+        return first(announceCopies(tx.tx(conn -> {
+            List<Copied> copies = target.bind(db.sql(REVIVE.of(target))).list(conn, Copied::read);
+            for (Copied copy : copies) {
+                db.sql(NEW_PAYLOAD).set("task", copy.copyId).set("content_type", codec.contentType()).set("payload", payload).update(conn);
+            }
+            return copies;
+        }))).map(Copied::copyId);
+    }
+
+    private int discard(AdminTarget target, @Nullable String reason, @Nullable String discardedBy) {
+        Map<String, String> audit = new LinkedHashMap<>();
+        if (reason != null) {
+            audit.put("discard_reason", EngineSupport.formatText(reason));
+        }
+        if (discardedBy != null) {
+            audit.put("discarded_by", EngineSupport.formatText(discardedBy));
+        }
+        return change(target, (conn, t) -> run(conn, DISCARD, t, "audit", HeadersJson.encode(audit)));
+    }
+
+    @Override
+    public int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds) {
+        return discard(dead(null, taskIds), reason, discardedBy);
+    }
+
+    @Override
+    public int discardDeadLetters(String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds) {
+        return discard(dead(checkTopic(topic), taskIds), reason, discardedBy);
+    }
+
+    @Override
+    public int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy) {
+        return discard(AdminTarget.of(SelectorScope.DEAD_LETTER, selector), reason, discardedBy);
+    }
+
+    private List<Copied> replay(AdminTarget target, @Nullable Instant completedAt) {
+        Db.Call call = target.bind(db.sql(REPLAY));
+        if (completedAt != null) {
+            call.set("finished_from", completedAt).set("finished_to", completedAt.plusNanos(1_000));
+        }
+        return announceCopies(tx.tx(conn -> call.list(conn, Copied::read)));
     }
 
     @Override
     public Optional<Long> replay(long taskId) {
-        Optional<PostgresProtocol.NewTask> replayed =
-            engine.tx.inTransaction(dataSource, conn -> engine.protocol.replayOutcome(conn, taskId));
-        replayed.ifPresent(r -> engine.announceTopic(r.topicId()));
-        return replayed.map(PostgresProtocol.NewTask::taskId);
+        return first(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), null)).map(Copied::copyId);
     }
 
     @Override
     public Optional<Long> replay(long taskId, Instant completedAt) {
         Objects.requireNonNull(completedAt, "completedAt");
-        Optional<PostgresProtocol.NewTask> replayed =
-            engine.tx.inTransaction(dataSource, conn -> engine.protocol.replayOutcome(conn, taskId, completedAt));
-        replayed.ifPresent(r -> engine.announceTopic(r.topicId()));
-        return replayed.map(PostgresProtocol.NewTask::taskId);
+        return first(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), completedAt)).map(Copied::copyId);
+    }
+
+    @Override
+    public ReplayResult replay(Selector selector) {
+        List<Copied> copies = replay(AdminTarget.of(SelectorScope.OUTCOME, selector), null);
+        return new ReplayResult(copies.size(), copies.isEmpty() ? selector.afterTaskId() : copies.getLast().taskId);
+    }
+
+    @Override
+    public List<DeadLetterTask> deadLetters(String topic, int limit) {
+        return history(topic, List.of(AdminTarget.DEAD), null, null, null, limit, rs -> deadLetter(topic, rs));
+    }
+
+    @Override
+    public List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit) {
+        return list(db.sql(DEAD_LETTERS_AFTER).set("topic", Objects.requireNonNull(topic, "topic")).set("after", afterTaskId)
+            .set("limit", checkLimit(limit)), rs -> deadLetter(topic, rs));
     }
 
     @Override
     public List<CompletedTask> recentOutcomes(String topic, int limit) {
-        Objects.requireNonNull(topic, "topic");
-        checkLimit(limit);
-        return forTopicRead(topic, List.of(), (conn, tid) -> queries().recentOutcomes(conn, tid, topic, limit));
+        return outcomes(topic, Instant.EPOCH, engine.now().plus(EngineSupport.MAX_DELAY), null, null, limit);
     }
 
     @Override
     public List<CompletedTask> outcomes(
-        String topic,
-        Instant from,
-        Instant to,
-        @Nullable Outcome outcome,
-        @Nullable OutcomeCursor before,
-        int limit
+        String topic, Instant from, Instant to, @Nullable Outcome outcome, @Nullable OutcomeCursor before, int limit
     ) {
-        Objects.requireNonNull(topic, "topic");
         checkWindow(from, to);
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
-        return forTopicRead(topic, List.of(),
-            (conn, tid) -> queries().outcomes(conn, tid, topic, from, to, outcome, before, limit));
+        List<Short> outcomes =
+            outcome != null ? List.of(outcome.code()) : Arrays.stream(Outcome.values()).map(Outcome::code).toList();
+        return history(topic, outcomes, from, to, before, limit, rs -> new CompletedTask(rs.getLong("task_id"), topic,
+            rs.getString("identifier"), Outcome.fromCode(rs.getShort("outcome")), rs.getInt("claims"), rs.getInt("failures"),
+            Db.time(rs, "created_at"), Db.time(rs, "completed_at"), rs.getString("last_error"),
+            rs.getString("discard_reason"), rs.getString("discarded_by")));
     }
 
-    @Override
-    public OutcomeCounts outcomeCounts(String topic, Instant from, Instant to) {
-        Objects.requireNonNull(topic, "topic");
-        checkWindow(from, to);
-        List<OutcomeCounts> counts = forTopicRead(topic, List.of(),
-            (conn, tid) -> queries().outcomeCounts(conn, tid, from, to));
-        return counts.isEmpty() ? new OutcomeCounts(topic, from, to, Map.of()) : counts.getFirst();
+    private <R> List<R> history(
+        String topic, List<Short> outcomes, @Nullable Instant from, @Nullable Instant to, @Nullable OutcomeCursor before,
+        int limit, Db.Row<R> row
+    ) {
+        return list(db.sql(HISTORY).set("topic", Objects.requireNonNull(topic, "topic")).set("outcomes", outcomes)
+            .set("from", from).set("to", to).set("before_time", before != null ? before.completedAt() : null)
+            .set("before_id", before != null ? before.taskId() : null).set("limit", checkLimit(limit)), row);
     }
 
-    @Override
-    public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
-        checkWindow(from, to);
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().outcomeCounts(conn, null, from, to));
+    private static DeadLetterTask deadLetter(String topic, ResultSet rs) throws SQLException {
+        return new DeadLetterTask(rs.getLong("task_id"), topic, rs.getString("identifier"), rs.getInt("claims"),
+            rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "completed_at"), rs.getString("content_type"),
+            rs.getBytes("payload"), HeadersJson.decode(rs.getString("headers")), rs.getString("last_error"));
     }
 
-    static void checkWindow(Instant from, Instant to) {
-        Objects.requireNonNull(from, "from");
-        Objects.requireNonNull(to, "to");
-        if (from.isAfter(to)) {
+    private static void checkWindow(Instant from, Instant to) {
+        if (Objects.requireNonNull(from, "from").isAfter(Objects.requireNonNull(to, "to"))) {
             throw new IllegalArgumentException("from must not be after to");
         }
     }
 
     @Override
-    public Optional<TaskSummary> find(long taskId) {
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().findTask(conn, taskId));
+    public OutcomeCounts outcomeCounts(String topic, Instant from, Instant to) {
+        return first(counts(Objects.requireNonNull(topic, "topic"), from, to))
+            .orElseGet(() -> new OutcomeCounts(topic, from, to, Map.of()));
     }
 
     @Override
-    public List<AttemptError> attemptErrors(long taskId) {
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().attemptErrors(conn, taskId));
+    public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
+        return counts(null, from, to);
+    }
+
+    private List<OutcomeCounts> counts(@Nullable String topic, Instant from, Instant to) {
+        checkWindow(from, to);
+        Map<String, Map<Outcome, Long>> byTopic = new LinkedHashMap<>();
+        list(db.sql(OUTCOME_COUNTS).set("topic", topic).set("from", from).set("to", to), rs ->
+            byTopic.computeIfAbsent(rs.getString("name"), _ -> new EnumMap<>(Outcome.class))
+                .merge(Outcome.fromCode(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));
+        return byTopic.entrySet().stream().map(e -> new OutcomeCounts(e.getKey(), from, to, e.getValue())).toList();
+    }
+
+    // ---- lists ----
+
+    static TaskSummary summary(ResultSet rs) throws SQLException {
+        return new TaskSummary(rs.getLong("id"), rs.getString("topic"), rs.getString("identifier"), rs.getString("state"),
+            rs.getInt("claims"), rs.getInt("failures"), Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.time(rs, "created_at"),
+            Db.instant(rs, "completed_at"), rs.getString("last_error"), HeadersJson.decode(rs.getString("headers")),
+            rs.getString("discard_reason"), rs.getString("discarded_by"));
+    }
+
+    @Override
+    public Optional<TaskSummary> find(long taskId) {
+        return first(list(db.sql(FIND).set("task", taskId).set("limit", 1), EngineAdmin::summary));
     }
 
     @Override
     public List<TaskSummary> searchByIdentifier(String identifier, int limit) {
-        Objects.requireNonNull(identifier, "identifier");
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().searchByIdentifier(conn, identifier, limit));
+        return list(db.sql(SEARCH).set("identifier", Objects.requireNonNull(identifier, "identifier"))
+            .set("limit", checkLimit(limit)), EngineAdmin::summary);
+    }
+
+    @Override
+    public List<TaskSummary> lineage(long taskId, int limit) {
+        checkLimit(limit);
+        return find(taskId).map(task -> lineageOf(task.rootId() != null ? task.rootId() : taskId, limit)).orElse(List.of());
+    }
+
+    List<TaskSummary> lineageOf(long rootId, int limit) {
+        return list(db.sql(LINEAGE).set("task", rootId).set("limit", limit), EngineAdmin::summary);
+    }
+
+    @Override
+    public long count(SelectorScope scope, Selector selector) {
+        return list(AdminTarget.of(scope, selector).bind(db.sql(sql(COUNT, scope))).set("limit", null), rs -> rs.getLong(1)).getFirst();
+    }
+
+    @Override
+    public List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
+        return list(AdminTarget.of(scope, selector).bind(db.sql(sql(descending ? LIST_NEWEST_FIRST : LIST, scope))),
+            EngineAdmin::summary);
+    }
+
+    private static Sql sql(Map<SelectorScope, Sql> byScope, SelectorScope scope) {
+        return Objects.requireNonNull(byScope.get(scope));
+    }
+
+    @Override
+    public List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit) {
+        AdminTarget all = queued(Selector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
+        return list(all.bind(db.sql(sql(LIST, SelectorScope.QUEUE))).set("limit", checkLimit(limit)), rs -> new QueuedTask(
+            rs.getLong("id"), topic, rs.getString("identifier"), QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)),
+            rs.getInt("priority"), rs.getInt("claims"), rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "run_at"),
+            Db.instant(rs, "expires_at"), rs.getString("node"), Db.instant(rs, "cancel_requested_at"), rs.getString("last_error")));
+    }
+
+    @Override
+    public List<ActiveTaskInfo> activeTasks(String topic, int limit) {
+        return queuedTasks(topic, QueueState.ACTIVE, 0, limit).stream().map(t -> new ActiveTaskInfo(t.taskId(), topic,
+            t.identifier(), t.claims(), t.failures(), t.nodeName(), t.createdAt(), t.cancelRequestedAt())).toList();
+    }
+
+    @Override
+    public List<AttemptError> attemptErrors(long taskId) {
+        return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
+            Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error")));
+    }
+
+    @Override
+    public Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
+        return first(list(db.sql(preceding ? TASK_BEFORE : TASK_AFTER).set("at", Objects.requireNonNull(timestamp, "timestamp")),
+            rs -> rs.getLong(1)));
+    }
+
+    @Override
+    public TopicStats stats(String topic) {
+        return first(snapshots(Objects.requireNonNull(topic, "topic")))
+            .map(s -> new TopicStats(s.ready(), s.active(), s.scheduled(), s.deadLetter(), s.suspended()))
+            .orElse(new TopicStats(0, 0, 0, 0, 0));
+    }
+
+    @Override
+    public List<TopicQueueSnapshot> queueSnapshots() {
+        return snapshots(null);
+    }
+
+    private List<TopicQueueSnapshot> snapshots(@Nullable String topic) {
+        return list(db.sql(SNAPSHOTS).set("topic", topic), rs -> new TopicQueueSnapshot(rs.getString("name"), rs.getLong("ready"),
+            rs.getLong("active"), rs.getLong("scheduled"), rs.getLong("dead_letter"), rs.getLong("failing"),
+            Db.instant(rs, "oldest_ready_at"), Db.instant(rs, "oldest_failing_at"), Db.time(rs, "taken_at"), rs.getLong("suspended")));
     }
 
     @Override
     public List<TopicInfo> topics() {
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().listTopics(conn, engine.enabledWorkerTopics));
+        Set<String> local = engine.processingTopicNames();
+        return list(db.sql(TOPICS), rs -> {
+            Integer[] days = (Integer[]) rs.getArray("retention").getArray();
+            Long reviveMs = Db.id(rs, "revive_ms");
+            return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
+                new Retention(Duration.ofDays(days[0]), Duration.ofDays(days[4]), Duration.ofDays(days[1]), Duration.ofDays(days[2]),
+                    Duration.ofDays(days[3]), days[5] != null ? Duration.ofDays(days[5]) : null),
+                Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
+                rs.getString("paused_by"), reviveMs != null ? new DeadLetterAutoRevive(
+                    Duration.ofMillis(reviveMs), rs.getObject("max_revives", Integer.class)) : null,
+                LaneBlocking.fromCode(rs.getShort("lane_blocking")));
+        });
     }
 
     @Override
     public List<NodeInfo> nodes() {
-        return engine.tx.inAutoCommit(dataSource, queries()::listNodes);
+        return list(db.sql(NODES).set("limit", MAX_NODES), rs -> new NodeInfo(rs.getLong("id"), rs.getString("name"),
+            Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"), Db.time(rs, "expires_at"), Db.instant(rs, "stopped_at"),
+            rs.getBoolean("live")));
+    }
+
+    @Override
+    public List<IndexStats> indexStats() {
+        return list(db.sql(INDEX_STATS), rs ->
+            new IndexStats(rs.getString("name"), rs.getLong("size"), rs.getDouble("bloat"), rs.getBoolean("valid")));
     }
 
     @Override
     public List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit) {
         checkLimit(limit);
-        return engine.tx.inAutoCommit(dataSource,
-            conn -> engine.protocol.batchStore().list(conn, runningOnly, beforeBatchId, limit));
+        return tx.auto(conn -> engine.batchStore.list(conn, null, runningOnly, beforeBatchId, limit));
     }
 
     @Override
     public Optional<BatchInfo> batch(long batchId) {
-        return engine.tx.inAutoCommit(dataSource, conn -> engine.protocol.batchStore().get(conn, batchId));
+        return first(tx.auto(conn -> engine.batchStore.list(conn, batchId, false, null, 1)));
     }
 
     @Override
     public boolean cancelBatch(long batchId) {
-        return new EngineBatches(engine, dataSource).cancel(batchId);
+        return engine.batches().cancel(batchId);
+    }
+
+    // ---- topics ----
+
+    @Override
+    public boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy) {
+        return tx.auto(conn -> db.sql(PAUSE).set("topic", Objects.requireNonNull(topic, "topic")).set("reason", text(reason))
+            .set("by", text(pausedBy)).update(conn)) > 0;
     }
 
     @Override
-    public List<ActiveTaskInfo> activeTasks(String topic, int limit) {
-        Objects.requireNonNull(topic, "topic");
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
+    public boolean resume(String topic) {
+        List<Integer> resumed = list(db.sql(RESUME_TOPIC).set("topic", Objects.requireNonNull(topic, "topic")), rs -> rs.getInt(1));
+        engine.announce(resumed);
+        return !resumed.isEmpty();
+    }
+
+    @Override
+    public Optional<DeletedTopic> deleteTopic(String topic) {
+        if (engine.topics.containsKey(Objects.requireNonNull(topic, "topic"))) {
+            throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
+                + " remove it from every node's configuration before deleting it");
         }
-        return forTopicRead(topic, List.of(), (conn, tid) -> queries().activeTasks(conn, tid, topic, limit));
-    }
-
-    @Override
-    public List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit) {
-        Objects.requireNonNull(topic, "topic");
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
+        Integer id = tx.<@Nullable Integer>tx(conn -> deleteTopic(conn, topic));
+        if (id == null) {
+            return Optional.empty();
         }
-        return forTopicRead(topic, List.of(),
-            (conn, tid) -> queries().queuedTasks(conn, tid, topic, state, afterTaskId, limit));
+        engine.topicIds.remove(topic, id);
+        long deadLetters = 0;
+        long outcomes = 0;
+        List<Integer> removed;
+        do {
+            removed = list(db.sql(DELETE_HISTORY).set("topic", id).set("limit", CHUNK), rs -> rs.getInt(1));
+            deadLetters += removed.stream().filter(o -> o == TaskStore.DEAD).count();
+            outcomes += removed.stream().filter(o -> o != TaskStore.DEAD && o != 0).count();
+        } while (removed.size() == CHUNK);
+        return Optional.of(new DeletedTopic(topic, deadLetters, outcomes));
     }
 
-    @Override
-    public List<TopicQueueSnapshot> queueSnapshots() {
-        return engine.tx.inAutoCommit(dataSource, queries()::queueSnapshots);
-    }
-
-    @Override
-    public List<IndexStats> indexStats() {
-        return engine.tx.inAutoCommit(dataSource, IndexMaintenance::indexStats).stream()
-            .map(i -> new IndexStats(i.name(), i.sizeBytes(), i.estimatedBloat(), i.valid()))
-            .toList();
-    }
-
-    @Override
-    public long count(SelectorScope scope, Selector selector) {
-        Objects.requireNonNull(scope, "scope");
-        Objects.requireNonNull(selector, "selector");
-        AdminTarget.Kind kind = toKind(scope);
-        AdminTarget.validate(selector, kind);
-        return engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
-            if (tid == null) {
-                return 0L;
-            }
-            return queries().count(conn, AdminTarget.selector(tid, selector), kind);
-        });
-    }
-
-    @Override
-    public List<TaskSummary> preview(SelectorScope scope, Selector selector) {
-        return query(scope, selector, false);
-    }
-
-    @Override
-    public List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
-        Objects.requireNonNull(scope, "scope");
-        Objects.requireNonNull(selector, "selector");
-        AdminTarget.Kind kind = toKind(scope);
-        AdminTarget.validate(selector, kind);
-        return engine.tx.inTransaction(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, selector.topic());
-            if (tid == null) {
-                return List.of();
-            }
-            return queries().query(conn, AdminTarget.selector(tid, selector), kind, descending);
-        });
-    }
-
-    @Override
-    public Optional<Long> resolveTaskId(Instant timestamp, boolean preceding) {
-        Objects.requireNonNull(timestamp, "timestamp");
-        return engine.tx.inAutoCommit(dataSource,
-            conn -> queries().resolveTaskId(conn, timestamp, preceding));
-    }
-
-    @Override
-    public List<TaskSummary> lineage(long taskId) {
-        return lineage(taskId, 1_000);
-    }
-
-    @Override
-    public List<TaskSummary> lineage(long taskId, int limit) {
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
+    private @Nullable Integer deleteTopic(Connection conn, String name) throws SQLException {
+        TopicStore.Stored topic = engine.topicStore.lock(conn, name);
+        if (topic == null) {
+            return null;
         }
-        return engine.tx.inTransaction(dataSource, conn -> queries().lineage(conn, taskId, limit));
+        record InUse(boolean queued, boolean batches, boolean hasSchedules, boolean hasBuckets) {}
+        InUse use = db.sql(IN_USE).set("topic", topic.id())
+            .list(conn, rs -> new InUse(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getBoolean(4))).getFirst();
+        if (use.queued) {
+            throw new TopicInUseException("Topic '" + name
+                + "' still has ready, scheduled or active tasks; cancel them or let them finish before deleting the topic");
+        }
+        if (use.batches) {
+            throw new TopicInUseException("Topic '" + name + "' receives the onComplete task of a batch that has not "
+                + "completed; seal and finish or cancel the batch before deleting the topic");
+        }
+        List<String> schedules =
+            use.hasSchedules ? db.sql(SCHEDULES).set("topic", name).list(conn, rs -> rs.getString(1)) : List.of();
+        if (!schedules.isEmpty()) {
+            throw new TopicInUseException("Topic '" + name + "' is the target of recurring schedule(s) " + schedules
+                + "; delete them before deleting the topic");
+        }
+        db.sql(DELETE_TOPIC).set("topic", topic.id()).update(conn);
+        if (use.hasBuckets) {
+            db.sql(DELETE_BUCKETS).set("topic", name).update(conn);
+        }
+        return topic.id();
     }
 
-    private static AdminTarget.Kind toKind(SelectorScope scope) {
-        return switch (scope) {
-            case QUEUE -> AdminTarget.Kind.QUEUE;
-            case DEAD_LETTER -> AdminTarget.Kind.DEAD_LETTER;
-            case OUTCOME -> AdminTarget.Kind.OUTCOME;
-        };
+    // ---- rate limits ----
+
+    private static RateLimitOverride rateLimit(ResultSet rs) throws SQLException {
+        return new RateLimitOverride(rs.getString("name"), rs.getInt("permits"), Duration.ofMillis(rs.getLong("per_ms")),
+            rs.getInt("burst"), Db.time(rs, "updated_at"), rs.getString("updated_by"), rs.getLong("revision"));
     }
 
     @Override
-    public RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
-        return setRateLimit(topic, permits, per, burst, null, null);
+    public List<RateLimitOverride> rateLimits() {
+        return list(db.sql(RATE_LIMITS).set("topic", null), EngineAdmin::rateLimit);
+    }
+
+    @Override
+    public Optional<RateLimitOverride> rateLimit(String topic) {
+        return first(list(db.sql(RATE_LIMITS).set("topic", Objects.requireNonNull(topic, "topic")), EngineAdmin::rateLimit));
     }
 
     @Override
     public RateLimitOverride setRateLimit(
-        String topic,
-        int permits,
-        Duration per,
-        int burst,
-        @Nullable String updatedBy,
-        @Nullable Long expectedRevision
+        String topic, int permits, Duration per, int burst, @Nullable String updatedBy, @Nullable Long expectedRevision
     ) {
-        Objects.requireNonNull(topic, "topic");
-        if (topic.isBlank()) {
-            throw new IllegalArgumentException("topic must not be blank");
-        }
+        checkTopic(topic);
         if (permits < 1) {
             throw new IllegalArgumentException("permits must be >= 1");
         }
-        Objects.requireNonNull(per, "per");
-        if (per.compareTo(Duration.ofMillis(1)) < 0) {
+        if (Objects.requireNonNull(per, "per").compareTo(Duration.ofMillis(1)) < 0) {
             throw new IllegalArgumentException("per must be >= 1ms");
         }
         if (per.compareTo(RateLimitOverride.MAX_PER) > 0) {
@@ -693,103 +800,43 @@ final class EngineAdmin implements VardeAdmin {
         if (burst < 1) {
             throw new IllegalArgumentException("burst must be >= 1");
         }
-        if (expectedRevision != null && expectedRevision < 0) {
-            throw new IllegalArgumentException("expectedRevision must be >= 0");
+        checkRevision(expectedRevision);
+        List<RateLimitOverride> saved = list(db.sql(SET_RATE_LIMIT).set("topic", topic).set("permits", permits)
+            .set("per_ms", per.toMillis()).set("burst", burst).set("updated_by", text(updatedBy))
+            .set("revision", expectedRevision), EngineAdmin::rateLimit);
+        if (saved.isEmpty()) {
+            if (tx.<TopicStore.@Nullable Stored>auto(conn -> engine.topicStore.find(conn, topic)) == null) {
+                throw new IllegalArgumentException("Unknown topic: " + topic);
+            }
+            throw conflict(topic, rateLimit(topic).map(RateLimitOverride::revision).orElse(0L), expectedRevision);
         }
-        RateLimitOverride saved = engine.tx.inTransaction(dataSource,
-            conn -> store().setRateLimit(conn, topic, permits, per, burst, updatedBy, expectedRevision));
-        announceRateLimitChange(topic);
-        return saved;
-    }
-
-    @Override
-    public boolean clearRateLimit(String topic) {
-        return clearRateLimit(topic, null);
+        engine.announceNamed(topic, true);
+        return saved.getFirst();
     }
 
     @Override
     public boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
-        Objects.requireNonNull(topic, "topic");
+        checkRevision(expectedRevision);
+        int cleared = tx.auto(conn -> db.sql(CLEAR_RATE_LIMIT).set("topic", Objects.requireNonNull(topic, "topic"))
+            .set("revision", expectedRevision).update(conn));
+        if (cleared == 0) {
+            rateLimit(topic).filter(_ -> expectedRevision != null).ifPresent(current -> {
+                throw conflict(topic, current.revision(), expectedRevision);
+            });
+            return false;
+        }
+        engine.announceNamed(topic, true);
+        return true;
+    }
+
+    private static void checkRevision(@Nullable Long expectedRevision) {
         if (expectedRevision != null && expectedRevision < 0) {
             throw new IllegalArgumentException("expectedRevision must be >= 0");
         }
-        boolean cleared = engine.tx.inTransaction(dataSource,
-            conn -> store().clearRateLimit(conn, topic, expectedRevision));
-        if (cleared) {
-            announceRateLimitChange(topic);
-        }
-        return cleared;
     }
 
-    /**
-     * Wakes the topic's workers on every node, not just this one, including workers a rate-limit gate deferred until
-     * its next token: they would otherwise sleep under the old rate. Woken, they claim again and the gate reloads the
-     * overrides when they are due. An override may name a topic no engine registered yet, or a shared limit's name;
-     * there is nothing to wake then.
-     */
-    private void announceRateLimitChange(String topic) {
-        Integer known = engine.topicIds.get(topic);
-        Optional<Integer> tid = known != null
-            ? Optional.of(known)
-            : engine.tx.inTransaction(dataSource, conn -> Optional.ofNullable(engine.protocol.findTopicId(conn, topic)));
-        tid.ifPresent(engine::announceGateWake);
-    }
-
-    @Override
-    public List<RateLimitOverride> rateLimits() {
-        return engine.tx.inTransaction(dataSource, queries()::rateLimits);
-    }
-
-    @Override
-    public Optional<RateLimitOverride> rateLimit(String topic) {
-        Objects.requireNonNull(topic, "topic");
-        return engine.tx.inAutoCommit(dataSource, conn -> queries().rateLimit(conn, topic));
-    }
-
-    private AdminQueries queries() {
-        return engine.protocol.adminQueries();
-    }
-
-    private AdminStore store() {
-        return engine.protocol.adminStore();
-    }
-
-    /** Wakes the topics an admin change made work for, and returns how many tasks it changed. */
-    private int announce(PostgresProtocol.TopicEffect effect) {
-        engine.announceTopics(effect.topicIds());
-        return effect.affected();
-    }
-
-    /** Runs a mutation on explicit task ids, of any topic; no ids affect nothing. */
-    private PostgresProtocol.TopicEffect byIds(long[] taskIds, TargetWork work) {
-        Objects.requireNonNull(taskIds, "taskIds");
-        if (taskIds.length == 0) {
-            return new PostgresProtocol.TopicEffect(0, Set.of());
-        }
-        return engine.tx.inTransaction(dataSource, conn -> work.apply(conn, AdminTarget.ids(taskIds)));
-    }
-
-    private static void checkLimit(int limit) {
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
-    }
-
-    /** Reads about {@code topic} in auto-commit, or returns {@code empty} when it doesn't exist. */
-    private <R> R forTopicRead(String topic, R empty, TopicRead<R> read) {
-        return engine.tx.inAutoCommit(dataSource, conn -> {
-            Integer tid = engine.protocol.findTopicId(conn, topic);
-            return tid == null ? empty : read.apply(conn, tid);
-        });
-    }
-
-    @FunctionalInterface
-    private interface TopicRead<R> {
-        R apply(Connection conn, int topicId) throws SQLException;
-    }
-
-    @FunctionalInterface
-    interface TargetWork {
-        PostgresProtocol.TopicEffect apply(Connection conn, AdminTarget target) throws SQLException;
+    private static VardeException conflict(String topic, long revision, @Nullable Long expected) {
+        return new RateLimitConflictException(
+            "Rate limit for topic '" + topic + "' has revision " + revision + ", expected " + expected);
     }
 }

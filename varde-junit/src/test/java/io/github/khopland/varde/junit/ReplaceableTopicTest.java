@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
+import java.time.Instant;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
@@ -108,7 +109,8 @@ class ReplaceableTopicTest {
     @Test
     void replaceCancelsSuspendedAndDeadLettersPreservingLastError() {
         Varde varde = ext.varde();
-        long deadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "boom")).taskId();
+        long deadId = varde.push(TaskDraft.builder(ReplaceableHandlerTopic.class, "sku-1").payload("boom")
+            .dedupKey("dead", Duration.ofDays(1)).build()).taskId();
         long suspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "park")).taskId();
         long otherDeadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-2", "boom")).taskId();
         long otherSuspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-2", "park")).taskId();
@@ -129,6 +131,7 @@ class ReplaceableTopicTest {
         VardeAdmin.TaskSummary deadOutcome = varde.admin().find(deadId).orElseThrow();
         assertThat(deadOutcome.state()).isEqualTo("cancelled");
         assertThat(deadOutcome.lastError()).contains("boom-err:sku-1");
+        assertThat(deadOutcome.completedAt()).isBefore(Instant.now().plusSeconds(60)); // not when the dedup window ends
 
         assertThat(state(otherDeadId)).isEqualTo("dead_letter");
         assertThat(state(otherSuspendedId)).isEqualTo("suspended");

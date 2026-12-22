@@ -32,10 +32,6 @@ public class VardeProperties {
     private String schema = "varde";
     /** Whether Varde-owned push/claim/commit transactions wait for Postgres WAL fsync (set false for async commit). */
     private boolean synchronousCommit = true;
-    /** How often to rebuild bloated run_queue indexes concurrently (0 disables). */
-    private Duration reindexInterval = Duration.ofDays(1);
-    /** Estimated dead-space fraction (0..1) at which an index of at least 64 MiB is rebuilt. */
-    private double reindexBloatThreshold = 0.7;
     private boolean listenNotifications = true;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
@@ -83,17 +79,6 @@ public class VardeProperties {
     public Map<String, TopicOverride> getTopics() {
         return topics;
     }
-
-
-
-
-
-
-
-
-
-
-
 
     /** Controls which registered topics this node actively processes (push-only and include/exclude routing). */
     public static final class Processing {
@@ -696,9 +681,6 @@ public class VardeProperties {
         }
     }
 
-
-
-
     public boolean isEnabled() {
         return enabled;
     }
@@ -764,22 +746,6 @@ public class VardeProperties {
 
     public void setSynchronousCommit(boolean synchronousCommit) {
         this.synchronousCommit = synchronousCommit;
-    }
-
-    public Duration getReindexInterval() {
-        return reindexInterval;
-    }
-
-    public void setReindexInterval(Duration reindexInterval) {
-        this.reindexInterval = reindexInterval;
-    }
-
-    public double getReindexBloatThreshold() {
-        return reindexBloatThreshold;
-    }
-
-    public void setReindexBloatThreshold(double reindexBloatThreshold) {
-        this.reindexBloatThreshold = reindexBloatThreshold;
     }
 
     public boolean isListenNotifications() {

@@ -46,25 +46,13 @@ public record InternalTopic<T>(
     }
 
     public static <T> InternalTopic<T> of(String name, TypeRef<T> payloadType, TopicOptions options, TaskHandler<T> handler) {
-        return new InternalTopic<>(
-            name,
-            payloadType,
-            Objects.requireNonNull(options, "options"),
-            null,
-            Objects.requireNonNull(handler, "handler"),
-            null
-        );
+        return new InternalTopic<>(name, payloadType, Objects.requireNonNull(options, "options"), null,
+            Objects.requireNonNull(handler, "handler"), null);
     }
 
     public static <T> InternalTopic<T> batch(String name, TypeRef<T> payloadType, TopicOptions options, BatchHandler<T> handler) {
-        return new InternalTopic<>(
-            name,
-            payloadType,
-            Objects.requireNonNull(options, "options"),
-            null,
-            null,
-            Objects.requireNonNull(handler, "handler")
-        );
+        return new InternalTopic<>(name, payloadType, Objects.requireNonNull(options, "options"), null,
+            null, Objects.requireNonNull(handler, "handler"));
     }
 
     /** Like {@link #of}, but {@code configurer} starts from the engine's default options. */
@@ -74,14 +62,8 @@ public record InternalTopic<T>(
         Consumer<TopicOptions.Builder> configurer,
         TaskHandler<T> handler
     ) {
-        return new InternalTopic<>(
-            name,
-            payloadType,
-            null,
-            Objects.requireNonNull(configurer, "configurer"),
-            Objects.requireNonNull(handler, "handler"),
-            null
-        );
+        return new InternalTopic<>(name, payloadType, null, Objects.requireNonNull(configurer, "configurer"),
+            Objects.requireNonNull(handler, "handler"), null);
     }
 
     /** Like {@link #batch}, but {@code configurer} starts from the engine's default options. */
@@ -91,14 +73,8 @@ public record InternalTopic<T>(
         Consumer<TopicOptions.Builder> configurer,
         BatchHandler<T> handler
     ) {
-        return new InternalTopic<>(
-            name,
-            payloadType,
-            null,
-            Objects.requireNonNull(configurer, "configurer"),
-            null,
-            Objects.requireNonNull(handler, "handler")
-        );
+        return new InternalTopic<>(name, payloadType, null, Objects.requireNonNull(configurer, "configurer"),
+            null, Objects.requireNonNull(handler, "handler"));
     }
 
     public static <T> InternalTopic<T> producerOnly(String name, TypeRef<T> payloadType, @Nullable TopicOptions options) {

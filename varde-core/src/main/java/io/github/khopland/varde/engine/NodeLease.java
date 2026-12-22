@@ -1,0 +1,169 @@
+package io.github.khopland.varde.engine;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * This node's row in {@code varde.node}. Its heartbeats keep the lease that lets it claim; when they stop, the node is
+ * fenced: it claims and commits nothing more, because other nodes may run its tasks again.
+ */
+final class NodeLease {
+
+    private static final Sql REGISTER = Sql.load("node/register");
+    private static final Sql HEARTBEAT = Sql.load("node/heartbeat");
+    private static final Sql CANCEL_REQUESTS = Sql.load("node/cancel_requests");
+    private static final Sql ORDERINGS = Sql.load("topic/orderings");
+    private static final Sql HELD = Sql.load("node/held");
+    private static final Sql STOP = Sql.load("node/stop");
+
+    private final VardeEngine engine;
+    /** Held while the lease is written, so that a stop or a test clock change never meets a heartbeat. */
+    final ReentrantLock lock = new ReentrantLock(true);
+    volatile long id = -1;
+    volatile boolean fenced;
+    volatile boolean healthy;
+    volatile @Nullable Instant lastHeartbeatAt;
+    private volatile long renewedNanos;
+    /** A claim or commit failed without an answer: the database may hold tasks for this node that it does not run. */
+    volatile boolean suspectLost;
+    private Map<Long, Integer> lost = Map.of();
+
+    NodeLease(VardeEngine engine) {
+        this.engine = engine;
+    }
+
+    /** A node that runs no tasks has no lease to lose; it gets id 0. */
+    void register(boolean processes) {
+        long start = System.nanoTime();
+        id = !processes ? 0 : engine.tx.auto(conn -> engine.db.sql(REGISTER).set("name", engine.config.nodeName())
+            .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> rs.getLong(1))).getFirst();
+        fenced = false;
+        renewed(start);
+    }
+
+    void renewed(long startNanos) {
+        renewedNanos = startNanos;
+        lastHeartbeatAt = Instant.now();
+        healthy = true;
+    }
+
+    /** Whether this node must not touch its tasks any more: it lost its lease, or may have. */
+    boolean isFenced() {
+        if (!fenced && id > 0 && !engine.closed
+                && System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {
+            fence("no heartbeat succeeded for almost its whole lease");
+        }
+        return fenced;
+    }
+
+    static long maxSilentNanos(Duration heartbeatInterval, Duration nodeLease) {
+        long interval = heartbeatInterval.toNanos();
+        long lease = nodeLease.toNanos();
+        return lease - Math.min(Math.max(interval, lease / 4), Math.max(0L, (lease - interval) / 2));
+    }
+
+    private void fence(String reason) {
+        synchronized (this) { // the first to notice wakes the workers, and holds nothing they may wait for
+            if (fenced) {
+                return;
+            }
+            fenced = true;
+        }
+        healthy = false;
+        VardeEngine.log.error("Varde node {} is FENCED and stops working: {}", id, reason);
+        engine.wakeAll();
+    }
+
+    void heartbeat() {
+        long start = System.nanoTime();
+        lock.lock();
+        try {
+            if (engine.closed || id <= 0 || isFenced()) {
+                return;
+            }
+            boolean alive = engine.tx.heartbeat(conn -> {
+                List<Long> running = List.copyOf(engine.activeTasks.keySet());
+                try (Db.Results results = engine.db.run(conn, List.of(
+                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis()),
+                        engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
+                        engine.db.sql(ORDERINGS).set("topics", List.copyOf(engine.workers.keySet()))))) {
+                    boolean renewed = results.count() == 1;
+                    for (long taskId : results.list(rs -> rs.getLong(1))) {
+                        ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
+                        if (task != null) {
+                            task.requestCancel();
+                        }
+                    }
+                    results.list(rs -> {
+                        TopicWorker<?> worker = engine.workers.get(rs.getInt("id"));
+                        if (worker != null) {
+                            worker.ordering = rs.getInt("ordering");
+                            worker.laneBlocking = rs.getBoolean("lane_blocking");
+                        }
+                        return rs;
+                    });
+                    return renewed;
+                }
+            });
+            observe(alive, start);
+            if (!alive) {
+                fence("its lease expired or another node stopped it");
+                return;
+            }
+            renewed(start);
+            requeueLost();
+        } catch (RuntimeException e) {
+            healthy = false;
+            observe(false, start);
+            VardeEngine.log.warn("Varde heartbeat failed for node {}: {}", id, e.getMessage());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void observe(boolean alive, long startNanos) {
+        engine.observe(() -> engine.config.observer().onHeartbeat(alive, Duration.ofNanos(System.nanoTime() - startNanos)));
+    }
+
+    /** Puts back tasks that the database says run here but do not, once two looks in a row found the same claim. */
+    private void requeueLost() {
+        if (!suspectLost && lost.isEmpty()) {
+            return;
+        }
+        Map<Long, Integer> held = new HashMap<>();
+        Map<Long, Integer> twice = new HashMap<>();
+        engine.tx.heartbeat(conn -> engine.db.sql(HELD).set("node", id).set("ids", List.copyOf(engine.activeTasks.keySet()))
+            .list(conn, rs -> Map.entry(rs.getLong("task_id"), rs.getInt("claims")))).forEach(task -> {
+                boolean seen = task.getValue().equals(lost.get(task.getKey())) && !engine.activeTasks.containsKey(task.getKey());
+                (seen ? twice : held).put(task.getKey(), task.getValue());
+            });
+        suspectLost = false;
+        lost = held;
+        if (!twice.isEmpty()) {
+            List<TaskStore.Settled> settled = engine.tx.heartbeat(conn -> engine.tasks.settleLost(conn, twice));
+            VardeEngine.log.warn("Node {} put back {} task(s) that it had lost track of", id, settled.size());
+            engine.afterSettled(settled);
+        }
+    }
+
+    /** Ends the lease and puts back what still runs here. */
+    void stop() {
+        lock.lock();
+        try {
+            if (id > 0 && !fenced) {
+                engine.afterSettled(engine.tx.heartbeat(conn -> {
+                    engine.db.sql(STOP).set("node", id).update(conn);
+                    return engine.tasks.settleNodeless(conn, id);
+                }));
+            }
+        } finally {
+            healthy = false;
+            lock.unlock();
+        }
+    }
+}

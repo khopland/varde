@@ -49,7 +49,6 @@ public final class VardeTestClock implements Supplier<Duration> {
         VardeEngine e = engine;
         if (e != null) {
             e.runHousekeepingOnce();
-            e.wakeHousekeeper();
         }
     }
 

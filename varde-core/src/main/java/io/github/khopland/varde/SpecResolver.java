@@ -5,7 +5,6 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +13,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 
@@ -29,30 +30,15 @@ import org.jspecify.annotations.Nullable;
 public final class SpecResolver {
 
     /** Resolved topic name and generic payload type for a {@link TopicSpec} class. */
-    public record TopicDescriptor<T>(String name, TypeRef<T> payloadType) {
-        public TopicDescriptor {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(payloadType, "payloadType");
-            if (name.isBlank()) {
-                throw new IllegalArgumentException("Topic name must not be blank");
-            }
-        }
-    }
+    public record TopicDescriptor<T>(String name, TypeRef<T> payloadType) {}
 
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$");
 
-    private static final List<String> DEFAULT_SUFFIXES = List.of(
-        "BatchTopicHandler",
-        "PipelineHandler",
-        "KeyTopicHandler",
-        "TopicHandler",
-        "WorkflowHandler",
-        "FeedHandler",
-        "Handler",
-        "Topic",
-        "Workflow",
-        "Feed"
-    );
+    private static final Pattern SUFFIX = Pattern.compile(
+        "(?<=.)(?:(?:BatchTopic|Pipeline|KeyTopic|Topic|Workflow|Feed)?Handler|Topic|Workflow|Feed)$");
+
+    /** Where a word starts: {@code orderPaid}, {@code v2Orders}, {@code HTTPServer}. */
+    private static final Pattern WORD = Pattern.compile("(?<=[\\p{Ll}\\d])(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})|[_$]+");
 
     private static final Set<Class<?>> CORE_TOPIC_SPI_BASES = Set.of(
         TopicSpec.class,
@@ -85,7 +71,6 @@ public final class SpecResolver {
      */
     @SuppressWarnings("unchecked")
     public static <T> TopicDescriptor<T> resolveTopic(Class<? extends TopicSpec<T>> specClass) {
-        Objects.requireNonNull(specClass, "specClass");
         return (TopicDescriptor<T>) TOPIC_CACHE.get(specClass);
     }
 
@@ -93,7 +78,6 @@ public final class SpecResolver {
      * Resolves the {@link TopicDescriptor} for a {@link TopicSpec} class with unknown payload type.
      */
     public static TopicDescriptor<?> resolveTopicRaw(Class<?> specClass) {
-        Objects.requireNonNull(specClass, "specClass");
         if (!TopicSpec.class.isAssignableFrom(specClass)) {
             throw new IllegalArgumentException(specClass.getName() + " does not implement TopicSpec");
         }
@@ -107,7 +91,6 @@ public final class SpecResolver {
 
     /** Resolves the persisted name for a signal, state, or general annotated/named class. */
     public static String resolveName(Class<?> type) {
-        Objects.requireNonNull(type, "type");
         return SIMPLE_NAME_CACHE.get(type);
     }
 
@@ -158,7 +141,7 @@ public final class SpecResolver {
         @Nullable Class<?> rootSpec,
         Set<Class<?>> ignoredSpiBases
     ) {
-        Class<?> unwrapped = unwrapProxy(Objects.requireNonNull(type, "type"));
+        Class<?> unwrapped = unwrapProxy(type);
         if (rootSpec == null || unwrapped.isInterface()) {
             return unwrapped;
         }
@@ -168,19 +151,8 @@ public final class SpecResolver {
             return unwrapped;
         }
         // Keep only the most specific (leaf) sub-interfaces
-        List<Class<?>> leaves = new ArrayList<>();
-        for (Class<?> c : candidates) {
-            boolean isSuperOfAnother = false;
-            for (Class<?> other : candidates) {
-                if (other != c && c.isAssignableFrom(other)) {
-                    isSuperOfAnother = true;
-                    break;
-                }
-            }
-            if (!isSuperOfAnother) {
-                leaves.add(c);
-            }
-        }
+        List<Class<?>> leaves = candidates.stream()
+            .filter(c -> candidates.stream().noneMatch(other -> other != c && c.isAssignableFrom(other))).toList();
         if (leaves.size() > 1) {
             throw new IllegalArgumentException(
                 unwrapped.getName() + " implements multiple unrelated " + rootSpec.getSimpleName()
@@ -191,15 +163,8 @@ public final class SpecResolver {
 
     /** Unwraps common DI/AOP generated proxy subclasses (Spring CGLIB, Quarkus, Micronaut). */
     public static Class<?> unwrapProxy(Class<?> clazz) {
-        Class<?> current = Objects.requireNonNull(clazz, "clazz");
-        while (isProxySubclass(current)) {
-            Class<?> superClass = current.getSuperclass();
-            if (superClass == null || superClass == Object.class || superClass == Proxy.class) {
-                break;
-            }
-            current = superClass;
-        }
-        return current;
+        Class<?> parent = clazz.getSuperclass();
+        return isProxySubclass(clazz) && parent != null && parent != Object.class ? unwrapProxy(parent) : clazz;
     }
 
     private static boolean isProxySubclass(Class<?> clazz) {
@@ -219,8 +184,6 @@ public final class SpecResolver {
      * implemented by {@code clazz}, substituting intermediate {@link TypeVariable} bindings.
      */
     public static Type resolveTypeArgument(Class<?> clazz, Class<?> targetInterface, int argIndex) {
-        Objects.requireNonNull(clazz, "clazz");
-        Objects.requireNonNull(targetInterface, "targetInterface");
         Class<?> unwrapped = unwrapProxy(clazz);
         Type resolved = findTypeArgument(unwrapped, targetInterface, argIndex, Map.of());
         if (resolved == null) {
@@ -244,37 +207,8 @@ public final class SpecResolver {
 
     /** Converts a simple class name to kebab-case after stripping one conventional suffix. */
     public static String deriveKebabName(String simpleName) {
-        String base = simpleName;
-        for (String suffix : DEFAULT_SUFFIXES) {
-            if (base.endsWith(suffix) && base.length() > suffix.length()) {
-                base = base.substring(0, base.length() - suffix.length());
-                break;
-            }
-        }
-        StringBuilder out = new StringBuilder(base.length() + 8);
-        for (int i = 0; i < base.length(); i++) {
-            char c = base.charAt(i);
-            if (c == '_' || c == '$') {
-                if (!out.isEmpty() && out.charAt(out.length() - 1) != '-') {
-                    out.append('-');
-                }
-                continue;
-            }
-            if (Character.isUpperCase(c)) {
-                if (i > 0 && !out.isEmpty() && out.charAt(out.length() - 1) != '-') {
-                    char prev = base.charAt(i - 1);
-                    boolean prevLowerOrDigit = Character.isLowerCase(prev) || Character.isDigit(prev);
-                    boolean nextLower = (i + 1 < base.length()) && Character.isLowerCase(base.charAt(i + 1));
-                    if (prevLowerOrDigit || (Character.isUpperCase(prev) && nextLower)) {
-                        out.append('-');
-                    }
-                }
-                out.append(Character.toLowerCase(c));
-            } else {
-                out.append(c);
-            }
-        }
-        return out.toString().toLowerCase(Locale.ROOT);
+        String words = WORD.matcher(SUFFIX.matcher(simpleName).replaceFirst("")).replaceAll("-");
+        return (words.startsWith("-") ? words.substring(1) : words).toLowerCase(Locale.ROOT);
     }
 
     private static TopicDescriptor<?> computeTopicDescriptor(Class<?> specClass) {
@@ -311,86 +245,46 @@ public final class SpecResolver {
         }
     }
 
+    /** Looks for {@code target} above {@code type}, whose own type variables stand for {@code bindings}. */
     private static @Nullable Type findTypeArgument(
-        Class<?> current,
-        Class<?> targetInterface,
-        int argIndex,
-        Map<TypeVariable<?>, Type> bindings
+        @Nullable Type type, Class<?> target, int argIndex, Map<TypeVariable<?>, Type> bindings
     ) {
-        for (Type genericIface : current.getGenericInterfaces()) {
-            Type found = inspectGenericSuper(genericIface, targetInterface, argIndex, bindings);
+        Class<?> raw;
+        Map<TypeVariable<?>, Type> own = new HashMap<>();
+        if (type instanceof ParameterizedType generic) {
+            raw = (Class<?>) generic.getRawType();
+            Type[] args = generic.getActualTypeArguments();
+            if (raw == target) {
+                return substitute(args[argIndex], bindings);
+            }
+            for (int i = 0; i < args.length; i++) {
+                own.put(raw.getTypeParameters()[i], substitute(args[i], bindings));
+            }
+        } else if (type instanceof Class<?> plain && plain != target) {
+            raw = plain;
+        } else {
+            return null; // the top, or target without its type arguments
+        }
+        for (Type parent : raw.getGenericInterfaces()) {
+            Type found = findTypeArgument(parent, target, argIndex, own);
             if (found != null) {
                 return found;
             }
         }
-        Type genericSuper = current.getGenericSuperclass();
-        if (genericSuper != null && genericSuper != Object.class) {
-            return inspectGenericSuper(genericSuper, targetInterface, argIndex, bindings);
-        }
-        return null;
-    }
-
-    private static @Nullable Type inspectGenericSuper(
-        Type superType,
-        Class<?> targetInterface,
-        int argIndex,
-        Map<TypeVariable<?>, Type> currentBindings
-    ) {
-        if (superType instanceof ParameterizedType pt) {
-            Class<?> raw = (Class<?>) pt.getRawType();
-            Type[] actualArgs = pt.getActualTypeArguments();
-            if (raw == targetInterface) {
-                return substitute(actualArgs[argIndex], currentBindings);
-            }
-            TypeVariable<?>[] typeParams = raw.getTypeParameters();
-            Map<TypeVariable<?>, Type> nextBindings = new HashMap<>();
-            for (int i = 0; i < typeParams.length && i < actualArgs.length; i++) {
-                nextBindings.put(typeParams[i], substitute(actualArgs[i], currentBindings));
-            }
-            return findTypeArgument(raw, targetInterface, argIndex, nextBindings);
-        }
-        if (superType instanceof Class<?> raw) {
-            if (raw == targetInterface) {
-                return null; // raw implementation without type arguments
-            }
-            return findTypeArgument(raw, targetInterface, argIndex, Map.of());
-        }
-        return null;
+        return findTypeArgument(raw.getGenericSuperclass(), target, argIndex, own);
     }
 
     private static Type substitute(Type type, Map<TypeVariable<?>, Type> bindings) {
-        if (type instanceof TypeVariable<?> tv) {
-            Type bound = bindings.get(tv);
-            return bound != null ? bound : type;
-        }
-        if (type instanceof ParameterizedType pt) {
-            Type[] args = pt.getActualTypeArguments();
-            Type[] resolvedArgs = new Type[args.length];
-            boolean changed = false;
-            for (int i = 0; i < args.length; i++) {
-                resolvedArgs[i] = substitute(args[i], bindings);
-                if (!Objects.equals(resolvedArgs[i], args[i])) {
-                    changed = true;
-                }
-            }
-            if (!changed) {
-                return pt;
-            }
-            Type owner = pt.getOwnerType() != null ? substitute(pt.getOwnerType(), bindings) : null;
-            return new ResolvedParameterizedType((Class<?>) pt.getRawType(), owner, List.of(resolvedArgs));
-        }
-        if (type instanceof GenericArrayType gat) {
-            Type comp = substitute(gat.getGenericComponentType(), bindings);
-            return Objects.equals(comp, gat.getGenericComponentType()) ? gat : new ResolvedGenericArrayType(comp);
-        }
-        return type;
+        return switch (type) {
+            case TypeVariable<?> variable -> bindings.getOrDefault(variable, variable);
+            case ParameterizedType generic -> new Generic((Class<?>) generic.getRawType(), generic.getOwnerType(),
+                Stream.of(generic.getActualTypeArguments()).map(arg -> substitute(arg, bindings)).toList());
+            case GenericArrayType array -> new GenericArray(substitute(array.getGenericComponentType(), bindings));
+            default -> type;
+        };
     }
 
     private static String validateName(String name, Class<?> source) {
-        if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException(
-                "Resolved name for " + source.getName() + " must not be null or blank");
-        }
         if (!SAFE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(
                 "Invalid name '" + name + "' for " + source.getName()
@@ -399,14 +293,11 @@ public final class SpecResolver {
         return name;
     }
 
-    private record ResolvedParameterizedType(
-        Class<?> rawType,
-        @Nullable Type ownerType,
-        List<Type> actualTypeArguments
-    ) implements ParameterizedType {
+    /** Equal to the JDK's own {@link ParameterizedType} of the same type, and it to this one. */
+    private record Generic(Class<?> rawType, @Nullable Type ownerType, List<Type> arguments) implements ParameterizedType {
         @Override
         public Type[] getActualTypeArguments() {
-            return actualTypeArguments.toArray(Type[]::new);
+            return arguments.toArray(Type[]::new);
         }
 
         @Override
@@ -420,59 +311,44 @@ public final class SpecResolver {
         }
 
         @Override
-        public boolean equals(Object o) {
-            if (this == o) {
-                return true;
-            }
-            if (!(o instanceof ParameterizedType other)) {
-                return false;
-            }
-            return Objects.equals(ownerType, other.getOwnerType())
-                && Objects.equals(rawType, other.getRawType())
-                && java.util.Arrays.equals(getActualTypeArguments(), other.getActualTypeArguments());
+        public boolean equals(@Nullable Object o) {
+            return o instanceof ParameterizedType other && rawType.equals(other.getRawType())
+                && Objects.equals(ownerType, other.getOwnerType())
+                && arguments.equals(List.of(other.getActualTypeArguments()));
         }
 
         @Override
         public int hashCode() {
-            return java.util.Arrays.hashCode(getActualTypeArguments())
-                ^ Objects.hashCode(ownerType)
-                ^ Objects.hashCode(rawType);
+            return arguments.hashCode() ^ Objects.hashCode(ownerType) ^ rawType.hashCode();
         }
 
         @Override
         public String toString() {
-            StringBuilder sb = new StringBuilder(rawType.getName()).append('<');
-            for (int i = 0; i < actualTypeArguments.size(); i++) {
-                if (i > 0) {
-                    sb.append(", ");
-                }
-                sb.append(actualTypeArguments.get(i).getTypeName());
-            }
-            return sb.append('>').toString();
+            return rawType.getName()
+                + arguments.stream().map(Type::getTypeName).collect(Collectors.joining(", ", "<", ">"));
         }
     }
 
-    private record ResolvedGenericArrayType(Type genericComponentType) implements GenericArrayType {
+    /** Equal to the JDK's own {@link GenericArrayType} of the same type, and it to this one. */
+    private record GenericArray(Type component) implements GenericArrayType {
         @Override
         public Type getGenericComponentType() {
-            return genericComponentType;
+            return component;
         }
 
         @Override
-        public boolean equals(Object o) {
-            return this == o
-                || (o instanceof GenericArrayType other
-                    && Objects.equals(genericComponentType, other.getGenericComponentType()));
+        public boolean equals(@Nullable Object o) {
+            return o instanceof GenericArrayType other && component.equals(other.getGenericComponentType());
         }
 
         @Override
         public int hashCode() {
-            return Objects.hashCode(genericComponentType);
+            return component.hashCode();
         }
 
         @Override
         public String toString() {
-            return genericComponentType.getTypeName() + "[]";
+            return component.getTypeName() + "[]";
         }
     }
 }

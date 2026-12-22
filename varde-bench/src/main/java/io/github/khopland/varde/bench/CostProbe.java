@@ -26,8 +26,8 @@ import org.jspecify.annotations.Nullable;
  */
 final class CostProbe {
 
-    /** Statements that claim work: the FIFO pick and the SINGULAR shard lock and candidate search. */
-    static final Pattern CLAIM = Pattern.compile("picked AS|locked_shards|active_idents|shard_candidates");
+    /** Statements that claim work, on every ordering. */
+    static final Pattern CLAIM = Pattern.compile("picked AS");
 
     private final DataSource ds;
     private final BenchDb db;

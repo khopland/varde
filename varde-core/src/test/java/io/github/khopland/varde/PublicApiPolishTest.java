@@ -102,9 +102,9 @@ class PublicApiPolishTest {
         assertThatIllegalArgumentException().isThrownBy(() ->
             VardeAdmin.Selector.builder("demo").afterTaskId(-1).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("demo").headers(nullKey));
+            VardeAdmin.Selector.builder("demo").headers(nullKey).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("demo").headers(nullValue));
+            VardeAdmin.Selector.builder("demo").headers(nullValue).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
             new VardeAdmin.Selector("demo", null, null, null, null, null, null, null, null, null, null, 0, 0, nullValue, 10));
     }

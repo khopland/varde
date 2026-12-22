@@ -31,10 +31,7 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
     /** An identifier and payload pair for batch pushes. */
     public record Entry<T>(String identifier, @Nullable T payload) {
         public Entry {
-            Objects.requireNonNull(identifier, "identifier");
-            if (identifier.isBlank()) {
-                throw new IllegalArgumentException("identifier must not be blank");
-            }
+            Checks.notBlank(identifier, "identifier");
         }
 
         public static <T> Entry<T> of(String identifier, @Nullable T payload) {
@@ -52,16 +49,6 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
 
     public Varde varde() {
         return varde;
-    }
-
-    /** Starts a fluent draft builder for a payload-less task on this topic. */
-    public DraftBuilder<T> draft(String identifier) {
-        return draft(identifier, null);
-    }
-
-    /** Starts a fluent draft builder for this topic. */
-    public DraftBuilder<T> draft(String identifier, @Nullable T payload) {
-        return new DraftBuilder<>(this, draftBuilder(identifier, payload));
     }
 
     /**
@@ -132,23 +119,30 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
         return "Topic[" + topicName + "]";
     }
 
-    /** Fluent draft builder bound to a {@link Topic}: a push returns {@code null} when staged on the current task. */
-    public static final class DraftBuilder<T> extends Drafts<T, @Nullable PushResult, DraftBuilder<T>> {
-        private final Topic<T> topic;
+    /**
+     * A task with more options, from {@link Topic#draft(String)}, {@link ConnectionPusher} or {@link TaskPusher}.
+     *
+     * @param <T> payload type
+     * @param <R> what a push returns
+     */
+    public static final class DraftBuilder<T, R extends @Nullable Object> extends DraftOptions<T, DraftBuilder<T, R>> {
+        private final TopicPushes<T, R, ?> topic;
 
-        private DraftBuilder(Topic<T> topic, TaskDraft.Builder<T> delegate) {
-            super(delegate);
+        DraftBuilder(TopicPushes<T, R, ?> topic, String identifier) {
+            super(topic.topicName, topic.payloadType, identifier);
             this.topic = topic;
         }
 
-        @Override
-        DraftBuilder<T> self() {
-            return this;
+        public R push() {
+            return topic.dispatch(build());
         }
 
-        @Override
-        @Nullable PushResult dispatch(TaskDraft<T> draft) {
-            return topic.dispatch(draft);
+        public R replace() {
+            return insertion(Insertion.REPLACE).push();
+        }
+
+        public R coalesce() {
+            return insertion(Insertion.COALESCE).push();
         }
     }
 
@@ -171,14 +165,6 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
             return pusher.pushAll(drafts);
         }
 
-        public ConnectionDraftBuilder<T> draft(String identifier) {
-            return draft(identifier, null);
-        }
-
-        public ConnectionDraftBuilder<T> draft(String identifier, @Nullable T payload) {
-            return new ConnectionDraftBuilder<>(pusher, draftBuilder(identifier, payload));
-        }
-
         public int cancelPending(String identifier) {
             return pusher.cancelPending(topicName, identifier);
         }
@@ -186,26 +172,6 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
         /** Wakes workers after the caller commits the connection. */
         public void afterCommit() {
             pusher.afterCommit();
-        }
-    }
-
-    /** Fluent draft builder bound to an explicit JDBC {@link Connection}. */
-    public static final class ConnectionDraftBuilder<T> extends Drafts<T, PushResult, ConnectionDraftBuilder<T>> {
-        private final Varde.Pusher pusher;
-
-        private ConnectionDraftBuilder(Varde.Pusher pusher, TaskDraft.Builder<T> delegate) {
-            super(delegate);
-            this.pusher = pusher;
-        }
-
-        @Override
-        ConnectionDraftBuilder<T> self() {
-            return this;
-        }
-
-        @Override
-        PushResult dispatch(TaskDraft<T> draft) {
-            return pusher.push(draft);
         }
     }
 
@@ -243,35 +209,6 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
         /** Stages a push reusing {@code task.identifier()}. */
         public void sameKey(@Nullable T payload) {
             task.push(TaskDraft.ofInternal(topicName, payloadType, task.identifier(), payload));
-        }
-
-        public TaskDraftBuilder<T> draft(String identifier) {
-            return draft(identifier, null);
-        }
-
-        public TaskDraftBuilder<T> draft(String identifier, @Nullable T payload) {
-            return new TaskDraftBuilder<>(task, draftBuilder(identifier, payload));
-        }
-    }
-
-    /** Fluent draft builder staged explicitly on a {@link Task}. */
-    public static final class TaskDraftBuilder<T> extends Drafts<T, @Nullable Void, TaskDraftBuilder<T>> {
-        private final Task<?> task;
-
-        private TaskDraftBuilder(Task<?> task, TaskDraft.Builder<T> delegate) {
-            super(delegate);
-            this.task = task;
-        }
-
-        @Override
-        TaskDraftBuilder<T> self() {
-            return this;
-        }
-
-        @Override
-        @Nullable Void dispatch(TaskDraft<T> draft) {
-            task.push(draft);
-            return null;
         }
     }
 }

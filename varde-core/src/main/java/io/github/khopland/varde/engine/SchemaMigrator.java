@@ -74,6 +74,7 @@ public final class SchemaMigrator {
                 // Serialize concurrent node startups migrating the same DB
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 Set<Integer> applied = appliedVersions(stmt);
+                refuseOldSchema(stmt);
                 for (Versioned v : scripts()) {
                     if (!applied.contains(v.version())) {
                         stmt.execute(v.load());
@@ -112,6 +113,17 @@ public final class SchemaMigrator {
             out.add(schema.render(v.load()));
         }
         return List.copyOf(out);
+    }
+
+    /** The schema before version 0.3 cannot be migrated. */
+    private static void refuseOldSchema(Statement stmt) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("SELECT to_regclass('varde.dead_letter') IS NOT NULL")) {
+            rs.next();
+            if (rs.getBoolean(1)) {
+                throw new VardeException("This database has the schema of Varde 0.2 or older, which this version cannot read. "
+                    + "Finish its tasks with the old version, then drop the schema, or configure another schema name");
+            }
+        }
     }
 
     private static Set<Integer> appliedVersions(Statement stmt) throws SQLException {

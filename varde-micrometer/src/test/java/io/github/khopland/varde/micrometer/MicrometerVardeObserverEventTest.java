@@ -34,9 +34,9 @@ class MicrometerVardeObserverEventTest {
 
         observer.onEvent(new TaskEvent.Pushed(topic, 1L, "k", PushResult.Status.ENQUEUED, null, null));
         observer.onEvent(new TaskEvent.Claimed(topic, List.of(run)));
-        observer.onEvent(new TaskEvent.Completed(run, Duration.ofMillis(5), Duration.ofMillis(1)));
+        observer.onEvent(new TaskEvent.Completed(run, Duration.ofMillis(5), Duration.ofMillis(1), null));
         observer.onEvent(new TaskEvent.DeadLettered(run, Duration.ofMillis(5), Duration.ofMillis(1),
-            new IllegalStateException("x"), true));
+            new IllegalStateException("x"), true, null));
         observer.onEvent(new TaskEvent.LostClaim(run, Duration.ofMillis(5), Duration.ofMillis(1),
             Decision.success(), new IllegalStateException("fenced")));
 

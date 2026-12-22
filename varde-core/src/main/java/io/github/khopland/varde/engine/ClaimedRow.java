@@ -1,0 +1,33 @@
+package io.github.khopland.varde.engine;
+
+import java.time.Instant;
+import java.util.Map;
+import org.jspecify.annotations.Nullable;
+
+/** A task this node claimed. {@code claimToken} counts its claims, and fences every write about it. */
+@SuppressWarnings("ArrayRecordComponent")
+record ClaimedRow(
+    long taskId,
+    Instant createdAt,
+    String identifier,
+    int claimToken,
+    int failures,
+    short priority,
+    String contentType,
+    byte @Nullable [] payload,
+    Map<String, String> headers,
+    Map<String, String> systemMeta,
+    @Nullable Long parentId,
+    @Nullable Long rootId,
+    @Nullable Long batchId,
+    boolean lean
+) {
+    /** System meta key holding a FAIR task's fairness key when it is not the identifier. */
+    static final String FAIRNESS_KEY = "fairness_key";
+
+    /** This row without its encoded payload, for holding on to after the payload has been decoded. */
+    ClaimedRow withoutPayload() {
+        return payload == null ? this : new ClaimedRow(taskId, createdAt, identifier, claimToken, failures, priority,
+            contentType, null, headers, systemMeta, parentId, rootId, batchId, lean);
+    }
+}

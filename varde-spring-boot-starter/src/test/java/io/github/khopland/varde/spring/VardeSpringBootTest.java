@@ -231,7 +231,7 @@ class VardeSpringBootTest {
 
         // Simulate a rolling deploy where another node changed the invoices topic ordering in DB
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            st.execute("UPDATE varde.topic SET ordering = 1 WHERE name = 'invoices'");
+            st.execute("UPDATE varde.topic SET settings = settings || '{\"ordering\": \"SINGULAR\"}' WHERE name = 'invoices'");
         }
         try {
             var health = healthIndicator.health();
@@ -240,7 +240,7 @@ class VardeSpringBootTest {
             assertThat(health.getDetails()).containsKey("topicConfigDrifts");
         } finally {
             try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-                st.execute("UPDATE varde.topic SET ordering = 0 WHERE name = 'invoices'");
+                st.execute("UPDATE varde.topic SET settings = settings || '{\"ordering\": \"FIFO\"}' WHERE name = 'invoices'");
             }
         }
         assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
@@ -268,8 +268,8 @@ class VardeSpringBootTest {
         VardeObserver tracePropagator() {
             return new VardeObserver() {
                 @Override
-                public Map<String, String> captureSystemMeta(String topic) {
-                    return Map.of("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+                public PushScope openPushScope(String topic) {
+                    return PushScope.of(Map.of("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
                 }
 
                 @Override

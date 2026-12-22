@@ -211,7 +211,6 @@ class CompleteAndClaimTest {
         ext.tester().drain(PlainTopic.class);
 
         assertThat(ext.varde().admin().stats(PlainTopic.class).ready()).isZero();
-        assertThat(engine().testHooks().prefetchedCount("e1-plain")).isEqualTo(15);
     }
 
     @Test
@@ -223,7 +222,6 @@ class CompleteAndClaimTest {
 
         ext.tester().drain(HookedTopic.class);
 
-        assertThat(engine().testHooks().prefetchedCount("e1-hooked")).isEqualTo(15);
         assertThat(ext.varde().admin().stats(DownstreamTopic.class).ready()).isEqualTo(20);
         try (Connection conn = ext.dataSource().getConnection();
              Statement st = conn.createStatement();
@@ -241,7 +239,6 @@ class CompleteAndClaimTest {
         ext.tester().drain(LimitedTopic.class);
 
         assertThat(ext.varde().admin().stats(LimitedTopic.class).ready()).isZero();
-        assertThat(engine().testHooks().prefetchedCount("e1-limited")).isEqualTo(17);
         assertThat(maxRunning.get()).isBetween(1, 3);
         assertThat(limitInUse.get()).isZero();
     }
@@ -253,9 +250,9 @@ class CompleteAndClaimTest {
         ext.tester().drain(GatedTopic.class);
 
         assertThat(gateOutstanding).hasValue(0);
-        assertThat(engine().testHooks().prefetchedCount("e1-gated")).isEqualTo(6);
-        // first claim 4, prefetches 4 and 2, then an empty prefetch ends the run
-        assertThat(gateLog).startsWith("4:4", "4:4", "4:2", "4:0");
+        assertThat(gateLog.getFirst()).isEqualTo("4:4");
+        assertThat(gateLog).allMatch(entry -> entry.charAt(0) <= '4' && entry.charAt(2) <= entry.charAt(0));
+        assertThat(gateLog.stream().mapToInt(entry -> entry.charAt(2) - '0').sum()).isEqualTo(10);
     }
 
     @Test
@@ -265,6 +262,5 @@ class CompleteAndClaimTest {
         ext.tester().drain(FailingTopic.class);
 
         assertThat(ext.varde().admin().stats(FailingTopic.class).deadLetter()).isEqualTo(10);
-        assertThat(engine().testHooks().prefetchedCount("e1-failing")).isZero();
     }
 }

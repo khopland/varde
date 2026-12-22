@@ -1,11 +1,27 @@
 package io.github.khopland.varde.engine;
 
-import java.sql.Connection;
-import java.sql.SQLException;
+import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Pipeline;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.extension.BatchInterceptor;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TaskInterceptor;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -14,510 +30,450 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
-
-import io.github.khopland.varde.BatchContextRegistration;
-import io.github.khopland.varde.BatchHandler;
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.PayloadCodec;
-import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.Pipeline;
-import io.github.khopland.varde.Task;
-import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TransactionBinding;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.extension.BatchInterceptor;
-import io.github.khopland.varde.extension.ClaimGate;
-import io.github.khopland.varde.extension.ExtensionContext;
-import io.github.khopland.varde.extension.InternalTopic;
-import io.github.khopland.varde.extension.TaskInterceptor;
-import io.github.khopland.varde.extension.TopicExtension;
-
 import org.jspecify.annotations.Nullable;
 
-/** Start-up (topology freeze, schema, node registration, schedulers, extensions, workers) and graceful shutdown. */
+/** Starts a node and stops it again. */
 final class EngineLifecycle {
 
-    /** How long a forced shutdown waits for interrupted workers before it unregisters the node. */
+    /** How long a forced shutdown waits for handlers to react to their interrupt. */
     static final Duration FORCED_STOP_GRACE = Duration.ofSeconds(2);
 
     private final VardeEngine engine;
-    /** Open while a {@link #close()} is running; replaced under {@code topicLifecycleLock}. */
-    private volatile CountDownLatch closeFinished = new CountDownLatch(0);
-    private volatile @Nullable Thread closingThread;
+    /** Held while the node starts or stops, and to register topics. */
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Map<String, InternalTopic<?>> pending = new LinkedHashMap<>();
+    private final List<TopicExtension> extensions = new CopyOnWriteArrayList<>();
+    volatile Map<String, TopicOptions> workerTopics = Map.of();
+    volatile boolean started;
+    /** Workers finish what they run, and claim nothing more. */
+    volatile boolean draining;
+    volatile @Nullable WakeUpBus bus;
+    private @Nullable ScheduledExecutorService scheduler;
+    private @Nullable ExecutorService slots;
+    private @Nullable Thread housekeeper;
 
     EngineLifecycle(VardeEngine engine) {
         this.engine = engine;
     }
 
-    int persistTopic(Connection conn, InternalTopic<?> reg) throws SQLException {
-        TopicOptions opts = reg.options();
-        return opts != null
-            ? engine.protocol.ensureTopic(conn, reg.name(), opts)
-            : engine.protocol.getOrCreateTopic(conn, reg.name());
+    void register(InternalTopic<?> topic) {
+        lock.lock();
+        try {
+            if (started) {
+                throw new IllegalStateException("Cannot register topic '" + topic.name() + "' after Varde has started");
+            }
+            add(pending, topic);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static void add(Map<String, InternalTopic<?>> topics, InternalTopic<?> topic) {
+        if (topics.putIfAbsent(topic.name(), topic) != null) {
+            throw new IllegalArgumentException("Duplicate topic registration: " + topic.name());
+        }
+    }
+
+    List<String> topicNames() {
+        if (started) {
+            return List.copyOf(engine.topics.keySet());
+        }
+        lock.lock();
+        try {
+            return List.copyOf(pending.keySet());
+        } finally {
+            lock.unlock();
+        }
     }
 
     void start() {
-        engine.topicLifecycleLock.lock();
+        lock.lock();
         try {
-            if (!engine.started.compareAndSet(false, true)) {
+            if (started) {
                 return;
             }
-            engine.draining.set(false);
-            engine.closed.set(false);
-            engine.fenced.set(false);
-
+            started = true;
+            draining = false;
+            engine.closed = false;
             try {
-                freezeTopology();
-
-                OptionalInt poolMax = PoolInfo.maximumSize(engine.rawDataSource);
-                if (poolMax.isPresent() && engine.maxDbInFlight > poolMax.getAsInt()) {
-                    VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
-                        engine.maxDbInFlight, poolMax.getAsInt());
-                }
-
-                if (engine.migrateSchema) {
-                    SchemaMigrator.migrate(engine.rawDataSource, engine.schema);
-                }
-
-                List<InternalTopic<?>> startupRegs = List.copyOf(engine.registrations.values());
-                // M-9: Anchor local lease watchdog BEFORE the registration transaction starts
-                long regStartNanos = System.nanoTime();
-                Map<String, Integer> startupTopicIds = new HashMap<>();
-                long id = engine.tx.inTransaction(engine.dataSource, conn -> {
-                    for (InternalTopic<?> reg : startupRegs) {
-                        startupTopicIds.put(reg.name(), persistTopic(conn, reg));
-                    }
-                    return engine.processingEnabled ? engine.protocol.registerNode(conn, engine.nodeName, engine.nodeLease) : 0L;
-                });
-                engine.nodeId.set(id);
-                // Only now: ids read or created by a transaction that rolled back must never be cached
-                engine.topicIds.putAll(startupTopicIds);
-                engine.lastHeartbeatOk.set(true);
-                engine.lastHeartbeatAt.set(Instant.now());
-                engine.lastHeartbeatSuccessNanos.set(engine.processingEnabled ? regStartNanos : 0L);
-
-                this.engine.notifyScheduler = singleThreadScheduler("varde-notify-" + id, true);
-                boolean shouldListen = engine.processingEnabled && engine.listenNotifications;
-                this.engine.wakeUpBus = new WakeUpBus(
-                    engine.rawDataSource,
-                    id,
-                    engine.listenNotifications,
-                    shouldListen,
-                    engine.notifyScheduler,
-                    engine::wakeTopic,
-                    engine::wakeTopicForGate,
-                    engine::onListenEstablished,
-                    WakeUpBus.DEFAULT_COALESCE_WINDOW,
-                    engine.schema.notifyChannel()
-                );
-                this.engine.wakeUpBus.start();
-
-                if (engine.processingEnabled) {
-                    ScheduledExecutorService deadlines = singleThreadScheduler("varde-deadline-" + id, true);
-                    this.engine.deadlineScheduler = deadlines;
-                    var _ = deadlines.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines,
-                        DeadlineGuard.SWEEP_INTERVAL_MILLIS, DeadlineGuard.SWEEP_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
-                    this.engine.workerExecutor = Executors.newVirtualThreadPerTaskExecutor();
-                }
-
-                // Every node starts its extensions: push-only nodes still run their push interceptors, and
-                // onStart/onClose must bracket those (workerTopics() is empty and nodeId() is 0 there)
-                startExtensions();
-
-                if (!engine.processingEnabled) {
-                    return;
-                }
-
-                this.engine.heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                    Thread.ofPlatform().daemon(true).name("varde-hb-" + id).unstarted(r));
-                this.engine.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(r ->
-                    Thread.ofPlatform().daemon(true).name("varde-maint-" + id).unstarted(r));
-
-                long hbMs = engine.heartbeatInterval.toMillis();
-                // Fixed rate: the lease is renewed every interval, not every interval plus the tick's own duration
-                var _ = engine.heartbeatScheduler.scheduleAtFixedRate(engine.housekeeper::runHeartbeatTick, hbMs, hbMs, TimeUnit.MILLISECONDS);
-
-                // Retention purges, node/error pruning, and optional index maintenance
-                var _ = engine.maintenanceScheduler.scheduleWithFixedDelay(engine.housekeeper::runMaintenance, 1, 6, TimeUnit.HOURS);
-
-                this.engine.housekeeperThread = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::housekeepLoop);
-
-                for (InternalTopic<?> reg : startupRegs) {
-                    if (engine.enabledWorkerTopics.contains(reg.name())) {
-                        int tid = Objects.requireNonNull(engine.topicIds.get(reg.name()));
-                        startTopicWorker(tid, reg);
-                    }
-                }
+                startNode();
             } catch (Throwable t) {
-                // Nothing may claim or commit for this attempt any more. start() resets the flag when retried.
-                engine.draining.set(true);
-                for (TopicWorker<?> worker : engine.workersByTopicId.values()) {
-                    worker.workerDraining.set(true);
+                try {
+                    stopNode(Duration.ZERO);
+                } catch (RuntimeException e) {
+                    t.addSuppressed(e);
                 }
-                if (engine.workerExecutor != null) {
-                    engine.workerExecutor.shutdownNow();
-                    awaitForcedStop(engine.workerExecutor);
-                    engine.workerExecutor = null;
-                }
-                if (engine.heartbeatScheduler != null) {
-                    engine.heartbeatScheduler.shutdownNow();
-                    engine.heartbeatScheduler = null;
-                }
-                if (engine.maintenanceScheduler != null) {
-                    engine.maintenanceScheduler.shutdownNow();
-                    engine.maintenanceScheduler = null;
-                }
-                if (engine.deadlineScheduler != null) {
-                    engine.deadlineScheduler.shutdownNow();
-                    engine.deadlineScheduler = null;
-                }
-                if (engine.housekeeperThread != null) {
-                    engine.housekeeperThread.interrupt();
-                    engine.housekeeperThread = null;
-                }
-                closeStartedExtensions();
-                if (engine.wakeUpBus != null) {
-                    engine.wakeUpBus.close();
-                    engine.wakeUpBus = null;
-                }
-                if (engine.notifyScheduler != null) {
-                    engine.notifyScheduler.shutdownNow();
-                    engine.notifyScheduler = null;
-                }
-                RuntimeException unregisterFailure = unregisterNode();
-                if (unregisterFailure != null) {
-                    t.addSuppressed(unregisterFailure);
-                }
-                engine.nodeId.set(-1L);
-                engine.lastHeartbeatOk.set(false);
-                engine.lastHeartbeatSuccessNanos.set(0L);
-                engine.workersByTopicId.clear();
+                engine.topics.clear();
                 engine.topicIds.clear();
-                engine.registrations.clear();
-                engine.enabledWorkerTopics.clear();
-                engine.activeWorkerTopicOptions.clear();
-                engine.includeTopicPatterns = List.of();
-                engine.excludeTopicPatterns = List.of();
-                // L7: Reset started flag if startup fails so caller can retry or inspect cleanly
-                engine.started.set(false);
+                engine.workers.clear();
+                workerTopics = Map.of();
+                engine.lease.id = -1;
+                started = false;
                 throw t;
             }
         } finally {
-            engine.topicLifecycleLock.unlock();
+            lock.unlock();
         }
     }
 
-    private void freezeTopology() {
-        Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
-        for (InternalTopic<?> pending : engine.pendingTopics.values()) {
-            InternalTopic<?> built = engine.resolveOptions(pending);
-            if (resolved.putIfAbsent(built.name(), built) != null) {
-                throw new IllegalArgumentException("Duplicate topic registration: " + built.name());
-            }
+    private void startNode() {
+        EngineConfig config = engine.config;
+        resolveTopics();
+        OptionalInt poolSize = PoolInfo.maximumSize(config.dataSource());
+        if (poolSize.isPresent() && config.maxDbInFlight() > poolSize.getAsInt()) {
+            VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
+                config.maxDbInFlight(), poolSize.getAsInt());
         }
-
-        // Let companion extensions (e.g. VardeFeeds, VardeWorkflows) freeze their registries and add driver topics
-        for (TopicExtension ext : engine.extensions) {
-            ext.onBeforeStart(topic -> {
-                Objects.requireNonNull(topic, "topic");
-                InternalTopic<?> bound = engine.resolveOptions(topic);
-                if (resolved.putIfAbsent(bound.name(), bound) != null) {
-                    throw new IllegalArgumentException("Duplicate topic registration: " + bound.name());
-                }
-            });
+        if (config.migrateSchema()) {
+            SchemaMigrator.migrate(config.dataSource(), config.schema());
         }
-
-        // Apply and validate topic overrides (fail fast on typos / unknown topics)
-        for (Map.Entry<String, List<UnaryOperator<TopicOptions>>> entry : engine.topicOverrides.entrySet()) {
-            String name = entry.getKey();
-            InternalTopic<?> existing = resolved.get(name);
-            if (existing == null) {
-                throw new IllegalArgumentException(
-                    "Cannot override options for unregistered topic '" + name + "' (registered: " + resolved.keySet() + ")");
+        engine.topicIds.putAll(engine.tx.<Map<String, Integer>>tx(conn -> {
+            Map<String, Integer> ids = new HashMap<>();
+            for (InternalTopic<?> topic : engine.topics.values()) {
+                TopicOptions options = topic.options();
+                ids.put(topic.name(), options != null ? engine.topicStore.ensure(conn, topic.name(), options)
+                    : engine.topicStore.idOf(conn, topic.name(), null));
             }
-            TopicOptions updated = existing.options();
-            if (updated == null) {
-                throw new IllegalArgumentException(
-                    "Cannot override options for non-owning producer topic '" + name + "'");
-            }
-            for (UnaryOperator<TopicOptions> fn : entry.getValue()) {
-                updated = Objects.requireNonNull(fn.apply(updated), "TopicOptions override returned null for " + name);
-            }
-            resolved.put(name, existing.withOptions(updated));
-        }
+            return ids;
+        }));
+        engine.lease.register(config.processingEnabled());
 
-        // Resolve and validate include/exclude topic routing patterns (fail fast on unmatched patterns)
-        Set<String> allNames = resolved.keySet();
-        engine.includeTopicPatterns = compileAndValidatePatterns("include", engine.includeTopicGlobs, allNames);
-        engine.excludeTopicPatterns = compileAndValidatePatterns("exclude", engine.excludeTopicGlobs, allNames);
-
-        engine.registrations.clear();
-        engine.enabledWorkerTopics.clear();
-        engine.activeWorkerTopicOptions.clear();
-        engine.pushInterceptorsByTopic.clear();
-
-        for (InternalTopic<?> reg : resolved.values()) {
-            engine.registrations.put(reg.name(), reg);
-            if (engine.isWorkerEnabled(reg)) {
-                engine.enabledWorkerTopics.add(reg.name());
-                TopicOptions opts = reg.options();
-                if (opts != null) {
-                    engine.activeWorkerTopicOptions.put(reg.name(), opts);
-                }
-            }
-        }
-    }
-
-    private static List<Pattern> compileAndValidatePatterns(String kind, List<String> globs, Set<String> registered) {
-        if (globs.isEmpty()) {
-            return List.of();
-        }
-        List<Pattern> compiled = new ArrayList<>(globs.size());
-        for (String glob : globs) {
-            Pattern pattern = compileGlob(glob);
-            boolean matched = false;
-            for (String topic : registered) {
-                if (pattern.matcher(topic).matches()) {
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) {
-                throw new IllegalArgumentException(
-                    "Topic processing " + kind + " pattern '" + glob + "' matched no registered topic (registered: " + registered + ")");
-            }
-            compiled.add(pattern);
-        }
-        return List.copyOf(compiled);
-    }
-
-    private static Pattern compileGlob(String glob) {
-        StringBuilder regex = new StringBuilder("^");
-        int start = 0;
-        for (int i = 0; i < glob.length(); i++) {
-            if (glob.charAt(i) == '*') {
-                if (i > start) {
-                    regex.append(Pattern.quote(glob.substring(start, i)));
-                }
-                regex.append(".*");
-                start = i + 1;
-            }
-        }
-        if (start < glob.length()) {
-            regex.append(Pattern.quote(glob.substring(start)));
-        }
-        regex.append("$");
-        return Pattern.compile(regex.toString());
-    }
-
-    void startExtensions() {
-        if (engine.extensions.isEmpty()) {
+        long id = engine.lease.id;
+        // One thread each for heartbeats, deadlines and notifications, so that none waits for another
+        ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(3,
+            Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
+        timers.setRemoveOnCancelPolicy(true);
+        scheduler = timers;
+        bus = new WakeUpBus(config.dataSource(), config.schema().notifyChannel(), id, config.listenNotifications(),
+            config.processingEnabled() && config.listenNotifications(), timers, engine::wake,
+            () -> engine.workers.values().forEach(TopicWorker::wake));
+        startExtensions();
+        if (!config.processingEnabled()) {
             return;
         }
-        Map<String, TopicOptions> unmodifiableTopics = Collections.unmodifiableMap(engine.activeWorkerTopicOptions);
-        ExtensionContext ctx = new ExtensionContext() {
-            @Override
-            public DataSource dataSource() {
-                return engine.dataSource;
-            }
-
-            @Override
-            public long nodeId() {
-                return engine.nodeId.get();
-            }
-
-            @Override
-            public InstantSource clock() {
-                return engine::engineNow;
-            }
-
-            @Override
-            public Duration clockOffset() {
-                return engine.currentClockOffset();
-            }
-
-            @Override
-            public String schema() {
-                return engine.schema.name();
-            }
-
-            @Override
-            public VardeAdmin admin() {
-                return engine.admin();
-            }
-
-            @Override
-            public Varde varde() {
-                return engine;
-            }
-
-            @Override
-            public PayloadCodecs codecs() {
-                return engine.codecs;
-            }
-
-            @Override
-            public TransactionBinding transactionBinding() {
-                return engine.transactionBinding;
-            }
-
-            @Override
-            public Map<String, TopicOptions> workerTopics() {
-                return unmodifiableTopics;
-            }
-
-            @Override
-            public void wakeTopic(String topic) {
-                engine.wakeTopicForGate(Objects.requireNonNull(topic, "topic"));
-            }
-
-            @Override
-            public void announceReady(String topic) {
-                engine.announceReady(topic);
-                engine.wakeTopicForGate(topic);
-            }
-        };
-
-        for (TopicExtension ext : engine.extensions) {
-            ext.onStart(ctx);
-            engine.startedExtensions.add(ext);
+        long heartbeatMs = config.heartbeatInterval().toMillis();
+        var _ = timers.scheduleAtFixedRate(engine.lease::heartbeat, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
+        long deadlineMs = workerTopics.values().stream()
+            .mapToLong(o -> Math.clamp(o.batchDeadline().toMillis() / 20, 5L, 250L)).min().orElse(250L);
+        var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
+        housekeeper = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::loop);
+        List<TopicWorker<?>> workers = new ArrayList<>();
+        for (String topic : workerTopics.keySet()) {
+            workers.add(worker(Objects.requireNonNull(engine.topics.get(topic))));
+        }
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        slots = executor;
+        for (TopicWorker<?> worker : workers) {
+            engine.workers.put(worker.topicId, worker);
+            worker.start(executor);
         }
     }
 
-    void closeStartedExtensions() {
-        List<TopicExtension> toClose = new ArrayList<>(engine.startedExtensions);
-        engine.startedExtensions.clear();
-        for (int i = toClose.size() - 1; i >= 0; i--) {
-            TopicExtension ext = toClose.get(i);
+    void close() {
+        try {
+            if (!lock.tryLock()) {
+                lock.lockInterruptibly(); // whoever closes the node returns from it when that is done
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            if (!draining) {
+                stopNode(engine.config.shutdownDrainTimeout());
+            }
+        } catch (RuntimeException e) {
+            VardeEngine.log.debug("Node {} stopped without ending its lease: {}", engine.lease.id, e.getMessage());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void stopNode(Duration drainTimeout) {
+        draining = true;
+        engine.wakeAll();
+        if (slots != null) {
+            stopSlots(slots, drainTimeout);
+        }
+        engine.closed = true;
+        for (TopicExtension extension : extensions.reversed()) {
             try {
-                ext.onClose();
+                extension.onClose();
             } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    throw (Error) t;
-                }
-                VardeEngine.log.warn("Extension '{}' onClose() failed: {}", ext.name(), t.getMessage());
+                EngineSupport.rethrowFatal(t);
+                VardeEngine.log.warn("Extension '{}' onClose() failed: {}", extension.name(), t.getMessage());
             }
+        }
+        extensions.clear();
+        WakeUpBus open = bus;
+        if (open != null) {
+            open.close();
+        }
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+        if (housekeeper != null) {
+            housekeeper.interrupt();
+        }
+        engine.lease.stop();
+    }
+
+    /** Lets slots finish until the timeout or an interrupt, then interrupts the handlers that still run. */
+    private static void stopSlots(ExecutorService slots, Duration timeout) {
+        slots.shutdown();
+        boolean interrupted = Thread.interrupted();
+        boolean stopped = false;
+        try {
+            stopped = !interrupted && slots.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        if (!stopped) {
+            slots.shutdownNow();
+            try {
+                if (!slots.awaitTermination(FORCED_STOP_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
+                    VardeEngine.log.warn("Some handlers ignored the interrupt of a forced shutdown; their tasks are requeued");
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
-    <T> void startTopicWorker(int topicId, InternalTopic<T> reg) {
-        String topicName = reg.name();
-        PayloadCodec<T> codec = engine.pushes.resolveCodec(topicName, reg.payloadType());
-        TopicOptions options = Objects.requireNonNull(reg.options(), "Worker topic requires TopicOptions");
+    // ---- topics ----
 
-        List<ClaimGate> claimGates = new ArrayList<>();
-        List<TaskInterceptor> taskInterceptors = new ArrayList<>();
-        List<BatchInterceptor> batchInterceptors = new ArrayList<>();
-        List<BatchContextRegistration<?>> extensionBatchContexts = new ArrayList<>();
-        for (TopicExtension ext : engine.startedExtensions) {
-            if (!ext.appliesTo(topicName, options)) {
-                continue;
+    /** Fixes what the node's topics are and which of them it runs. */
+    private void resolveTopics() {
+        Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
+        pending.values().forEach(topic -> add(resolved, resolveOptions(topic)));
+        for (TopicExtension extension : engine.config.extensions()) {
+            extension.onBeforeStart(topic -> add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic"))));
+        }
+        engine.config.topicOverrides().forEach((name, overrides) -> {
+            InternalTopic<?> topic = resolved.get(name);
+            if (topic == null) {
+                throw new IllegalArgumentException("Cannot override options for unregistered topic '" + name
+                    + "' (registered: " + resolved.keySet() + ")");
             }
-            ClaimGate gate = ext.claimGate(topicName, options);
-            if (gate != null) {
-                claimGates.add(gate);
+            TopicOptions options = topic.options();
+            if (options == null) {
+                throw new IllegalArgumentException("Cannot override options for non-owning producer topic '" + name + "'");
             }
-            if (reg.singleHandler() != null) {
-                TaskInterceptor ti = ext.taskInterceptor(topicName, options);
-                if (ti != null) {
-                    taskInterceptors.add(ti);
-                }
-            } else if (reg.batchHandler() != null) {
-                BatchInterceptor bi = ext.batchInterceptor(topicName, options);
-                if (bi != null) {
-                    batchInterceptors.add(bi);
-                }
+            for (UnaryOperator<TopicOptions> override : overrides) {
+                options = Objects.requireNonNull(override.apply(options), "TopicOptions override returned null for " + name);
             }
-            BatchContextRegistration<?> bc = ext.batchContext(topicName, options);
-            if (bc != null) {
-                extensionBatchContexts.add(bc);
+            resolved.put(name, topic.withOptions(options));
+        });
+        List<Pattern> included = patterns("include", engine.config.includeTopicGlobs(), resolved.keySet());
+        List<Pattern> excluded = patterns("exclude", engine.config.excludeTopicGlobs(), resolved.keySet());
+        Map<String, TopicOptions> worked = new LinkedHashMap<>();
+        resolved.forEach((name, topic) -> {
+            if (engine.config.processingEnabled() && topic.hasWorker()
+                    && (included.isEmpty() || matches(included, name)) && !matches(excluded, name)) {
+                worked.put(name, Objects.requireNonNull(topic.options(), "Worker topic requires TopicOptions"));
+            }
+        });
+        engine.topics.putAll(resolved);
+        workerTopics = Collections.unmodifiableMap(worked);
+    }
+
+    @SuppressWarnings("ReferenceEquality") // Retention.defaults() is a singleton that stands for "not set"
+    private InternalTopic<?> resolveOptions(InternalTopic<?> topic) {
+        Retention retention = engine.config.defaultRetention();
+        TopicOptions options = topic.options();
+        if (topic.configurer() != null) {
+            TopicOptions.Builder builder = TopicOptions.builder().retention(retention);
+            engine.config.defaultTopicOptions().accept(builder);
+            topic.configurer().accept(builder);
+            return topic.withOptions(builder.build());
+        }
+        return options != null && options.retention() == Retention.defaults()
+            ? topic.withOptions(options.toBuilder().retention(retention).build()) : topic;
+    }
+
+    private static boolean matches(Collection<Pattern> patterns, String topic) {
+        return patterns.stream().anyMatch(p -> p.matcher(topic).matches());
+    }
+
+    private static List<Pattern> patterns(String kind, List<String> globs, Set<String> topics) {
+        return globs.stream().map(glob -> {
+            Pattern pattern = Pattern.compile(Arrays.stream(glob.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*")));
+            if (topics.stream().noneMatch(topic -> matches(List.of(pattern), topic))) {
+                throw new IllegalArgumentException("Topic processing " + kind + " pattern '" + glob
+                    + "' matched no registered topic (registered: " + topics + ")");
+            }
+            return pattern;
+        }).toList();
+    }
+
+    // ---- extensions ----
+
+    private void startExtensions() {
+        ExtensionContext context = new Context();
+        for (TopicExtension extension : engine.config.extensions()) {
+            extension.onStart(context);
+            extensions.add(extension);
+        }
+    }
+
+    /** What extensions say about themselves, by extension name. */
+    Map<String, Map<String, String>> diagnostics() {
+        Map<String, Map<String, String>> all = new LinkedHashMap<>();
+        for (TopicExtension extension : extensions) {
+            Map<String, String> diagnostics = engine.observed(Map.of(), extension::diagnostics);
+            if (diagnostics != null && !diagnostics.isEmpty()) {
+                all.computeIfAbsent(extension.name(), _ -> new LinkedHashMap<>()).putAll(diagnostics);
+            }
+        }
+        return all;
+    }
+
+    private final class Context implements ExtensionContext {
+        @Override
+        public DataSource dataSource() {
+            return engine.dataSource;
+        }
+
+        @Override
+        public long nodeId() {
+            return engine.nodeId();
+        }
+
+        @Override
+        public InstantSource clock() {
+            return engine::now;
+        }
+
+        @Override
+        public Duration clockOffset() {
+            return engine.clockOffset();
+        }
+
+        @Override
+        public String schema() {
+            return engine.schema();
+        }
+
+        @Override
+        public VardeAdmin admin() {
+            return engine.admin();
+        }
+
+        @Override
+        public Varde varde() {
+            return engine;
+        }
+
+        @Override
+        public PayloadCodecs codecs() {
+            return engine.config.codecs();
+        }
+
+        @Override
+        public TransactionBinding transactionBinding() {
+            return engine.config.transactionBinding();
+        }
+
+        @Override
+        public Map<String, TopicOptions> workerTopics() {
+            return workerTopics;
+        }
+
+        @Override
+        public void wakeTopic(String topic) {
+            Integer id = engine.topicIds.get(Objects.requireNonNull(topic, "topic"));
+            if (id != null) {
+                engine.wake(true, id);
             }
         }
 
-        List<BatchContextRegistration<?>> matchingContexts = new ArrayList<>();
-        Map<Class<?>, String> boundBy = new HashMap<>();
-        for (BatchContextRegistration<?> ctxReg : engine.batchContexts) {
-            if (!ctxReg.appliesTo(topicName, options)) {
-                continue;
-            }
-            bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
+        @Override
+        public void announceReady(String topic) {
+            engine.announceReady(topic);
+            wakeTopic(topic);
         }
-        for (BatchContextRegistration<?> ctxReg : extensionBatchContexts) {
-            if (!ctxReg.appliesTo(topicName, options)) {
-                continue;
+    }
+
+    private <T> TopicWorker<T> worker(InternalTopic<T> registration) {
+        String topic = registration.name();
+        TopicOptions options = Objects.requireNonNull(registration.options());
+        List<TopicExtension> applying = extensions.stream().filter(e -> e.appliesTo(topic, options)).toList();
+        List<BatchContextRegistration<?>> contexts = new ArrayList<>();
+        Map<Class<?>, String> providers = new HashMap<>();
+        for (BatchContextRegistration<?> context : engine.config.batchContexts()) {
+            if (context.appliesTo(topic, options)) {
+                bind(context, topic, providers, contexts);
             }
-            bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
         }
-        if (reg.batchHandler() instanceof Pipeline<T> pipeline) {
-            for (BatchContextRegistration<?> ctxReg : pipeline.localContexts()) {
-                bindBatchContext(ctxReg, topicName, boundBy, matchingContexts);
+        for (BatchContextRegistration<?> context : each(applying, e -> e.batchContext(topic, options))) {
+            if (context.appliesTo(topic, options)) {
+                bind(context, topic, providers, contexts);
             }
+        }
+        if (registration.batchHandler() instanceof Pipeline<T> pipeline) {
+            pipeline.localContexts().forEach(context -> bind(context, topic, providers, contexts));
             for (Class<?> required : pipeline.requiredContexts()) {
-                if (!boundBy.containsKey(required)) {
-                    throw new IllegalStateException(
-                        "The pipeline on topic '" + topicName + "' uses " + required.getName()
-                            + ", but no BatchContextRegistration provides it for this topic");
+                if (!providers.containsKey(required)) {
+                    throw new IllegalStateException("The pipeline on topic '" + topic + "' uses " + required.getName()
+                        + ", but no BatchContextRegistration provides it for this topic");
                 }
             }
         }
-
-        TaskHandler<T> effectiveSingle = wrapSingleHandler(reg.singleHandler(), taskInterceptors);
-        BatchHandler<T> effectiveBatch = wrapBatchHandler(reg.batchHandler(), batchInterceptors);
-        TopicWorker<T> worker = new TopicWorker<>(
-            engine,
-            topicId,
-            topicName,
-            options,
-            effectiveSingle,
-            effectiveBatch,
-            codec,
-            List.copyOf(claimGates),
-            matchingContexts.toArray(BatchContextRegistration<?>[]::new)
-        );
-        engine.workersByTopicId.put(topicId, worker);
-        worker.start();
+        TaskHandler<T> single = registration.singleHandler();
+        BatchHandler<T> batch = registration.batchHandler();
+        return new TopicWorker<>(engine, Objects.requireNonNull(engine.topicIds.get(topic)), topic, options,
+            single != null ? wrap(single, each(applying, e -> e.taskInterceptor(topic, options))) : null,
+            batch != null ? wrap(batch, each(applying, e -> e.batchInterceptor(topic, options))) : null,
+            engine.pushes.codec(topic, registration.payloadType()), each(applying, e -> e.claimGate(topic, options)),
+            List.copyOf(contexts));
     }
 
-    private static void bindBatchContext(
-        BatchContextRegistration<?> ctxReg,
-        String topicName,
-        Map<Class<?>, String> boundBy,
-        List<BatchContextRegistration<?>> matchingContexts
-    ) {
-        for (Class<?> type : ctxReg.types()) {
-            String existing = boundBy.putIfAbsent(type, ctxReg.name());
-            if (existing != null) {
-                throw new IllegalStateException(
-                    "Duplicate BatchContext binding for " + type.getName() + " on topic '" + topicName
-                        + "' (registered by '" + existing + "' and '" + ctxReg.name() + "')");
+    private static <R> List<R> each(List<TopicExtension> extensions, Function<TopicExtension, @Nullable R> part) {
+        List<R> parts = new ArrayList<>();
+        for (TopicExtension extension : extensions) {
+            R value = part.apply(extension);
+            if (value != null) {
+                parts.add(value);
             }
         }
-        matchingContexts.add(ctxReg);
+        return parts;
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    static <T> @Nullable TaskHandler<T> wrapSingleHandler(
-        @Nullable TaskHandler<T> handler,
-        List<TaskInterceptor> interceptors
+    private static void bind(
+        BatchContextRegistration<?> context, String topic, Map<Class<?>, String> providers,
+        List<BatchContextRegistration<?>> contexts
     ) {
-        if (handler == null || interceptors.isEmpty()) {
-            return handler;
+        for (Class<?> type : context.types()) {
+            String existing = providers.putIfAbsent(type, context.name());
+            if (existing != null) {
+                throw new IllegalStateException("Duplicate BatchContext binding for " + type.getName() + " on topic '" + topic
+                    + "' (registered by '" + existing + "' and '" + context.name() + "')");
+            }
         }
-        TaskHandler current = handler;
-        for (int i = interceptors.size() - 1; i >= 0; i--) {
-            TaskInterceptor interceptor = interceptors.get(i);
-            TaskHandler next = current;
+        contexts.add(context);
+    }
+
+    // ---- interceptors, the first one outermost ----
+
+    static <T> TaskHandler<T> wrap(TaskHandler<T> handler, List<TaskInterceptor> interceptors) {
+        TaskHandler<T> current = handler;
+        for (TaskInterceptor interceptor : interceptors.reversed()) {
+            TaskHandler<T> next = current;
             current = task -> interceptor.intercept(task, new TaskInterceptor.Invocation() {
                 @Override
                 public Decision proceed() throws Exception {
@@ -525,33 +481,20 @@ final class EngineLifecycle {
                 }
 
                 @Override
+                @SuppressWarnings("unchecked")
                 public Decision proceed(Task<?> replacement) throws Exception {
-                    Objects.requireNonNull(replacement, "replacement");
-                    if (replacement.id() != task.id() || !replacement.topic().equals(task.topic())) {
-                        throw new IllegalArgumentException(
-                            "TaskInterceptor must preserve task id and topic ("
-                                + task.topic() + "#" + task.id() + " -> "
-                                + replacement.topic() + "#" + replacement.id() + ")");
-                    }
-                    return next.handle(replacement);
+                    checkSame("TaskInterceptor must preserve task id and topic", task, replacement);
+                    return next.handle((Task<T>) replacement);
                 }
             });
         }
         return current;
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    static <T> @Nullable BatchHandler<T> wrapBatchHandler(
-        @Nullable BatchHandler<T> handler,
-        List<BatchInterceptor> interceptors
-    ) {
-        if (handler == null || interceptors.isEmpty()) {
-            return handler;
-        }
-        BatchHandler current = handler;
-        for (int i = interceptors.size() - 1; i >= 0; i--) {
-            BatchInterceptor interceptor = interceptors.get(i);
-            BatchHandler next = current;
+    static <T> BatchHandler<T> wrap(BatchHandler<T> handler, List<BatchInterceptor> interceptors) {
+        BatchHandler<T> current = handler;
+        for (BatchInterceptor interceptor : interceptors.reversed()) {
+            BatchHandler<T> next = current;
             current = batch -> interceptor.intercept(batch, new BatchInterceptor.Invocation() {
                 @Override
                 public Map<Long, Decision> proceed() throws Exception {
@@ -559,163 +502,28 @@ final class EngineLifecycle {
                 }
 
                 @Override
+                @SuppressWarnings("unchecked")
                 public Map<Long, Decision> proceed(List<? extends Task<?>> replacement) throws Exception {
-                    Objects.requireNonNull(replacement, "replacement");
                     if (replacement.size() != batch.size()) {
-                        throw new IllegalArgumentException(
-                            "BatchInterceptor must preserve batch size ("
-                                + batch.size() + " -> " + replacement.size() + ")");
+                        throw new IllegalArgumentException("BatchInterceptor must preserve batch size ("
+                            + batch.size() + " -> " + replacement.size() + ")");
                     }
-                    for (int j = 0; j < batch.size(); j++) {
-                        Task<?> orig = (Task<?>) batch.get(j);
-                        Task<?> rep = Objects.requireNonNull(replacement.get(j), "replacement task at index " + j);
-                        if (rep.id() != orig.id() || !rep.topic().equals(orig.topic())) {
-                            throw new IllegalArgumentException(
-                                "BatchInterceptor must preserve task identity and order at index " + j + " ("
-                                    + orig.topic() + "#" + orig.id() + " -> "
-                                    + rep.topic() + "#" + rep.id() + ")");
-                        }
+                    for (int i = 0; i < batch.size(); i++) {
+                        checkSame("BatchInterceptor must preserve task identity and order at index " + i,
+                            batch.get(i), replacement.get(i));
                     }
-                    return next.handle(List.copyOf(replacement));
+                    return next.handle((List<Task<T>>) List.copyOf(replacement));
                 }
             });
         }
         return current;
     }
 
-    /**
-     * Drains and shuts down once. A concurrent caller waits until that shutdown has finished, so whoever calls
-     * {@code close()} may tear down the {@code DataSource} when it returns. The wait ends early when the caller
-     * is interrupted, which is also how a handler that closes its own engine gets out of a forced shutdown.
-     */
-    void close() {
-        CountDownLatch finished;
-        boolean first;
-        engine.topicLifecycleLock.lock();
-        try {
-            first = engine.draining.compareAndSet(false, true);
-            if (first) {
-                closeFinished = new CountDownLatch(1);
-                closingThread = Thread.currentThread();
-            }
-            finished = closeFinished;
-        } finally {
-            engine.topicLifecycleLock.unlock();
+    private static void checkSame(String rule, Task<?> task, Task<?> replacement) {
+        Objects.requireNonNull(replacement, "replacement");
+        if (replacement.id() != task.id() || !replacement.topic().equals(task.topic())) {
+            throw new IllegalArgumentException(rule + " (" + task.topic() + "#" + task.id() + " -> "
+                + replacement.topic() + "#" + replacement.id() + ")");
         }
-        if (!first) {
-            // An extension's onClose() may call close() on the thread that is closing: never wait for oneself
-            if (!Thread.currentThread().equals(closingThread)) {
-                try {
-                    finished.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            return;
-        }
-        try {
-            shutdown();
-        } finally {
-            closingThread = null;
-            finished.countDown();
-        }
-    }
-
-    private void shutdown() {
-        // H3: Phase 1 of graceful shutdown — stop claiming new tasks, keep heartbeats & commits alive while draining!
-        engine.wakeAllTopicsForGate();
-        engine.wakeHousekeeper();
-
-        if (engine.workerExecutor != null) {
-            engine.workerExecutor.shutdown();
-            try {
-                if (!engine.workerExecutor.awaitTermination(engine.shutdownDrainTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                    engine.forceShutdown.set(true);
-                    engine.workerExecutor.shutdownNow();
-                    awaitForcedStop(engine.workerExecutor);
-                }
-            } catch (InterruptedException e) {
-                engine.forceShutdown.set(true);
-                engine.workerExecutor.shutdownNow();
-                awaitForcedStop(engine.workerExecutor);
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        // H3: Phase 2 — workers have drained; now tear down extensions, heartbeats, NOTIFY, maintenance, and unregister node
-        engine.closed.set(true);
-        engine.wakeHousekeeper();
-        closeStartedExtensions();
-
-        if (engine.wakeUpBus != null) {
-            engine.wakeUpBus.close();
-        }
-        if (engine.heartbeatScheduler != null) {
-            engine.heartbeatScheduler.shutdownNow();
-        }
-        if (engine.maintenanceScheduler != null) {
-            engine.maintenanceScheduler.shutdownNow();
-        }
-        if (engine.notifyScheduler != null) {
-            engine.notifyScheduler.shutdownNow();
-        }
-        if (engine.deadlineScheduler != null) {
-            engine.deadlineScheduler.shutdownNow();
-        }
-        if (engine.housekeeperThread != null) {
-            engine.housekeeperThread.interrupt();
-        }
-
-        RuntimeException unregisterFailure = unregisterNode();
-        if (unregisterFailure != null) {
-            VardeEngine.log.debug("Failed to unregister node {} on shutdown: {}", engine.nodeId.get(), unregisterFailure.getMessage());
-        }
-    }
-
-    /** Gives interrupted workers a moment to commit what their handlers decided, or to hand their tasks back. */
-    private static void awaitForcedStop(ExecutorService executor) {
-        boolean interrupted = Thread.interrupted();
-        try {
-            if (!executor.awaitTermination(FORCED_STOP_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
-                VardeEngine.log.warn("Some handlers ignored the interrupt of a forced shutdown; their tasks are requeued");
-            }
-        } catch (InterruptedException e) {
-            interrupted = true;
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    /**
-     * Marks this node stopped and returns its claimed tasks to the queue. Waits for a heartbeat tick that is
-     * still running, so the tick never finds its own node stopped and reports a healthy shutdown as fencing.
-     * Returns the failure, if any: the lease then simply runs out.
-     */
-    private @Nullable RuntimeException unregisterNode() {
-        long id = engine.nodeId.get();
-        if (id <= 0 || engine.fenced.get()) {
-            return null;
-        }
-        engine.heartbeatLock.lock();
-        try {
-            PostgresProtocol.TopicEffect effect = engine.tx.inTransactionDirect(
-                engine.heartbeatDataSource, conn -> engine.protocol.unregisterNodeWithWoken(conn, id));
-            if (!effect.topicIds().isEmpty()) {
-                engine.announceTopics(effect.topicIds());
-            }
-            return null;
-        } catch (RuntimeException e) {
-            return e;
-        } finally {
-            engine.heartbeatLock.unlock();
-        }
-    }
-
-    private static ScheduledExecutorService singleThreadScheduler(String name, boolean removeOnCancel) {
-        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, r ->
-            Thread.ofPlatform().daemon(true).name(name).unstarted(r));
-        executor.setRemoveOnCancelPolicy(removeOnCancel);
-        return executor;
     }
 }

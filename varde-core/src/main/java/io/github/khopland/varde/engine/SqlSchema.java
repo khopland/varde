@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
  *   <li>{@code varde.<name>} becomes {@code <schema>.<name>}, including inside string literals such
  *       as {@code nextval('varde.task_id_seq')};</li>
  *   <li>{@code CREATE SCHEMA ... varde} and the literal {@code 'varde'} (catalog lookups) name the schema;</li>
- *   <li>the classid of every advisory lock (Varde uses 1001 for SINGULAR shard locks and 1003 for
- *       singletons) is mixed with a hash of the schema name. Two instances in one database then never
+ *   <li>the classid of every advisory lock (Varde uses 1001 for claims of a key and 1003 for
+ *       migrations) is mixed with a hash of the schema name. Two instances in one database then never
  *       take each other's locks.</li>
  * </ul>
  * The default schema renders every text unchanged, so the default costs nothing. Other schemas cache

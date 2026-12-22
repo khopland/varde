@@ -262,7 +262,7 @@ class VardeEngineTest {
     }
 
     @Test
-    void singularShardedClaimNeverOverlapsSameIdentifier() {
+    void singularNeverRunsTwoTasksOfAnIdentifierAtOnce() {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < 60; i++) {
             drafts.add(TaskDraft.of(SingularEventsTopic.class, "customer-" + (i % 5), "ev-" + i));

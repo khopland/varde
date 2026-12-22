@@ -29,8 +29,7 @@ public enum Ordering {
      *       {@code @Transactional} code already does) when that matters.</li>
      * </ul>
      *
-     * <p>Claims are spread over 64 shards of the identifier hash, so different identifiers are claimed in
-     * parallel across workers and nodes.
+     * <p>Different identifiers are claimed in parallel across workers and nodes.
      */
     SINGULAR((short) 1),
     /**
@@ -47,8 +46,6 @@ public enum Ordering {
      *   <li><b>Order within a key</b> is priority first, then push order, but tasks of a key may run in parallel
      *       and finish in any order: for one task per key at a time, use {@link #SINGULAR} (or a limit of 1).</li>
      * </ul>
-     *
-     * <p>Keys hash to the same 64 shards as {@link #SINGULAR} identifiers, and nodes lease shards the same way.
      */
     FAIR((short) 2);
 
@@ -63,11 +60,6 @@ public enum Ordering {
     }
 
     public static Ordering fromCode(short code) {
-        return switch (code) {
-            case 0 -> FIFO;
-            case 1 -> SINGULAR;
-            case 2 -> FAIR;
-            default -> throw new IllegalArgumentException("Unknown ordering code: " + code);
-        };
+        return Checks.ofCode(values(), Ordering::code, code);
     }
 }

@@ -19,8 +19,8 @@ final class ClaimGateCoordinator {
         this.topicName = topicName;
     }
 
-    boolean isEmpty() {
-        return gates.isEmpty();
+    Grant refused(Duration delay) {
+        return new Grant(new int[0], 0, 0, delay);
     }
 
     /**

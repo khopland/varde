@@ -7,6 +7,11 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+The core's schema and engine are rewritten: 6 tables instead of 11, about half the code, and much less work per task.
+**Varde 0.3 cannot read the tables of an older version** and refuses to start on them. Let the old version finish its
+tasks first, then drop the schema or give this version another schema name. See
+[configuration](docs/configuration.md#schema-migration).
+
 ### Added
 
 - `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
@@ -23,8 +28,7 @@ schema; the release's section says what changed and what to do about it.
 - `TaskDraft.Builder.dedupKey(key, window)` deduplicates pushes of a key for a time window, even after the first task
   has finished: at most one task per key and window is enqueued, and a dropped push returns `DEDUPLICATED` with the id of
   the task that took the window. Works with `push`, `pushAll` and `varde.on(conn)`; a push that rolls back leaves the key
-  free. Windows live in the new `varde.dedup_window` table, and maintenance deletes ended ones. `dedupKey(key)` is
-  unchanged and never writes there. See [tasks](docs/tasks.md#pushing).
+  free. See [tasks](docs/tasks.md#pushing).
 - Fan-in batches: `varde.batches()` (and `varde.on(conn).batches()`) creates a batch with an `onComplete` task, members
   join with `TaskDraft.Builder.batch(id)` over as many pushes and transactions as needed, and `seal(id)` lets it
   complete. The `onComplete` task is pushed exactly once when every member has finished, and reads the counts in
@@ -33,65 +37,89 @@ schema; the release's section says what changed and what to do about it.
   gains `batches`, `batch` and `cancelBatch`, `/varde/admin/batches` and the dashboard list them. Finished batches are
   kept for `Varde.Builder.batchRetention` (`varde.batch-retention`, 30 days). Pushes without a batch are unchanged. See
   [tasks](docs/tasks.md#batches).
-- `Ordering.FAIR` shares a topic's workers fairly between fairness keys, such as tenants: each claim serves the keys
-  with the fewest running tasks first, so one key's backlog of thousands no longer holds back a key with a single task.
-  A task's key is its identifier, or the one set with `TaskDraft.Builder.fairnessKey(key)`.
-  `TopicOptions.Builder.maxConcurrencyPerKey(n)` (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of
-  one key run at once across all nodes. It is a stored setting, guarded by `settingsVersion` like the others. A FAIR claim
-  reuses the `SINGULAR` shard leases and is a single auto-committed statement; topics that are not `FAIR` write nothing
-  extra. See [tasks](docs/tasks.md#fair-ordering).
+- `Ordering.FAIR` shares a topic's workers fairly between fairness keys, such as tenants, so one key's backlog of
+  thousands no longer holds back a key with a single task. A task's key is its identifier, or the one set with
+  `TaskDraft.Builder.fairnessKey(key)`. `TopicOptions.Builder.maxConcurrencyPerKey(n)`
+  (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of one key run at once across all nodes. It is a
+  stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
+- The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
+  `dedupKey(key, window)` and `payload`.
 
 ### Changed
 
+- A topic's finished tasks and its next claims share round trips to the database: what finishes while a few are on
+  their way goes with the next one. Claims on `FIFO` topics no longer write an index entry, `SINGULAR` and `FAIR` claims
+  no longer lease shards, and the retries, dead letters and successes of a batch share a statement.
+- `SINGULAR` and `FAIR` topics visit their waiting keys in key order, keys of prioritized tasks first, instead of shard by
+  shard. A `FAIR` claim picks the least busy keys among those it visits.
+- `FIFO` workers go on from where their last claim ended. When a topic is busy, a task that turns up earlier in line, such
+  as one that is due for a retry, may wait up to about 100 ms longer.
+- A claim alone is no longer flushed to disk on `FIFO` topics and on `FAIR` ones without `maxConcurrencyPerKey`. After a
+  Postgres crash, a task that was just claimed may start again while its first run is still going. See
+  [tasks](docs/tasks.md#options).
 - Lowered the minimum supported Postgres version from 17 to **Postgres 15+**, with CI verifying core behavior,
   randomized state-machine tests and hot-statement query plans against Postgres 15 alongside Postgres 17. Java 25,
   Spring Boot 4 and Jackson 3 remain required.
-- **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
-  of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
-  `onComplete` task to.
-- **Breaking:** `TopicOptions` has a new last component, `maxConcurrencyPerKey`, so code that deconstructs it with a
-  record pattern must add it. The previous canonical constructor is kept, so code that calls it still compiles.
-- **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,
-  `supersedeAll` and `supersedeKeys` methods are gone. Replace `varde.supersede(Topic.class, id, payload)` with
-  `varde.topic(Topic.class).draft(id, payload).insertion(Insertion.REPLACE_WAITING).push()`, and
-  `TaskDraft.Builder.supersede()` with `.insertion(Insertion.REPLACE_WAITING)`. What it does is unchanged.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
   release, also after 1.0. See the [README](README.md#experimental-modules).
 - `VardeAdmin.reprioritize` now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,
   instead of leaving housekeeping to repair them.
-- `SINGULAR` topics that keep succeeded tasks, and `SINGULAR` batches with commit hooks or staged pushes, now claim the
-  next batch in a statement of its own instead of in the transaction that commits the last one. On a topic that keeps
-  succeeded tasks this reads about half as many buffers per task and uses the same number of round trips, but commits
-  twice per batch instead of once. A rolling upgrade is safe.
+- A commit hook, a push or a `BatchContext` whose task lost its claim fails that task alone; the rest of its batch commits.
+  `BatchContext.afterCommit` no longer lists such a task.
+- Finished tasks past their retention are deleted about every 30 seconds.
+- **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
+  service pushes them.
+- **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
+  of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
+  `onComplete` task to.
+- **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,
+  `supersedeAll` and `supersedeKeys` methods are gone. Replace `varde.supersede(Topic.class, id, payload)` with
+  `varde.topic(Topic.class).draft(id, payload).insertion(Insertion.REPLACE_WAITING).push()`, and
+  `TaskDraft.Builder.supersede()` with `.insertion(Insertion.REPLACE_WAITING)`. What it does is unchanged.
 - **Breaking:** `VardeAdmin.setRateLimit` now requires the topic to exist in `varde.topic` (throwing
   `IllegalArgumentException` for unknown topics), because live rate-limit overrides are stored in
   `varde.topic.rate_limit`.
+- **Breaking:** `attemptErrors` are stored with the task, so those of a succeeded task are gone unless its topic keeps
+  succeeded tasks.
+- **Breaking:** `TaskDraft`, `RetryPolicy`, `TopicHandlers` and `BatchContextRegistration` are records.
+  `TaskDraft.toString()` leaves out the payload and the headers. A draft with a blank identifier is refused by `build()`
+  or the push, not already by the builder.
+
+### Removed
+
+- **Breaking:** `VardeObserver` has one callback for what happens to tasks, `onEvent(TaskEvent)`. `onPush`, `onClaim`,
+  `onComplete`, `onRetry`, `onDeadLetter`, `onLater`, `onSuspend` and `onFiltered` are gone: switch over the event
+  instead. So is `captureSystemMeta`: return `PushScope.of(map)` from `openPushScope`.
+- **Breaking:** the shorter constructors of the `TaskEvent` records, and those of `TopicOptions`, `TopicHealthPolicy`,
+  `VardeAdmin.Selector` and `VardeAdmin.RateLimitOverride` that left out a component. Use the builders where there are any.
+- **Breaking:** the `Pipeline.Context` methods that took a type and a `String` qualifier. Use a `Pipeline.Context.Key`:
+  `ctx.register(task, Key.of("payer", Part.class), part)`.
+- **Breaking:** `Topic.ConnectionDraftBuilder` and `Topic.TaskDraftBuilder`. Every `draft(...)` returns a
+  `Topic.DraftBuilder<T, R>`, where `R` is what a push returns.
+- **Breaking:** Varde no longer rebuilds its own indexes. `Varde.Builder.reindexInterval`, `reindexBloatThreshold` and
+  `maintenanceDataSource`, and `varde.reindex-interval` and `varde.reindex-bloat-threshold`, are gone.
+  `VardeAdmin.indexStats()` and the index gauges stay, and [operations](docs/operations.md#indexes) says how to rebuild
+  an index yourself.
 
 ### Schema
 
-- `V005__varde_dedup_window.sql` adds `varde.dedup_window`. `varde.migrate-schema`, the Flyway location and the
-  Liquibase changelog apply it; it does not touch existing tables.
-- `V006__varde_task_batch.sql` adds `varde.task_batch` and a nullable `batch_id` column to `run_queue`, `dead_letter`
-  and `task_outcome`, with a partial index on `run_queue (batch_id)` that holds only batch members. Adding a nullable
-  column without a default rewrites no table.
-- `V007__varde_fair_ordering.sql` allows ordering `2` (`FAIR`) on `varde.topic` and adds its nullable
-  `max_concurrency_per_key`, adds a nullable `fairness_key` column to `run_queue`, and creates two partial indexes that
-  hold only `FAIR` tasks. It rebuilds `run_queue_shard_ready_idx` with a narrower predicate, which blocks writes to
-  `run_queue` while it runs: on a large queue, apply it at a quiet time.
-- **Breaking (direct SQL consumers):** Schema consolidation reduces the total table count from 25 to 21 across all
-  modules (11 in core-only installs) while migrating existing rows automatically:
-  - `V008__varde_core_consolidation.sql` (`varde-core`) folds `varde.topic_rate_limit` into `varde.topic.rate_limit`
-    (`jsonb`) and drops `varde.topic_rate_limit` and `varde.rate_limit_bucket` from core.
-  - `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket` so core-only installs do not create
-    it.
-  - `V010__varde_workflow_consolidation.sql` (`varde-workflow`) folds `varde.workflow_state` into
-    `varde.workflow_run.state_json` (`jsonb`, preserving `PayloadCodec` bytes) and `varde.workflow_signal` into
-    `varde.workflow_event` (`generation = -1`, `kind = 12`, with partial indexes matching prior plans), reducing
-    `varde-workflow` from 4 tables to 2.
-  - `V011__varde_feed_consolidation.sql` (`varde-feed`) folds `varde.feed_replay` into `varde.feed_partition`
-    (keyed by `(feed_name, partition_name, replay_id)` with partial indexes on `replay_id <> ''`).
+- **Breaking (direct SQL consumers):** `V001__varde_schema.sql` is new and is the core's only script. It creates
+  `run_queue`, `task_outcome`, `task_batch`, `topic`, `node` and `schema_version`:
+  - Dead letters are rows in `task_outcome` with outcome 6, attempt errors are in the `errors` column of a task's own row,
+    and dedup windows in its `dedup_until`. `dead_letter`, `task_attempt_error`, `singular_shard`, `maintenance_lock` and
+    `topic_rate_limit` are gone.
+  - `run_queue.state` is gone: a task runs while `node_id` is set, and `stage` says where it waits otherwise. Read
+    `varde.task_view`, which still has a `state` by name.
+  - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
+- `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it.
+- `V010__varde_workflow_consolidation.sql` (`varde-workflow`) folds `varde.workflow_state` into
+  `varde.workflow_run.state_json` (`jsonb`, preserving `PayloadCodec` bytes) and `varde.workflow_signal` into
+  `varde.workflow_event` (`generation = -1`, `kind = 12`, with partial indexes matching prior plans), reducing
+  `varde-workflow` from 4 tables to 2.
+- `V011__varde_feed_consolidation.sql` (`varde-feed`) folds `varde.feed_replay` into `varde.feed_partition` (keyed by
+  `(feed_name, partition_name, replay_id)` with partial indexes on `replay_id <> ''`).
 
 ## [0.2.0] - 2026-12-20
 

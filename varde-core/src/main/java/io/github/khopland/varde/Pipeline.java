@@ -5,8 +5,6 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import org.jspecify.annotations.Nullable;
 
@@ -59,358 +58,141 @@ public final class Pipeline<T> implements BatchHandler<T> {
     /**
      * Per-batch context passed to every pipeline step.
      *
-     * <p>Holds batch-wide and per-task values registered dynamically by earlier steps (by type, by
-     * {@code (type, qualifier)}, or via a reusable {@link Key}), and resolves engine-level and
-     * pipeline-local {@link BatchContext}s through {@link #require(Class)} and {@link #probe(Class)}.
+     * <p>Holds batch-wide and per-task values registered dynamically by earlier steps (by type or by
+     * {@link Key}), and resolves engine-level and pipeline-local {@link BatchContext}s through
+     * {@link #require(Class)} and {@link #probe(Class)}.
      * Thread-safe for concurrent use inside {@link StepBuilder#parallel},
      * {@link StepBuilder#withEachConcurrent}, and {@link StepBuilder#doEachConcurrent}.
      */
     public static final class Context {
         /**
-         * Type-safe key distinguishing multiple values of the same Java type in {@link Context}
-         * (for example two {@code Part} values qualified as {@code "payer"} and {@code "recipient"}).
-         *
-         * <p>A {@code Key} of {@code (name, type)} addresses the same slot as the
-         * {@code (type, name)} qualifier overloads.
+         * Tells apart several values of the same Java type in a {@link Context}, for example two {@code Part} values
+         * named {@code "payer"} and {@code "recipient"}.
          *
          * @param <C> value type
          */
-        public static final class Key<C> {
-            private final String name;
-            private final Class<C> type;
-
-            private Key(String name, Class<C> type) {
-                this.name = requireQualifier(name);
-                this.type = Objects.requireNonNull(type, "type");
+        public record Key<C>(String name, Class<C> type) {
+            public Key {
+                requireNotBlank(name, "Key name");
+                Objects.requireNonNull(type, "type");
             }
 
-            /** Creates a key identified by {@code (type, name)}. */
             public static <C> Key<C> of(String name, Class<C> type) {
                 return new Key<>(name, type);
             }
+        }
 
-            public String name() {
-                return name;
-            }
-
-            public Class<C> type() {
-                return type;
-            }
-
-            @Override
-            public boolean equals(@Nullable Object o) {
-                return this == o || (o instanceof Key<?> other && name.equals(other.name) && type.equals(other.type));
-            }
-
-            @Override
-            public int hashCode() {
-                return 31 * type.hashCode() + name.hashCode();
-            }
-
+        /** Where a value is: a task's, or the batch's when {@code task} is null. */
+        private record Slot(@Nullable Long task, Class<?> type, @Nullable String name) {
             @Override
             public String toString() {
-                return type.getSimpleName() + "[" + name + "]";
+                return type.getName() + (name != null ? " (key '" + name + "')" : "") + (task != null ? " on task " + task : "");
+            }
+
+            String call() {
+                return "require(" + (task != null ? "task, " : "") + (name != null ? "key" : type.getSimpleName() + ".class") + ")";
             }
         }
 
-        private record Slot(Class<?> type, @Nullable String qualifier) {
-            String describe() {
-                return qualifier == null
-                    ? type.getName()
-                    : type.getName() + " (qualifier '" + qualifier + "')";
-            }
-
-            String requireCall(@Nullable String taskArg) {
-                String args = qualifier == null
-                    ? type.getSimpleName() + ".class"
-                    : type.getSimpleName() + ".class, \"" + qualifier + "\"";
-                return taskArg == null
-                    ? "require(" + args + ")"
-                    : "require(" + taskArg + ", " + args + ")";
-            }
-        }
-
-        private final Task<?> sampleTask;
+        private final Task<?> sample;
         private final Set<Long> taskIds;
-        private final ConcurrentHashMap<Slot, Object> batchValues = new ConcurrentHashMap<>();
-        private final ConcurrentHashMap<Long, ConcurrentHashMap<Slot, Object>> taskValues = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Slot, Object> values = new ConcurrentHashMap<>();
 
         Context(List<? extends Task<?>> tasks) {
-            this.sampleTask = tasks.getFirst();
-            Set<Long> ids = HashSet.newHashSet(tasks.size());
-            for (Task<?> task : tasks) {
-                ids.add(task.id());
-            }
-            this.taskIds = ids;
-        }
-
-        private static String requireQualifier(String qualifier) {
-            Objects.requireNonNull(qualifier, "qualifier");
-            if (qualifier.isBlank()) {
-                throw new IllegalArgumentException("Qualifier must not be blank");
-            }
-            return qualifier;
+            this.sample = tasks.getFirst();
+            this.taskIds = tasks.stream().map(Task::id).collect(Collectors.toSet());
         }
 
         /**
-         * Registers a batch-wide value under {@code type} for later steps in this batch.
+         * Registers a value for the whole batch, for later steps to read.
          *
-         * @throws IllegalStateException if {@code type} is already registered on this batch
+         * @throws IllegalStateException if the batch has a value or a {@link BatchContext} of {@code type}
          */
         public <C> void register(Class<C> type, C value) {
-            Objects.requireNonNull(type, "type");
-            Objects.requireNonNull(value, "value");
-            if (sampleTask.findContext(type).isPresent()) {
-                throw new IllegalStateException(
-                    "Context already bound by BatchContext for " + type.getName());
+            if (sample.findContext(type).isPresent()) {
+                throw new IllegalStateException("Context already bound by BatchContext for " + type.getName());
             }
-            registerBatchSlot(new Slot(type, null), value);
+            put(new Slot(null, type, null), value);
         }
 
-        /**
-         * Registers a qualified batch-wide value under {@code (type, qualifier)} for later steps in this batch.
-         *
-         * @throws IllegalStateException if {@code (type, qualifier)} is already registered on this batch
-         */
-        public <C> void register(Class<C> type, String qualifier, C value) {
-            Objects.requireNonNull(type, "type");
-            String q = requireQualifier(qualifier);
-            Objects.requireNonNull(value, "value");
-            registerBatchSlot(new Slot(type, q), value);
-        }
-
-        /**
-         * Registers a batch-wide value under {@code key} for later steps in this batch.
-         *
-         * @throws IllegalStateException if {@code key} is already registered on this batch
-         */
+        /** Registers a value for the whole batch under {@code key}, which must be free. */
         public <C> void register(Key<C> key, C value) {
-            Objects.requireNonNull(key, "key");
-            register(key.type(), key.name(), value);
+            put(new Slot(null, key.type, key.name), value);
         }
 
-        private void registerBatchSlot(Slot slot, Object value) {
-            if (batchValues.putIfAbsent(slot, value) != null) {
-                throw new IllegalStateException("Context already registered for " + slot.describe());
+        /** Registers a value for one task of this batch. The task must not have one of {@code type}. */
+        public <C> void register(Task<?> task, Class<C> type, C value) {
+            put(new Slot(task.id(), type, null), value);
+        }
+
+        /** Registers a value for one task of this batch under {@code key}, which must be free. */
+        public <C> void register(Task<?> task, Key<C> key, C value) {
+            put(new Slot(task.id(), key.type, key.name), value);
+        }
+
+        private void put(Slot slot, Object value) {
+            if (slot.task != null && !taskIds.contains(slot.task)) {
+                throw new IllegalArgumentException("Task " + slot.task + " does not belong to this batch");
+            }
+            if (values.putIfAbsent(slot, Objects.requireNonNull(value, "value")) != null) {
+                throw new IllegalStateException("Context already registered for " + slot);
             }
         }
 
-        /**
-         * Returns the batch-wide value or {@link BatchContext} registered under {@code type},
-         * or empty if none is present.
-         */
+        /** Returns the batch's value or {@link BatchContext} of {@code type}, if there is one. */
         public <C> Optional<C> probe(Class<C> type) {
-            Objects.requireNonNull(type, "type");
-            Object dynamic = batchValues.get(new Slot(type, null));
-            if (dynamic != null) {
-                return Optional.of(type.cast(dynamic));
-            }
-            return sampleTask.findContext(type);
+            return get(new Slot(null, type, null), type).or(() -> sample.findContext(type));
         }
 
-        /**
-         * Returns the qualified batch-wide value registered under {@code (type, qualifier)},
-         * or empty if none is present.
-         */
-        public <C> Optional<C> probe(Class<C> type, String qualifier) {
-            Objects.requireNonNull(type, "type");
-            String q = requireQualifier(qualifier);
-            Object dynamic = batchValues.get(new Slot(type, q));
-            return dynamic != null ? Optional.of(type.cast(dynamic)) : Optional.empty();
-        }
-
-        /** Returns the batch-wide value registered under {@code key}, or empty if none is present. */
+        /** Returns the batch's value under {@code key}, if there is one. */
         public <C> Optional<C> probe(Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return probe(key.type(), key.name());
+            return get(new Slot(null, key.type, key.name), key.type);
         }
 
-        /**
-         * Returns the batch-wide value or {@link BatchContext} registered under {@code type}.
-         *
-         * @throws IllegalStateException if no value or {@link BatchContext} is registered under {@code type}
-         */
+        /** Returns the task's value of {@code type}, if there is one. */
+        public <C> Optional<C> probe(Task<?> task, Class<C> type) {
+            return get(new Slot(task.id(), type, null), type);
+        }
+
+        /** Returns the task's value under {@code key}, if there is one. */
+        public <C> Optional<C> probe(Task<?> task, Key<C> key) {
+            return get(new Slot(task.id(), key.type, key.name), key.type);
+        }
+
+        private <C> Optional<C> get(Slot slot, Class<C> type) {
+            return Optional.ofNullable(values.get(slot)).map(type::cast);
+        }
+
+        /** Like {@link #probe(Class)}, but throws {@link IllegalStateException} when there is none. */
         public <C> C require(Class<C> type) {
-            Optional<C> found = probe(type);
-            if (found.isPresent()) {
-                return found.get();
-            }
-            throw missingBatch(new Slot(type, null));
+            return probe(type).orElseThrow(() -> missing(new Slot(null, type, null)));
         }
 
-        /**
-         * Returns the qualified batch-wide value registered under {@code (type, qualifier)}.
-         *
-         * @throws IllegalStateException if no value is registered under {@code (type, qualifier)}
-         */
-        public <C> C require(Class<C> type, String qualifier) {
-            Optional<C> found = probe(type, qualifier);
-            if (found.isPresent()) {
-                return found.get();
-            }
-            throw missingBatch(new Slot(type, requireQualifier(qualifier)));
-        }
-
-        /**
-         * Returns the batch-wide value registered under {@code key}.
-         *
-         * @throws IllegalStateException if no value is registered under {@code key}
-         */
+        /** Like {@link #probe(Key)}, but throws {@link IllegalStateException} when there is none. */
         public <C> C require(Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return require(key.type(), key.name());
+            return probe(key).orElseThrow(() -> missing(new Slot(null, key.type, key.name)));
         }
 
-        private IllegalStateException missingBatch(Slot slot) {
-            if (hasPerTaskSlot(slot)) {
-                return new IllegalStateException(
-                    "No batch context registered for " + slot.describe() + " on topic '" + sampleTask.topic()
-                        + "', but it is registered per-task; use " + slot.requireCall("task"));
-            }
-            return new IllegalStateException(
-                "No context registered for " + slot.describe() + " on topic '" + sampleTask.topic() + "'");
+        /** Like {@link #probe(Task, Class)}, but throws {@link IllegalStateException} when there is none. */
+        public <C> C require(Task<?> task, Class<C> type) {
+            return probe(task, type).orElseThrow(() -> missing(new Slot(task.id(), type, null)));
         }
 
-        private boolean hasPerTaskSlot(Slot slot) {
-            for (ConcurrentHashMap<Slot, Object> perTask : taskValues.values()) {
-                if (perTask.containsKey(slot)) {
-                    return true;
+        /** Like {@link #probe(Task, Key)}, but throws {@link IllegalStateException} when there is none. */
+        public <C> C require(Task<?> task, Key<C> key) {
+            return probe(task, key).orElseThrow(() -> missing(new Slot(task.id(), key.type, key.name)));
+        }
+
+        /** Says so when the value is there, but for the batch instead of the task or the other way round. */
+        private IllegalStateException missing(Slot wanted) {
+            for (Slot slot : values.keySet()) {
+                if (slot.type == wanted.type && Objects.equals(slot.name, wanted.name)
+                        && (slot.task == null) != (wanted.task == null)) {
+                    return new IllegalStateException("No context registered for " + wanted + ", but it is registered "
+                        + (slot.task == null ? "batch-wide" : "per-task") + "; use " + slot.call());
                 }
             }
-            return false;
-        }
-
-        /**
-         * Registers a per-task value under {@code type} for {@code task} in this batch.
-         *
-         * @throws IllegalArgumentException if {@code task} does not belong to this batch
-         * @throws IllegalStateException if {@code type} is already registered for {@code task}
-         */
-        public <C> void register(Task<?> task, Class<C> type, C value) {
-            Objects.requireNonNull(task, "task");
-            Objects.requireNonNull(type, "type");
-            Objects.requireNonNull(value, "value");
-            registerTaskSlot(task, new Slot(type, null), value);
-        }
-
-        /**
-         * Registers a qualified per-task value under {@code (type, qualifier)} for {@code task} in this batch.
-         *
-         * @throws IllegalArgumentException if {@code task} does not belong to this batch
-         * @throws IllegalStateException if {@code (type, qualifier)} is already registered for {@code task}
-         */
-        public <C> void register(Task<?> task, Class<C> type, String qualifier, C value) {
-            Objects.requireNonNull(task, "task");
-            Objects.requireNonNull(type, "type");
-            String q = requireQualifier(qualifier);
-            Objects.requireNonNull(value, "value");
-            registerTaskSlot(task, new Slot(type, q), value);
-        }
-
-        /**
-         * Registers a per-task value under {@code key} for {@code task} in this batch.
-         *
-         * @throws IllegalArgumentException if {@code task} does not belong to this batch
-         * @throws IllegalStateException if {@code key} is already registered for {@code task}
-         */
-        public <C> void register(Task<?> task, Key<C> key, C value) {
-            Objects.requireNonNull(key, "key");
-            register(task, key.type(), key.name(), value);
-        }
-
-        private void registerTaskSlot(Task<?> task, Slot slot, Object value) {
-            long id = task.id();
-            if (!taskIds.contains(id)) {
-                throw new IllegalArgumentException("Task " + id + " does not belong to this batch");
-            }
-            ConcurrentHashMap<Slot, Object> perTask =
-                taskValues.computeIfAbsent(id, _ -> new ConcurrentHashMap<>());
-            if (perTask.putIfAbsent(slot, value) != null) {
-                throw new IllegalStateException(
-                    "Context already registered for " + slot.describe() + " on task " + id);
-            }
-        }
-
-        /**
-         * Returns the per-task value registered under {@code type} for {@code task}, or empty if none
-         * was registered for that task.
-         */
-        public <C> Optional<C> probe(Task<?> task, Class<C> type) {
-            Objects.requireNonNull(task, "task");
-            Objects.requireNonNull(type, "type");
-            return probeTaskSlot(task, type, new Slot(type, null));
-        }
-
-        /**
-         * Returns the qualified per-task value registered under {@code (type, qualifier)} for
-         * {@code task}, or empty if none was registered for that task.
-         */
-        public <C> Optional<C> probe(Task<?> task, Class<C> type, String qualifier) {
-            Objects.requireNonNull(task, "task");
-            Objects.requireNonNull(type, "type");
-            return probeTaskSlot(task, type, new Slot(type, requireQualifier(qualifier)));
-        }
-
-        /** Returns the per-task value registered under {@code key} for {@code task}, or empty if none was registered. */
-        public <C> Optional<C> probe(Task<?> task, Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return probe(task, key.type(), key.name());
-        }
-
-        private <C> Optional<C> probeTaskSlot(Task<?> task, Class<C> type, Slot slot) {
-            ConcurrentHashMap<Slot, Object> perTask = taskValues.get(task.id());
-            if (perTask == null) {
-                return Optional.empty();
-            }
-            Object value = perTask.get(slot);
-            return value != null ? Optional.of(type.cast(value)) : Optional.empty();
-        }
-
-        /**
-         * Returns the per-task value registered under {@code type} for {@code task}.
-         *
-         * @throws IllegalStateException if no value was registered under {@code type} for {@code task}
-         */
-        public <C> C require(Task<?> task, Class<C> type) {
-            Optional<C> found = probe(task, type);
-            if (found.isPresent()) {
-                return found.get();
-            }
-            throw missingTask(task, new Slot(type, null), probe(type).isPresent());
-        }
-
-        /**
-         * Returns the qualified per-task value registered under {@code (type, qualifier)} for {@code task}.
-         *
-         * @throws IllegalStateException if no value was registered under {@code (type, qualifier)} for {@code task}
-         */
-        public <C> C require(Task<?> task, Class<C> type, String qualifier) {
-            String q = requireQualifier(qualifier);
-            Optional<C> found = probe(task, type, q);
-            if (found.isPresent()) {
-                return found.get();
-            }
-            throw missingTask(task, new Slot(type, q), probe(type, q).isPresent());
-        }
-
-        /**
-         * Returns the per-task value registered under {@code key} for {@code task}.
-         *
-         * @throws IllegalStateException if no value was registered under {@code key} for {@code task}
-         */
-        public <C> C require(Task<?> task, Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return require(task, key.type(), key.name());
-        }
-
-        private IllegalStateException missingTask(Task<?> task, Slot slot, boolean existsBatchWide) {
-            if (existsBatchWide) {
-                return new IllegalStateException(
-                    "No per-task context registered for " + slot.describe() + " on task " + task.id()
-                        + ", but it is registered batch-wide; use " + slot.requireCall(null));
-            }
-            return new IllegalStateException(
-                "No context registered for " + slot.describe() + " on task " + task.id());
+            return new IllegalStateException("No context registered for " + wanted + " on topic '" + sample.topic() + "'");
         }
     }
 
@@ -547,10 +329,9 @@ public final class Pipeline<T> implements BatchHandler<T> {
         return PipelineRuntime.handle(batch, nodes, localContexts, defaultStepConcurrency);
     }
 
-    private static String requireStepName(String name) {
-        Objects.requireNonNull(name, "name");
-        if (name.isBlank()) {
-            throw new IllegalArgumentException("Step name must not be blank");
+    private static String requireNotBlank(String name, String what) {
+        if (Objects.requireNonNull(name, what).isBlank()) {
+            throw new IllegalArgumentException(what + " must not be blank");
         }
         return name;
     }
@@ -594,8 +375,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
             List<BatchContextRegistration<?>> contexts = new ArrayList<>(localContexts);
             if (hasBatchCommit) {
                 contexts.add(BatchContextRegistration.of(
-                    PipelineRuntime.BatchCommitCoordinator.class,
-                    (_, _) -> new PipelineRuntime.BatchCommitCoordinator()));
+                    PipelineRuntime.BatchCommits.class, (_, _) -> new PipelineRuntime.BatchCommits()));
             }
             return new Pipeline<>(this, contexts);
         }
@@ -627,9 +407,24 @@ public final class Pipeline<T> implements BatchHandler<T> {
             return "step-" + (steps.stepCounter[0] + 1);
         }
 
+        /** Adds a step that decides about each active task by itself. */
+        private SELF each(String name, int limit, TaskStep<T> step) {
+            Objects.requireNonNull(step, "step");
+            return add(name, run -> run.each(name, limit, (slot, task) ->
+                run.applyDecision(slot, name, step.run(task, run.context()))));
+        }
+
+        private static <T> TaskStep<T> goOnAfter(TaskAction<T> action) {
+            Objects.requireNonNull(action, "action");
+            return (task, ctx) -> {
+                action.run(task, ctx);
+                return Decision.success();
+            };
+        }
+
         private SELF add(String name, PipelineRuntime.Node<T> node) {
             beforeStep();
-            steps.stepNames.add(requireStepName(name));
+            steps.stepNames.add(requireNotBlank(name, "Step name"));
             steps.stepCounter[0]++;
             steps.nodes.add(node);
             return self();
@@ -645,10 +440,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * pipeline on any other decision. An exception retries only that task.
          */
         public SELF withEach(String name, TaskStep<T> step) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(step, "step");
-            return add(stepName, run -> run.each(stepName, (slot, task) ->
-                run.applyDecision(slot, stepName, step.run(task, run.context()))));
+            return each(name, 1, step);
         }
 
         /** Adds an unnamed void per-task step (default name {@code step-<n>}). */
@@ -661,10 +453,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * unless it throws (an exception retries only that task).
          */
         public SELF doEach(String name, TaskAction<T> action) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(action, "action");
-            return add(stepName, run -> run.each(stepName, (_, task) ->
-                action.run(task, run.context())));
+            return each(name, 1, goOnAfter(action));
         }
 
         /**
@@ -672,17 +461,17 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * {@link Builder#stepConcurrency(int)} (default {@link Pipeline#DEFAULT_STEP_CONCURRENCY}).
          */
         public SELF withEachConcurrent(TaskStep<T> step) {
-            return withEachConcurrentInternal(defaultStepName(), 0, step);
+            return each(defaultStepName(), 0, step);
         }
 
         /** Named variant of {@link #withEachConcurrent(TaskStep)}. */
         public SELF withEachConcurrent(String name, TaskStep<T> step) {
-            return withEachConcurrentInternal(requireStepName(name), 0, step);
+            return each(name, 0, step);
         }
 
         /** Concurrent per-task step with an explicit per-batch concurrency limit {@code maxConcurrency}. */
         public SELF withEachConcurrent(int maxConcurrency, TaskStep<T> step) {
-            return withEachConcurrentInternal(defaultStepName(), requirePositiveConcurrency(maxConcurrency), step);
+            return each(defaultStepName(), requirePositiveConcurrency(maxConcurrency), step);
         }
 
         /**
@@ -694,14 +483,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * batch with identical identifiers may run simultaneously unless {@link #deduplicate()} ran first.
          */
         public SELF withEachConcurrent(String name, int maxConcurrency, TaskStep<T> step) {
-            return withEachConcurrentInternal(
-                requireStepName(name), requirePositiveConcurrency(maxConcurrency), step);
-        }
-
-        private SELF withEachConcurrentInternal(String stepName, int limit, TaskStep<T> step) {
-            Objects.requireNonNull(step, "step");
-            return add(stepName, run -> run.eachConcurrent(stepName, limit, (slot, task) ->
-                run.applyDecision(slot, stepName, step.run(task, run.context()))));
+            return each(name, requirePositiveConcurrency(maxConcurrency), step);
         }
 
         /**
@@ -709,17 +491,17 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * {@link Builder#stepConcurrency(int)} (default {@link Pipeline#DEFAULT_STEP_CONCURRENCY}).
          */
         public SELF doEachConcurrent(TaskAction<T> action) {
-            return doEachConcurrentInternal(defaultStepName(), 0, action);
+            return each(defaultStepName(), 0, goOnAfter(action));
         }
 
         /** Named variant of {@link #doEachConcurrent(TaskAction)}. */
         public SELF doEachConcurrent(String name, TaskAction<T> action) {
-            return doEachConcurrentInternal(requireStepName(name), 0, action);
+            return each(name, 0, goOnAfter(action));
         }
 
         /** Concurrent void per-task step with an explicit per-batch concurrency limit {@code maxConcurrency}. */
         public SELF doEachConcurrent(int maxConcurrency, TaskAction<T> action) {
-            return doEachConcurrentInternal(defaultStepName(), requirePositiveConcurrency(maxConcurrency), action);
+            return each(defaultStepName(), requirePositiveConcurrency(maxConcurrency), goOnAfter(action));
         }
 
         /**
@@ -729,14 +511,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * <p>See {@link #withEachConcurrent(String, int, TaskStep)} for thread-safety notes.
          */
         public SELF doEachConcurrent(String name, int maxConcurrency, TaskAction<T> action) {
-            return doEachConcurrentInternal(
-                requireStepName(name), requirePositiveConcurrency(maxConcurrency), action);
-        }
-
-        private SELF doEachConcurrentInternal(String stepName, int limit, TaskAction<T> action) {
-            Objects.requireNonNull(action, "action");
-            return add(stepName, run -> run.eachConcurrent(stepName, limit, (_, task) ->
-                action.run(task, run.context())));
+            return each(name, requirePositiveConcurrency(maxConcurrency), goOnAfter(action));
         }
 
         /** Adds an unnamed batch-wide step (default name {@code step-<n>}). */
@@ -750,26 +525,19 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * decision stops that task. An exception retries every task still active.
          */
         public SELF with(String name, BatchStep<T> step) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(step, "step");
-            return add(stepName, run -> run.bulk(stepName, slots -> {
+            return add(name, run -> run.bulk(name, slots -> {
                 Map<Long, Decision> out = step.run(run.tasks(slots), run.context());
                 if (out == null) {
-                    throw new VardeException("Pipeline step '" + stepName + "' returned null");
+                    throw new VardeException("Pipeline step '" + name + "' returned null");
                 }
-                // Validate every entry for active tasks first so a bad map never leaves the batch half applied
-                for (int slot : slots) {
-                    long id = run.task(slot).id();
-                    if (out.containsKey(id) && out.get(id) == null) {
-                        throw new VardeException("Pipeline step '" + stepName + "' returned null for task " + id);
+                // Looks at every entry first, so that a bad map never leaves the batch half decided
+                for (Task<T> task : run.tasks(slots)) {
+                    if (out.containsKey(task.id()) && out.get(task.id()) == null) {
+                        throw new VardeException("Pipeline step '" + name + "' returned null for task " + task.id());
                     }
                 }
-                for (int slot : slots) {
-                    long id = run.task(slot).id();
-                    if (out.containsKey(id)) {
-                        run.applyDecision(slot, stepName, out.get(id));
-                    }
-                }
+                slots.forEach(slot -> run.applyDecision(slot, name, out.getOrDefault(run.task(slot).id(), Decision.success())));
             }));
         }
 
@@ -783,9 +551,8 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * tasks. An exception retries every task still active.
          */
         public SELF prefetch(String name, BatchAction<T> action) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(action, "action");
-            return add(stepName, run -> run.bulk(stepName, slots -> action.run(run.tasks(slots), run.context())));
+            return add(name, run -> run.bulk(name, slots -> action.run(run.tasks(slots), run.context())));
         }
 
         /**
@@ -802,59 +569,40 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * any custom {@link BatchContext} called from parallel branches must also be thread-safe.
          */
         @SafeVarargs
-        public final SELF parallel(
-            Consumer<Branch<T>> first,
-            Consumer<Branch<T>> second,
-            Consumer<Branch<T>>... additional
-        ) {
-            Objects.requireNonNull(first, "first");
-            Objects.requireNonNull(second, "second");
-            Objects.requireNonNull(additional, "additional");
-            List<Consumer<Branch<T>>> branches = new ArrayList<>(2 + additional.length);
-            branches.add(first);
-            branches.add(second);
-            for (Consumer<Branch<T>> branch : additional) {
-                branches.add(branch);
-            }
-            return parallel(branches);
+        @SuppressWarnings("varargs")
+        public final SELF parallel(Consumer<Branch<T>>... branches) {
+            return parallel(List.of(branches));
         }
 
         /**
          * Runs two or more parallel branches concurrently on virtual threads over the active batch;
-         * see {@link #parallel(Consumer, Consumer, Consumer[])}.
+         * see {@link #parallel(Consumer[])}.
          */
         public SELF parallel(List<Consumer<Branch<T>>> branches) {
             beforeStep();
-            Objects.requireNonNull(branches, "branches");
             if (branches.size() < 2) {
                 throw new IllegalArgumentException("parallel requires at least 2 branches");
             }
-            int[] branchCounter = {steps.stepCounter[0]};
-            List<Branch<T>> built = new ArrayList<>(branches.size());
-            for (Consumer<Branch<T>> consumer : branches) {
-                Objects.requireNonNull(consumer, "branch");
-                Branch<T> branch = new Branch<>(new Steps<>(branchCounter));
+            List<Steps<T>> declared = new ArrayList<>(branches.size());
+            for (Consumer<Branch<T>> declare : branches) {
+                Branch<T> branch = new Branch<>(new Steps<>(steps.stepCounter));
                 try {
-                    consumer.accept(branch);
+                    declare.accept(branch);
                 } finally {
-                    branch.close();
+                    branch.closed = true;
                 }
                 if (branch.steps.nodes.isEmpty()) {
                     throw new IllegalArgumentException("Parallel branch must declare at least one step");
                 }
-                built.add(branch);
+                declared.add(branch.steps);
             }
-            List<List<PipelineRuntime.Node<T>>> branchNodes = new ArrayList<>(built.size());
-            for (Branch<T> branch : built) {
-                Steps<T> branchSteps = branch.steps;
-                steps.stepNames.addAll(branchSteps.stepNames);
-                steps.requiredContexts.addAll(branchSteps.requiredContexts);
-                steps.hasBatchCommit |= branchSteps.hasBatchCommit;
-                branchNodes.add(List.copyOf(branchSteps.nodes));
+            for (Steps<T> branch : declared) {
+                steps.stepNames.addAll(branch.stepNames);
+                steps.requiredContexts.addAll(branch.requiredContexts);
+                steps.hasBatchCommit |= branch.hasBatchCommit;
             }
-            steps.stepCounter[0] = branchCounter[0];
-            List<List<PipelineRuntime.Node<T>>> immutableBranches = List.copyOf(branchNodes);
-            steps.nodes.add(run -> run.parallel(immutableBranches));
+            List<List<PipelineRuntime.Node<T>>> nodes = declared.stream().map(branch -> branch.nodes).toList();
+            steps.nodes.add(run -> run.parallel(nodes));
             return self();
         }
 
@@ -864,22 +612,18 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * did not end in {@link Decision.Success}.
          */
         public <M> SELF sendAtEnd(Class<? extends BatchSender<M>> sender, MessageFactory<T, M> message) {
-            Objects.requireNonNull(sender, "sender");
             return sendAtEnd("send:" + sender.getSimpleName(), sender, message);
         }
 
         /** Named variant of {@link #sendAtEnd(Class, MessageFactory)}. */
         public <M> SELF sendAtEnd(String name, Class<? extends BatchSender<M>> sender, MessageFactory<T, M> message) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(sender, "sender");
             Objects.requireNonNull(message, "message");
-            requireContext(sender);
-            return add(stepName, run -> run.each(stepName, (_, task) -> {
-                M m = message.create(task, run.context());
+            return requireContext(sender).doEach(name, (task, ctx) -> {
+                M m = message.create(task, ctx);
                 if (m != null) {
                     task.context(sender).add(task, m);
                 }
-            }));
+            });
         }
 
         /**
@@ -907,23 +651,18 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Named variant of {@link #deduplicateBy(KeyExtractor)}. */
         public SELF deduplicateBy(String name, KeyExtractor<T> key) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(key, "key");
-            return add(stepName, run -> {
-                Map<Object, Integer> latestByKey = new HashMap<>();
-                run.each(stepName, (slot, task) -> {
+            return add(name, run -> {
+                Map<Object, Integer> latest = new HashMap<>();
+                run.each(name, 1, (slot, task) -> {
                     Object k = key.key(task, run.context());
-                    if (k == null) {
-                        return;
+                    Integer other = k != null ? latest.get(k) : null;
+                    boolean older = other != null && task.id() < run.task(other).id();
+                    if (other != null) {
+                        run.applyDecision(older ? slot : other, name, Decision.filtered("duplicate in batch"));
                     }
-                    Integer prevSlot = latestByKey.get(k);
-                    if (prevSlot == null) {
-                        latestByKey.put(k, slot);
-                    } else if (task.id() >= run.task(prevSlot).id()) {
-                        run.applyDecision(prevSlot, stepName, Decision.filtered("duplicate in batch"));
-                        latestByKey.put(k, slot);
-                    } else {
-                        run.applyDecision(slot, stepName, Decision.filtered("duplicate in batch"));
+                    if (k != null && !older) {
+                        latest.put(k, slot);
                     }
                 });
             });
@@ -935,26 +674,19 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * continue to the next step.
          */
         public SELF skipIf(TaskPredicate<T> predicate) {
-            String stepName = defaultStepName();
-            return skipIf(stepName, stepName, predicate);
+            return skipIf(defaultStepName(), predicate);
         }
 
         /** Named variant of {@link #skipIf(TaskPredicate)}; uses {@code name} as the filter detail. */
         public SELF skipIf(String name, TaskPredicate<T> predicate) {
-            String stepName = requireStepName(name);
-            return skipIf(stepName, stepName, predicate);
+            return skipIf(name, name, predicate);
         }
 
         /** Named variant of {@link #skipIf(TaskPredicate)} with an explicit filter detail {@code reason}. */
         public SELF skipIf(String name, String reason, TaskPredicate<T> predicate) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(reason, "reason");
             Objects.requireNonNull(predicate, "predicate");
-            return add(stepName, run -> run.each(stepName, (slot, task) -> {
-                if (predicate.test(task, run.context())) {
-                    run.applyDecision(slot, stepName, Decision.filtered(reason));
-                }
-            }));
+            Decision skip = Decision.filtered(reason);
+            return withEach(name, (task, ctx) -> predicate.test(task, ctx) ? skip : Decision.success());
         }
 
         /**
@@ -962,17 +694,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * {@link Task#identifier()}. Only committed if the task ends in {@link Decision.Success}.
          */
         public SELF sameKey(Class<? extends KeyTopicSpec> topic) {
-            Objects.requireNonNull(topic, "topic");
-            String topicName = SpecResolver.resolveTopic(topic).name();
-            return sameKey("push:" + topicName, topic);
+            return sameKey("push:" + SpecResolver.topicName(topic), topic);
         }
 
         /** Named variant of {@link #sameKey(Class)}. */
         public SELF sameKey(String name, Class<? extends KeyTopicSpec> topic) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(topic, "topic");
-            SpecResolver.resolveTopic(topic);
-            return add(stepName, run -> run.each(stepName, (_, task) -> task.sameKey(topic)));
+            SpecResolver.topicName(topic); // fails now rather than on the first task
+            return doEach(name, (task, _) -> task.sameKey(topic));
         }
 
         /**
@@ -981,23 +709,19 @@ public final class Pipeline<T> implements BatchHandler<T> {
          * {@code null} skips pushing for that task). Only committed on {@link Decision.Success}.
          */
         public <C> SELF sameKey(Class<? extends TopicSpec<C>> topic, PayloadFactory<T, C> payload) {
-            Objects.requireNonNull(topic, "topic");
-            String topicName = SpecResolver.resolveTopic(topic).name();
-            return sameKey("push:" + topicName, topic, payload);
+            return sameKey("push:" + SpecResolver.topicName(topic), topic, payload);
         }
 
         /** Named variant of {@link #sameKey(Class, PayloadFactory)}. */
         public <C> SELF sameKey(String name, Class<? extends TopicSpec<C>> topic, PayloadFactory<T, C> payload) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(topic, "topic");
+            SpecResolver.topicName(topic);
             Objects.requireNonNull(payload, "payload");
-            SpecResolver.resolveTopic(topic);
-            return add(stepName, run -> run.each(stepName, (_, task) -> {
-                C value = payload.create(task, run.context());
+            return doEach(name, (task, ctx) -> {
+                C value = payload.create(task, ctx);
                 if (value != null) {
                     task.sameKey(topic, value);
                 }
-            }));
+            });
         }
 
         /**
@@ -1010,14 +734,13 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Named variant of {@link #push(DraftFactory)}. */
         public <C> SELF push(String name, DraftFactory<T, C> draft) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(draft, "draft");
-            return add(stepName, run -> run.each(stepName, (_, task) -> {
-                TaskDraft<C> next = draft.create(task, run.context());
+            return doEach(name, (task, ctx) -> {
+                TaskDraft<C> next = draft.create(task, ctx);
                 if (next != null) {
                     task.push(next);
                 }
-            }));
+            });
         }
 
         /**
@@ -1030,12 +753,8 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Named variant of {@link #onCommit(CommitStep)}. */
         public SELF onCommit(String name, CommitStep<T> step) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(step, "step");
-            return add(stepName, run -> run.each(stepName, (_, task) -> {
-                Context ctx = run.context();
-                task.onCommit(conn -> step.run(conn, task, ctx));
-            }));
+            return doEach(name, (task, ctx) -> task.onCommit(conn -> step.run(conn, task, ctx)));
         }
 
         /**
@@ -1049,20 +768,10 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Named variant of {@link #onCommitBatch(BatchCommitStep)}. */
         public SELF onCommitBatch(String name, BatchCommitStep<T> step) {
-            String stepName = requireStepName(name);
             Objects.requireNonNull(step, "step");
-            beforeStep();
             steps.hasBatchCommit = true;
-            return add(stepName, run -> run.bulk(stepName, slots -> {
-                Map<Long, Task<T>> eligible = LinkedHashMap.newLinkedHashMap(slots.size());
-                for (int slot : slots) {
-                    Task<T> task = run.task(slot);
-                    eligible.put(task.id(), task);
-                }
-                PipelineRuntime.BatchCommitCoordinator coordinator =
-                    run.task(slots.getFirst()).context(PipelineRuntime.BatchCommitCoordinator.class);
-                coordinator.stage(step, Collections.unmodifiableMap(eligible), run.context());
-            }));
+            return add(name, run -> run.bulk(name, slots -> run.task(slots.getFirst())
+                .context(PipelineRuntime.BatchCommits.class).stage(step, run.tasks(slots), run.context())));
         }
 
         /**
@@ -1131,7 +840,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     }
 
     /**
-     * Fluent builder for a single branch inside {@link StepBuilder#parallel(Consumer, Consumer, Consumer[])}.
+     * Fluent builder for a single branch inside {@link StepBuilder#parallel(Consumer[])}.
      *
      * <p>A branch declares its own sequential chain of steps and cannot be mutated after the enclosing
      * {@code parallel(...)} call returns.
@@ -1146,10 +855,6 @@ public final class Pipeline<T> implements BatchHandler<T> {
         @Override
         Branch<T> self() {
             return this;
-        }
-
-        private void close() {
-            closed = true;
         }
 
         @Override
@@ -1174,7 +879,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
     public static final class TopicBuilder<T> extends StepBuilder<T, TopicBuilder<T>> {
         private final Class<? extends TopicSpec<T>> topic;
         private final Builder<T> builder;
-        private Consumer<TopicOptions.Builder> optionsConfigurer = _ -> {};
+        private Consumer<TopicOptions.Builder> options = _ -> {};
 
         private TopicBuilder(Class<? extends TopicSpec<T>> topic) {
             this(topic, new Steps<>(new int[]{0}));
@@ -1193,12 +898,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Customizes this topic's {@link TopicOptions} starting from engine defaults. */
         public TopicBuilder<T> configure(Consumer<TopicOptions.Builder> configurer) {
-            Objects.requireNonNull(configurer, "configurer");
-            Consumer<TopicOptions.Builder> prev = this.optionsConfigurer;
-            this.optionsConfigurer = b -> {
-                prev.accept(b);
-                configurer.accept(b);
-            };
+            options = options.andThen(configurer);
             return this;
         }
 
@@ -1231,7 +931,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
 
         /** Builds a {@link PipelineHandler} bound to the configured {@link TopicSpec}. */
         public PipelineHandler<T> build() {
-            return new PipelineRuntime.BoundPipelineHandler<>(topic, optionsConfigurer, builder.build());
+            return new PipelineRuntime.BoundPipelineHandler<>(topic, options, builder.build());
         }
     }
 }

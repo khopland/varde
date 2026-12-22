@@ -14,7 +14,7 @@ properties are applied, in `@Order`.
 | `varde.schema` | `varde` | Postgres schema for Varde's tables; see [below](#several-queues-in-one-database) |
 | `varde.migrate-schema` | `true` | Create the schema on startup; see [below](#schema-migration) |
 | `varde.node-name` | `varde-<pid>` | Name shown in `varde.node` |
-| `varde.synchronous-commit` | `true` | `false` trades the flush on each commit for throughput. A Postgres crash can lose the latest commits |
+| `varde.synchronous-commit` | `true` | `false` trades the flush on each commit for throughput. A Postgres crash can lose the latest commits. See [what is flushed](tasks.md#options) |
 | `varde.listen-notifications` | `true` | Wake workers across nodes with `LISTEN/NOTIFY` |
 | `varde.max-db-in-flight` | `16` | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
@@ -26,8 +26,6 @@ properties are applied, in `@Order`.
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
 | `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
-| `varde.reindex-interval` | `1d` | How often bloated `run_queue` indexes are rebuilt concurrently (`0` turns it off); at most one bloated index is rebuilt per pass |
-| `varde.reindex-bloat-threshold` | `0.7` | Estimated dead space at which an index of at least 64 MiB is rebuilt |
 | `varde.health.max-total-queue-size` | unset | Maximum total live tasks (`ready + active + scheduled + suspended`) across all topics before `Varde.health()` reports `DEGRADED` |
 
 ## Topics
@@ -106,7 +104,11 @@ version is recorded in `varde.schema_version`. To do it yourself, set `varde.mig
   `SchemaMigrator.migrate(dataSource, "orders_q")`. The bundled scripts name `varde` directly, so Flyway and Liquibase
   only work for the default schema.
 
-Once the tables exist, the engine needs no DDL rights. Set `varde.reindex-interval=0` if its role doesn't own the indexes.
+Once the tables exist, the engine needs no DDL rights.
+
+Varde 0.3 has a new schema and does not migrate tables of an older version: it refuses to start on them. Let the old
+version finish its tasks, then drop the schema (`DROP SCHEMA varde CASCADE`) or give the new version another one with
+`varde.schema`.
 
 ## Several queues in one database
 

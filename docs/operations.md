@@ -62,8 +62,10 @@ deletes batches that finished more than `batchRetention` (default 30 days) ago.
 override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
 registers the topic, while tasks are queued, while a schedule targets it, or while a batch that has not completed
 would push its `onComplete` task to it. Postgres does not know which topics other
-nodes use, so redeploy every node without the topic first: one that still has it cached keeps pushing to the deleted id.
-Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker loop and 64 shard rows if `SINGULAR` or `FAIR`. To share one topic's workers fairly between tenants, use [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.
+nodes use, so redeploy every node without the topic first: a node that still pushes to it creates it again.
+Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker
+loop, which polls on its own. To share one topic's workers fairly between tenants, use
+[`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.
 
 ## Dashboard (`varde-ui`)
 
@@ -201,6 +203,12 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 `ObservationVardeObserver` carries a trace from the push to the handler, `ObservationFeedObserver` creates a
 `varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.flow.activation` and
 `varde.flow.step` observations for workflow activations and live steps.
+
+## Indexes
+
+Varde does not rebuild its indexes. After a large backlog has drained, those on `varde.run_queue` keep their size until
+Postgres reuses the space, which costs disk but hardly any speed. If `varde.index.bloat.ratio` stays high and you want
+the disk back, run `REINDEX TABLE CONCURRENTLY varde.run_queue` when little else is going on.
 
 ## Looking with SQL
 

@@ -82,7 +82,7 @@ class ManualProcessingTest {
         StringBuilder sb = new StringBuilder("clockOffset=" + ext.clockOffset() + "\n");
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             for (String sql : List.of(
-                "SELECT task_id, state, claims, failures, lease_requeues, run_at, node_id, now() AS db_now FROM varde.run_queue",
+                "SELECT task_id, CASE WHEN node_id IS NOT NULL THEN 1 ELSE stage END AS state, claims, failures, lease_requeues, run_at, node_id, now() AS db_now FROM varde.run_queue",
                 "SELECT task_id, outcome, claims, failures, completed_at FROM varde.task_outcome",
                 "SELECT id, heartbeat_at, expires_at, stopped_at FROM varde.node")) {
                 try (ResultSet rs = st.executeQuery(sql)) {

@@ -1,11 +1,8 @@
 package io.github.khopland.varde;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Groups multiple topic handlers ({@link TopicHandler}, {@link KeyTopicHandler},
@@ -22,49 +19,32 @@ import java.util.Objects;
  * }
  * }
  */
-public final class TopicHandlers implements Iterable<TopicSpec<?>> {
+public record TopicHandlers(List<TopicSpec<?>> asList) implements Iterable<TopicSpec<?>> {
 
-    private final List<TopicSpec<?>> handlers;
-
-    private TopicHandlers(List<TopicSpec<?>> handlers) {
-        this.handlers = Collections.unmodifiableList(handlers);
+    public TopicHandlers {
+        asList = List.copyOf(asList);
     }
 
     /** Creates a group from the given handlers in declaration order. */
     public static TopicHandlers of(TopicSpec<?>... handlers) {
-        Objects.requireNonNull(handlers, "handlers");
-        List<TopicSpec<?>> copy = new ArrayList<>(handlers.length);
-        for (TopicSpec<?> h : handlers) {
-            copy.add(Objects.requireNonNull(h, "handler"));
-        }
-        return new TopicHandlers(copy);
+        return new TopicHandlers(List.of(handlers));
     }
 
     /** Creates a group from the given collection of handlers in iteration order. */
     public static TopicHandlers of(Collection<? extends TopicSpec<?>> handlers) {
-        Objects.requireNonNull(handlers, "handlers");
-        List<TopicSpec<?>> copy = new ArrayList<>(handlers.size());
-        for (TopicSpec<?> h : handlers) {
-            copy.add(Objects.requireNonNull(h, "handler"));
-        }
-        return new TopicHandlers(copy);
-    }
-
-    /** Unmodifiable view of the handlers in this group. */
-    public List<TopicSpec<?>> asList() {
-        return handlers;
+        return new TopicHandlers(List.copyOf(handlers));
     }
 
     public int size() {
-        return handlers.size();
+        return asList.size();
     }
 
     public boolean isEmpty() {
-        return handlers.isEmpty();
+        return asList.isEmpty();
     }
 
     @Override
     public Iterator<TopicSpec<?>> iterator() {
-        return handlers.iterator();
+        return asList.iterator();
     }
 }

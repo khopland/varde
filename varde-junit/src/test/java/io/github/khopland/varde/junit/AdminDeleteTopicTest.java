@@ -92,7 +92,6 @@ class AdminDeleteTopicTest {
             .contains(LIVE_NAME).doesNotContain(RETIRED_NAME);
         assertThat(admin.queueSnapshots()).extracting(VardeAdmin.TopicQueueSnapshot::topic)
             .doesNotContain(RETIRED_NAME);
-        assertThat(countWhere("varde.dead_letter", oldId)).isZero();
         assertThat(countWhere("varde.task_outcome", oldId)).isZero();
         assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
         assertThat(admin.deleteTopic(RetiredTopic.class)).isEmpty();

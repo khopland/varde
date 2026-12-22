@@ -25,8 +25,8 @@ import io.github.khopland.varde.extension.InternalTopic;
 
 /**
  * The {@code singular-sweep} scenario: what a SINGULAR claim costs as the number of running tasks and the number of
- * keys grow. The claim builds {@code active_idents} from every running task in the shards it locked and checks each
- * candidate against it, so its cost may grow with the active count; this measures by how much.
+ * keys grow. The claim must not take a key that is running, so its cost may grow with the active count; this measures by
+ * how much.
  *
  * <p>For each cell (keys K × active A) on a fresh topic:
  * <ol>

@@ -1,8 +1,10 @@
 package io.github.khopland.varde;
 
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
+import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 
@@ -23,18 +25,9 @@ public interface PayloadCodecs {
     }
 
     static PayloadCodecs builtIn() {
-        return type -> {
-            if (type.type() == String.class) {
-                return STRING_CODEC;
-            }
-            if (type.type() == byte[].class) {
-                return BYTES_CODEC;
-            }
-            if (type.type() == Void.class) {
-                return VOID_CODEC;
-            }
-            return null;
-        };
+        Map<Type, PayloadCodec<?>> codecs =
+            Map.of(String.class, STRING_CODEC, byte[].class, BYTES_CODEC, Void.class, VOID_CODEC);
+        return type -> codecs.get(type.type());
     }
 
     /** Chains multiple resolvers in order; the first non-null codec wins. */
@@ -43,19 +36,17 @@ public interface PayloadCodecs {
         return new PayloadCodecs() {
             @Override
             public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
-                for (PayloadCodecs resolver : copy) {
-                    PayloadCodec<?> codec = resolver.codecFor(type);
-                    if (codec != null) {
-                        return codec;
-                    }
-                }
-                return null;
+                return first(resolver -> resolver.codecFor(type));
             }
 
             @Override
             public @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+                return first(resolver -> resolver.codecFor(topic, type));
+            }
+
+            private @Nullable PayloadCodec<?> first(Function<PayloadCodecs, @Nullable PayloadCodec<?>> lookup) {
                 for (PayloadCodecs resolver : copy) {
-                    PayloadCodec<?> codec = resolver.codecFor(topic, type);
+                    PayloadCodec<?> codec = lookup.apply(resolver);
                     if (codec != null) {
                         return codec;
                     }
@@ -65,54 +56,24 @@ public interface PayloadCodecs {
         };
     }
 
-    PayloadCodec<String> STRING_CODEC = new PayloadCodec<>() {
-        @Override
-        public String contentType() {
-            return "text";
-        }
+    PayloadCodec<String> STRING_CODEC = new BuiltInCodec<>(
+        "text", text -> text.getBytes(StandardCharsets.UTF_8), bytes -> new String(bytes, StandardCharsets.UTF_8));
 
-        @Override
-        public byte[] encode(String payload) {
-            return Objects.requireNonNull(payload, "payload").getBytes(StandardCharsets.UTF_8);
-        }
+    PayloadCodec<byte[]> BYTES_CODEC = new BuiltInCodec<>("bin", byte[]::clone, byte[]::clone);
 
-        @Override
-        public String decode(byte[] bytes) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-    };
+    PayloadCodec<Void> VOID_CODEC = new BuiltInCodec<>("empty", _ -> new byte[0], _ -> null);
+}
 
-    PayloadCodec<byte[]> BYTES_CODEC = new PayloadCodec<>() {
-        @Override
-        public String contentType() {
-            return "bin";
-        }
+record BuiltInCodec<T>(
+    String contentType, Function<T, byte[]> encoder, Function<byte[], @Nullable T> decoder
+) implements PayloadCodec<T> {
+    @Override
+    public byte[] encode(T payload) {
+        return encoder.apply(payload);
+    }
 
-        @Override
-        public byte[] encode(byte[] payload) {
-            return payload.clone();
-        }
-
-        @Override
-        public byte[] decode(byte[] bytes) {
-            return bytes.clone();
-        }
-    };
-
-    PayloadCodec<Void> VOID_CODEC = new PayloadCodec<>() {
-        @Override
-        public String contentType() {
-            return "empty";
-        }
-
-        @Override
-        public byte[] encode(Void payload) {
-            return new byte[0];
-        }
-
-        @Override
-        public @Nullable Void decode(byte[] bytes) {
-            return null;
-        }
-    };
+    @Override
+    public @Nullable T decode(byte[] bytes) {
+        return decoder.apply(bytes);
+    }
 }

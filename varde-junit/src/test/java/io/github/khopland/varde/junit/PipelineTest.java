@@ -889,57 +889,48 @@ class PipelineTest {
     }
 
     @Test
-    void contextQualifiersAndKeysShareSlotsAndGiveCrossScopeHints() {
-        var payerKey = Pipeline.Context.Key.of("payer", String.class);
-        var recipientKey = Pipeline.Context.Key.of("recipient", String.class);
-        var batchTagKey = Pipeline.Context.Key.of("source", String.class);
+    void keysTellValuesOfOneTypeApartAndMissesSayWhereTheValueIs() {
+        var payer = Pipeline.Context.Key.of("payer", String.class);
+        var recipient = Pipeline.Context.Key.of("recipient", String.class);
+        var source = Pipeline.Context.Key.of("source", String.class);
 
-        assertThat(payerKey).isEqualTo(Pipeline.Context.Key.of("payer", String.class));
-        assertThat(payerKey.hashCode()).isEqualTo(Pipeline.Context.Key.of("payer", String.class).hashCode());
-        assertThat(payerKey).isNotEqualTo(recipientKey);
+        assertThat(payer).isEqualTo(Pipeline.Context.Key.of("payer", String.class)).isNotEqualTo(recipient);
         assertThatThrownBy(() -> Pipeline.Context.Key.of("  ", String.class))
             .isInstanceOf(IllegalArgumentException.class);
 
         List<String> observed = new ArrayList<>();
         Pipeline<Order> pipeline = Pipeline.<Order>builder()
             .prefetch((tasks, ctx) -> {
-                ctx.register(String.class, "unqualified");
-                ctx.register(batchTagKey, "batch-src");
-                ctx.register(String.class, "env", "prod");
-                assertThatThrownBy(() -> ctx.register(String.class, "source", "dup"))
+                ctx.register(String.class, "no key");
+                ctx.register(source, "batch-src");
+                assertThatThrownBy(() -> ctx.register(source, "dup"))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("qualifier 'source'");
-                assertThatThrownBy(() -> ctx.register(String.class, " ", "blank"))
-                    .isInstanceOf(IllegalArgumentException.class);
+                    .hasMessageContaining("key 'source'");
                 for (Task<Order> t : tasks) {
-                    ctx.register(t, payerKey, "payer-" + t.payload().customer());
-                    ctx.register(t, String.class, "recipient", "rcpt-" + t.payload().cents());
-                    assertThatThrownBy(() -> ctx.register(t, String.class, "payer", "dup"))
+                    ctx.register(t, payer, "payer-" + t.payload().customer());
+                    ctx.register(t, recipient, "rcpt-" + t.payload().cents());
+                    assertThatThrownBy(() -> ctx.register(t, payer, "dup"))
                         .isInstanceOf(IllegalStateException.class)
-                        .hasMessageContaining("qualifier 'payer'");
+                        .hasMessageContaining("key 'payer'");
                 }
             })
             .withEach((task, ctx) -> {
-                // String qualifier and Context.Key read the same slot
-                assertThat(ctx.require(String.class)).isEqualTo("unqualified");
-                assertThat(ctx.require(String.class, "source")).isEqualTo("batch-src");
-                assertThat(ctx.require(Pipeline.Context.Key.of("env", String.class))).isEqualTo("prod");
-                assertThat(ctx.probe(String.class, "missing")).isEmpty();
+                assertThat(ctx.require(String.class)).isEqualTo("no key");
+                assertThat(ctx.require(source)).isEqualTo("batch-src");
+                assertThat(ctx.probe(Pipeline.Context.Key.of("missing", String.class))).isEmpty();
                 assertThat(ctx.probe(task, Pipeline.Context.Key.of("missing", String.class))).isEmpty();
+                observed.add(ctx.require(task, payer) + "->" + ctx.require(task, recipient));
 
-                String payer = ctx.require(task, String.class, "payer");
-                String recipient = ctx.require(task, recipientKey);
-                observed.add(payer + "->" + recipient);
-
-                // Cross-scope hints include the qualifier
-                assertThatThrownBy(() -> ctx.require(payerKey))
+                assertThatThrownBy(() -> ctx.require(payer))
                     .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("key 'payer'")
                     .hasMessageContaining("registered per-task")
-                    .hasMessageContaining("require(task, String.class, \"payer\")");
-                assertThatThrownBy(() -> ctx.require(task, batchTagKey))
+                    .hasMessageContaining("require(task, key)");
+                assertThatThrownBy(() -> ctx.require(task, source))
                     .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("key 'source'")
                     .hasMessageContaining("registered batch-wide")
-                    .hasMessageContaining("require(String.class, \"source\")");
+                    .hasMessageContaining("require(key)");
                 return Decision.success();
             })
             .build();
@@ -1035,9 +1026,9 @@ class PipelineTest {
                 }
             })
             .doEachConcurrent("post", 3, (task, ctx) ->
-                ctx.register(task, String.class, "result", ctx.require(task, fetchedKey) + "!"))
+                ctx.register(task, String.class, ctx.require(task, fetchedKey) + "!"))
             .withEach("verify", (task, ctx) ->
-                Decision.success(ctx.require(task, String.class, "result")))
+                Decision.success(ctx.require(task, String.class)))
             .build();
 
         List<TestTask<Order>> batch = List.of(

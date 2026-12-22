@@ -1,0 +1,401 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.LaneBlocking;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.InternalTopic;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Cases that SqlStateMachineRandomTest does not get to: dead nodes, long histories and statements that overlap. */
+class TaskStoreTest {
+
+    private static HikariDataSource ds;
+    private static VardeEngine engine;
+    private static int topics;
+
+    private Connection conn;
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(20);
+        engine = (VardeEngine) Varde.builder(ds).nodeName("unstarted").migrateSchema(false).build();
+    }
+
+    @AfterAll
+    static void closePool() {
+        ds.close();
+    }
+
+    @BeforeEach
+    void connect() throws SQLException {
+        conn = ds.getConnection();
+    }
+
+    @AfterEach
+    void disconnect() throws SQLException {
+        conn.close();
+    }
+
+    // ---- nodes ----
+
+    @Test
+    void aNodeWithoutALeaseClaimsNothing() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, append("k"));
+        long expired = node();
+        TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + expired);
+        long stopped = node();
+        TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() WHERE id = " + stopped);
+
+        assertThat(claim(topic, 0, expired, 1)).isEmpty();
+        assertThat(claim(topic, 0, stopped, 1)).isEmpty();
+        assertThat(claim(topic, 0, node(), 1)).hasSize(1);
+    }
+
+    @Test
+    void aTaskWhoseNodesKeepDyingIsDeadLettered() throws SQLException {
+        int topic = topic(TopicOptions.builder().retryPolicy(RetryPolicy.standard().attempts(2)));
+        long task = push(topic, append("k")).getFirst().taskId();
+        for (int crash = 1; crash <= 6; crash++) {
+            long node = node();
+            assertThat(claim(topic, 0, node, 1)).singleElement().satisfies(r -> assertThat(r.taskId()).isEqualTo(task));
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
+            assertThat(engine.housekeeper.runOnce()).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NOT NULL AND id = " + node)).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE stage = 0 AND node_id IS NULL AND lease_requeues = "
+                + crash + " AND task_id = " + task)).isEqualTo(crash <= 5 ? 1 : 0);
+        }
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome WHERE outcome = 6 AND last_error LIKE '%crash loop%'"
+            + " AND task_id = " + task)).isEqualTo(1);
+    }
+
+    @Test
+    void claimsThatEndedWellDoNotCountAsCrashes() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long task = push(topic, append("k")).getFirst().taskId();
+        long node = node();
+        for (int i = 1; i <= 25; i++) {
+            assertThat(claim(topic, 0, node, 1)).hasSize(1);
+            if (i < 25) {
+                settle(task, i, -2, 0L);
+            }
+        }
+        TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
+        engine.housekeeper.runOnce();
+        assertThat(TestDb.query(ds, "SELECT lease_requeues FROM varde.run_queue WHERE stage = 0 AND task_id = " + task)).isEqualTo(1);
+    }
+
+    @Test
+    void nodesAreForgottenOnceTheirRetentionHasPassedAndTheyHoldNothing() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, append("k"));
+        long holds = node();
+        assertThat(claim(topic, 0, holds, 1)).hasSize(1);
+        long stopped = node();
+        long crashed = node();
+        long recent = node();
+        long live = node();
+        TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() - interval '30 days', expires_at = now() - interval '30 days' "
+            + "WHERE id IN (" + holds + ", " + stopped + ")");
+        TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '30 days' WHERE id = " + crashed);
+        TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() - interval '1 hour' WHERE id = " + recent);
+
+        engine.housekeeper.prune();
+
+        assertThat(List.of(holds, stopped, crashed, recent, live))
+            .filteredOn(id -> count("SELECT count(*) FROM varde.node WHERE id = " + id) == 1)
+            .containsExactly(holds, recent, live);
+    }
+
+    // ---- settling ----
+
+    @Test
+    void theBackoffStaysAtItsMaximumAfterManyFailures() throws SQLException {
+        int topic = topic(TopicOptions.builder().retryPolicy(
+            RetryPolicy.standard().attempts(1_000).withBackoff(Duration.ofSeconds(1), Duration.ofMinutes(5))));
+        long task = push(topic, append("k")).getFirst().taskId();
+        claim(topic, 0, node(), 1);
+        TestDb.update(ds, "UPDATE varde.run_queue SET failures = 900 WHERE task_id = " + task);
+        settle(task, 1, 0, null);
+        assertThat(TestDb.query(ds, "SELECT extract(epoch FROM run_at - now())::int FROM varde.run_queue WHERE task_id = " + task))
+            .isBetween(200L, 400L);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "0, 2", "-2, 2", "1, 1", "6, 6" })
+    void aCancelRequestThatCommitsWhileATaskSettlesCounts(int kind, int outcome) throws Exception {
+        int topic = topic(TopicOptions.builder().succeededRetentionDays(1));
+        long task = push(topic, append("k")).getFirst().taskId();
+        claim(topic, 0, node(), 1);
+        try (Connection admin = ds.getConnection()) {
+            admin.setAutoCommit(false);
+            admin.createStatement().executeUpdate("UPDATE varde.run_queue SET cancel_requested_at = now() WHERE task_id = " + task);
+            CompletableFuture<Void> settling = CompletableFuture.runAsync(() -> {
+                try {
+                    settle(task, 1, kind, 0L);
+                } catch (SQLException e) {
+                    throw new CompletionException(e);
+                }
+            });
+            TestDb.awaitLockWait(ds);
+            admin.commit();
+            admin.setAutoCommit(true);
+            settling.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(TestDb.query(ds, "SELECT outcome FROM varde.task_outcome WHERE task_id = " + task)).isEqualTo(outcome);
+    }
+
+    // ---- limits per key ----
+
+    /** Claims that overlap may each see room for a task, but the unique index lets only as many in as there are slots. */
+    @ParameterizedTest
+    @CsvSource({ "SINGULAR, 1", "FAIR, 1", "FAIR, 3" })
+    void overlappingClaimsKeepToTheLimitPerKey(Ordering ordering, int limit) throws Exception {
+        TopicOptions.Builder options = TopicOptions.builder().ordering(ordering);
+        int topic = topic(ordering == Ordering.FAIR ? options.maxConcurrencyPerKey(limit) : options);
+        push(topic, IntStream.range(0, 300).mapToObj(i -> append("k" + i % 2)).toArray(EncodedPush[]::new));
+        List<Future<?>> claimers = new ArrayList<>();
+        try (ExecutorService threads = Executors.newFixedThreadPool(8)) {
+            for (int i = 0; i < 8; i++) {
+                long node = node();
+                claimers.add(threads.submit(() -> {
+                    try (Connection own = ds.getConnection()) {
+                        while (count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic) > 0) {
+                            for (ClaimedRow row : tryClaim(own, topic, ordering.code(), node)) {
+                                assertThat(count("SELECT max(n) FROM (SELECT count(*) AS n FROM varde.run_queue WHERE stage = 1"
+                                    + " AND topic_id = " + topic + " GROUP BY lane_key) x")).isLessThanOrEqualTo(limit);
+                                assertThat(engine.tasks.commit(own, List.of(decided(row.taskId(), row.claimToken(), 1, null)), null, true)
+                                    .settled()).hasSize(1);
+                            }
+                        }
+                        return null;
+                    }
+                }));
+            }
+            for (Future<?> claimer : claimers) {
+                claimer.get(60, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    /** The race that model/Claims.tla finds without lane_check.sql: another task of the key ran during the claim. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "WITH dead AS (DELETE FROM varde.run_queue WHERE task_id = 0 RETURNING *) INSERT INTO varde.task_outcome (task_id, "
+            + "topic_id, created_at, completed_at, claims, failures, outcome, identifier) "
+            + "SELECT nextval('varde.task_id_seq'), topic_id, now(), now(), 1, 1, 6, identifier FROM dead",
+        "UPDATE varde.run_queue SET task_id = nextval('varde.task_id_seq'), node_id = NULL, stage = 3, lane_slot = -1 WHERE task_id = 0"
+    })
+    void aClaimDoesNotPassWhatBlockedTheKeyWhileItRan(String block) throws Exception {
+        int topic = topic(TopicOptions.builder().ordering(Ordering.SINGULAR).laneBlocking(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED));
+        long node = node();
+        long blocked = push(topic, append("k")).getFirst().taskId();
+        long free = push(topic, append("other")).getFirst().taskId();
+        try (Connection other = ds.getConnection(); ExecutorService thread = Executors.newSingleThreadExecutor()) {
+            other.setAutoCommit(false);
+            try (Statement st = other.createStatement()) {
+                st.execute("INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, lane_key, lane_slot, stage, "
+                    + "claims, node_id, priority) VALUES (0, " + topic + ", now(), now(), 'k', 'k', 0, 1, 1, " + node + ", 1)");
+                Future<List<ClaimedRow>> claim = thread.submit(() -> claim(topic, 1, node, 10));
+                TestDb.awaitLockWait(ds);
+                st.execute(block);
+                other.commit();
+                assertThat(claim.get(10, TimeUnit.SECONDS)).extracting(ClaimedRow::taskId).containsExactly(free);
+            }
+            other.setAutoCommit(true);
+        }
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE stage = 0 AND claims = 0 AND node_id IS NULL AND lane_slot IS NULL"
+            + " AND task_id = " + blocked)).isEqualTo(1);
+    }
+
+    private static List<ClaimedRow> tryClaim(Connection own, int topic, int ordering, long node) throws SQLException {
+        try {
+            return engine.tasks.commit(own, List.of(), new TaskStore.Claim(topic, ordering, false, node, 2, ""), true).claimed();
+        } catch (SQLException e) {
+            assertThat(e.getSQLState()).as("another claim was first").isEqualTo("23505");
+            return List.of();
+        }
+    }
+
+    // ---- pushes ----
+
+    @Test
+    void aLaterCoalescingPushDoesNotDelayAReadyTask() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        PushResult first = push(topic, encoded("k", "a", Insertion.COALESCE, null)).getFirst();
+        PushResult second = push(topic, encoded("k", "b", Insertion.COALESCE, 3_600_000_000L)).getFirst();
+        assertThat(second).isEqualTo(new PushResult(first.taskId(), PushResult.Status.COALESCED));
+        assertThat(claim(topic, 0, node(), 1)).singleElement().satisfies(r -> assertThat(text(r.payload())).isEqualTo("b"));
+    }
+
+    @Test
+    void replaceCancelsWaitingTasksAndLeavesRunningOnes() throws SQLException {
+        int topic = topic(TopicOptions.builder().replaceable(true));
+        long running = push(topic, append("k")).getFirst().taskId();
+        assertThat(claim(topic, 0, node(), 1)).hasSize(1);
+        long ready = push(topic, append("k")).getFirst().taskId();
+        long scheduled = push(topic, encoded("k", "later", Insertion.APPEND, 60_000_000L)).getFirst().taskId();
+        long other = push(topic, append("other")).getFirst().taskId();
+
+        List<PushResult> results = push(topic, encoded("k", "first", Insertion.REPLACE, null), encoded("k", "last", Insertion.REPLACE, null));
+
+        assertThat(results).extracting(PushResult::status).containsOnly(PushResult.Status.ENQUEUED);
+        assertThat(results.getFirst().taskId()).as("one task per key in a batch").isEqualTo(results.getLast().taskId());
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome WHERE outcome = 2 AND task_id IN (" + ready + ", "
+            + scheduled + ")")).isEqualTo(2);
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE task_id IN (" + running + ", " + other + ", "
+            + results.getFirst().taskId() + ") AND topic_id = " + topic)).isEqualTo(3);
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE payload = 'last' AND topic_id = " + topic)).isEqualTo(1);
+    }
+
+    @Test
+    void anAsynchronousPushChangesNoSettingOfTheCaller() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        try (Statement st = conn.createStatement()) {
+            st.execute("SET synchronous_commit = on");
+            engine.tasks.push(conn, topic, List.of(append("k")), false, new ArrayList<>());
+            assertThat(TestDb.show(conn, "synchronous_commit")).isEqualTo("on");
+            st.execute("RESET synchronous_commit");
+        }
+        try (Varde asynchronous = Varde.builder(ds).nodeName("async").migrateSchema(false).listenNotifications(false)
+                .processingEnabled(false).synchronousCommit(false)
+                .internalTopic(InternalTopic.producerOnly("async", TestDb.STRING, TopicOptions.defaults())).build();
+             Connection caller = ds.getConnection()) {
+            asynchronous.start();
+            caller.setAutoCommit(false);
+            try (Statement st = caller.createStatement()) {
+                st.execute("SET LOCAL synchronous_commit = on");
+            }
+            asynchronous.on(caller).push(TaskDraft.ofInternal("async", TestDb.STRING, "k", "v"));
+            assertThat(TestDb.show(caller, "synchronous_commit")).isEqualTo("on");
+            assertThat(TestDb.show(caller, "enable_seqscan")).isEqualTo("on");
+            caller.rollback();
+            caller.setAutoCommit(true);
+        }
+    }
+
+    // ---- suspended tasks ----
+
+    @Test
+    void aResumedTaskRunsOnItsOwnWhenItsKeyWasPushedAgain() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long suspended = push(topic, coalesce("k")).getFirst().taskId();
+        assertThat(engine.admin().suspend("later", suspended)).isEqualTo(1);
+        long pushedSince = push(topic, coalesce("k")).getFirst().taskId();
+        assertThat(pushedSince).isNotEqualTo(suspended);
+
+        assertThat(engine.admin().resumeSuspended(suspended)).isEqualTo(1);
+        assertThat(push(topic, coalesce("k")).getFirst()).isEqualTo(new PushResult(pushedSince, PushResult.Status.COALESCED));
+        assertThat(claim(topic, 0, node(), 10)).extracting(ClaimedRow::taskId).containsExactly(suspended, pushedSince);
+    }
+
+    @Test
+    void theNewestOfSeveralResumedTasksGoesOnCoalescing() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long[] suspended = new long[3];
+        for (int i = 0; i < suspended.length; i++) {
+            suspended[i] = push(topic, coalesce("k")).getFirst().taskId();
+            assertThat(engine.admin().suspend("later", suspended[i])).isEqualTo(1);
+        }
+        assertThat(engine.admin().resumeSuspended(suspended)).isEqualTo(3);
+        assertThat(push(topic, coalesce("k")).getFirst()).isEqualTo(new PushResult(suspended[2], PushResult.Status.COALESCED));
+        assertThat(claim(topic, 0, node(), 10)).hasSize(3);
+    }
+
+    // ---- schema ----
+
+    @Test
+    void theSchemaHasNoFunctionsAndItsIndexesAreReported() throws SQLException {
+        assertThat(count("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'varde'")).isZero();
+        long indexes = count("SELECT count(*) FROM pg_indexes WHERE schemaname = 'varde' AND tablename = 'run_queue'");
+        assertThat(engine.admin().indexStats()).hasSize((int) indexes)
+            .allSatisfy(index -> {
+                assertThat(index.valid()).isTrue();
+                assertThat(index.estimatedBloat()).isBetween(0.0, 1.0);
+            })
+            .anySatisfy(index -> assertThat(index.name()).isEqualTo("run_queue_ready_idx"));
+    }
+
+    // ---- helpers ----
+
+    private int topic(TopicOptions.Builder options) throws SQLException {
+        return engine.topicStore.ensure(conn, "store-" + topics++, options.build());
+    }
+
+    private long node() throws SQLException {
+        return engine.db.sql(Sql.load("node/register")).set("name", "n").set("lease_ms", 600_000L).list(conn, rs -> rs.getLong(1)).getFirst();
+    }
+
+    private List<PushResult> push(int topic, EncodedPush... pushes) throws SQLException {
+        return engine.tasks.push(conn, topic, Arrays.asList(pushes), true, new ArrayList<>());
+    }
+
+    private static EncodedPush append(String key) {
+        return EncodedPush.plain(key, "text", key.getBytes(StandardCharsets.UTF_8), null, null);
+    }
+
+    private static EncodedPush coalesce(String key) {
+        return encoded(key, "v", Insertion.COALESCE, null);
+    }
+
+    private static EncodedPush encoded(String key, String payload, Insertion insertion, @Nullable Long delayMicros) {
+        return new EncodedPush(key, "text", payload.getBytes(StandardCharsets.UTF_8), null, null, insertion, (short) 0, null, null,
+            null, delayMicros, null, null, null, false, null, null, false);
+    }
+
+    private List<ClaimedRow> claim(int topic, int ordering, long node, int limit) throws SQLException {
+        String front = ordering == 0 ? Long.toString(Long.MIN_VALUE) : "";
+        return engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, ordering, true, node, limit, front), true).claimed();
+    }
+
+    private void settle(long task, int claims, int kind, @Nullable Long delayMicros) throws SQLException {
+        assertThat(engine.tasks.commit(conn, List.of(decided(task, claims, kind, delayMicros)), null, true).settled()).hasSize(1);
+    }
+
+    private static TaskStore.Decided decided(long task, int claims, int kind, @Nullable Long delayMicros) {
+        return new TaskStore.Decided(task, claims, (short) kind, kind == 1 ? null : "why", delayMicros, false);
+    }
+
+    private static long count(String sql) {
+        try {
+            return TestDb.query(ds, sql);
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static String text(byte @Nullable [] payload) {
+        return payload == null ? "" : new String(payload, StandardCharsets.UTF_8);
+    }
+}

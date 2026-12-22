@@ -1,7 +1,5 @@
 package io.github.khopland.varde;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -36,6 +34,16 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
     /** Pushes or stages drafts, in order. */
     abstract L dispatchAll(List<TaskDraft<T>> drafts);
 
+    /** Starts a payload-less task on this topic, to push with more options. */
+    public Topic.DraftBuilder<T, R> draft(String identifier) {
+        return draft(identifier, null);
+    }
+
+    /** Starts a task on this topic, to push with more options. */
+    public Topic.DraftBuilder<T, R> draft(String identifier, @Nullable T payload) {
+        return new Topic.DraftBuilder<>(this, identifier).payload(payload);
+    }
+
     /** Enqueues a payload-less task with {@link Insertion#APPEND}. */
     public R push(String identifier) {
         return push(identifier, null);
@@ -43,7 +51,7 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
 
     /** Enqueues a task with {@link Insertion#APPEND}. */
     public R push(String identifier, @Nullable T payload) {
-        return dispatch(TaskDraft.ofInternal(topicName, payloadType, identifier, payload));
+        return draft(identifier, payload).push();
     }
 
     /** Enqueues a payload-less task with {@link Insertion#REPLACE}. */
@@ -53,12 +61,12 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
 
     /**
      * Enqueues a task with {@link Insertion#REPLACE}, cancelling any existing non-active tasks
-     * ({@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and {@code dead_letter}) for the same
+     * ({@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and dead letters) for the same
      * identifier. To keep suspended tasks and dead letters, push a draft with
      * {@link Insertion#REPLACE_WAITING} instead.
      */
     public R replace(String identifier, @Nullable T payload) {
-        return dispatch(draftBuilder(identifier, payload).replace().build());
+        return draft(identifier, payload).replace();
     }
 
     /** Enqueues a payload-less task with {@link Insertion#COALESCE}. */
@@ -71,181 +79,56 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
      * coalescable task for the same identifier if present.
      */
     public R coalesce(String identifier, @Nullable T payload) {
-        return dispatch(draftBuilder(identifier, payload).coalesce().build());
+        return draft(identifier, payload).coalesce();
     }
 
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#APPEND}. */
     public L pushKeys(Collection<String> identifiers) {
-        return dispatchAll(keyDrafts(identifiers, Insertion.APPEND));
+        return all(identifiers, key -> Topic.Entry.of(key, null), Insertion.APPEND);
     }
 
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#REPLACE}. */
     public L replaceKeys(Collection<String> identifiers) {
-        return dispatchAll(keyDrafts(identifiers, Insertion.REPLACE));
+        return all(identifiers, key -> Topic.Entry.of(key, null), Insertion.REPLACE);
     }
 
     /** Enqueues a batch of tasks with {@link Insertion#APPEND}, in input order. */
     public L pushAll(Collection<Topic.Entry<T>> entries) {
-        return dispatchAll(drafts(entries, Insertion.APPEND));
+        return all(entries, entry -> entry, Insertion.APPEND);
     }
 
     /** Enqueues a map of {@code identifier -> payload} entries with {@link Insertion#APPEND}. */
     public L pushAll(Map<String, T> payloadsByIdentifier) {
-        return dispatchAll(drafts(payloadsByIdentifier, Insertion.APPEND));
+        return all(payloadsByIdentifier.entrySet(), entry -> Topic.Entry.of(entry.getKey(), entry.getValue()), Insertion.APPEND);
     }
 
     /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#APPEND}. */
     public L pushAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-        return dispatchAll(drafts(items, identifierExtractor, Insertion.APPEND));
+        return all(items, item -> Topic.Entry.of(identifierExtractor.apply(item), item), Insertion.APPEND);
     }
 
     /** Enqueues a batch of tasks with {@link Insertion#REPLACE}, in input order. */
     public L replaceAll(Collection<Topic.Entry<T>> entries) {
-        return dispatchAll(drafts(entries, Insertion.REPLACE));
+        return all(entries, entry -> entry, Insertion.REPLACE);
     }
 
     /** Enqueues a map of {@code identifier -> payload} entries with {@link Insertion#REPLACE}. */
     public L replaceAll(Map<String, T> payloadsByIdentifier) {
-        return dispatchAll(drafts(payloadsByIdentifier, Insertion.REPLACE));
+        return all(payloadsByIdentifier.entrySet(), entry -> Topic.Entry.of(entry.getKey(), entry.getValue()), Insertion.REPLACE);
     }
 
     /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#REPLACE}. */
     public L replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-        return dispatchAll(drafts(items, identifierExtractor, Insertion.REPLACE));
+        return all(items, item -> Topic.Entry.of(identifierExtractor.apply(item), item), Insertion.REPLACE);
     }
 
-    final TaskDraft.Builder<T> draftBuilder(String identifier, @Nullable T payload) {
-        return TaskDraft.builderInternal(topicName, payloadType, identifier).payload(payload);
-    }
-
-    private List<TaskDraft<T>> keyDrafts(Collection<String> identifiers, Insertion insertion) {
-        Objects.requireNonNull(identifiers, "identifiers");
-        List<TaskDraft<T>> drafts = new ArrayList<>(identifiers.size());
-        for (String id : identifiers) {
-            drafts.add(TaskDraft.builderInternal(topicName, payloadType, id).insertion(insertion).build());
-        }
-        return drafts;
-    }
-
-    private List<TaskDraft<T>> drafts(Collection<Topic.Entry<T>> entries, Insertion insertion) {
-        Objects.requireNonNull(entries, "entries");
-        List<TaskDraft<T>> drafts = new ArrayList<>(entries.size());
-        for (Topic.Entry<T> entry : entries) {
-            Objects.requireNonNull(entry, "entry");
-            drafts.add(draftBuilder(entry.identifier(), entry.payload()).insertion(insertion).build());
-        }
-        return drafts;
-    }
-
-    private List<TaskDraft<T>> drafts(Map<String, T> payloadsByIdentifier, Insertion insertion) {
-        Objects.requireNonNull(payloadsByIdentifier, "payloadsByIdentifier");
-        List<TaskDraft<T>> drafts = new ArrayList<>(payloadsByIdentifier.size());
-        for (Map.Entry<String, T> entry : payloadsByIdentifier.entrySet()) {
-            drafts.add(draftBuilder(entry.getKey(), entry.getValue()).insertion(insertion).build());
-        }
-        return drafts;
-    }
-
-    private List<TaskDraft<T>> drafts(
-        Collection<T> items,
-        Function<? super T, String> identifierExtractor,
-        Insertion insertion
-    ) {
-        Objects.requireNonNull(items, "items");
-        Objects.requireNonNull(identifierExtractor, "identifierExtractor");
+    /** Pushes {@code items} in order. */
+    private <E> L all(Collection<E> items, Function<? super E, Topic.Entry<T>> entryOf, Insertion insertion) {
         List<TaskDraft<T>> drafts = new ArrayList<>(items.size());
-        for (T item : items) {
-            String id = Objects.requireNonNull(identifierExtractor.apply(item), "identifierExtractor returned null");
-            drafts.add(draftBuilder(id, item).insertion(insertion).build());
+        for (E item : items) {
+            Topic.Entry<T> entry = entryOf.apply(item);
+            drafts.add(draft(entry.identifier(), entry.payload()).insertion(insertion).build());
         }
-        return drafts;
-    }
-
-    /**
-     * The fluent draft builder each pusher returns from {@code draft(...)}.
-     *
-     * @param <T> payload type
-     * @param <R> what a push returns
-     * @param <SELF> the builder type returned for chaining
-     */
-    abstract static sealed class Drafts<T, R extends @Nullable Object, SELF extends Drafts<T, R, SELF>>
-        permits Topic.DraftBuilder, Topic.ConnectionDraftBuilder, Topic.TaskDraftBuilder {
-
-        private final TaskDraft.Builder<T> delegate;
-
-        Drafts(TaskDraft.Builder<T> delegate) {
-            this.delegate = delegate;
-        }
-
-        abstract SELF self();
-
-        /** Pushes or stages the finished draft. */
-        abstract R dispatch(TaskDraft<T> draft);
-
-        public SELF delay(Duration delay) {
-            delegate.delay(delay);
-            return self();
-        }
-
-        public SELF runAt(Instant runAt) {
-            delegate.runAt(runAt);
-            return self();
-        }
-
-        public SELF priority(int priority) {
-            delegate.priority(priority);
-            return self();
-        }
-
-        public SELF dedupKey(@Nullable String dedupKey) {
-            delegate.dedupKey(dedupKey);
-            return self();
-        }
-
-        public SELF ttl(Duration ttl) {
-            delegate.ttl(ttl);
-            return self();
-        }
-
-        public SELF header(String key, String value) {
-            delegate.header(key, value);
-            return self();
-        }
-
-        public SELF headers(Map<String, String> headers) {
-            delegate.headers(headers);
-            return self();
-        }
-
-        public SELF insertion(Insertion insertion) {
-            delegate.insertion(insertion);
-            return self();
-        }
-
-        public SELF suspended() {
-            delegate.suspended();
-            return self();
-        }
-
-        public SELF suspended(@Nullable String reason) {
-            delegate.suspended(reason);
-            return self();
-        }
-
-        public TaskDraft<T> build() {
-            return delegate.build();
-        }
-
-        public R push() {
-            return dispatch(delegate.build());
-        }
-
-        public R replace() {
-            return dispatch(delegate.replace().build());
-        }
-
-        public R coalesce() {
-            return dispatch(delegate.coalesce().build());
-        }
+        return dispatchAll(drafts);
     }
 }

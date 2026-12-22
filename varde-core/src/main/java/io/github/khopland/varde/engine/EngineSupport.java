@@ -2,31 +2,39 @@ package io.github.khopland.varde.engine;
 
 import java.sql.SQLException;
 import java.time.Duration;
-
-import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.VardeException;
-
 import org.jspecify.annotations.Nullable;
 
-/** Stateless helpers shared by the engine components. */
+/** Small helpers shared by the engine classes. */
 final class EngineSupport {
+
+    static final Duration MAX_DELAY = Duration.ofDays(3650);
+    private static final int MAX_TEXT = 2000;
+
     private EngineSupport() {}
 
-    /** M-11: StackOverflowError is recoverable per-task; OOM/InternalError remain fatal. */
+    /** Whether the JVM cannot go on; every other failure is a task's or a callback's own. */
     static boolean isFatalError(Throwable t) {
         return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
     }
 
-    static boolean isFencedSqlError(VardeException e) {
-        Throwable cause = e.getCause();
-        return cause instanceof SQLException sql && PostgresProtocol.SQLSTATE_FENCED.equals(sql.getSQLState());
+    static void rethrowFatal(Throwable t) {
+        if (isFatalError(t)) {
+            throw (Error) t;
+        }
     }
 
-    static Duration clampDelay(Duration d) {
-        if (d.isNegative()) {
-            return Duration.ZERO;
+    static boolean hasSqlState(RuntimeException e, String state) {
+        return e.getCause() instanceof SQLException sql && state.equals(sql.getSQLState());
+    }
+
+    /** The delay in microseconds, between zero and ten years; a positive one never becomes zero. */
+    static long micros(Duration delay) {
+        if (delay.isNegative()) {
+            return 0L;
         }
-        return d.compareTo(VardeEngine.MAX_SAFE_DELAY) > 0 ? VardeEngine.MAX_SAFE_DELAY : d;
+        Duration d = delay.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : delay;
+        long micros = d.toSeconds() * 1_000_000L + d.toNanosPart() / 1_000L;
+        return micros == 0L && d.isPositive() ? 1L : micros;
     }
 
     static void validateNoNul(String value, String field) {
@@ -35,24 +43,16 @@ final class EngineSupport {
         }
     }
 
-    /** H1 fix: strips NUL characters rejected by Postgres text columns and bounds length. */
-    static String formatError(Throwable t) {
-        return formatError(null, t);
-    }
-
     static String formatError(@Nullable String step, Throwable t) {
-        String msg = t.getMessage();
-        String prefix = step != null ? "[step:" + step + "] " : "";
-        String base = prefix + t.getClass().getName() + (msg != null ? ": " + msg : "");
-        if (base.indexOf('\0') >= 0) {
-            base = base.replace("\0", "");
-        }
-        return base.length() > 2000 ? base.substring(0, 2000) : base;
+        String message = t.getMessage();
+        return formatText((step != null ? "[step:" + step + "] " : "") + t.getClass().getName()
+            + (message != null ? ": " + message : ""));
     }
 
-    static String formatReason(String reason) {
-        String r = reason.indexOf('\0') >= 0 ? reason.replace("\0", "") : reason;
-        return r.length() > 2000 ? r.substring(0, 2000) : r;
+    /** Text as Postgres takes it, cut to a reasonable length. */
+    static String formatText(String text) {
+        String clean = text.replace("\0", "");
+        return clean.length() > MAX_TEXT ? clean.substring(0, MAX_TEXT) : clean;
     }
 
     static void sleepQuietly(long ms) {
@@ -61,22 +61,5 @@ final class EngineSupport {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    /** A maintenance lease older than this is presumed abandoned (its node died mid-run) and is taken over. */
-    static final Duration MAINTENANCE_LEASE_STALE_AFTER = Duration.ofHours(6);
-
-    /**
-     * Indexes smaller than this are never rebuilt for bloat alone: a high-churn queue's normal working set
-     * sits in the tens of MiB while {@code reltuples} is tiny, so rebuilding below this floor buys nothing
-     * and stalls concurrent claims.
-     */
-    static final long REINDEX_MIN_BYTES = 64L * 1024 * 1024;
-    /** Stand-in decision reported for a row the handler never decided (it is retried uncounted). */
-    static final Decision MISSING_DECISION =
-        Decision.retryUncounted(Duration.ZERO, new VardeException("Missing handler decision"));
-
-    static Duration sinceNanos(long startNanos) {
-        return Duration.ofNanos(System.nanoTime() - startNanos);
     }
 }

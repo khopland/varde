@@ -1,13 +1,14 @@
 package io.github.khopland.varde;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
@@ -34,28 +35,19 @@ final class MdcVardeObserver implements VardeObserver {
     }
 
     @Override
-    public Map<String, String> captureSystemMeta(String topic) {
-        if (keys.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> captured = null;
+    public PushScope openPushScope(String topic) {
+        Map<String, String> captured = new LinkedHashMap<>();
         for (String key : keys) {
             String value = MDC.get(key);
             if (value != null) {
-                if (captured == null) {
-                    captured = new LinkedHashMap<>();
-                }
                 captured.put(META_PREFIX + key, value);
             }
         }
-        return captured != null ? Collections.unmodifiableMap(captured) : Map.of();
+        return PushScope.of(captured);
     }
 
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
-        if (keys.isEmpty()) {
-            return Scope.NOOP;
-        }
         return restore(key -> systemMeta.get(META_PREFIX + key));
     }
 
@@ -66,21 +58,10 @@ final class MdcVardeObserver implements VardeObserver {
      */
     @Override
     public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
-        if (keys.isEmpty() || systemMetas.isEmpty()) {
-            return Scope.NOOP;
-        }
         return restore(key -> {
-            String metaKey = META_PREFIX + key;
-            String first = systemMetas.getFirst().get(metaKey);
-            if (first == null) {
-                return null;
-            }
-            for (int i = 1; i < systemMetas.size(); i++) {
-                if (!first.equals(systemMetas.get(i).get(metaKey))) {
-                    return null;
-                }
-            }
-            return first;
+            Set<@Nullable String> values = new HashSet<>();
+            systemMetas.forEach(meta -> values.add(meta.get(META_PREFIX + key)));
+            return values.size() == 1 ? values.iterator().next() : null;
         });
     }
 
@@ -88,19 +69,16 @@ final class MdcVardeObserver implements VardeObserver {
         Map<String, @Nullable String> previous = new HashMap<>(keys.size() * 2);
         for (String key : keys) {
             previous.put(key, MDC.get(key));
-            String value = valueFor.apply(key);
-            if (value == null) {
-                MDC.remove(key);
-            } else {
-                MDC.put(key, value);
-            }
+            put(key, valueFor.apply(key));
         }
-        return () -> previous.forEach((key, value) -> {
-            if (value == null) {
-                MDC.remove(key);
-            } else {
-                MDC.put(key, value);
-            }
-        });
+        return () -> previous.forEach(MdcVardeObserver::put);
+    }
+
+    private static void put(String key, @Nullable String value) {
+        if (value == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, value);
+        }
     }
 }

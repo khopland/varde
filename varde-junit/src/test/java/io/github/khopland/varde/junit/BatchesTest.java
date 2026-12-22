@@ -357,7 +357,6 @@ class BatchesTest {
         ext.varde().pushAll(List.of(TaskDraft.of(MemberTopic.class, "p1", "ok"), TaskDraft.of(MemberTopic.class, "p2", "dead")));
         ext.tester().drain(MemberTopic.class);
         assertThat(count("SELECT count(*) FROM varde.task_batch")).isZero();
-        assertThat(count("SELECT count(*) FROM varde.dead_letter WHERE batch_id IS NOT NULL")).isZero();
         assertThat(count("SELECT count(*) FROM varde.task_outcome WHERE batch_id IS NOT NULL")).isZero();
     }
 

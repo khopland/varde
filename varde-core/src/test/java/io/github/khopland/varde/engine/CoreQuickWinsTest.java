@@ -6,38 +6,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.sql.SQLException;
 import java.sql.SQLTransactionRollbackException;
 import java.sql.SQLTransientConnectionException;
-import java.time.Duration;
-import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.VardeObserver;
 import org.junit.jupiter.api.Test;
 
 class CoreQuickWinsTest {
-
-    @Test
-    void deadlineGuardRemovesCancelledFutureFromSchedulerQueueImmediately() {
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, r ->
-            Thread.ofPlatform().daemon(true).name("test-deadline").unstarted(r));
-        scheduler.setRemoveOnCancelPolicy(true);
-        try {
-            BatchDeadline deadline = new BatchDeadline(Duration.ofHours(1), InstantSource.system());
-            ActiveTaskHandle<?>[] empty = new ActiveTaskHandle<?>[0];
-            for (int i = 0; i < 100; i++) {
-                try (DeadlineGuard _ = new DeadlineGuard(scheduler, deadline, empty)) {
-                    // complete immediately
-                }
-            }
-            assertThat(scheduler.getQueue()).isEmpty();
-        } finally {
-            scheduler.shutdownNow();
-        }
-    }
 
     @Test
     void transientSqlInspectsNextExceptionAndJdbcTransientSubclasses() {
@@ -71,7 +50,7 @@ class CoreQuickWinsTest {
             }
 
             @Override
-            public void onPush(String topic, PushResult.Status status) {
+            public void onEvent(TaskEvent event) {
                 events.add("first");
                 throw new IllegalStateException("first-boom");
             }
@@ -86,7 +65,7 @@ class CoreQuickWinsTest {
             }
 
             @Override
-            public void onPush(String topic, PushResult.Status status) {
+            public void onEvent(TaskEvent event) {
                 events.add("second");
             }
         };
@@ -99,7 +78,7 @@ class CoreQuickWinsTest {
         // First scope must still be closed even though second threw on close
         assertThat(closed).containsExactly("second", "first");
 
-        assertThatThrownBy(() -> composite.onPush("t", PushResult.Status.ENQUEUED))
+        assertThatThrownBy(() -> composite.onEvent(new TaskEvent.Pushed("t", 1L, "k", PushResult.Status.ENQUEUED, null, null)))
             .isInstanceOf(IllegalStateException.class)
             .hasMessage("first-boom");
         // Second observer must still receive the event even though first threw

@@ -1,6 +1,8 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
@@ -46,17 +48,16 @@ public record Retention(
     private static final Retention DEFAULTS = new Retention(
         Duration.ZERO, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, DEFAULT_OUTCOME, null);
 
-    private static final Retention NONE = new Retention(
-        Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ZERO, null);
+    private static final Retention NONE = allOutcomes(Duration.ZERO);
 
     public Retention {
-        requireOutcomeDays(succeeded, "succeeded");
-        requireOutcomeDays(filtered, "filtered");
-        requireOutcomeDays(cancelled, "cancelled");
-        requireOutcomeDays(expired, "expired");
-        requireOutcomeDays(discarded, "discarded");
+        requireDays(succeeded, 0, "succeeded");
+        requireDays(filtered, 0, "filtered");
+        requireDays(cancelled, 0, "cancelled");
+        requireDays(expired, 0, "expired");
+        requireDays(discarded, 0, "discarded");
         if (deadLetters != null) {
-            requireDeadLetterDays(deadLetters, "deadLetters");
+            requireDays(deadLetters, 1, "deadLetters");
         }
     }
 
@@ -116,32 +117,13 @@ public record Retention(
 
     /** The longest outcome retention (dead letters excluded): how long this topic needs its partitions. */
     public Duration longestOutcome() {
-        Duration max = succeeded;
-        for (Duration d : new Duration[] { filtered, cancelled, expired, discarded }) {
-            if (d.compareTo(max) > 0) {
-                max = d;
-            }
-        }
-        return max;
+        return Collections.max(List.of(succeeded, filtered, cancelled, expired, discarded));
     }
 
-    private static void requireOutcomeDays(Duration d, String name) {
-        Objects.requireNonNull(d, name);
-        if (d.isNegative()) {
-            throw new IllegalArgumentException(name + " retention must be >= 0 days, was " + d);
-        }
-        if (!d.equals(Duration.ofDays(d.toDays()))) {
-            throw new IllegalArgumentException(name + " retention must be whole days, was " + d);
-        }
-    }
-
-    private static void requireDeadLetterDays(Duration d, String name) {
-        Objects.requireNonNull(d, name);
-        if (d.compareTo(Duration.ofDays(1)) < 0) {
-            throw new IllegalArgumentException(name + " retention must be at least 1 day, was " + d);
-        }
-        if (!d.equals(Duration.ofDays(d.toDays()))) {
-            throw new IllegalArgumentException(name + " retention must be whole days, was " + d);
+    private static void requireDays(Duration retention, int min, String name) {
+        Checks.atLeast(min, Objects.requireNonNull(retention, name).toDays(), name + " retention in days");
+        if (!retention.equals(Duration.ofDays(retention.toDays()))) {
+            throw new IllegalArgumentException(name + " retention must be whole days, was " + retention);
         }
     }
 }

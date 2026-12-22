@@ -33,13 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - config: Shards.cfg
+          - config: Claims.cfg
             tlc_args: ''
-          - config: ShardsLaneBlocking.cfg
+          - config: ClaimsLaneBlocking.cfg
             tlc_args: ''
-          - config: ShardsLiveness.cfg
+          - config: ClaimsLiveness.cfg
             tlc_args: '-lncheck final'
-          - config: ShardsFair.cfg
+          - config: ClaimsLivenessRetry.cfg
+            tlc_args: '-lncheck final'
+          - config: ClaimsFair.cfg
             tlc_args: ''
     steps:
       - uses: actions/checkout@v7
@@ -57,4 +59,4 @@ jobs:
         run: |
           java -Xmx5g -XX:+UseParallelGC -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC \
             -workers auto -checkpoint 0 -metadir "$RUNNER_TEMP/tlc-states" \
-            ${{ matrix.tlc_args }} -config "${{ matrix.config }}" Shards.tla
+            ${{ matrix.tlc_args }} -config "${{ matrix.config }}" Claims.tla

@@ -1,0 +1,65 @@
+-- Commits how attempts ended. picked holds (task_id, claims, kind, detail, delay_us). A kind above 0 is the outcome to
+-- finish the task with. The others put it back on the queue, unless a limit or a cancel request finishes it:
+-- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped.
+-- A task that this claim no longer holds returns no row.
+WITH {{pick}},
+done AS MATERIALIZED (
+    SELECT q.task_id, q.topic_id, p.kind, f.failures, f.first_failed_at,
+           x.outcome::smallint AS outcome,
+           CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'Exceeded maximum claim limit (suspected crash loop)'
+                ELSE p.detail END AS detail,
+           :now + interval '1 microsecond' * COALESCE(p.delay_us, 1000 * LEAST(r.max_ms,
+               LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
+               * (1 + r.jitter * (2 * random() - 1)))) AS run_at,
+           CASE WHEN p.kind IN (0, -1, 6) THEN
+               (CASE WHEN jsonb_array_length(q.errors) >= 20 THEN q.errors - 0 ELSE COALESCE(q.errors, '[]') END)
+               || jsonb_build_object('attempt', q.claims, 'kind', CASE p.kind WHEN 6 THEN 2 ELSE -p.kind END,
+                                     'node', q.node_id, 'at', :now, 'error', p.detail)
+               ELSE q.errors END AS errors
+    FROM picked p
+    JOIN varde.run_queue q ON q.task_id = p.task_id AND q.claims = p.claims AND q.node_id IS NOT NULL
+    JOIN varde.topic t ON t.id = q.topic_id
+    CROSS JOIN LATERAL (
+        SELECT COALESCE((t.settings ->> 'retry_max_attempts')::int, 5) AS attempts,
+               (t.settings ->> 'retry_budget_ms')::bigint AS budget_ms,
+               COALESCE((t.settings ->> 'retry_max_ms')::float8, 300000) AS max_ms,
+               -- A failure that does not count must not turn into a loop without delay
+               GREATEST(COALESCE((t.settings ->> 'retry_initial_ms')::float8, 1000),
+                        CASE WHEN p.kind = -1 THEN 100 ELSE 0 END) AS initial_ms,
+               GREATEST(COALESCE((t.settings ->> 'retry_multiplier')::float8, 2), 1) AS multiplier,
+               COALESCE((t.settings ->> 'retry_jitter')::float8, 0.2) AS jitter
+    ) r
+    CROSS JOIN LATERAL (
+        SELECT q.failures + (p.kind IN (0, 6))::int AS failures,
+               CASE WHEN p.kind IN (0, 6) THEN COALESCE(q.first_failed_at, :now) ELSE q.first_failed_at END AS first_failed_at
+    ) f
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN p.kind > 0 THEN p.kind
+                    WHEN q.cancel_requested_at IS NOT NULL THEN 2
+                    WHEN p.kind = 0 AND (f.failures >= r.attempts
+                         OR f.first_failed_at + interval '1 millisecond' * r.budget_ms <= :now) THEN 6
+                    WHEN p.kind = -4 AND q.lease_requeues >= GREATEST(5, r.attempts) THEN 6 END AS outcome
+    ) x
+    ORDER BY q.task_id
+    FOR UPDATE OF q
+),
+back AS (
+    UPDATE varde.run_queue q
+    SET node_id         = NULL,
+        stage           = s.stage,
+        lane_slot       = CASE WHEN t.ordering = 1 AND s.stage > 0 THEN -q.task_id END,
+        run_at          = d.run_at,
+        failures        = d.failures,
+        first_failed_at = d.first_failed_at,
+        lease_requeues  = q.lease_requeues + (d.kind = -4)::int,
+        suspend_reason  = CASE WHEN d.kind = -3 THEN d.detail END,
+        errors          = d.errors
+    FROM done d
+    JOIN varde.topic t ON t.id = d.topic_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN d.kind = -3 THEN 3 WHEN d.run_at > :now THEN 2 ELSE 0 END AS stage) s
+    WHERE q.task_id = d.task_id AND d.outcome IS NULL
+),
+{{> task/finish_tail}}
+SELECT d.task_id, d.topic_id, d.outcome, d.run_at,
+       ARRAY(SELECT c.batch_id FROM counted c WHERE c.ready) AS ready_batches
+FROM done d

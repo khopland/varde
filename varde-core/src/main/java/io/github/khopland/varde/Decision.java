@@ -116,43 +116,31 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      * outcome log, so keep personal data out of it.
      */
     static Decision filtered(String reason) {
-        return new Filtered(Objects.requireNonNull(reason, "reason"));
+        return new Filtered(reason);
     }
 
     static Decision retry(Throwable cause) {
-        return new Retry(Objects.requireNonNull(cause, "cause"), null, true);
+        return new Retry(cause, null, true);
     }
 
     static Decision retryAfter(Duration delay, Throwable cause) {
-        Objects.requireNonNull(delay, "delay");
-        if (delay.isNegative()) {
-            throw new IllegalArgumentException("delay must be >= 0");
-        }
-        return new Retry(Objects.requireNonNull(cause, "cause"), delay, true);
+        return new Retry(cause, Objects.requireNonNull(delay, "delay"), true);
     }
 
     /** Retries without consuming a counted attempt, using the topic's configured backoff policy. */
     static Decision retryUncounted(Throwable cause) {
-        return new Retry(Objects.requireNonNull(cause, "cause"), null, false);
+        return new Retry(cause, null, false);
     }
 
     static Decision retryUncounted(Duration delay, Throwable cause) {
-        Objects.requireNonNull(delay, "delay");
-        if (delay.isNegative()) {
-            throw new IllegalArgumentException("delay must be >= 0");
-        }
-        return new Retry(Objects.requireNonNull(cause, "cause"), delay, false);
+        return new Retry(cause, Objects.requireNonNull(delay, "delay"), false);
     }
 
     static Decision deadLetter(Throwable cause) {
-        return new DeadLetter(Objects.requireNonNull(cause, "cause"));
+        return new DeadLetter(cause);
     }
 
     static Decision later(Duration delay) {
-        Objects.requireNonNull(delay, "delay");
-        if (delay.isNegative()) {
-            throw new IllegalArgumentException("delay must be >= 0");
-        }
         return new Later(delay);
     }
 
@@ -176,17 +164,8 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      * always preserving the winning decision's {@code cause} or {@code detail}.
      */
     static Decision merge(Decision left, Decision right) {
-        Objects.requireNonNull(left, "left");
-        Objects.requireNonNull(right, "right");
-        int ls = severity(left);
-        int rs = severity(right);
-        if (rs > ls) {
-            return right;
-        }
-        if (ls == rs && left instanceof Success l && l.detail() == null && right instanceof Success r && r.detail() != null) {
-            return r;
-        }
-        return left;
+        boolean addsDetail = left instanceof Success(var none) && none == null && right instanceof Success;
+        return severity(right) > severity(left) || addsDetail ? right : left;
     }
 
     private static int severity(Decision d) {
@@ -218,8 +197,8 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     record Retry(Throwable cause, @Nullable Duration retryAfter, boolean counted) implements Decision {
         public Retry {
             Objects.requireNonNull(cause, "cause");
-            if (retryAfter != null && retryAfter.isNegative()) {
-                throw new IllegalArgumentException("retryAfter must be >= 0");
+            if (retryAfter != null) {
+                Checks.notNegative(retryAfter, "retryAfter");
             }
         }
     }
@@ -232,10 +211,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
 
     record Later(Duration delay) implements Decision {
         public Later {
-            Objects.requireNonNull(delay, "delay");
-            if (delay.isNegative()) {
-                throw new IllegalArgumentException("delay must be >= 0");
-            }
+            Checks.notNegative(delay, "delay");
         }
     }
 

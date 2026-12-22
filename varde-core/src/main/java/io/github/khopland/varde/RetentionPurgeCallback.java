@@ -27,11 +27,11 @@ public interface RetentionPurgeCallback {
      */
     void onPurge(Connection connection, PurgeBatch batch) throws SQLException;
 
-    /** Which table the purged rows were deleted from. */
+    /** What the rows purged from {@code varde.task_outcome} were. */
     enum Target {
-        /** Rows deleted from {@code varde.task_outcome}. */
+        /** Outcomes of finished tasks. */
         OUTCOME,
-        /** Rows deleted from {@code varde.dead_letter}. */
+        /** Dead letters. */
         DEAD_LETTER
     }
 

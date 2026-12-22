@@ -8,14 +8,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 
@@ -175,17 +173,9 @@ class SpringTransactionBindingRegressionTest {
             AtomicReference<Varde> vardeRef = new AtomicReference<>();
             AtomicBoolean followUpPushed = new AtomicBoolean();
 
-            VardeObserver pushFromAfterCommitObserver = new VardeObserver() {
-                @Override
-                public void onPush(String topic, PushResult.Status status) {
-                    // Nothing here
-                }
-            };
-
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
                 .processingEnabled(false)
-                .observer(pushFromAfterCommitObserver)
                 .transactionBinding(binding)
                 .handler(new TxDemoTopic())
                 .build()) {

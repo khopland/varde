@@ -2,13 +2,11 @@ package io.github.khopland.varde.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -17,19 +15,15 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 import io.github.khopland.varde.extension.InternalTopic;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,32 +36,16 @@ import org.junit.jupiter.params.provider.EnumSource;
  */
 class OutcomeEventAccuracyTest {
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
-        cfg.setUsername("postgres");
-        cfg.setPassword("");
-        cfg.setMaximumPoolSize(8);
-        ds = new HikariDataSource(cfg);
-        SchemaMigrator.migrate(ds);
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(8);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
-        if (ds != null) {
-            ds.close();
-        }
-        if (pg != null) {
-            pg.close();
-        }
+    static void closePool() {
+        ds.close();
     }
 
     /** Every decision that keeps or finishes a task without completing it. */
@@ -120,16 +98,7 @@ class OutcomeEventAccuracyTest {
             .pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.standard().withBackoff(Duration.ofHours(1), Duration.ofHours(1)))
             .build();
-        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (Connection conn = ds.getConnection()) {
-            int id = protocol.ensureTopic(conn, topic, options);
-            List<EncodedPush> items = new ArrayList<>();
-            for (String key : List.of("healthy-1", "victim", "healthy-2")) {
-                items.add(new EncodedPush(key, "text", "v".getBytes(StandardCharsets.UTF_8), "{}", "{}",
-                    Insertion.APPEND, (short) 0, null, null, null, null, null, null, null));
-            }
-            protocol.pushBatch(conn, id, items);
-        }
+        TestDb.seed(ds, topic, options, "healthy-1", "victim", "healthy-2");
 
         List<TaskEvent.Outcome> outcomes = new CopyOnWriteArrayList<>();
         ConcurrentHashMap<String, Boolean> seen = new ConcurrentHashMap<>();

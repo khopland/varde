@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
@@ -183,22 +184,23 @@ class LaneBlockingTest {
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(waitingC)).isEqualTo("succeeded");
 
-        // SUPERSEDE cancels waitingD but leaves deadD blocking the lane; REPLACE clears both and runs.
+        // REPLACE_WAITING cancels waitingD but leaves deadD blocking the lane; REPLACE clears both and runs.
         long deadD = varde.push(TaskDraft.of(DeadOnlyTopic.class, "D", "boom")).taskId();
         long waitingD = varde.push(TaskDraft.of(DeadOnlyTopic.class, "D", "d2")).taskId();
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(waitingD)).isEqualTo("ready");
 
-        long supersededD = varde.supersede(DeadOnlyTopic.class, "D", "d3").taskId();
+        long freshD = varde.push(TaskDraft.builder(DeadOnlyTopic.class, "D")
+            .payload("d3").insertion(Insertion.REPLACE_WAITING).build()).taskId();
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(waitingD)).isEqualTo("cancelled");
         assertThat(state(deadD)).isEqualTo("dead_letter");
-        assertThat(state(supersededD)).isEqualTo("ready");
+        assertThat(state(freshD)).isEqualTo("ready");
 
         long replacedD = varde.replace(DeadOnlyTopic.class, "D", "d4").taskId();
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(deadD)).isEqualTo("cancelled");
-        assertThat(state(supersededD)).isEqualTo("cancelled");
+        assertThat(state(freshD)).isEqualTo("cancelled");
         assertThat(state(replacedD)).isEqualTo("succeeded");
         assertThat(handled).contains("dead:D=d4");
     }
@@ -240,22 +242,23 @@ class LaneBlockingTest {
         assertThat(state(suspC)).isEqualTo("cancelled");
         assertThat(state(waitingC)).isEqualTo("succeeded");
 
-        // SUPERSEDE keeps suspended blocker in place; REPLACE clears it and unblocks.
+        // REPLACE_WAITING keeps suspended blocker in place; REPLACE clears it and unblocks.
         long suspE = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "E", "park")).taskId();
         long waitingE = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "E", "e2")).taskId();
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(waitingE)).isEqualTo("ready");
 
-        long supersededE = varde.supersede(DeadAndSuspendedTopic.class, "E", "e3").taskId();
+        long freshE = varde.push(TaskDraft.builder(DeadAndSuspendedTopic.class, "E")
+            .payload("e3").insertion(Insertion.REPLACE_WAITING).build()).taskId();
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(waitingE)).isEqualTo("cancelled");
         assertThat(state(suspE)).isEqualTo("suspended");
-        assertThat(state(supersededE)).isEqualTo("ready");
+        assertThat(state(freshE)).isEqualTo("ready");
 
         long replacedE = varde.replace(DeadAndSuspendedTopic.class, "E", "e4").taskId();
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(suspE)).isEqualTo("cancelled");
-        assertThat(state(supersededE)).isEqualTo("cancelled");
+        assertThat(state(freshE)).isEqualTo("cancelled");
         assertThat(state(replacedE)).isEqualTo("succeeded");
 
         // Dead letter D is still blocked until discarded.

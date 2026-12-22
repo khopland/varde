@@ -280,7 +280,7 @@ final class PushPath {
         @Nullable Long parentBatchId
     ) {
         EngineSupport.validateNoNul(draft.identifier(), "identifier");
-        if (draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.SUPERSEDE) {
+        if (draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.REPLACE_WAITING) {
             // Only a topic this node owns has known options; a producer-only registration falls back to a scan
             TopicOptions options = engine.registeredTopicOptions(topicName);
             if (options != null && !options.replaceable()) {

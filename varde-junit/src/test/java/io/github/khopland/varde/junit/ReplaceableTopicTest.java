@@ -6,6 +6,7 @@ import java.sql.ResultSet;
 import java.time.Duration;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -138,7 +139,7 @@ class ReplaceableTopicTest {
     }
 
     @Test
-    void supersedeCancelsOnlyReadyAndScheduledLeavingSuspendedAndDeadLettersIntact() {
+    void replaceWaitingCancelsOnlyReadyAndScheduledLeavingSuspendedAndDeadLettersIntact() {
         Varde varde = ext.varde();
         long deadId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "boom")).taskId();
         long suspendedId = varde.push(TaskDraft.of(ReplaceableHandlerTopic.class, "sku-1", "park")).taskId();
@@ -148,20 +149,22 @@ class ReplaceableTopicTest {
         long scheduledId = varde.push(TaskDraft.builder(ReplaceableHandlerTopic.class, "sku-1")
             .payload("old-sched").delay(Duration.ofHours(1)).build()).taskId();
 
-        PushResult superseded = varde.supersede(ReplaceableHandlerTopic.class, "sku-1", "fresh");
+        PushResult fresh = varde.topic(ReplaceableHandlerTopic.class)
+            .draft("sku-1", "fresh").insertion(Insertion.REPLACE_WAITING).push();
 
         assertThat(state(readyId)).isEqualTo("cancelled");
         assertThat(state(scheduledId)).isEqualTo("cancelled");
         assertThat(state(suspendedId)).isEqualTo("suspended");
         assertThat(state(deadId)).isEqualTo("dead_letter");
-        assertThat(state(superseded.taskId())).isEqualTo("ready");
+        assertThat(state(fresh.taskId())).isEqualTo("ready");
     }
 
     @Test
-    void supersedeOnATopicNotDeclaredReplaceableFailsBeforeWritingAnything() throws Exception {
+    void replaceWaitingOnATopicNotDeclaredReplaceableFailsBeforeWritingAnything() throws Exception {
         long plain = ext.varde().push(TaskDraft.of(PlainTopic.class, "sku-1", "a")).taskId();
 
-        assertThatThrownBy(() -> ext.varde().supersede(PlainTopic.class, "sku-1", "b"))
+        assertThatThrownBy(() -> ext.varde().push(TaskDraft.builder(PlainTopic.class, "sku-1")
+            .payload("b").insertion(Insertion.REPLACE_WAITING).build()))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("replaceable(true)");
         assertThat(state(plain)).isEqualTo("ready");

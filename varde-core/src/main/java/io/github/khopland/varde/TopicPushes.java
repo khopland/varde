@@ -54,24 +54,11 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
     /**
      * Enqueues a task with {@link Insertion#REPLACE}, cancelling any existing non-active tasks
      * ({@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and {@code dead_letter}) for the same
-     * identifier.
+     * identifier. To keep suspended tasks and dead letters, push a draft with
+     * {@link Insertion#REPLACE_WAITING} instead.
      */
     public R replace(String identifier, @Nullable T payload) {
         return dispatch(draftBuilder(identifier, payload).replace().build());
-    }
-
-    /** Enqueues a payload-less task with {@link Insertion#SUPERSEDE}. */
-    public R supersede(String identifier) {
-        return supersede(identifier, null);
-    }
-
-    /**
-     * Enqueues a task with {@link Insertion#SUPERSEDE}, cancelling any waiting ({@code READY} or
-     * {@code SCHEDULED}) tasks for the same identifier while leaving {@code SUSPENDED} and
-     * {@code dead_letter} tasks untouched.
-     */
-    public R supersede(String identifier, @Nullable T payload) {
-        return dispatch(draftBuilder(identifier, payload).supersede().build());
     }
 
     /** Enqueues a payload-less task with {@link Insertion#COALESCE}. */
@@ -95,11 +82,6 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#REPLACE}. */
     public L replaceKeys(Collection<String> identifiers) {
         return dispatchAll(keyDrafts(identifiers, Insertion.REPLACE));
-    }
-
-    /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#SUPERSEDE}. */
-    public L supersedeKeys(Collection<String> identifiers) {
-        return dispatchAll(keyDrafts(identifiers, Insertion.SUPERSEDE));
     }
 
     /** Enqueues a batch of tasks with {@link Insertion#APPEND}, in input order. */
@@ -130,21 +112,6 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
     /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#REPLACE}. */
     public L replaceAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
         return dispatchAll(drafts(items, identifierExtractor, Insertion.REPLACE));
-    }
-
-    /** Enqueues a batch of tasks with {@link Insertion#SUPERSEDE}, in input order. */
-    public L supersedeAll(Collection<Topic.Entry<T>> entries) {
-        return dispatchAll(drafts(entries, Insertion.SUPERSEDE));
-    }
-
-    /** Enqueues a map of {@code identifier -> payload} entries with {@link Insertion#SUPERSEDE}. */
-    public L supersedeAll(Map<String, T> payloadsByIdentifier) {
-        return dispatchAll(drafts(payloadsByIdentifier, Insertion.SUPERSEDE));
-    }
-
-    /** Enqueues a collection of payloads using {@code identifierExtractor} with {@link Insertion#SUPERSEDE}. */
-    public L supersedeAll(Collection<T> items, Function<? super T, String> identifierExtractor) {
-        return dispatchAll(drafts(items, identifierExtractor, Insertion.SUPERSEDE));
     }
 
     final TaskDraft.Builder<T> draftBuilder(String identifier, @Nullable T payload) {
@@ -275,10 +242,6 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
 
         public R replace() {
             return dispatch(delegate.replace().build());
-        }
-
-        public R supersede() {
-            return dispatch(delegate.supersede().build());
         }
 
         public R coalesce() {

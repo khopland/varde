@@ -80,23 +80,24 @@ final class TaskPusher {
      * {@code SUSPENDED}) rows and dead letters in canonical {@code task_id} order, records them as
      * {@code CANCELLED} in {@code task_outcome}, and inserts the replacement tasks.
      */
-    static final String SQL_PUSH_REPLACE_BATCH = Sql.load("push/push_replace_batch");
+    static final String SQL_PUSH_REPLACE_BATCH = replaceSql("0, 2, 3", true);
     private static final HotPlan.AsyncSql ASYNC_PUSH_REPLACE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_REPLACE_BATCH);
 
-    /**
-     * Single-RTT batched {@code SUPERSEDE} CTE (input identifiers are pre-collapsed in Java so the last
-     * draft per identifier wins). Locks and deletes existing waiting ({@code READY}/{@code SCHEDULED})
-     * rows in canonical {@code task_id} order, records them as {@code CANCELLED} in {@code task_outcome},
-     * and inserts the replacement tasks while leaving {@code SUSPENDED} rows and dead letters intact.
-     */
-    static final String SQL_PUSH_SUPERSEDE_BATCH = Sql.load("push/push_supersede_batch");
-    private static final HotPlan.AsyncSql ASYNC_PUSH_SUPERSEDE_BATCH = HotPlan.AsyncSql.of(SQL_PUSH_SUPERSEDE_BATCH);
+    /** {@code REPLACE_WAITING}: the same statement for {@code READY} and {@code SCHEDULED} rows only. */
+    static final String SQL_PUSH_REPLACE_WAITING_BATCH = replaceSql("0, 2", false);
+    private static final HotPlan.AsyncSql ASYNC_PUSH_REPLACE_WAITING_BATCH =
+        HotPlan.AsyncSql.of(SQL_PUSH_REPLACE_WAITING_BATCH);
+
+    private static String replaceSql(String states, boolean deadLetters) {
+        return Sql.expand(Sql.load("push/push_replace_batch"),
+            Map.of("states", states, "dead_letters", String.valueOf(deadLetters)));
+    }
 
     private static final int KIND_APPEND = 0;
     private static final int KIND_DEDUP = 1;
     private static final int KIND_COALESCE = 2;
     private static final int KIND_REPLACE = 3;
-    private static final int KIND_SUPERSEDE = 4;
+    private static final int KIND_REPLACE_WAITING = 4;
     private static final int KIND_DEDUP_WINDOW = 5;
     private static final int KIND_BATCH = 6;
 
@@ -143,7 +144,7 @@ final class TaskPusher {
                 return false;
             }
         }
-        // A REPLACE or SUPERSEDE that cancels the last pending members of a sealed batch completes it in a second
+        // A REPLACE that cancels the last pending members of a sealed batch completes it in a second
         // statement; in auto-commit, a crash in between leaves it to the maintenance sweep
         return true;
     }
@@ -159,7 +160,7 @@ final class TaskPusher {
             case APPEND -> KIND_APPEND;
             case COALESCE -> item.suspended() ? KIND_APPEND : KIND_COALESCE;
             case REPLACE -> KIND_REPLACE;
-            case SUPERSEDE -> KIND_SUPERSEDE;
+            case REPLACE_WAITING -> KIND_REPLACE_WAITING;
         };
     }
 
@@ -235,7 +236,7 @@ final class TaskPusher {
             from = to;
         }
         if (!readyBatches.isEmpty()) {
-            // A REPLACE or SUPERSEDE cancelled the last pending members of sealed batches
+            // A REPLACE cancelled the last pending members of sealed batches
             Set<Integer> woken = batches.completeReady(conn, readyBatches);
             if (wokenTopics != null) {
                 wokenTopics.addAll(woken);
@@ -290,7 +291,7 @@ final class TaskPusher {
         List<IndexedItem> dedups = null;
         List<IndexedItem> coalesces = null;
         List<IndexedItem> replaces = null;
-        List<IndexedItem> supersedes = null;
+        List<IndexedItem> waitingReplaces = null;
         List<IndexedItem> windowed = null;
         List<IndexedItem> batched = null;
         int[] kindOrder = new int[7];
@@ -334,12 +335,12 @@ final class TaskPusher {
                     }
                     replaces.add(new IndexedItem(i, item));
                 }
-                case KIND_SUPERSEDE -> {
-                    if (supersedes == null) {
-                        supersedes = new ArrayList<>();
-                        kindOrder[kindCount++] = KIND_SUPERSEDE;
+                case KIND_REPLACE_WAITING -> {
+                    if (waitingReplaces == null) {
+                        waitingReplaces = new ArrayList<>();
+                        kindOrder[kindCount++] = KIND_REPLACE_WAITING;
                     }
-                    supersedes.add(new IndexedItem(i, item));
+                    waitingReplaces.add(new IndexedItem(i, item));
                 }
                 default -> {
                     if (appends == null) {
@@ -353,7 +354,7 @@ final class TaskPusher {
 
         for (int k = 0; k < kindCount; k++) {
             try {
-                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, supersedes, windowed,
+                pushKind(conn, topicId, kindOrder[k], appends, dedups, coalesces, replaces, waitingReplaces, windowed,
                     batched, offsetMicros, synchronousCommit, results, readyBatches);
             } catch (MissingTopicException e) {
                 if (from > 0 || k > 0) {
@@ -373,7 +374,7 @@ final class TaskPusher {
         @Nullable List<IndexedItem> dedups,
         @Nullable List<IndexedItem> coalesces,
         @Nullable List<IndexedItem> replaces,
-        @Nullable List<IndexedItem> supersedes,
+        @Nullable List<IndexedItem> waitingReplaces,
         @Nullable List<IndexedItem> windowed,
         @Nullable List<IndexedItem> batched,
         long offsetMicros,
@@ -413,12 +414,12 @@ final class TaskPusher {
                 results);
             case KIND_COALESCE -> pushCoalesceBatch(
                 conn, topicId, java.util.Objects.requireNonNull(coalesces), offsetMicros, synchronousCommit, results);
-            case KIND_REPLACE -> pushReplaceOrSupersedeBatch(
+            case KIND_REPLACE -> pushReplaceBatch(
                 conn, topicId, java.util.Objects.requireNonNull(replaces), offsetMicros, synchronousCommit,
-                ASYNC_PUSH_REPLACE_BATCH, true, results, readyBatches);
-            case KIND_SUPERSEDE -> pushReplaceOrSupersedeBatch(
-                conn, topicId, java.util.Objects.requireNonNull(supersedes), offsetMicros, synchronousCommit,
-                ASYNC_PUSH_SUPERSEDE_BATCH, false, results, readyBatches);
+                ASYNC_PUSH_REPLACE_BATCH, results, readyBatches);
+            case KIND_REPLACE_WAITING -> pushReplaceBatch(
+                conn, topicId, java.util.Objects.requireNonNull(waitingReplaces), offsetMicros, synchronousCommit,
+                ASYNC_PUSH_REPLACE_WAITING_BATCH, results, readyBatches);
             case KIND_BATCH -> pushBatchMembers(
                 conn, topicId, java.util.Objects.requireNonNull(batched), offsetMicros, synchronousCommit, results);
             default -> throw new AssertionError("Unknown push partition kind: " + kind);
@@ -743,15 +744,14 @@ final class TaskPusher {
         }
     }
 
-    /** Batched {@code REPLACE} or {@code SUPERSEDE} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
-    private static void pushReplaceOrSupersedeBatch(
+    /** Batched {@code REPLACE} or {@code REPLACE_WAITING} push with in-batch identifier pre-collapse (last draft per identifier wins, 1 RTT). */
+    private static void pushReplaceBatch(
         Connection conn,
         int topicId,
         List<IndexedItem> items,
         long offsetMicros,
         boolean synchronousCommit,
         HotPlan.AsyncSql sql,
-        boolean clearsDeadLetters,
         PushResult[] results,
         List<Long> readyBatches
     ) throws SQLException {
@@ -779,9 +779,7 @@ final class TaskPusher {
             ps.setInt(p++, topicId);
             p = columns.bind(conn, ps, p, null);
             ps.setInt(p++, topicId);
-            if (clearsDeadLetters) {
-                ps.setInt(p++, topicId);
-            }
+            ps.setInt(p++, topicId);
             ps.setInt(p, topicId);
 
             boolean any = false;

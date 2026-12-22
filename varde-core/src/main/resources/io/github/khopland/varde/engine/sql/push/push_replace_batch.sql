@@ -50,35 +50,35 @@ items AS MATERIALIZED (
 ),
 -- A replaceable topic's tasks are in run_queue_waiting_ident_idx; on any other topic only one branch runs, and
 -- it scans the topic's non-active tasks. REPLACE clears READY (0), SCHEDULED (2), SUSPENDED (3), and
--- dead letters for the same identifier.
+-- dead letters for the same identifier; REPLACE_WAITING only READY and SCHEDULED.
 waiting AS MATERIALIZED (
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = ?
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
       AND q.replaceable
-      AND q.state IN (0, 2, 3)
+      AND q.state IN ({{states}})
       AND (SELECT replaceable FROM ctx)
     UNION ALL
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.topic_id = (SELECT topic_id FROM ctx)
       AND q.identifier = ANY (SELECT i.identifier FROM items i)
-      AND q.state IN (0, 2, 3)
+      AND q.state IN ({{states}})
       AND NOT (SELECT replaceable FROM ctx)
 ),
 superseded_lock AS MATERIALIZED (
     SELECT q.task_id
     FROM varde.run_queue q
     WHERE q.task_id = ANY (ARRAY(SELECT w.task_id FROM waiting w))
-      AND q.state IN (0, 2, 3)
+      AND q.state IN ({{states}})
     ORDER BY q.task_id ASC
     FOR UPDATE OF q
 ),
 superseded AS (
     DELETE FROM varde.run_queue q
     WHERE q.task_id = ANY (ARRAY(SELECT sl.task_id FROM superseded_lock sl))
-      AND q.state IN (0, 2, 3)
+      AND q.state IN ({{states}})
     RETURNING q.task_id, q.created_at, q.topic_id, q.identifier, q.claims, q.failures,
               q.content_type, q.payload, q.headers, q.system_meta, q.parent_id, q.root_id, q.batch_id
 ),
@@ -87,6 +87,7 @@ dead_lock AS MATERIALIZED (
     FROM varde.dead_letter d
     WHERE d.topic_id = ?
       AND d.identifier = ANY (SELECT i.identifier FROM items i)
+      AND {{dead_letters}}
       AND EXISTS (SELECT 1 FROM ctx)
     ORDER BY d.task_id ASC
     FOR UPDATE OF d

@@ -51,6 +51,10 @@ schema; the release's section says what changed and what to do about it.
   `onComplete` task to.
 - **Breaking:** `TopicOptions` has a new last component, `maxConcurrencyPerKey`, so code that deconstructs it with a
   record pattern must add it. The previous canonical constructor is kept, so code that calls it still compiles.
+- **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,
+  `supersedeAll` and `supersedeKeys` methods are gone. Replace `varde.supersede(Topic.class, id, payload)` with
+  `varde.topic(Topic.class).draft(id, payload).insertion(Insertion.REPLACE_WAITING).push()`, and
+  `TaskDraft.Builder.supersede()` with `.insertion(Insertion.REPLACE_WAITING)`. What it does is unchanged.
 - `VardeAdmin.reprioritize` now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,

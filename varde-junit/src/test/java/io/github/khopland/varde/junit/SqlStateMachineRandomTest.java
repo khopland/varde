@@ -124,7 +124,7 @@ class SqlStateMachineRandomTest {
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
         "push.append", "push.coalesce-merge", "push.dedup-hit", "push.delayed",
-        "push.replace", "push.replace-dead", "push.supersede",
+        "push.replace", "push.replace-dead", "push.replace-waiting",
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
         "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
@@ -500,7 +500,7 @@ class SqlStateMachineRandomTest {
             } else if (kind == 10 && conf.replaceable()) {
                 insertion = Insertion.REPLACE;
             } else if (kind == 11 && conf.replaceable()) {
-                insertion = Insertion.SUPERSEDE;
+                insertion = Insertion.REPLACE_WAITING;
             } else {
                 insertion = Insertion.APPEND;
             }
@@ -574,14 +574,14 @@ class SqlStateMachineRandomTest {
                     hit("push.replace-dead");
                 }
                 hit("push.replace");
-            } else if (insertion == Insertion.SUPERSEDE) {
+            } else if (insertion == Insertion.REPLACE_WAITING) {
                 List<Row> cleared = queue.values().stream()
                     .filter(r -> r.topic == t && r.ident.equals(ident) && (r.state == 0 || r.state == 2))
                     .toList();
                 for (Row r : cleared) {
                     finish(r, 2);
                 }
-                hit("push.supersede");
+                hit("push.replace-waiting");
             }
             expectNewId(id);
             Row row = new Row(id, t, ident, coalesce, dedup);

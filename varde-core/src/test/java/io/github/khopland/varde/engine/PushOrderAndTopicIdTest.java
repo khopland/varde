@@ -9,7 +9,6 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,9 +26,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -45,32 +42,16 @@ class PushOrderAndTopicIdTest {
 
     private static final TypeRef<String> STRING = TypeRef.of(String.class);
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
-        cfg.setUsername("postgres");
-        cfg.setPassword("");
-        cfg.setMaximumPoolSize(8);
-        ds = new HikariDataSource(cfg);
-        SchemaMigrator.migrate(ds);
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(8);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
-        if (ds != null) {
-            ds.close();
-        }
-        if (pg != null) {
-            pg.close();
-        }
+    static void closePool() {
+        ds.close();
     }
 
     // -----------------------------------------------------------------------
@@ -87,7 +68,7 @@ class PushOrderAndTopicIdTest {
         REPLACE(2, i -> builder("k" + i).replace()),
         MIXED(4, i -> i % 2 == 0 ? builder("k" + i) : builder("k" + i).replace()),
         SUSPENDED(1, i -> builder("k" + i).suspended("hold")),
-        CHUNKED(VardeEngine.PUSH_CHUNK_SIZE + 5, i -> builder("k" + i));
+        CHUNKED(PushPath.CHUNK + 5, i -> builder("k" + i));
 
         final int count;
         final IntFunction<TaskDraft.Builder<String>> draft;

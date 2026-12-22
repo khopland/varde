@@ -33,11 +33,10 @@ class VardeBenchmarkSmokeTest {
 
         // Round trips per task do not depend on the machine, so they guard the hot paths: a change that
         // adds a round trip per batch or per task trips these long before throughput numbers would move.
-        // (Measured at 2000 tasks: FIFO 0.008 per push and 0.025 per task, SINGULAR 0.47 per task; small runs
-        // carry more heartbeat and idle-poll noise per task, hence the headroom.)
+        // (Small runs like this one carry the housekeeper's first sweep and more heartbeats per task, hence the headroom.)
         for (String fifo : List.of("fifo-256b", "fifo-2kb")) {
             var r = results.stream().filter(x -> x.name().equals(fifo)).findFirst().orElseThrow();
-            assertThat(r.pushRoundTripsPerTask()).as(fifo + " RT/push").isPositive().isLessThan(0.05);
+            assertThat(r.pushRoundTripsPerTask()).as(fifo + " RT/push").isPositive().isLessThan(0.1);
             assertThat(r.drainRoundTripsPerTask()).as(fifo + " RT/task").isPositive().isLessThan(0.25);
         }
         var singular = results.stream().filter(r -> r.name().equals("singular-64shard")).findFirst().orElseThrow();

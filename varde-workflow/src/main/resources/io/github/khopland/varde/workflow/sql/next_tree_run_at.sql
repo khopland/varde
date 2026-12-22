@@ -8,4 +8,4 @@ SELECT min(q.run_at)
   FROM tree
   JOIN varde.topic t ON t.name = ? || tree.workflow_name
   JOIN varde.run_queue q ON q.topic_id = t.id AND q.identifier = tree.id::text
- WHERE q.state = 2
+ WHERE q.stage = 2

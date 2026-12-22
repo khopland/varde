@@ -75,7 +75,7 @@ public interface VardeAdmin {
 
     /**
      * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
-     * like {@link #reviveDeadLetters(long...)}. Revived tasks leave the dead-letter table, so call this in a loop
+     * like {@link #reviveDeadLetters(long...)}. Revived tasks are no longer dead letters, so call this in a loop
      * until it returns {@code 0}. Accepts {@link Selector#identifier() identifier}, created, dead and
      * {@link Selector#errorContains() error} filters.
      */
@@ -94,7 +94,9 @@ public interface VardeAdmin {
      * the last error and payload copy. A discarded task can be {@linkplain #replay replayed} while its
      * outcome row is still retained.
      */
-    int discardDeadLetters(long... taskIds);
+    default int discardDeadLetters(long... taskIds) {
+        return discardDeadLetters((String) null, null, taskIds);
+    }
 
     /**
      * Discards dead letters with optional operator audit metadata ({@code reason} and {@code discardedBy}),
@@ -105,7 +107,9 @@ public interface VardeAdmin {
     /**
      * Discards dead letters belonging to {@code topic}; task ids belonging to other topics are ignored.
      */
-    int discardDeadLetters(String topic, long... taskIds);
+    default int discardDeadLetters(String topic, long... taskIds) {
+        return discardDeadLetters(topic, null, null, taskIds);
+    }
 
     default int discardDeadLetters(Class<? extends TopicSpec<?>> topic, long... taskIds) {
         return discardDeadLetters(SpecResolver.topicName(topic), taskIds);
@@ -129,7 +133,9 @@ public interface VardeAdmin {
      * like {@link #discardDeadLetters(long...)}. Loop until it returns {@code 0}. Accepts the same filters as
      * {@link #reviveDeadLetters(Selector)}.
      */
-    int discardDeadLetters(Selector selector);
+    default int discardDeadLetters(Selector selector) {
+        return discardDeadLetters(selector, null, null);
+    }
 
     /**
      * Discards up to {@link Selector#limit()} dead letters matching {@code selector} with optional operator
@@ -222,7 +228,9 @@ public interface VardeAdmin {
         return pause(SpecResolver.topicName(topic));
     }
 
-    boolean pause(String topic);
+    default boolean pause(String topic) {
+        return pause(topic, null, null);
+    }
 
     /**
      * Pauses claiming for a topic cluster-wide with optional operator metadata; returns false if already
@@ -298,8 +306,7 @@ public interface VardeAdmin {
      * admin consoles and manual operational interventions.
      */
     default long pushRaw(String topic, ManualTask task) {
-        List<Long> ids = pushRaw(topic, List.of(Objects.requireNonNull(task, "task")));
-        return ids.getFirst();
+        return pushRaw(topic, List.of(task)).getFirst();
     }
 
     List<Long> pushRaw(String topic, List<ManualTask> tasks);
@@ -578,13 +585,7 @@ public interface VardeAdmin {
 
     /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
     default Optional<RateLimitOverride> rateLimit(String topic) {
-        Objects.requireNonNull(topic, "topic");
-        for (RateLimitOverride override : rateLimits()) {
-            if (override.topic().equals(topic)) {
-                return Optional.of(override);
-            }
-        }
-        return Optional.empty();
+        return rateLimits().stream().filter(override -> override.topic().equals(topic)).findFirst();
     }
 
     /**
@@ -597,7 +598,9 @@ public interface VardeAdmin {
      * Dry-run preview of up to {@link Selector#limit()} tasks matching {@code selector} in {@code scope},
      * ordered by ascending task id. Validates that {@code selector} only uses filters applicable to {@code scope}.
      */
-    List<TaskSummary> preview(SelectorScope scope, Selector selector);
+    default List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+        return query(scope, selector, false);
+    }
 
     /**
      * Keyset-paged query over tasks matching {@code selector} in {@code scope}, ordered by ascending
@@ -617,20 +620,22 @@ public interface VardeAdmin {
      * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
      * up to 1,000 tasks. Returns an empty list if {@code taskId} is unknown or already pruned.
      */
-    List<TaskSummary> lineage(long taskId);
+    default List<TaskSummary> lineage(long taskId) {
+        return lineage(taskId, 1_000);
+    }
 
     /**
      * Returns up to {@code limit} tasks in the lineage tree containing {@code taskId}, ordered by ascending task id.
      */
     List<TaskSummary> lineage(long taskId, int limit);
 
-    /** Which table a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
+    /** Which tasks a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
     enum SelectorScope {
         /** Ready, active, and scheduled tasks in {@code varde.run_queue}. */
         QUEUE,
-        /** Dead-lettered tasks in {@code varde.dead_letter}. */
+        /** Dead letters in {@code varde.task_outcome}. */
         DEAD_LETTER,
-        /** Replayable finished tasks in {@code varde.task_outcome}. */
+        /** Replayable finished tasks in {@code varde.task_outcome}, which leaves out dead letters. */
         OUTCOME
     }
 
@@ -646,10 +651,6 @@ public interface VardeAdmin {
     ) {
         /** The longest {@link #per()} an override may have: what fits in a {@code long} of nanoseconds (~292 years). */
         public static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
-
-        public RateLimitOverride(String topic, int permits, Duration per, int burst, Instant updatedAt) {
-            this(topic, permits, per, burst, updatedAt, null, 1L);
-        }
     }
 
     /** Thrown when a rate-limit update or delete fails an optimistic-concurrency revision check. */
@@ -674,21 +675,12 @@ public interface VardeAdmin {
         boolean suspended,
         @Nullable String suspendReason
     ) {
+        /** Written out because a compact constructor loses that the payload may be null. */
         public ManualTask(
-            String identifier,
-            String contentType,
-            byte @Nullable [] payload,
-            Map<String, String> headers,
-            Insertion insertion,
-            @Nullable Instant runAt,
-            boolean suspended,
-            @Nullable String suspendReason
+            String identifier, String contentType, byte @Nullable [] payload, Map<String, String> headers, Insertion insertion,
+            @Nullable Instant runAt, boolean suspended, @Nullable String suspendReason
         ) {
-            Objects.requireNonNull(identifier, "identifier");
-            if (identifier.isBlank()) {
-                throw new IllegalArgumentException("identifier must not be blank");
-            }
-            this.identifier = identifier;
+            this.identifier = Checks.notBlank(identifier, "identifier");
             this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
             this.payload = payload;
             this.headers = copyHeaders(headers);
@@ -771,42 +763,16 @@ public interface VardeAdmin {
         /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
         public static final int MAX_LIMIT = 10_000;
 
-        public Selector(
-            String topic,
-            @Nullable String identifier,
-            @Nullable QueueState state,
-            @Nullable Instant createdAfter,
-            @Nullable Instant createdBefore,
-            @Nullable Instant deadAfter,
-            @Nullable Instant deadBefore,
-            @Nullable Instant completedAfter,
-            @Nullable Instant completedBefore,
-            @Nullable String errorContains,
-            @Nullable Outcome outcome,
-            long afterTaskId,
-            int limit
-        ) {
-            this(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, outcome, afterTaskId, 0L, Map.of(), limit);
-        }
-
         public Selector {
-            Objects.requireNonNull(topic, "topic");
-            if (topic.isBlank()) {
-                throw new IllegalArgumentException("topic must not be blank");
-            }
+            Checks.notBlank(topic, "topic");
             if (limit < 1 || limit > MAX_LIMIT) {
                 throw new IllegalArgumentException("limit must be between 1 and " + MAX_LIMIT + ": " + limit);
             }
             if (errorContains != null && errorContains.isEmpty()) {
                 throw new IllegalArgumentException("errorContains must not be empty");
             }
-            if (afterTaskId < 0) {
-                throw new IllegalArgumentException("afterTaskId must be >= 0: " + afterTaskId);
-            }
-            if (beforeTaskId < 0) {
-                throw new IllegalArgumentException("beforeTaskId must be >= 0: " + beforeTaskId);
-            }
+            Checks.atLeast(0, afterTaskId, "afterTaskId");
+            Checks.atLeast(0, beforeTaskId, "beforeTaskId");
             if (beforeTaskId != 0 && afterTaskId >= beforeTaskId) {
                 throw new IllegalArgumentException(
                     "afterTaskId must be < beforeTaskId: " + afterTaskId + " >= " + beforeTaskId);
@@ -825,11 +791,7 @@ public interface VardeAdmin {
         }
 
         public static Builder builder(String topic) {
-            Objects.requireNonNull(topic, "topic");
-            if (topic.isBlank()) {
-                throw new IllegalArgumentException("topic must not be blank");
-            }
-            return new Builder(topic);
+            return new Builder(Checks.notBlank(topic, "topic"));
         }
 
         public static Builder builder(Class<? extends TopicSpec<?>> topic) {
@@ -942,20 +904,12 @@ public interface VardeAdmin {
 
             /** Matches tasks whose JSON headers contain {@code key = value}. */
             public Builder header(String key, String value) {
-                Objects.requireNonNull(key, "key");
-                Objects.requireNonNull(value, "value");
                 this.headers.put(key, value);
                 return this;
             }
 
             /** Matches tasks whose JSON headers contain every entry in {@code headers}. */
             public Builder headers(Map<String, String> headers) {
-                Objects.requireNonNull(headers, "headers");
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    if (entry.getKey() == null || entry.getValue() == null) {
-                        throw new IllegalArgumentException("header keys and values must not be null");
-                    }
-                }
                 this.headers.putAll(headers);
                 return this;
             }
@@ -1005,9 +959,7 @@ public interface VardeAdmin {
         @Nullable String discardedBy
     ) {
         public TaskSummary {
-            headers = headers == null || headers.isEmpty()
-                ? Map.of()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+            headers = copyHeaders(headers);
         }
 
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter/suspend reason. */
@@ -1058,30 +1010,25 @@ public interface VardeAdmin {
 
     /** State of a task that is still in {@code varde.run_queue}. */
     enum QueueState {
-        READY,
-        ACTIVE,
+        READY(0),
+        ACTIVE(1),
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
-        SCHEDULED,
+        SCHEDULED(2),
         /** Parked via {@link Decision#suspend}, {@link TaskDraft.Builder#suspended}, or {@link VardeAdmin#suspend}. */
-        SUSPENDED;
+        SUSPENDED(3);
+
+        private final int code;
+
+        QueueState(int code) {
+            this.code = code;
+        }
 
         public short code() {
-            return switch (this) {
-                case READY -> 0;
-                case ACTIVE -> 1;
-                case SCHEDULED -> 2;
-                case SUSPENDED -> 3;
-            };
+            return (short) code;
         }
 
         public static QueueState fromCode(short code) {
-            return switch (code) {
-                case 0 -> READY;
-                case 1 -> ACTIVE;
-                case 2 -> SCHEDULED;
-                case 3 -> SUSPENDED;
-                default -> throw new IllegalArgumentException("Unknown queue state code: " + code);
-            };
+            return Checks.ofCode(values(), QueueState::code, code);
         }
     }
 
@@ -1152,9 +1099,6 @@ public interface VardeAdmin {
     record OutcomeCounts(String topic, Instant from, Instant to, Map<Outcome, Long> counts) {
 
         public OutcomeCounts {
-            Objects.requireNonNull(topic, "topic");
-            Objects.requireNonNull(from, "from");
-            Objects.requireNonNull(to, "to");
             EnumMap<Outcome, Long> all = new EnumMap<>(Outcome.class);
             for (Outcome o : Outcome.values()) {
                 all.put(o, counts.getOrDefault(o, 0L));
@@ -1167,54 +1111,37 @@ public interface VardeAdmin {
         }
 
         public long total() {
-            long sum = 0;
-            for (long c : counts.values()) {
-                sum += c;
-            }
-            return sum;
+            return counts.values().stream().mapToLong(Long::longValue).sum();
         }
     }
 
     enum Outcome {
-        SUCCEEDED,
-        CANCELLED,
-        EXPIRED,
-        DISCARDED,
+        SUCCEEDED(1),
+        CANCELLED(2),
+        EXPIRED(3),
+        DISCARDED(4),
         /** {@link Decision#filtered}: finished without doing its work; the reason is in {@code lastError}. */
-        FILTERED;
+        FILTERED(5);
+
+        private final int code;
+
+        Outcome(int code) {
+            this.code = code;
+        }
 
         public short code() {
-            return switch (this) {
-                case SUCCEEDED -> 1;
-                case CANCELLED -> 2;
-                case EXPIRED -> 3;
-                case DISCARDED -> 4;
-                case FILTERED -> 5;
-            };
+            return (short) code;
         }
 
         public static Outcome fromCode(short code) {
-            return switch (code) {
-                case 1 -> SUCCEEDED;
-                case 2 -> CANCELLED;
-                case 3 -> EXPIRED;
-                case 4 -> DISCARDED;
-                case 5 -> FILTERED;
-                default -> throw new IllegalArgumentException("Unknown outcome code: " + code);
-            };
+            return Checks.ofCode(values(), Outcome::code, code);
         }
     }
 
     private static Map<String, String> copyHeaders(@Nullable Map<String, String> headers) {
-        if (headers == null || headers.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> copy = new LinkedHashMap<>(headers.size());
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null) {
-                throw new IllegalArgumentException("header keys and values must not be null");
-            }
-            copy.put(entry.getKey(), entry.getValue());
+        Map<String, String> copy = headers == null ? Map.of() : new LinkedHashMap<>(headers);
+        if (copy.entrySet().stream().anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
+            throw new IllegalArgumentException("header keys and values must not be null");
         }
         return Collections.unmodifiableMap(copy);
     }

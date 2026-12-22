@@ -1,6 +1,6 @@
 INSERT INTO varde.task_batch (
-    name, on_complete_topic_id, on_complete_identifier, on_complete_content_type, on_complete_payload,
-    on_complete_headers, created_at
+    name, created_at, on_complete_topic_id, on_complete_identifier, on_complete_content_type, on_complete_payload,
+    on_complete_headers
 )
-VALUES (?, ?, ?, ?, ?, ?::jsonb, now() + (?::bigint * interval '1 microsecond'))
+VALUES (:name::text, :now, :topic::int, :identifier::text, :content_type::text, :payload::bytea, :headers::jsonb)
 RETURNING batch_id

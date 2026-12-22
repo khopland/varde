@@ -34,8 +34,14 @@ public final class TopicScope {
      * @param <X> exception type
      */
     @FunctionalInterface
-    public interface ScopedAction<X extends Throwable> {
+    public interface ScopedAction<X extends Throwable> extends ScopedValue.CallableOp<@Nullable Void, X> {
         void run() throws X;
+
+        @Override
+        default @Nullable Void call() throws X {
+            run();
+            return null;
+        }
     }
 
     /** Returns {@code true} if a Varde task is bound to the current scope. */
@@ -60,25 +66,17 @@ public final class TopicScope {
      */
     @SuppressWarnings("ReferenceEquality") // Intentional engine-instance identity check
     static @Nullable Task<?> currentFor(Varde owner) {
-        Objects.requireNonNull(owner, "owner");
-        if (!CURRENT.isBound()) {
-            return null;
-        }
-        if (CURRENT_OWNER.isBound() && CURRENT_OWNER.get() != owner) {
-            return null;
-        }
-        return CURRENT.get();
+        return CURRENT_OWNER.isBound() && CURRENT_OWNER.get() != owner ? null : current();
     }
 
     /**
      * Returns the currently bound task for {@code owner}, or throws {@link IllegalStateException}
      * if outside a task scope or if the active scope belongs to a different {@link Varde} instance.
      */
-    @SuppressWarnings("ReferenceEquality") // Intentional engine-instance identity check
     static Task<?> requireCurrentFor(Varde owner) {
-        Objects.requireNonNull(owner, "owner");
-        Task<?> task = requireCurrent();
-        if (CURRENT_OWNER.isBound() && CURRENT_OWNER.get() != owner) {
+        requireCurrent();
+        Task<?> task = currentFor(owner);
+        if (task == null) {
             throw new IllegalStateException("Active TopicScope belongs to a different Varde instance");
         }
         return task;
@@ -96,46 +94,34 @@ public final class TopicScope {
     }
 
     /** Runs {@code op} with {@code task} bound as the current {@link TopicScope} task. */
-    public static <R, X extends Throwable> R call(Task<?> task, ScopedValue.CallableOp<R, X> op) throws X {
+    public static <R extends @Nullable Object, X extends Throwable> R call(Task<?> task, ScopedValue.CallableOp<R, X> op) throws X {
         Objects.requireNonNull(task, "task");
-        Objects.requireNonNull(op, "op");
         return ScopedValue.where(CURRENT, task).call(op);
     }
 
     /** Runs {@code op} with {@code task} and its owning {@code owner} bound in {@link TopicScope}. */
-    public static <R, X extends Throwable> R call(Varde owner, Task<?> task, ScopedValue.CallableOp<R, X> op) throws X {
+    public static <R extends @Nullable Object, X extends Throwable> R call(
+        Varde owner, Task<?> task, ScopedValue.CallableOp<R, X> op
+    ) throws X {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(task, "task");
-        Objects.requireNonNull(op, "op");
         return ScopedValue.where(CURRENT_OWNER, owner).where(CURRENT, task).call(op);
     }
 
     /** Runs {@code op} with {@code owner} bound as the owning {@link Varde} (e.g. for batch handlers). */
     public static <R, X extends Throwable> R callWithOwner(Varde owner, ScopedValue.CallableOp<R, X> op) throws X {
         Objects.requireNonNull(owner, "owner");
-        Objects.requireNonNull(op, "op");
         return ScopedValue.where(CURRENT_OWNER, owner).call(op);
     }
 
     /** Runs {@code action} with {@code task} bound as the current {@link TopicScope} task. */
     public static <X extends Throwable> void run(Task<?> task, ScopedAction<X> action) throws X {
-        Objects.requireNonNull(task, "task");
-        Objects.requireNonNull(action, "action");
-        ScopedValue.where(CURRENT, task).call(() -> {
-            action.run();
-            return null;
-        });
+        call(task, action);
     }
 
     /** Runs {@code action} with {@code task} and its owning {@code owner} bound in {@link TopicScope}. */
     public static <X extends Throwable> void run(Varde owner, Task<?> task, ScopedAction<X> action) throws X {
-        Objects.requireNonNull(owner, "owner");
-        Objects.requireNonNull(task, "task");
-        Objects.requireNonNull(action, "action");
-        ScopedValue.where(CURRENT_OWNER, owner).where(CURRENT, task).call(() -> {
-            action.run();
-            return null;
-        });
+        call(owner, task, action);
     }
 
     /**
@@ -149,8 +135,6 @@ public final class TopicScope {
         String refusal,
         ScopedValue.CallableOp<R, X> op
     ) throws X {
-        Objects.requireNonNull(refusal, "refusal");
-        Objects.requireNonNull(op, "op");
         return ScopedValue.where(STAGING_REFUSAL, refusal).call(op);
     }
 

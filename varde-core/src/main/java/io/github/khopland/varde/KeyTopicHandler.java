@@ -26,8 +26,7 @@ public interface KeyTopicHandler extends KeyTopicSpec {
      * or Spring {@code @Bean} auto-discovery.
      */
     static Builder forTopic(Class<? extends KeyTopicSpec> topic) {
-        Objects.requireNonNull(topic, "topic");
-        SpecResolver.resolveTopic(topic);
+        SpecResolver.resolveTopic(topic); // fails now rather than at start
         return new Builder(topic);
     }
 
@@ -41,7 +40,7 @@ public interface KeyTopicHandler extends KeyTopicSpec {
     /** Fluent builder returned by {@link #forTopic(Class)}. */
     final class Builder {
         private final Class<? extends KeyTopicSpec> topic;
-        private Consumer<TopicOptions.Builder> optionsConfigurer = _ -> {};
+        private Consumer<TopicOptions.Builder> options = _ -> {};
 
         private Builder(Class<? extends KeyTopicSpec> topic) {
             this.topic = topic;
@@ -49,36 +48,27 @@ public interface KeyTopicHandler extends KeyTopicSpec {
 
         /** Customizes this topic's {@link TopicOptions} starting from engine defaults. */
         public Builder configure(Consumer<TopicOptions.Builder> configurer) {
-            Objects.requireNonNull(configurer, "configurer");
-            Consumer<TopicOptions.Builder> prev = this.optionsConfigurer;
-            this.optionsConfigurer = b -> {
-                prev.accept(b);
-                configurer.accept(b);
-            };
+            options = options.andThen(configurer);
             return this;
         }
 
         /** Builds a {@link KeyTopicHandler} bound to the configured {@link KeyTopicSpec}. */
         public KeyTopicHandler handle(KeyHandler handler) {
-            Objects.requireNonNull(handler, "handler");
-            Class<? extends KeyTopicSpec> boundTopic = this.topic;
-            Consumer<TopicOptions.Builder> configurer = this.optionsConfigurer;
-            return new KeyTopicHandler() {
-                @Override
-                public Class<? extends KeyTopicSpec> topicSpec() {
-                    return boundTopic;
-                }
+            return new Bound(topic, options, Objects.requireNonNull(handler, "handler"));
+        }
 
-                @Override
-                public void configure(TopicOptions.Builder options) {
-                    configurer.accept(options);
-                }
+        private record Bound(
+            Class<? extends KeyTopicSpec> topicSpec, Consumer<TopicOptions.Builder> options, KeyHandler handler
+        ) implements KeyTopicHandler {
+            @Override
+            public void configure(TopicOptions.Builder builder) {
+                options.accept(builder);
+            }
 
-                @Override
-                public Decision handle(String identifier) throws Exception {
-                    return handler.handle(identifier);
-                }
-            };
+            @Override
+            public Decision handle(String identifier) throws Exception {
+                return handler.handle(identifier);
+            }
         }
     }
 }

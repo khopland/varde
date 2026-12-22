@@ -89,7 +89,7 @@ class BenchHarnessTest {
         // Each sample says what the database's active sessions were doing. It is a snapshot of pg_stat_activity, and
         // at this light load every snapshot can land while all sessions sit idle, so only the fields are required
         assertThat(series).allMatch(l -> l.contains("\"waits\":{") && l.contains("\"oldestXactSeconds\""));
-        assertThat(series).anyMatch(l -> l.contains("\"indexReads\":{") && l.contains("\"fifo_ready_idx\":"));
+        assertThat(series).anyMatch(l -> l.contains("\"indexReads\":{") && l.contains("\"ready_idx\":"));
     }
 
     @Test
@@ -316,6 +316,17 @@ class BenchHarnessTest {
         List<Map<String, Double>> b = List.of(Map.of("all.drain.statements", 1.38), Map.of("all.drain.statements", 1.38));
         assertThat(verdict(Compare.compare("a", a, "b", b, Compare.DEFAULT_THRESHOLDS), "all.drain.statements"))
             .isEqualTo("same");
+    }
+
+    @Test
+    void aLimitForOneMetricLeavesTheOthersAlone() {
+        List<Map<String, Double>> a = List.of(Map.of("fifo.drain.commits", 1.0, "retry.drain.commits", 1.0),
+            Map.of("fifo.drain.commits", 1.0, "retry.drain.commits", 1.0));
+        List<Map<String, Double>> b = List.of(Map.of("fifo.drain.commits", 1.2, "retry.drain.commits", 1.2),
+            Map.of("fifo.drain.commits", 1.2, "retry.drain.commits", 1.2));
+        Compare.Result r = Compare.compare("a", a, "b", b, Map.of("commits", 1.0, "fifo.drain.commits", 30.0));
+        assertThat(verdict(r, "fifo.drain.commits")).isEqualTo("same");
+        assertThat(verdict(r, "retry.drain.commits")).isEqualTo("regressed");
     }
 
     @Test

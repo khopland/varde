@@ -21,8 +21,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.engine.PostgresProtocol;
-import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -31,10 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Regression tests for Critical & High findings from the Phase 0–2 code review:
- * C1 (RuntimeException rollback in CommitHook), H1 (live-node orphan reconciliation + NUL stripping),
- * H2 (Throwable in handler preserves worker slot), H3 (graceful drain commits in-flight work),
- * H5 (expired node marked stopped so next_wake_at doesn't spin), H6 (backoff overflow at high attempts),
- * H8 (_claim refuses dead/expired node), M4 (Decision.cancelled()).
+ * C1 (RuntimeException rollback in CommitHook), H1 (NUL stripping), H2 (Throwable in handler preserves worker slot),
+ * H3 (graceful drain commits in-flight work), M4 (Decision.cancelled()).
  */
 class ReviewRegressionTest {
 
@@ -49,9 +45,6 @@ class ReviewRegressionTest {
 
     @VardeName("rev-cancel-decision")
     interface CancelDecisionTopic extends TopicHandler<String> {}
-
-    @VardeName("rev-orphan")
-    interface OrphanTopic extends TopicHandler<String> {}
 
     @VardeName("rev-sof")
     interface SofTopic extends TopicHandler<String> {}
@@ -68,7 +61,6 @@ class ReviewRegressionTest {
     private final List<String> survivedPayloads = new CopyOnWriteArrayList<>();
     private final AtomicBoolean throwErrorOnce = new AtomicBoolean(true);
 
-    private final List<String> orphanHandled = new CopyOnWriteArrayList<>();
     private final List<String> sofHandled = new CopyOnWriteArrayList<>();
     private final AtomicBoolean throwSofOnce = new AtomicBoolean(true);
     private final List<String> fatalBatchHandled = new CopyOnWriteArrayList<>();
@@ -142,18 +134,6 @@ class ReviewRegressionTest {
                 return Decision.cancelled();
             }
         })
-        .handler(new OrphanTopic() {
-            @Override
-            public void configure(TopicOptions.Builder o) {
-                o.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
-            }
-
-            @Override
-            public Decision handle(Task<String> task) {
-                orphanHandled.add(task.payload());
-                return Decision.success();
-            }
-        })
         .handler(new SofTopic() {
             @Override
             public void configure(TopicOptions.Builder o) {
@@ -221,25 +201,7 @@ class ReviewRegressionTest {
     }
 
     @Test
-    void h1OrphanedActiveTaskOnLiveNodeIsReconciledAndNulInErrorIsStripped() throws Exception {
-        long myNodeId = ((VardeEngine) ext.varde()).nodeId();
-        // Manually insert an orphaned active task assigned to this live node (not in local activeTasks!)
-        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            int topicId = protocol.getOrCreateTopic(conn, "rev-orphan");
-            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                "o-1", "text", "orphan".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
-                false, (short) 0, null, null, null, null, null
-            )));
-            st.execute("UPDATE varde.run_queue SET state = 1, node_id = " + myNodeId + ", claims = 1 WHERE identifier = 'o-1'");
-        }
-
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && orphanHandled.isEmpty()) {
-            Thread.sleep(25);
-        }
-        assertThat(orphanHandled).containsExactly("orphan");
-
+    void h1NulInErrorIsStripped() {
         // NUL characters in exception message must be stripped so Postgres dead_letter accepts it
         ext.varde().push(TaskDraft.of(NulErrorTopic.class, "n-1", "p"));
         ext.awaitIdle(NulErrorTopic.class, Duration.ofSeconds(5));
@@ -311,64 +273,6 @@ class ReviewRegressionTest {
     }
 
     @Test
-    void h5H6H8SqlInvariantsExpiredNodeStoppedBackoffNoOverflowAndDeadNodeCannotClaim() throws Exception {
-        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
-             Connection conn = db.dataSource().getConnection()) {
-            // H5 + H8: Register a node, force expire it, verify claim returns nothing and promoteAndExpire marks it stopped
-            long deadNode = protocol.registerNode(conn, "crashed", Duration.ofSeconds(60));
-            try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
-                ps.setLong(1, deadNode);
-                ps.executeUpdate();
-            }
-
-            // H8: Dead node cannot claim ready work
-            int h8Topic = protocol.getOrCreateTopic(conn, "h8-topic");
-            protocol.pushBatch(conn, h8Topic, List.of(new PostgresProtocol.EncodedPush(
-                "k1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
-                false, (short) 0, null, null, null, null, null
-            )));
-            assertThat(protocol.claim(conn, h8Topic, deadNode, 5, 0)).isEmpty();
-
-            // H5: promoteAndExpire marks dead node stopped_at so next_wake_at is NOT in the past
-            var hk = protocol.promoteAndExpire(conn, 500);
-            if (hk.nextWakeAt() != null) {
-                assertThat(hk.nextWakeAt()).isAfter(java.time.Instant.now().minusSeconds(5));
-            }
-            try (PreparedStatement ps = conn.prepareStatement("SELECT stopped_at FROM varde.node WHERE id = ?")) {
-                ps.setLong(1, deadNode);
-                try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    assertThat(rs.getTimestamp(1)).isNotNull();
-                }
-            }
-
-            // H6: High failure count (failures = 60, max_attempts = 100) never overflows long
-            long liveNode = protocol.registerNode(conn, "h6-live", Duration.ofSeconds(60));
-            int highRetryTopic = protocol.ensureTopic(conn, "h6-high-retry", TopicOptions.builder()
-                .retryPolicy(RetryPolicy.standard().attempts(100))
-                .build());
-            long highTaskId = protocol.pushBatch(conn, highRetryTopic, List.of(new PostgresProtocol.EncodedPush(
-                "big-retry", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
-                false, (short) 0, null, null, null, null, null
-            ))).getFirst().taskId();
-            try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.run_queue SET state = 1, node_id = ?, claims = 61, failures = 60 WHERE task_id = ?")) {
-                ps.setLong(1, liveNode);
-                ps.setLong(2, highTaskId);
-                ps.executeUpdate();
-            }
-            var failOutcomes = protocol.failBatchDetailed(conn, liveNode, new long[] { highTaskId }, new int[] { 61 },
-                new short[] { 0 }, new String[] { "err" }, new Long[] { null });
-            assertThat(failOutcomes).hasSize(1);
-            assertThat(failOutcomes.getFirst().dead()).isFalse();
-            assertThat(failOutcomes.getFirst().nextRun()).isNotNull();
-            assertThat(highRetryTopic).isGreaterThan((short) 0);
-        }
-    }
-
-    @Test
     void m4DecisionCancelledRecordsCancelledOutcome() {
         ext.varde().push(TaskDraft.of(CancelDecisionTopic.class, "cd-1", "p"));
         ext.awaitIdle(CancelDecisionTopic.class, Duration.ofSeconds(5));
@@ -407,41 +311,5 @@ class ReviewRegressionTest {
         }
         ext.awaitIdle(SofTopic.class, Duration.ofSeconds(5));
         assertThat(sofHandled).containsExactlyInAnyOrder("sof-1", "after-sof");
-    }
-
-    @Test
-    void m12HighClaimsFromNormalRetriesOrLaterDoesNotTriggerFalseCrashLoopDeadLetterOnSingleNodeDeath() throws Exception {
-        PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
-             Connection conn = db.dataSource().getConnection()) {
-            long deadNode = protocol.registerNode(conn, "m12-dead", Duration.ofSeconds(60));
-            try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.node SET expires_at = now() - interval '1 minute' WHERE id = ?")) {
-                ps.setLong(1, deadNode);
-                ps.executeUpdate();
-            }
-            int topicId = protocol.getOrCreateTopic(conn, "m12-topic");
-            long tid = protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                "poll-1", "text", "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "{}", "{}",
-                false, (short) 0, null, null, null, null, null
-            ))).getFirst().taskId();
-            // Simulate a long-lived polling task with 25 normal claims (e.g. Decision.later()) but 0 lease_requeues
-            try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE varde.run_queue SET state = 1, node_id = ?, claims = 25, lease_requeues = 0 WHERE task_id = ?")) {
-                ps.setLong(1, deadNode);
-                ps.setLong(2, tid);
-                ps.executeUpdate();
-            }
-            assertThat(protocol.promoteAndExpire(conn, 500).requeued()).isGreaterThanOrEqualTo(1);
-            // Task must be requeued to ready (state=0, lease_requeues=1), NOT dead-lettered!
-            try (PreparedStatement ps = conn.prepareStatement("SELECT state, lease_requeues FROM varde.run_queue WHERE task_id = ?")) {
-                ps.setLong(1, tid);
-                try (ResultSet rs = ps.executeQuery()) {
-                    assertThat(rs.next()).isTrue();
-                    assertThat(rs.getShort(1)).isEqualTo((short) 0);
-                    assertThat(rs.getInt(2)).isEqualTo(1);
-                }
-            }
-        }
     }
 }

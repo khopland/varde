@@ -4,70 +4,81 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Loads the engine's SQL statements from {@code io/github/khopland/varde/engine/sql/<family>/<name>.sql}.
- *
- * <p>Each statement lives in exactly one resource file, grouped by the component that runs it (push, claim,
- * complete, admin, ...). The Java code and the plan-regression tests both read the same file, so a test can never
- * check a stale copy of a statement. Statements always name the default {@code varde} schema; a non-default schema
- * is applied once at the JDBC boundary by {@link SqlSchema}.
- *
- * <p>A statement that comes in variants is a template: {@link #expand} fills its {@code {{name}}} placeholders
- * once, when the class that runs it loads, so the variants cost nothing at run time. A placeholder alone on its
- * line is replaced together with the line, so an empty value leaves no blank line. Shared pieces of templates are
- * {@code fragment_*} files.
+ * A statement from {@code engine/sql/}. Parameters are written {@code :name::type}; {@code :now} and {@code :clock} are
+ * the database's transaction and wall clock, moved by the test clock's offset. {@code {{> file}}} includes another file
+ * and {@code {{name}}} is a slot that the caller of {@link #load} fills.
  */
 final class Sql {
 
     private static final String ROOT = "/io/github/khopland/varde/engine/sql/";
-    private static final ConcurrentHashMap<String, String> CACHE = new ConcurrentHashMap<>();
+    private static final Pattern INCLUDE = Pattern.compile("\\{\\{> ([\\w/]+)}}\\n?");
+    private static final Pattern SLOT = Pattern.compile("\\{\\{\\w+}}");
+    private static final Pattern COMMENT = Pattern.compile("--.*");
+    private static final Pattern PARAM = Pattern.compile("(?<![:\\w]):([a-z_]+)::([a-z0-9]+(?:\\[])?)");
 
-    private Sql() {}
+    record Param(String name, String type) {}
 
-    /** Returns the statement {@code <family>/<name>}; fails fast if the resource is missing. */
-    static String load(String name) {
-        return CACHE.computeIfAbsent(name, Sql::read);
+    final List<Param> params = new ArrayList<>();
+    private final String template;
+    private final String unshifted;
+
+    private Sql(String text) {
+        Matcher m = PARAM.matcher(COMMENT.matcher(text).replaceAll(""));
+        this.template = m.replaceAll(r -> {
+            params.add(new Param(r.group(1), r.group(2)));
+            return "?::" + r.group(2);
+        }).strip();
+        this.unshifted = shifted(0L);
     }
 
-    private static final Pattern PLACEHOLDER = Pattern.compile("(?m)^[ \\t]*\\{\\{(\\w+)}}\\n|\\{\\{(\\w+)}}");
-
-    /** Fills every placeholder in {@code template}; fails if one has no value or a value has no placeholder. */
-    static String expand(String template, Map<String, String> values) {
-        Matcher m = PLACEHOLDER.matcher(template);
-        StringBuilder out = new StringBuilder(template.length());
-        Set<String> used = new HashSet<>();
-        while (m.find()) {
-            String name = m.group(1) != null ? m.group(1) : m.group(2);
-            String value = values.get(name);
-            if (value == null) {
-                throw new IllegalStateException("No value for SQL placeholder {{" + name + "}}");
+    /** Loads a statement; {@code slots} are name, text, name, text... */
+    static Sql load(String name, String... slots) {
+        String text = include(read(name));
+        for (int i = 0; i < slots.length; i += 2) {
+            String slot = "{{" + slots[i] + "}}";
+            if (!text.contains(slot)) {
+                throw new IllegalStateException(name + ".sql has no slot " + slot);
             }
-            used.add(name);
-            m.appendReplacement(out, Matcher.quoteReplacement(value));
+            text = include(text.replace(slot, slots[i + 1]));
         }
-        m.appendTail(out);
-        if (!used.containsAll(values.keySet())) {
-            throw new IllegalStateException("SQL template has no placeholder for some of " + values.keySet());
+        if (SLOT.matcher(text).find()) {
+            throw new IllegalStateException(name + ".sql has an unfilled slot");
         }
-        return out.toString();
+        return new Sql(text);
+    }
+
+    private static String include(String text) {
+        Matcher m = INCLUDE.matcher(text);
+        return m.find() ? include(m.replaceAll(r -> Matcher.quoteReplacement(read(r.group(1))))) : text;
     }
 
     private static String read(String name) {
-        String path = ROOT + name + ".sql";
-        try (InputStream in = Sql.class.getResourceAsStream(path)) {
+        try (InputStream in = Sql.class.getResourceAsStream(ROOT + name + ".sql")) {
             if (in == null) {
-                throw new IllegalStateException("Missing SQL resource " + path);
+                throw new IllegalStateException("Missing SQL resource " + ROOT + name + ".sql");
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new UncheckedIOException("Failed to read SQL resource " + path, e);
+            throw new UncheckedIOException("Failed to read SQL resource " + name, e);
         }
+    }
+
+    /** The statement with JDBC placeholders, its clocks moved by {@code offsetMicros}. */
+    String text(long offsetMicros) {
+        return offsetMicros == 0L ? unshifted : shifted(offsetMicros);
+    }
+
+    private String shifted(long offsetMicros) {
+        return template.replace(":now", clock("now()", offsetMicros)).replace(":clock", clock("clock_timestamp()", offsetMicros));
+    }
+
+    private static String clock(String function, long offsetMicros) {
+        return offsetMicros == 0L ? function : "(" + function + " + interval '" + offsetMicros + " microseconds')";
     }
 }

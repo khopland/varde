@@ -27,7 +27,7 @@ scripts/ci-local.sh                                              # full CI run; 
 - **Never hold a connection while a handler runs.** A push stays a plain `INSERT` that takes no locks.
 - **Extra round trips, WAL or indexes on the hot path cost everyone.** Compare with `scripts/bench-ab.sh origin/main`, and
   add hot statements to `HotStatementPlanTest`.
-- **Changing `SINGULAR` claims?** Update `model/Shards.tla` to match.
+- **Changing `SINGULAR` or `FAIR` claims?** Update `model/Claims.tla` to match.
 - **Changing the state machine?** Teach `SqlStateMachineRandomTest` the new behaviour.
 - **The compiler is strict:** `-Werror`, Error Prone and NullAway. Packages are `@NullMarked`; use `@Nullable`.
 - **Tests never sleep for a fixed time.** Use `VardeTester` (`drain`, `advanceClock`, manual processing) or wait for an

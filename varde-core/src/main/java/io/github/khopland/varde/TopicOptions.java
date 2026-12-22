@@ -74,10 +74,7 @@ public record TopicOptions(
     public TopicOptions {
         Objects.requireNonNull(ordering, "ordering");
         Objects.requireNonNull(retryPolicy, "retryPolicy");
-        Objects.requireNonNull(pollInterval, "pollInterval");
         Objects.requireNonNull(retention, "retention");
-        Objects.requireNonNull(batchDeadline, "batchDeadline");
-        Objects.requireNonNull(listeningPollInterval, "listeningPollInterval");
         Objects.requireNonNull(laneBlocking, "laneBlocking");
         if (laneBlocking != LaneBlocking.NONE && ordering != Ordering.SINGULAR) {
             throw new IllegalArgumentException(
@@ -88,51 +85,14 @@ public record TopicOptions(
                 throw new IllegalArgumentException(
                     "maxConcurrencyPerKey requires Ordering.FAIR (got " + ordering + ")");
             }
-            if (maxConcurrencyPerKey < 1) {
-                throw new IllegalArgumentException("maxConcurrencyPerKey must be >= 1");
-            }
+            Checks.atLeast(1, maxConcurrencyPerKey, "maxConcurrencyPerKey");
         }
-        if (concurrency < 1) {
-            throw new IllegalArgumentException("concurrency must be >= 1");
-        }
-        if (batchSize < 1) {
-            throw new IllegalArgumentException("batchSize must be >= 1");
-        }
-        if (pollInterval.isZero() || pollInterval.isNegative()) {
-            throw new IllegalArgumentException("pollInterval must be > 0");
-        }
-        if (settingsVersion < 0) {
-            throw new IllegalArgumentException("settingsVersion must be >= 0");
-        }
-        if (batchDeadline.isZero() || batchDeadline.isNegative()) {
-            throw new IllegalArgumentException("batchDeadline must be > 0");
-        }
-        if (listeningPollInterval.isZero() || listeningPollInterval.isNegative()) {
-            throw new IllegalArgumentException("listeningPollInterval must be > 0");
-        }
-    }
-
-    /** The options of a topic without {@code maxConcurrencyPerKey}, as before it existed. */
-    public TopicOptions(
-        Ordering ordering,
-        RetryPolicy retryPolicy,
-        int concurrency,
-        int batchSize,
-        Duration pollInterval,
-        Retention retention,
-        int settingsVersion,
-        Duration batchDeadline,
-        Duration listeningPollInterval,
-        @Nullable Boolean synchronousCommit,
-        @Nullable Boolean startPaused,
-        boolean replaceable,
-        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
-        @Nullable TopicHealthPolicy healthPolicy,
-        LaneBlocking laneBlocking
-    ) {
-        this(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion, batchDeadline,
-            listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive, healthPolicy,
-            laneBlocking, null);
+        Checks.atLeast(1, concurrency, "concurrency");
+        Checks.atLeast(1, batchSize, "batchSize");
+        Checks.atLeast(0, settingsVersion, "settingsVersion");
+        Checks.positive(pollInterval, "pollInterval");
+        Checks.positive(batchDeadline, "batchDeadline");
+        Checks.positive(listeningPollInterval, "listeningPollInterval");
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -172,7 +132,7 @@ public record TopicOptions(
     public static final class Builder {
         private Ordering ordering = Ordering.FIFO;
         private RetryPolicy retryPolicy = RetryPolicy.standard();
-        private int concurrency = 4;
+        private int concurrency = 16;
         private int batchSize = 10;
         private Duration pollInterval = Duration.ofMillis(250);
         private Retention retention = Retention.defaults();
@@ -314,24 +274,9 @@ public record TopicOptions(
         }
 
         public TopicOptions build() {
-            return new TopicOptions(
-                ordering,
-                retryPolicy,
-                concurrency,
-                batchSize,
-                pollInterval,
-                retention,
-                settingsVersion,
-                batchDeadline,
-                listeningPollInterval,
-                synchronousCommit,
-                startPaused,
-                replaceable,
-                deadLetterAutoRevive,
-                healthPolicy,
-                laneBlocking,
-                maxConcurrencyPerKey
-            );
+            return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
+                batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
+                healthPolicy, laneBlocking, maxConcurrencyPerKey);
         }
     }
 }

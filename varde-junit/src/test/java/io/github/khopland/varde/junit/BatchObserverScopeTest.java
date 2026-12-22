@@ -57,9 +57,9 @@ class BatchObserverScopeTest {
 
     private final VardeObserver observer = new VardeObserver() {
         @Override
-        public Map<String, String> captureSystemMeta(String topic) {
+        public PushScope openPushScope(String topic) {
             String reqId = pushReqId.get();
-            return reqId == null ? Map.of() : Map.of("reqId", reqId);
+            return PushScope.of(reqId == null ? Map.of() : Map.of("reqId", reqId));
         }
 
         @Override

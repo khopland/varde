@@ -511,8 +511,8 @@ class TopicExtensionTest {
 
         VardeObserver scopeObserver = new VardeObserver() {
             @Override
-            public Map<String, String> captureSystemMeta(String topic) {
-                return Map.of("reqId", "trace-42");
+            public PushScope openPushScope(String topic) {
+                return PushScope.of(Map.of("reqId", "trace-42"));
             }
 
             @Override

@@ -1,491 +1,188 @@
 package io.github.khopland.varde.engine;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.sql.Types;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
 import io.github.khopland.varde.DeadLetterAutoRevive;
-import io.github.khopland.varde.LaneBlocking;
-import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.extension.InternalTopic;
-
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import org.jspecify.annotations.Nullable;
 
-/**
- * Topic registration, settings versioning, and config-drift inspection in plain Java + SQL.
- */
+/** Topics and the options stored with them. */
 final class TopicStore {
 
-    /** Maximum persisted topic ID supported by {@code int varde.topic.id}. */
-    static final int MAX_TOPIC_ID = Integer.MAX_VALUE;
-    private static final String SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003";
-    private static final String SQL_GET_OR_CREATE_TOPIC = Sql.load("topic/get_or_create_topic_insert");
+    static final String SQLSTATE_SETTINGS_CONFLICT = "P0412";
 
-    private final DbClock clock;
-    private final boolean startNewTopicsPaused;
+    private static final Sql CREATE = Sql.load("topic/create");
+    private static final Sql FIND = Sql.load("topic/find", "lock", "");
+    private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE");
+    private static final Sql UPDATE = Sql.load("topic/update");
+    private static final Sql REALIGN = Sql.load("topic/realign");
 
-    TopicStore(DbClock clock) {
-        this(clock, false);
+    private final Db db;
+    private final boolean startPaused;
+
+    TopicStore(Db db, boolean startPaused) {
+        this.db = db;
+        this.startPaused = startPaused;
     }
 
-    TopicStore(DbClock clock, boolean startNewTopicsPaused) {
-        this.clock = clock;
-        this.startNewTopicsPaused = startNewTopicsPaused;
+    /** A stored topic; {@code version} is null until someone declared its options. */
+    record Stored(int id, String name, @Nullable Integer version, boolean replaceable, Map<String, String> settings) {
+        static Stored read(ResultSet rs) throws SQLException {
+            Map<String, String> settings = new TreeMap<>();
+            String[] pairs = (String[]) rs.getArray("settings").getArray();
+            for (int i = 0; i < pairs.length; i += 2) {
+                settings.put(pairs[i], pairs[i + 1]);
+            }
+            return new Stored(rs.getInt("id"), rs.getString("name"), rs.getObject("settings_version", Integer.class),
+                rs.getBoolean("replaceable"), settings);
+        }
     }
 
-    @Nullable Integer findTopicId(Connection conn, String name) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
-            ps.setString(1, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : null;
-            }
+    @Nullable Stored find(Connection conn, String name) throws SQLException {
+        return db.sql(FIND).set("names", List.of(name)).one(conn, Stored::read);
+    }
+
+    @Nullable Stored lock(Connection conn, String name) throws SQLException {
+        return db.sql(LOCK).set("names", List.of(name)).one(conn, Stored::read);
+    }
+
+    /** The id of a topic, which is created with {@code options} if it does not exist. */
+    int idOf(Connection conn, String name, @Nullable TopicOptions options) throws SQLException {
+        Stored topic = find(conn, name);
+        while (topic == null) {
+            topic = create(conn, name, options, FIND);
+        }
+        return topic.id;
+    }
+
+    /** Creates the topic unless another node just did, and reads it. */
+    private @Nullable Stored create(Connection conn, String name, @Nullable TopicOptions options, Sql read) throws SQLException {
+        try (Db.Results results = db.run(conn, List.of(
+                db.sql(CREATE).set("name", name).set("version", options != null ? options.settingsVersion() : null)
+                    .set("paused", isPaused(options))
+                    .set("settings", HeadersJson.encode(options != null ? settings(options) : Map.of())),
+                db.sql(read).set("names", List.of(name))))) {
+            results.skip();
+            return results.list(Stored::read).stream().findFirst().orElse(null);
         }
     }
 
-    int getOrCreateTopic(Connection conn, String name) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SQL_GET_OR_CREATE_TOPIC)) {
-            ps.setLong(1, clock.offsetMicros());
-            ps.setString(2, name);
-            ps.setBoolean(3, startNewTopicsPaused);
-            ps.setBoolean(4, startNewTopicsPaused);
-            ps.setString(5, name);
-            ps.setString(6, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return rs.getInt(1);
-                }
-            }
-        } catch (SQLException e) {
-            throw translateTopicLimitOverflow(name, e);
-        }
-        // Only reached when a concurrent creator committed between NOT EXISTS and ON CONFLICT.
-        Integer id = findTopicId(conn, name);
-        if (id == null) {
-            throw new SQLException("Failed to create or fetch topic: " + name);
-        }
-        return id;
+    private boolean isPaused(@Nullable TopicOptions options) {
+        Boolean own = options != null ? options.startPaused() : null;
+        return own != null ? own : startPaused;
     }
 
-    int ensureTopic(Connection conn, String name, TopicOptions options) throws SQLException {
-        int settingsVersion = options.settingsVersion();
-        if (settingsVersion < 0) {
-            throw new SQLException("Topic \"" + name + "\" settings_version must be >= 0 (got " + settingsVersion + ")", "22023");
+    /**
+     * Declares a topic. Its options replace the stored ones when their version is higher, and must equal them at the
+     * same version.
+     */
+    int ensure(Connection conn, String name, TopicOptions options) throws SQLException {
+        Stored topic = lock(conn, name);
+        while (topic == null) {
+            topic = create(conn, name, options, LOCK);
         }
-        Instant now = clock.txNow(conn);
-        RetryPolicy rp = options.retryPolicy();
-        Long budgetMs = rp.budget() != null ? rp.budget().toMillis() : null;
-
-        TopicRow existing;
-        while (true) {
-            existing = lockTopicRow(conn, name);
-            if (existing != null) {
-                break;
-            }
-            Integer insertedId = tryInsertTopic(conn, name, options, rp, budgetMs, now);
-            if (insertedId != null) {
-                if (options.ordering() != Ordering.FIFO) {
-                    ensureSingularShards(conn, insertedId);
-                }
-                return insertedId;
-            }
+        int version = options.settingsVersion();
+        if (topic.version != null && version < topic.version) {
+            return topic.id;
         }
-
-        // Adopt initial settings onto a producer-created stub (settings_version IS NULL) or upgrade to a higher version.
-        if (existing.settingsVersion() == null || settingsVersion > existing.settingsVersion()) {
-            String updateSql = Sql.load("topic/ensure_topic_update");
-            try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-                ps.setShort(1, options.ordering().code());
-                ps.setLong(2, rp.initialDelay().toMillis());
-                ps.setDouble(3, rp.multiplier());
-                ps.setLong(4, rp.maxDelay().toMillis());
-                ps.setDouble(5, rp.jitter());
-                ps.setInt(6, rp.maxAttempts());
-                if (budgetMs != null) {
-                    ps.setLong(7, budgetMs);
-                } else {
-                    ps.setNull(7, Types.BIGINT);
-                }
-                int next = bindRetention(ps, 8, options.retention());
-                ps.setBoolean(next++, options.replaceable());
-                next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
-                ps.setShort(next++, options.laneBlocking().code());
-                setNullableInt(ps, next++, options.maxConcurrencyPerKey());
-                ps.setInt(next, settingsVersion);
-                ps.setInt(next + 1, existing.id());
-                ps.executeUpdate();
+        Map<String, String> wanted = settings(options);
+        if (topic.version != null && topic.version == version) {
+            List<String> differences = diff(wanted, topic.settings);
+            if (!differences.isEmpty()) {
+                throw new SQLException("Topic \"" + name + "\" settings conflict at settings_version " + version + " ("
+                    + String.join("; ", differences) + "). Bump settingsVersion to update stored topic settings.",
+                    SQLSTATE_SETTINGS_CONFLICT);
             }
-            if (options.ordering() != Ordering.FIFO) {
-                ensureSingularShards(conn, existing.id());
-            }
-            if (existing.ordering() != options.ordering().code()) {
-                try (PreparedStatement ps = conn.prepareStatement(Sql.load("topic/realign_lanes"))) {
-                    ps.setInt(1, existing.id());
-                    ps.executeUpdate();
-                }
-            }
-            if (existing.replaceable() != options.replaceable()) {
-                // Every task carries the flag, so a REPLACE finds the tasks pushed before the topic became
-                // replaceable. A push still in flight while this commits may keep the old value.
-                try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE varde.run_queue SET replaceable = ? WHERE topic_id = ? AND replaceable <> ?")) {
-                    ps.setBoolean(1, options.replaceable());
-                    ps.setInt(2, existing.id());
-                    ps.setBoolean(3, options.replaceable());
-                    ps.executeUpdate();
-                }
-            }
-            boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
-            if (existing.settingsVersion() == null && startPaused) {
-                try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE varde.topic SET paused_at = ?, paused_reason = ? WHERE id = ? AND paused_at IS NULL")) {
-                    ps.setTimestamp(1, Timestamp.from(now));
-                    ps.setString(2, "Started paused");
-                    ps.setInt(3, existing.id());
-                    ps.executeUpdate();
-                }
-            }
-            return existing.id();
+            return topic.id;
         }
-
-        // Lower version (older node restarting during a rolling deploy): keep DB row intact; health() reports DEGRADED.
-        if (settingsVersion < existing.settingsVersion()) {
-            return existing.id();
-        }
-
-        // Same version: settings must match exactly, otherwise fail startup fast.
-        List<String> diffs = diffSettings(options, existing);
-        if (!diffs.isEmpty()) {
-            throw new SQLException(
-                "Topic \"" + name + "\" settings conflict at settings_version " + settingsVersion
-                    + " (" + String.join("; ", diffs) + "). Bump settingsVersion to update stored topic settings.",
-                PostgresProtocol.SQLSTATE_SETTINGS_CONFLICT
-            );
-        }
-        return existing.id();
+        db.sql(UPDATE).set("topic", topic.id).set("version", version).set("paused", isPaused(options))
+            .set("settings", HeadersJson.encode(wanted)).update(conn);
+        realign(conn);
+        return topic.id;
     }
 
-    List<String> findTopicConfigDrifts(Connection conn, List<InternalTopic<?>> regs) throws SQLException {
-        List<InternalTopic<?>> owned = new ArrayList<>();
-        for (InternalTopic<?> reg : regs) {
-            if (reg.options() != null) {
-                owned.add(reg);
+    /** Gives queued tasks the columns that their topic's options need, where those changed lately. */
+    void realign(Connection conn) throws SQLException {
+        db.sql(REALIGN).update(conn);
+    }
+
+    /** How the stored options differ from the ones this node's own topics declare. */
+    List<String> drifts(Connection conn, List<InternalTopic<?>> topics) throws SQLException {
+        Map<String, TopicOptions> owned = new TreeMap<>();
+        for (InternalTopic<?> topic : topics) {
+            if (topic.options() != null) {
+                owned.put(topic.name(), topic.options());
             }
         }
-        if (owned.isEmpty()) {
-            return List.of();
-        }
-        String[] names = new String[owned.size()];
-        for (int i = 0; i < owned.size(); i++) {
-            names[i] = owned.get(i).name();
-        }
-        Map<String, TopicRow> byName = new HashMap<>(owned.size() * 2);
-        String sql = Sql.load("topic/find_topic_config_drifts").formatted(SETTINGS_COLUMNS);
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setArray(1, conn.createArrayOf("text", names));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    byName.put(rs.getString("name"), readTopicRow(0, rs));
-                }
-            }
-        }
+        Map<String, Stored> stored = new TreeMap<>();
+        db.sql(FIND).set("names", List.copyOf(owned.keySet())).list(conn, Stored::read).forEach(t -> stored.put(t.name, t));
         List<String> drifts = new ArrayList<>();
-        for (InternalTopic<?> reg : owned) {
-            TopicOptions opts = Objects.requireNonNull(reg.options());
-            TopicRow db = byName.get(reg.name());
-            if (db == null) {
-                drifts.add(reg.name() + ": topic row missing in DB");
-                continue;
+        owned.forEach((name, options) -> {
+            Stored topic = stored.get(name);
+            if (topic == null) {
+                drifts.add(name + ": topic row missing in DB");
+                return;
             }
-            if (db.settingsVersion() != null && db.settingsVersion() != opts.settingsVersion()) {
-                drifts.add(reg.name() + ": settings_version differs (local=" + opts.settingsVersion()
-                    + ", db=" + db.settingsVersion() + ")");
+            if (topic.version != null && topic.version != options.settingsVersion()) {
+                drifts.add(name + ": settings_version differs (local=" + options.settingsVersion() + ", db=" + topic.version + ")");
             }
-            for (String diff : diffSettings(opts, db)) {
-                drifts.add(reg.name() + ": " + diff);
-            }
-        }
+            diff(settings(options), topic.settings).forEach(d -> drifts.add(name + ": " + d));
+        });
         return drifts;
     }
 
-    private static @Nullable TopicRow lockTopicRow(Connection conn, String name) throws SQLException {
-        String sql = Sql.load("topic/lock_topic_row").formatted(SETTINGS_COLUMNS);
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return null;
-                }
-                int id = rs.getInt(1);
-                return new TopicRow(
-                    id,
-                    rs.getShort(2),
-                    rs.getLong(3),
-                    rs.getDouble(4),
-                    rs.getLong(5),
-                    rs.getDouble(6),
-                    rs.getInt(7),
-                    rs.getObject(8, Long.class),
-                    rs.getObject(9, Integer.class),
-                    readRetention(rs, 10),
-                    rs.getBoolean(16),
-                    readAutoRevive(rs, 17),
-                    rs.getShort(19),
-                    rs.getObject(20, Integer.class)
-                );
-            }
-        }
+    private static List<String> diff(Map<String, String> local, Map<String, String> stored) {
+        TreeSet<String> keys = new TreeSet<>(local.keySet());
+        keys.addAll(stored.keySet());
+        return keys.stream().filter(k -> !Objects.equals(local.get(k), stored.get(k)))
+            .map(k -> k + " (local=" + local.get(k) + ", db=" + stored.get(k) + ")").toList();
     }
 
-    private static TopicRow readTopicRow(int id, ResultSet rs) throws SQLException {
-        return new TopicRow(
-            id,
-            rs.getShort(1),
-            rs.getLong(2),
-            rs.getDouble(3),
-            rs.getLong(4),
-            rs.getDouble(5),
-            rs.getInt(6),
-            rs.getObject(7, Long.class),
-            rs.getObject(8, Integer.class),
-            readRetention(rs, 9),
-            rs.getBoolean(15),
-            readAutoRevive(rs, 16),
-            rs.getShort(18),
-            rs.getObject(19, Integer.class)
-        );
+    /** The options that the database needs, as they are stored. */
+    static Map<String, String> settings(TopicOptions options) {
+        RetryPolicy retry = options.retryPolicy();
+        Retention keep = options.retention();
+        DeadLetterAutoRevive revive = options.deadLetterAutoRevive();
+        Map<String, String> settings = new TreeMap<>();
+        put(settings, "ordering", options.ordering());
+        put(settings, "lane_blocking", options.laneBlocking());
+        put(settings, "max_concurrency_per_key", options.maxConcurrencyPerKey());
+        put(settings, "replaceable", options.replaceable());
+        put(settings, "retry_initial_ms", retry.initialDelay().toMillis());
+        put(settings, "retry_multiplier", retry.multiplier());
+        put(settings, "retry_max_ms", retry.maxDelay().toMillis());
+        put(settings, "retry_jitter", retry.jitter());
+        put(settings, "retry_max_attempts", retry.maxAttempts());
+        put(settings, "retry_budget_ms", retry.budget() != null ? retry.budget().toMillis() : null);
+        put(settings, "succeeded_retention_days", days(keep.succeeded()));
+        put(settings, "cancelled_retention_days", days(keep.cancelled()));
+        put(settings, "expired_retention_days", days(keep.expired()));
+        put(settings, "discarded_retention_days", days(keep.discarded()));
+        put(settings, "filtered_retention_days", days(keep.filtered()));
+        put(settings, "dead_letter_retention_days", days(keep.deadLetters()));
+        put(settings, "dead_letter_auto_revive_ms", revive != null ? revive.after().toMillis() : null);
+        put(settings, "dead_letter_max_revives", revive != null ? revive.maxRevives() : null);
+        return settings;
     }
 
-    private @Nullable Integer tryInsertTopic(
-        Connection conn,
-        String name,
-        TopicOptions options,
-        RetryPolicy rp,
-        @Nullable Long budgetMs,
-        Instant now
-    ) throws SQLException {
-        String sql = Sql.load("topic/try_insert_topic").formatted(SETTINGS_COLUMNS);
-        boolean startPaused = options.startPaused() != null ? options.startPaused() : startNewTopicsPaused;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, name);
-            ps.setShort(2, options.ordering().code());
-            ps.setLong(3, rp.initialDelay().toMillis());
-            ps.setDouble(4, rp.multiplier());
-            ps.setLong(5, rp.maxDelay().toMillis());
-            ps.setDouble(6, rp.jitter());
-            ps.setInt(7, rp.maxAttempts());
-            if (budgetMs != null) {
-                ps.setLong(8, budgetMs);
-            } else {
-                ps.setNull(8, Types.BIGINT);
-            }
-            int next = bindRetention(ps, 9, options.retention());
-            ps.setBoolean(next++, options.replaceable());
-            next = bindAutoRevive(ps, next, options.deadLetterAutoRevive());
-            ps.setShort(next++, options.laneBlocking().code());
-            setNullableInt(ps, next++, options.maxConcurrencyPerKey());
-            ps.setInt(next, options.settingsVersion());
-            ps.setTimestamp(next + 1, Timestamp.from(now));
-            if (startPaused) {
-                ps.setTimestamp(next + 2, Timestamp.from(now));
-                ps.setString(next + 3, "Started paused");
-            } else {
-                ps.setNull(next + 2, Types.TIMESTAMP_WITH_TIMEZONE);
-                ps.setNull(next + 3, Types.VARCHAR);
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : null;
-            }
-        } catch (SQLException e) {
-            throw translateTopicLimitOverflow(name, e);
-        }
+    private static @Nullable Long days(@Nullable Duration retention) {
+        return retention != null ? retention.toDays() : null;
     }
 
-    static void ensureSingularShards(Connection conn, int topicId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-            "INSERT INTO varde.singular_shard (topic_id, lane_shard) "
-                + "SELECT ?, g::smallint FROM generate_series(0, 63) AS g ON CONFLICT DO NOTHING")) {
-            ps.setInt(1, topicId);
-            ps.executeUpdate();
-        }
-    }
-
-    private static SQLException translateTopicLimitOverflow(String topicName, SQLException e) {
-        if (SQLSTATE_NUMERIC_OUT_OF_RANGE.equals(e.getSQLState())) {
-            return new SQLException(
-                "Topic ID limit reached (max " + MAX_TOPIC_ID
-                    + " topics per schema due to int varde.topic.id) while creating topic \""
-                    + topicName + "\"",
-                e.getSQLState(),
-                e
-            );
-        }
-        return e;
-    }
-
-    private static List<String> diffSettings(TopicOptions opts, TopicRow db) {
-        List<String> diffs = new ArrayList<>();
-        RetryPolicy rp = opts.retryPolicy();
-        Long localBudget = rp.budget() != null ? rp.budget().toMillis() : null;
-
-        if (db.ordering() != opts.ordering().code()) {
-            Ordering dbOrdering = Ordering.fromCode(db.ordering());
-            diffs.add("ordering (local=" + opts.ordering() + ", db=" + dbOrdering + ")");
-        }
-        if (db.laneBlocking() != opts.laneBlocking().code()) {
-            LaneBlocking dbLb = LaneBlocking.fromCode(db.laneBlocking());
-            diffs.add("lane_blocking (local=" + opts.laneBlocking() + ", db=" + dbLb + ")");
-        }
-        if (!Objects.equals(db.maxConcurrencyPerKey(), opts.maxConcurrencyPerKey())) {
-            diffs.add("max_concurrency_per_key (local=" + opts.maxConcurrencyPerKey()
-                + ", db=" + db.maxConcurrencyPerKey() + ")");
-        }
-        if (db.retryInitialMs() != rp.initialDelay().toMillis()) {
-            diffs.add("retry_initial_ms (local=" + rp.initialDelay().toMillis() + ", db=" + db.retryInitialMs() + ")");
-        }
-        if (Double.compare(db.retryMultiplier(), rp.multiplier()) != 0) {
-            diffs.add("retry_multiplier (local=" + rp.multiplier() + ", db=" + db.retryMultiplier() + ")");
-        }
-        if (db.retryMaxMs() != rp.maxDelay().toMillis()) {
-            diffs.add("retry_max_ms (local=" + rp.maxDelay().toMillis() + ", db=" + db.retryMaxMs() + ")");
-        }
-        if (Double.compare(db.retryJitter(), rp.jitter()) != 0) {
-            diffs.add("retry_jitter (local=" + rp.jitter() + ", db=" + db.retryJitter() + ")");
-        }
-        if (db.retryMaxAttempts() != rp.maxAttempts()) {
-            diffs.add("retry_max_attempts (local=" + rp.maxAttempts() + ", db=" + db.retryMaxAttempts() + ")");
-        }
-        if (!Objects.equals(db.retryBudgetMs(), localBudget)) {
-            diffs.add("retry_budget_ms (local=" + localBudget + ", db=" + db.retryBudgetMs() + ")");
-        }
-        Retention local = opts.retention();
-        Retention stored = db.retention();
-        diffDays(diffs, "succeeded_retention_days", local.succeeded(), stored.succeeded());
-        diffDays(diffs, "filtered_retention_days", local.filtered(), stored.filtered());
-        diffDays(diffs, "cancelled_retention_days", local.cancelled(), stored.cancelled());
-        diffDays(diffs, "expired_retention_days", local.expired(), stored.expired());
-        diffDays(diffs, "discarded_retention_days", local.discarded(), stored.discarded());
-        diffDays(diffs, "dead_letter_retention_days", local.deadLetters(), stored.deadLetters());
-        if (db.replaceable() != opts.replaceable()) {
-            diffs.add("replaceable (local=" + opts.replaceable() + ", db=" + db.replaceable() + ")");
-        }
-        DeadLetterAutoRevive localAr = opts.deadLetterAutoRevive();
-        DeadLetterAutoRevive dbAr = db.deadLetterAutoRevive();
-        Long localArMs = localAr != null ? localAr.after().toMillis() : null;
-        Long dbArMs = dbAr != null ? dbAr.after().toMillis() : null;
-        Integer localArMax = localAr != null ? localAr.maxRevives() : null;
-        Integer dbArMax = dbAr != null ? dbAr.maxRevives() : null;
-        if (!Objects.equals(localArMs, dbArMs)) {
-            diffs.add("dead_letter_auto_revive_ms (local=" + localArMs + ", db=" + dbArMs + ")");
-        }
-        if (!Objects.equals(localArMax, dbArMax)) {
-            diffs.add("dead_letter_max_revives (local=" + localArMax + ", db=" + dbArMax + ")");
-        }
-        return diffs;
-    }
-
-    private static void diffDays(List<String> diffs, String column, @Nullable Duration local, @Nullable Duration db) {
-        if (!Objects.equals(local, db)) {
-            diffs.add(column + " (local=" + (local != null ? local.toDays() : null)
-                + ", db=" + (db != null ? db.toDays() : null) + ")");
-        }
-    }
-
-    /** Retention columns of {@code varde.topic}, in the order {@link #bindRetention} and {@link #readRetention} use. */
-    static final String RETENTION_COLUMNS = "succeeded_retention_days, filtered_retention_days, cancelled_retention_days, "
-        + "expired_retention_days, discarded_retention_days, dead_letter_retention_days";
-
-    /**
-     * {@link #RETENTION_COLUMNS}, {@code replaceable}, dead-letter auto-revive, {@code lane_blocking} and
-     * {@code max_concurrency_per_key}.
-     */
-    static final String SETTINGS_COLUMNS = RETENTION_COLUMNS
-        + ", replaceable, dead_letter_auto_revive_ms, dead_letter_max_revives, lane_blocking, max_concurrency_per_key";
-
-    private static void setNullableInt(PreparedStatement ps, int index, @Nullable Integer value) throws SQLException {
+    private static void put(Map<String, String> settings, String key, @Nullable Object value) {
         if (value != null) {
-            ps.setInt(index, value);
-        } else {
-            ps.setNull(index, Types.INTEGER);
+            settings.put(key, value.toString());
         }
     }
-
-    /** Binds the two dead-letter auto-revive columns from {@code index}; returns the next free parameter index. */
-    static int bindAutoRevive(PreparedStatement ps, int index, @Nullable DeadLetterAutoRevive ar) throws SQLException {
-        if (ar != null) {
-            ps.setLong(index, ar.after().toMillis());
-            if (ar.maxRevives() != null) {
-                ps.setInt(index + 1, ar.maxRevives());
-            } else {
-                ps.setNull(index + 1, Types.INTEGER);
-            }
-        } else {
-            ps.setNull(index, Types.BIGINT);
-            ps.setNull(index + 1, Types.INTEGER);
-        }
-        return index + 2;
-    }
-
-    /** Reads the two dead-letter auto-revive columns starting at {@code index}. */
-    static @Nullable DeadLetterAutoRevive readAutoRevive(ResultSet rs, int index) throws SQLException {
-        Long afterMs = rs.getObject(index, Long.class);
-        Integer maxRevives = rs.getObject(index + 1, Integer.class);
-        return afterMs != null ? new DeadLetterAutoRevive(Duration.ofMillis(afterMs), maxRevives) : null;
-    }
-
-    /** Binds the six retention columns from {@code index}; returns the next free parameter index. */
-    static int bindRetention(PreparedStatement ps, int index, Retention r) throws SQLException {
-        ps.setInt(index, (int) r.succeeded().toDays());
-        ps.setInt(index + 1, (int) r.filtered().toDays());
-        ps.setInt(index + 2, (int) r.cancelled().toDays());
-        ps.setInt(index + 3, (int) r.expired().toDays());
-        ps.setInt(index + 4, (int) r.discarded().toDays());
-        if (r.deadLetters() != null) {
-            ps.setInt(index + 5, (int) r.deadLetters().toDays());
-        } else {
-            ps.setNull(index + 5, Types.INTEGER);
-        }
-        return index + 6;
-    }
-
-    /** Reads the six retention columns starting at {@code index}. */
-    static Retention readRetention(ResultSet rs, int index) throws SQLException {
-        Integer deadLetterDays = rs.getObject(index + 5, Integer.class);
-        return new Retention(
-            Duration.ofDays(rs.getInt(index)),
-            Duration.ofDays(rs.getInt(index + 1)),
-            Duration.ofDays(rs.getInt(index + 2)),
-            Duration.ofDays(rs.getInt(index + 3)),
-            Duration.ofDays(rs.getInt(index + 4)),
-            deadLetterDays != null ? Duration.ofDays(deadLetterDays) : null);
-    }
-
-    private record TopicRow(
-        int id,
-        short ordering,
-        long retryInitialMs,
-        double retryMultiplier,
-        long retryMaxMs,
-        double retryJitter,
-        int retryMaxAttempts,
-        @Nullable Long retryBudgetMs,
-        @Nullable Integer settingsVersion,
-        Retention retention,
-        boolean replaceable,
-        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
-        short laneBlocking,
-        @Nullable Integer maxConcurrencyPerKey
-    ) {}
 }

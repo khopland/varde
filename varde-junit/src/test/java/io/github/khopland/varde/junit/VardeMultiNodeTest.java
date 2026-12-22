@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Multi-node (3-node cluster) verification of 64-shard SINGULAR non-overlap and cross-node wake-ups.
+ * Multi-node (3-node cluster) verification of SINGULAR non-overlap and cross-node wake-ups.
  */
 class VardeMultiNodeTest {
 
@@ -79,7 +79,7 @@ class VardeMultiNodeTest {
     }
 
     @Test
-    void threeNodesProcessShardedSingularTopicWithoutPerKeyOverlap() throws Exception {
+    void threeNodesProcessSingularTopicWithoutPerKeyOverlap() throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
              HikariDataSource pool1 = db.newPool(8);
              HikariDataSource pool2 = db.newPool(8);
@@ -143,7 +143,7 @@ class VardeMultiNodeTest {
 
                 assertThat(processed.get()).isEqualTo(240);
                 assertThat(overlaps.get()).isZero();
-                // Multiple nodes shared the workload via post-commit NOTIFY + 64-shard claiming
+                // More than one node took part
                 assertThat(nodesThatProcessed.size()).isGreaterThanOrEqualTo(2);
             } finally {
                 for (Varde n : nodes) {

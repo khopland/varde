@@ -13,7 +13,7 @@ public enum Insertion {
     COALESCE,
     /**
      * Atomically cancel every existing non-active task for the same {@code (topic, identifier)} —
-     * {@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and {@code dead_letter}, recorded as cancelled
+     * {@code READY}, {@code SCHEDULED}, {@code SUSPENDED}, and dead letters, recorded as cancelled
      * in {@code task_outcome} — then enqueue the new task. Active (currently running) tasks are left
      * untouched.
      *

@@ -65,6 +65,22 @@ class BatchContextAfterCommitTest {
         }
     }
 
+    @VardeName("ac-interrupted")
+    interface InterruptedTopic extends BatchTopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
+        }
+    }
+
+    @VardeName("ac-lost")
+    interface LostTopic extends BatchTopicHandler<String> {
+        @Override
+        default void configure(TopicOptions.Builder o) {
+            o.batchSize(10).pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
+        }
+    }
+
     static final class RecordingContext implements BatchContext {
         private final String prefix;
         private final List<String> events;
@@ -119,7 +135,7 @@ class BatchContextAfterCommitTest {
         .batchContext(BatchContextRegistration.builder("fast-ctx", (_, _) ->
                 new RecordingContext("", events, () -> {}, false))
             .bind(RecordingContext.class)
-            .topicNames("ac-fast", "ac-fallback")
+            .topicNames("ac-fast", "ac-fallback", "ac-lost")
             .build())
         .batchContext(BatchContextRegistration.builder("general-ctx", (_, _) ->
                 new RecordingContext("", events, () -> observedCommittedRow.set(countAuditRows() == 2), false))
@@ -136,6 +152,18 @@ class BatchContextAfterCommitTest {
             .bind(SecondContext.class)
             .topicNames("ac-iso")
             .build())
+        .batchContext(BatchContextRegistration.<SecondContext>builder("interrupted-ctx", (_, _) -> {
+                Thread.currentThread().interrupt(); // as code does that catches the interrupt of the deadline
+                throw new IllegalStateException("interrupted while opening");
+            })
+            .bind(SecondContext.class)
+            .topicNames("ac-interrupted")
+            .build())
+        .handler((InterruptedTopic) _ -> Map.of())
+        .handler((LostTopic) tasks -> {
+            takeClaim("lost"); // as another node does that takes this one for dead
+            return Map.of();
+        })
         .handler((FastTopic) tasks -> {
             Map<Long, Decision> out = new LinkedHashMap<>();
             for (Task<String> t : tasks) {
@@ -256,6 +284,27 @@ class BatchContextAfterCommitTest {
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
 
+    @Test
+    void aTaskWhoseClaimWasLostIsNotReportedAsCommitted() {
+        ext.varde().push(TaskDraft.of(LostTopic.class, "kept", "1"));
+        ext.varde().push(TaskDraft.of(LostTopic.class, "lost", "2"));
+
+        ext.tester().step(LostTopic.class);
+
+        assertThat(events).containsExactly("afterCommit:[kept]", "close");
+    }
+
+    @Test
+    void anInterruptWhileAContextOpensDoesNotReachTheCommit() {
+        ext.varde().push(TaskDraft.of(InterruptedTopic.class, "late", "1"));
+
+        ext.tester().step(InterruptedTopic.class);
+
+        assertThat(ext.varde().admin().deadLetters(InterruptedTopic.class, 10))
+            .singleElement()
+            .satisfies(d -> assertThat(d.lastError()).contains("interrupted while opening"));
+    }
+
     private static List<String> identifiers(List<? extends Task<?>> tasks) {
         List<String> ids = new ArrayList<>(tasks.size());
         for (Task<?> t : tasks) {
@@ -268,6 +317,15 @@ class BatchContextAfterCommitTest {
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO ac_audit (id) VALUES (?)")) {
             ps.setString(1, id);
             ps.executeUpdate();
+        }
+    }
+
+    private void takeClaim(String identifier) throws SQLException {
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "UPDATE varde.run_queue SET claims = claims + 1 WHERE identifier = ?")) {
+            ps.setString(1, identifier);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
         }
     }
 

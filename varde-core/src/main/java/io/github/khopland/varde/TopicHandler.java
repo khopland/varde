@@ -41,8 +41,7 @@ public interface TopicHandler<T> extends TopicSpec<T> {
      * Spring {@code @Bean} auto-discovery.
      */
     static <T> Builder<T> forTopic(Class<? extends TopicSpec<T>> topic) {
-        Objects.requireNonNull(topic, "topic");
-        SpecResolver.resolveTopic(topic);
+        SpecResolver.resolveTopic(topic); // fails now rather than at start
         return new Builder<>(topic);
     }
 
@@ -56,7 +55,7 @@ public interface TopicHandler<T> extends TopicSpec<T> {
     /** Fluent builder returned by {@link #forTopic(Class)}. */
     final class Builder<T> {
         private final Class<? extends TopicSpec<T>> topic;
-        private Consumer<TopicOptions.Builder> optionsConfigurer = _ -> {};
+        private Consumer<TopicOptions.Builder> options = _ -> {};
 
         private Builder(Class<? extends TopicSpec<T>> topic) {
             this.topic = topic;
@@ -64,36 +63,27 @@ public interface TopicHandler<T> extends TopicSpec<T> {
 
         /** Customizes this topic's {@link TopicOptions} starting from engine defaults. */
         public Builder<T> configure(Consumer<TopicOptions.Builder> configurer) {
-            Objects.requireNonNull(configurer, "configurer");
-            Consumer<TopicOptions.Builder> prev = this.optionsConfigurer;
-            this.optionsConfigurer = b -> {
-                prev.accept(b);
-                configurer.accept(b);
-            };
+            options = options.andThen(configurer);
             return this;
         }
 
         /** Builds a {@link TopicHandler} bound to the configured {@link TopicSpec}. */
         public TopicHandler<T> handle(TaskHandler<T> handler) {
-            Objects.requireNonNull(handler, "handler");
-            Class<? extends TopicSpec<T>> boundTopic = this.topic;
-            Consumer<TopicOptions.Builder> configurer = this.optionsConfigurer;
-            return new TopicHandler<>() {
-                @Override
-                public Class<? extends TopicSpec<T>> topicSpec() {
-                    return boundTopic;
-                }
+            return new Bound<>(topic, options, Objects.requireNonNull(handler, "handler"));
+        }
 
-                @Override
-                public void configure(TopicOptions.Builder options) {
-                    configurer.accept(options);
-                }
+        private record Bound<T>(
+            Class<? extends TopicSpec<T>> topicSpec, Consumer<TopicOptions.Builder> options, TaskHandler<T> handler
+        ) implements TopicHandler<T> {
+            @Override
+            public void configure(TopicOptions.Builder builder) {
+                options.accept(builder);
+            }
 
-                @Override
-                public Decision handle(Task<T> task) throws Exception {
-                    return handler.handle(task);
-                }
-            };
+            @Override
+            public Decision handle(Task<T> task) throws Exception {
+                return handler.handle(task);
+            }
         }
     }
 }

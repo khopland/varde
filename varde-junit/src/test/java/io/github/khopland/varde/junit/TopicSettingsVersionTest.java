@@ -93,7 +93,7 @@ class TopicSettingsVersionTest {
                     try (Connection conn = db.dataSource().getConnection();
                          PreparedStatement ps = conn.prepareStatement(
                              "SELECT ordering, "
-                                 + "succeeded_retention_days, settings_version "
+                                 + "retention[1], settings_version "
                                  + "FROM varde.topic WHERE name = ?")) {
                         ps.setString(1, ORDERS_NAME);
                         try (ResultSet rs = ps.executeQuery()) {
@@ -175,8 +175,9 @@ class TopicSettingsVersionTest {
 
                 try (Connection conn = db.dataSource().getConnection();
                      PreparedStatement ps = conn.prepareStatement(
-                         "SELECT ordering, retry_initial_ms, retry_multiplier, retry_max_ms, retry_jitter, "
-                             + "retry_max_attempts, retry_budget_ms, succeeded_retention_days, settings_version "
+                         "SELECT ordering, settings ->> 'retry_initial_ms', settings ->> 'retry_multiplier', settings ->> 'retry_max_ms', "
+                             + "settings ->> 'retry_jitter', settings ->> 'retry_max_attempts', "
+                             + "settings ->> 'retry_budget_ms', retention[1], settings_version "
                              + "FROM varde.topic WHERE name = ?")) {
                     ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -258,7 +259,7 @@ class TopicSettingsVersionTest {
                 // DB row still holds nodeA's settings
                 try (Connection conn = db.dataSource().getConnection();
                      PreparedStatement ps = conn.prepareStatement(
-                         "SELECT ordering, succeeded_retention_days, settings_version FROM varde.topic WHERE name = ?")) {
+                         "SELECT ordering, retention[1], settings_version FROM varde.topic WHERE name = ?")) {
                     ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertThat(rs.next()).isTrue();
@@ -386,14 +387,9 @@ class TopicSettingsVersionTest {
                 try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement()) {
                     st.execute("""
                         UPDATE varde.topic
-                        SET ordering = 1,
-                            retry_initial_ms = 2000,
-                            retry_multiplier = 4.0,
-                            retry_max_ms = 120000,
-                            retry_jitter = 0.5,
-                            retry_max_attempts = 10,
-                            retry_budget_ms = NULL,
-                            succeeded_retention_days = 30,
+                        SET settings = settings - 'retry_budget_ms' || '{"ordering": "SINGULAR",
+                                "retry_initial_ms": "2000", "retry_multiplier": "4.0", "retry_max_ms": "120000",
+                                "retry_jitter": "0.5", "retry_max_attempts": "10", "succeeded_retention_days": "30"}',
                             settings_version = 2
                         WHERE name = 'versioned-orders'
                         """);

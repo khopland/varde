@@ -90,7 +90,7 @@ class UiServerLimitsTest {
                 assertThat(stuck.body()).contains("timeout");
 
                 conn.setAutoCommit(false);
-                st.execute("LOCK TABLE " + ext.varde().schema() + ".dead_letter IN ACCESS EXCLUSIVE MODE");
+                st.execute("LOCK TABLE " + ext.varde().schema() + ".task_outcome IN ACCESS EXCLUSIVE MODE");
                 HttpResponse<String> blocked = client.get("/api/topics/any/dead-letters");
                 assertThat(blocked.statusCode()).isEqualTo(503);
                 assertThat(blocked.body()).contains("timeout");

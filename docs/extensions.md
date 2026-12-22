@@ -4,7 +4,7 @@
 validation, task decoration, observability, and companion modules.
 
 Extensions are resolved once per topic on `start()` (and cached per topic on first push for `PushInterceptor`). Topics
-that do not match an extension pay zero runtime overhead and stay on the `complete_and_claim` fast path.
+that do not match an extension pay zero runtime overhead and share round trips with the other tasks of the topic.
 
 Register an extension on `Varde.Builder.extension(ext)` or expose it as a Spring `@Bean` (use `@Order` when registration
 order matters).

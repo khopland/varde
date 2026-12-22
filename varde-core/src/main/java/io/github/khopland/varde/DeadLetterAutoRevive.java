@@ -9,17 +9,16 @@ import org.jspecify.annotations.Nullable;
  * Policy for automatically reviving dead-lettered tasks back to the queue after a delay.
  *
  * <p>Housekeeping checks dead letters for topics with an auto-revive policy and revives any task
- * whose {@code dead_at} is at least {@link #after()} old, up to {@link #maxRevives()} automatic
+ * that became one at least {@link #after()} ago, up to {@link #maxRevives()} automatic
  * revivals per task (or unlimited when {@link #maxRevives()} is {@code null}). Paused topics are
  * skipped. A manual operator revive resets the automatic revival counter.
  *
  * <p>Stored in {@code varde.topic}: bump {@link TopicOptions#settingsVersion()} when changing it on
  * an existing topic.
  *
- * @param after      minimum time a task must spend in {@code varde.dead_letter} before automatic
- *                   revival (at least 1 second)
- * @param maxRevives maximum number of automatic revivals before the task stays in
- *                   {@code varde.dead_letter} until an operator acts, or {@code null} for no cap
+ * @param after      minimum time a task must be a dead letter before automatic revival (at least 1 second)
+ * @param maxRevives maximum number of automatic revivals before the task stays a
+ *                   dead letter until an operator acts, or {@code null} for no cap
  */
 public record DeadLetterAutoRevive(
     Duration after,

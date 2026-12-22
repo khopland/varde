@@ -399,7 +399,7 @@ class AdminBulkSelectorTest {
     private List<String> rowState(Class<? extends TopicSpec<?>> topic) throws Exception {
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("""
-                 SELECT q.identifier, q.state, q.priority, q.run_at, q.claims, q.cancel_requested_at IS NOT NULL
+                 SELECT q.identifier, CASE WHEN q.node_id IS NOT NULL THEN 1 ELSE q.stage END, q.priority, q.run_at, q.claims, q.cancel_requested_at IS NOT NULL
                  FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id
                  WHERE t.name = ? ORDER BY q.identifier""")) {
             ps.setString(1, SpecResolver.topicName(topic));

@@ -123,6 +123,11 @@ final class CostScenario {
                 .migrateSchema(false)
                 .listenNotifications(false)
                 .processingEnabled(false)
+                // Declared before the pushes, or the drain would also convert tasks that were pushed as FIFO
+                .internalTopic(InternalTopic.producerOnly("cost-singular", BYTES, topicOptions(opt, Ordering.SINGULAR)))
+                .internalTopic(InternalTopic.producerOnly("cost-singular-kept", BYTES,
+                    topicOptions(opt, Ordering.SINGULAR).toBuilder().succeededRetentionDays(1).build()))
+                .internalTopic(InternalTopic.producerOnly("cost-coalesce", BYTES, topicOptions(opt, Ordering.SINGULAR)))
                 .build();
             producer.start();
             try {

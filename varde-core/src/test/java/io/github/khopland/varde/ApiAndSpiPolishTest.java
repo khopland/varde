@@ -60,7 +60,7 @@ class ApiAndSpiPolishTest {
         assertThat(rewritten.priority()).isEqualTo((short) 5);
         assertThat(rewritten.headers()).containsEntry("k", "v");
 
-        assertThatThrownBy(() -> original.toBuilder().identifier("   "))
+        assertThatThrownBy(() -> original.toBuilder().identifier("   ").build())
             .isInstanceOf(IllegalArgumentException.class);
     }
 

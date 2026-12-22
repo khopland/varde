@@ -56,16 +56,15 @@ varde.topic(OrdersHandler.class).draft("order-42", order)
 ```
 
 `replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
-`varde.topics.<name>.replaceable=true`). That indexes the topic's waiting (`READY`, `SCHEDULED`, `SUSPENDED`) tasks by
-key, which costs each of its pushes an index entry, so topics that never replace don't pay for it. `replace` also clears
-any `dead_letter` rows for the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with
-`LaneBlocking` to unblock a key when fresh state arrives. To leave `SUSPENDED` tasks and dead letters alone, push a draft
+`varde.topics.<name>.replaceable=true`), and is refused on any other. That indexes the topic's queued tasks by key, which
+costs each of its pushes an index entry, so topics that never replace don't pay for it. `replace` also clears any dead
+letters of the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with `LaneBlocking` to unblock a key when fresh state arrives. To leave `SUSPENDED` tasks and dead letters alone, push a draft
 with `.insertion(Insertion.REPLACE_WAITING)`, which cancels only the `READY` and `SCHEDULED` ones.
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
-or running), `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)). `pushAll`
-sends many in one transaction.
+or running), `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)).
+`pushAll` sends many in one transaction.
 
 **Deduplicating for a time window.** `dedupKey(key, window)` drops every windowed push of the key for `window` after the
 one that went through, even once its task has finished, so at most one task per key and window is enqueued:
@@ -79,8 +78,9 @@ varde.topic(ReportsHandler.class).draft("customer-7", request)
 A dropped push returns `DEDUPLICATED` with the id of the task that took the window. The window is claimed in the push's
 transaction, so a push that rolls back leaves the key free. While that task is still queued or running it keeps
 deduplicating the key after its window has ended, as `dedupKey(key)` does. Windows follow Varde's database clock (and
-`VardeTester.advanceClock`), and housekeeping deletes ended windows from `varde.dedup_window`. Only pushes that ask for a
-window write there: `dedupKey(key)` and plain pushes cost the same as before.
+`VardeTester.advanceClock`). A window is part of its task: if the task finishes first, a small row in
+`varde.task_outcome` keeps the key taken until housekeeping deletes it after the window. Pushes without a window write
+nothing extra.
 
 With the Spring starter, a push joins the active `@Transactional`. Elsewhere, use `varde.on(connection)` and call
 `afterCommit()` on it once you have committed. Without that call, workers find the tasks on their next poll.
@@ -177,7 +177,7 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 | `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order; `FAIR` shares workers fairly between keys |
 | `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
 | `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
-| `concurrency` | 4 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
+| `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `retryPolicy` | `standard()` | See above |
@@ -185,12 +185,19 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | Polling while the node's `LISTEN` connection is down |
 | `listeningPollInterval` | 2 s | Safety-net polling while it is up |
-| `synchronousCommit` | engine's | `false` trades the flush on commit for throughput |
+| `synchronousCommit` | engine's | `false` trades the flush on commit for throughput; see below |
 | `startPaused` | `false` | Create the topic paused |
 | `settingsVersion` | 0 | See below |
 
 Tasks claimed together run in parallel, and a slow one does not hold back the others or the next claim. Topics with a
 [`BatchContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
+
+**Choosing `concurrency`.** It applies to each topic on each node, so two nodes make up to 32 calls at once by default.
+A handler that waits on another service gets through about as many more tasks as you raise it by. One that uses the
+database is limited by the connection pool: past about 16 on a pool of 10, throughput grows little while waits for a
+connection get longer, also for the rest of the application. Lower it for a service that can't take the calls, or for
+topics that share a small pool with web requests. A larger `batchSize` hardly helps a `TopicHandler`. For a batch handler
+or pipeline it is the setting to raise, but a batch handler that throws has its whole batch retried.
 
 **Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, and a delayed task that
 never ran does not block others. By default (`LaneBlocking.NONE`), a dead letter or suspended task leaves the line so
@@ -200,6 +207,12 @@ resumes once its blocking tasks are revived, discarded, resumed, cancelled, or c
 id order: if two open transactions push for one key, the later push can commit and run first. The
 [`Ordering`](../varde-core/src/main/java/io/github/khopland/varde/Ordering.java) Javadoc has the full contract.
 
+**What is flushed.** With `synchronousCommit`, a push and a finished task are on disk before the call or the round trip
+returns, so a Postgres crash loses neither. A claim alone is not waited for on `FIFO` topics, or on `FAIR` ones without
+`maxConcurrencyPerKey`: if Postgres crashes within a fraction of a second after it, the task may start a second time
+while the first run is still going. The run that commits first then counts, and the other's commit is refused. `SINGULAR`
+topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
+
 **Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable`
 and `deadLetterAutoRevive` are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
@@ -208,15 +221,15 @@ moves the topic's queued tasks to the new ordering's lanes in the same transacti
 topic, so expect it to take a while on a large backlog.
 
 **Dead-letter auto-revive.** Set `deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofHours(1), 3))` (or
-`forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives due dead letters
-once their `dead_at` is past the delay, stops after `maxRevives` automatic revivals, and skips paused topics. Manually
+`forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives dead letters
+that are older than the delay, stops after `maxRevives` automatic revivals, and skips paused topics. Manually
 reviving a dead letter resets its automatic revival count.
 
 ### Fair ordering
 
 On a `FIFO` topic, one tenant that pushes 50,000 tasks makes everyone else wait behind them. `Ordering.FAIR` shares the
-workers between fairness keys instead: each claim serves the keys with the fewest running tasks first, so a key with one
-task waiting runs as soon as a worker is free, however long another key's backlog is.
+workers between fairness keys instead: each claim looks at the next keys in turn and serves those with the fewest running
+tasks first, so a key with one task waiting soon runs, however long another key's backlog is.
 
 ```java
 TopicHandler.forTopic(ReportsTopic.class)
@@ -238,9 +251,9 @@ wait for one of its running tasks to finish, and the other keys use the free wor
 priority order, then push order, but several may run at once and finish in any order. For strictly one task per key in
 order, use `SINGULAR`.
 
-`FAIR` topics claim like `SINGULAR` ones, from 64 shards of the key's hash that nodes lease, so the limit holds across
-the cluster without a lock per key. Topics that are not `FAIR` pay nothing for it. Workers of
-`SINGULAR` and `FAIR` topics always claim in a statement of its own, never in the transaction that commits a batch.
+`FAIR` and `SINGULAR` topics visit their waiting keys in key order, each claim going on where the last one ended, and
+serve keys of tasks with a `priority` above 0 first. A claim does one index lookup per key it visits, however long the
+key's backlog is, and tasks that wait behind a running task of their key cost nothing until it finishes.
 
 ## Retention
 

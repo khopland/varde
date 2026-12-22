@@ -13,10 +13,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -34,8 +32,8 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.EncodedPusher;
 import io.github.khopland.varde.engine.ExtensionJdbc;
-import io.github.khopland.varde.engine.PostgresProtocol;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 
@@ -47,7 +45,7 @@ import org.slf4j.LoggerFactory;
  * SQL-native recurring scheduler backed by {@code varde.schedule}.
  *
  * <p>Claims due schedules using {@code WHERE NOT paused AND next_fire_at <= ?
- * FOR UPDATE SKIP LOCKED}, enqueues each task via {@link PostgresProtocol#pushBatch} (coalescing)
+ * FOR UPDATE SKIP LOCKED}, enqueues each task via {@link EncodedPusher#coalesce}
  * in the same transaction with per-row savepoint isolation, wakes workers post-commit,
  * and sleeps event-driven until {@code min(next_fire_at)}.
  */
@@ -71,7 +69,7 @@ public final class VardeScheduler implements AutoCloseable {
     private final DataSource dataSource;
     private final Varde varde;
     private final PayloadCodecs codecs;
-    private final PostgresProtocol protocol;
+    private final EncodedPusher pusher;
     private final Supplier<Duration> clockOffset;
     private final SchedulerObserver observer;
 
@@ -104,7 +102,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
-        this.protocol = PostgresProtocol.create(clockOffsetSupplier);
+        this.pusher = new EncodedPusher(clockOffsetSupplier);
         this.observer = Objects.requireNonNull(observer, "observer");
     }
 
@@ -129,7 +127,7 @@ public final class VardeScheduler implements AutoCloseable {
         String headersJson = ExtensionJdbc.headersJson(schedule.headers());
 
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to register schedule " + schedule.name(), conn -> {
-            Instant now = protocol.dbNow(conn);
+            Instant now = pusher.now(conn);
             Instant nextFire = computeNextFire(schedule.cron(), schedule.interval(), schedule.zone(), now, null);
             try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO varde.schedule (
@@ -268,7 +266,7 @@ public final class VardeScheduler implements AutoCloseable {
         String[] topicHolder = new String[1];
         try {
             boolean fired = ExtensionJdbc.inTransaction(dataSource, "Failed to trigger schedule " + name, conn -> {
-                Instant now = protocol.dbNow(conn);
+                Instant now = pusher.now(conn);
                 try (PreparedStatement sel = conn.prepareStatement("""
                     SELECT topic_name, identifier, content_type, payload, headers::text
                       FROM varde.schedule
@@ -282,22 +280,7 @@ public final class VardeScheduler implements AutoCloseable {
                         }
                         String topicName = rs.getString(1);
                         topicHolder[0] = topicName;
-                        int topicId = protocol.getOrCreateTopic(conn, topicName);
-                        String headersJson = rs.getString(5);
-                        protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                            rs.getString(2),
-                            rs.getString(3),
-                            rs.getBytes(4),
-                            headersJson != null ? headersJson : "{}",
-                            "{}",
-                            true,
-                            (short) 0,
-                            null,
-                            null,
-                            null,
-                            null,
-                            null
-                        )));
+                        pusher.coalesce(conn, topicName, rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getString(5));
                     }
                 }
                 try (PreparedStatement upd = conn.prepareStatement(
@@ -329,7 +312,7 @@ public final class VardeScheduler implements AutoCloseable {
     public boolean pause(String name) {
         Objects.requireNonNull(name, "name");
         return ExtensionJdbc.inAutoCommit(dataSource, "Failed to pause schedule " + name, conn -> {
-            Instant now = protocol.dbNow(conn);
+            Instant now = pusher.now(conn);
             try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE varde.schedule SET paused = true, updated_at = ? WHERE name = ? AND NOT paused")) {
                 ps.setTimestamp(1, Timestamp.from(now));
@@ -355,7 +338,7 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     private boolean resume(Connection conn, String name) throws SQLException {
-        Instant now = protocol.dbNow(conn);
+        Instant now = pusher.now(conn);
         Instant nextFire;
         boolean realigned = false;
         try (PreparedStatement sel = conn.prepareStatement("""
@@ -438,10 +421,9 @@ public final class VardeScheduler implements AutoCloseable {
         Pass pass = ExtensionJdbc.inTransaction(dataSource, "Failed to fire due recurring schedules", conn -> {
             int due = 0;
             int fired = 0;
-            Instant now = protocol.dbNow(conn);
+            Instant now = pusher.now(conn);
             // Ids of topics whose row fired in this pass: a rolled-back row may have created its topic, and an
             // id kept between passes could belong to a topic that was deleted since.
-            Map<String, Integer> topicIds = new HashMap<>();
             try (PreparedStatement sel = conn.prepareStatement("""
                 SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
                        content_type, payload, headers::text, next_fire_at, phase_at, updated_at
@@ -494,23 +476,8 @@ public final class VardeScheduler implements AutoCloseable {
                                 phase != null ? phase.toInstant() : dueAt);
 
                             // Enqueue pre-encoded bytes atomically via coalescing push
-                            Integer knownId = topicIds.get(topicName);
-                            int topicId = knownId != null ? knownId : protocol.getOrCreateTopic(conn, topicName);
-                            String headersJson = rs.getString(9);
-                            protocol.pushBatch(conn, topicId, List.of(new PostgresProtocol.EncodedPush(
-                                rs.getString(3),
-                                rs.getString(7),
-                                rs.getBytes(8),
-                                headersJson != null ? headersJson : "{}",
-                                "{}",
-                                true,
-                                (short) 0,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null
-                            )));
+                            pusher.coalesce(
+                                conn, topicName, rs.getString(3), rs.getString(7), rs.getBytes(8), rs.getString(9));
 
                             firedUpd.setTimestamp(1, Timestamp.from(now));
                             firedUpd.setTimestamp(2, Timestamp.from(nextFire));
@@ -518,7 +485,6 @@ public final class VardeScheduler implements AutoCloseable {
                             firedUpd.setString(4, name);
                             firedUpd.executeUpdate();
                             conn.releaseSavepoint(sp);
-                            topicIds.put(topicName, topicId);
                             firedTopics.add(topicName);
                             firedEvents.add(new FiredEvent(name, topicName, System.nanoTime() - rowStarted));
                             fired++;
@@ -569,7 +535,7 @@ public final class VardeScheduler implements AutoCloseable {
         try {
             updated = ExtensionJdbc.inTransaction(dataSource, "Failed to reset recurring schedule state", conn -> {
                 int count = 0;
-                Instant now = protocol.dbNow(conn);
+                Instant now = pusher.now(conn);
                 try (PreparedStatement sel = conn.prepareStatement(
                          "SELECT name, cron_expr, interval_ms, zone_id FROM varde.schedule FOR UPDATE");
                      PreparedStatement upd = conn.prepareStatement(

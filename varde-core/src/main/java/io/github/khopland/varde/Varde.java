@@ -182,10 +182,7 @@ public interface Varde extends AutoCloseable {
 
     /** Registers every handler in {@code handlers} before {@link #start()}. */
     default void register(TopicHandlers handlers) {
-        Objects.requireNonNull(handlers, "handlers");
-        for (TopicSpec<?> h : handlers) {
-            register(h);
-        }
+        handlers.forEach(this::register);
     }
 
     /**
@@ -261,9 +258,6 @@ public interface Varde extends AutoCloseable {
         private String nodeName = defaultNodeName();
         private boolean migrateSchema = true;
         private boolean synchronousCommit = true;
-        private @Nullable DataSource maintenanceDataSource;
-        private Duration reindexInterval = Duration.ofDays(1);
-        private double reindexBloatThreshold = 0.7;
         private boolean listenNotifications = true;
         private boolean processingEnabled = true;
         private boolean startNewTopicsPaused = false;
@@ -289,18 +283,11 @@ public interface Varde extends AutoCloseable {
         private final List<TopicExtension> extensions = new ArrayList<>();
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
-        private final List<TopicSpec<?>> handlers = new ArrayList<>();
-        private final List<ProducerTopicDecl> producerTopics = new ArrayList<>();
-        private final List<InternalTopic<?>> internalTopics = new ArrayList<>();
+        private final List<Consumer<Varde>> topics = new ArrayList<>();
 
         private Builder(DataSource dataSource) {
             this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         }
-
-        private record ProducerTopicDecl(
-            Class<? extends TopicSpec<?>> topic,
-            @Nullable Consumer<TopicOptions.Builder> optionsConfigurer
-        ) {}
 
         /** Dedicated 1–2 connection pool for heartbeats, isolated from worker/producer pool saturation. */
         public Builder heartbeatDataSource(@Nullable DataSource heartbeatDataSource) {
@@ -309,11 +296,7 @@ public interface Varde extends AutoCloseable {
         }
 
         public Builder nodeName(String nodeName) {
-            Objects.requireNonNull(nodeName, "nodeName");
-            if (nodeName.isBlank()) {
-                throw new IllegalArgumentException("nodeName must not be blank");
-            }
-            this.nodeName = nodeName;
+            this.nodeName = Checks.notBlank(nodeName, "nodeName");
             return this;
         }
 
@@ -336,42 +319,11 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Connection source for maintenance DDL that cannot run inside a transaction and may run for minutes
-         * ({@code REINDEX INDEX CONCURRENTLY}). Defaults to the main {@code DataSource}.
-         */
-        public Builder maintenanceDataSource(@Nullable DataSource maintenanceDataSource) {
-            this.maintenanceDataSource = maintenanceDataSource;
-            return this;
-        }
-
-        /**
          * Postgres schema for Varde's tables (default {@code varde}): a lower-case unquoted identifier
          * of at most 51 characters.
          */
         public Builder schema(String schema) {
             this.schema = SqlSchema.of(schema);
-            return this;
-        }
-
-        /**
-         * How often to check {@code run_queue} indexes and rebuild bloated ones with
-         * {@code REINDEX INDEX CONCURRENTLY} (default 1 day; {@link Duration#ZERO} disables it).
-         */
-        public Builder reindexInterval(Duration reindexInterval) {
-            Objects.requireNonNull(reindexInterval, "reindexInterval");
-            if (reindexInterval.isNegative()) {
-                throw new IllegalArgumentException("reindexInterval must be >= 0");
-            }
-            this.reindexInterval = reindexInterval;
-            return this;
-        }
-
-        /** Estimated dead-space fraction (0..1, default 0.7) at which an index of at least 64 MiB is rebuilt. */
-        public Builder reindexBloatThreshold(double reindexBloatThreshold) {
-            if (!(reindexBloatThreshold > 0.0 && reindexBloatThreshold < 1.0)) {
-                throw new IllegalArgumentException("reindexBloatThreshold must be in (0, 1)");
-            }
-            this.reindexBloatThreshold = reindexBloatThreshold;
             return this;
         }
 
@@ -404,13 +356,7 @@ public interface Varde extends AutoCloseable {
          * {@link Varde#start()} fails fast. Excluded topics stay registered for pushes.
          */
         public Builder includeTopics(Collection<String> patterns) {
-            Objects.requireNonNull(patterns, "patterns");
-            for (String p : patterns) {
-                if (Objects.requireNonNull(p, "pattern").isBlank()) {
-                    throw new IllegalArgumentException("includeTopics pattern must not be blank");
-                }
-                this.includeTopics.add(p);
-            }
+            patterns.forEach(pattern -> includeTopics.add(Checks.notBlank(pattern, "includeTopics pattern")));
             return this;
         }
 
@@ -420,13 +366,7 @@ public interface Varde extends AutoCloseable {
          * least one registered topic or {@link Varde#start()} fails fast.
          */
         public Builder excludeTopics(Collection<String> patterns) {
-            Objects.requireNonNull(patterns, "patterns");
-            for (String p : patterns) {
-                if (Objects.requireNonNull(p, "pattern").isBlank()) {
-                    throw new IllegalArgumentException("excludeTopics pattern must not be blank");
-                }
-                this.excludeTopics.add(p);
-            }
+            patterns.forEach(pattern -> excludeTopics.add(Checks.notBlank(pattern, "excludeTopics pattern")));
             return this;
         }
 
@@ -435,12 +375,7 @@ public interface Varde extends AutoCloseable {
          * own {@code configure(TopicOptions.Builder)} hook and before per-topic overrides.
          */
         public Builder defaultTopicOptions(Consumer<TopicOptions.Builder> configurer) {
-            Objects.requireNonNull(configurer, "configurer");
-            Consumer<TopicOptions.Builder> prev = this.defaultTopicOptions;
-            this.defaultTopicOptions = builder -> {
-                prev.accept(builder);
-                configurer.accept(builder);
-            };
+            defaultTopicOptions = defaultTopicOptions.andThen(configurer);
             return this;
         }
 
@@ -463,10 +398,7 @@ public interface Varde extends AutoCloseable {
             Class<? extends TopicSpec<?>> topic,
             Consumer<TopicOptions.Builder> override
         ) {
-            Objects.requireNonNull(topic, "topic");
-            Objects.requireNonNull(override, "override");
-            String topicName = SpecResolver.topicName(topic);
-            return overrideTopicOptions(topicName, current -> {
+            return overrideTopicOptions(SpecResolver.topicName(topic), current -> {
                 TopicOptions.Builder b = current.toBuilder();
                 override.accept(b);
                 return b.build();
@@ -474,29 +406,17 @@ public interface Varde extends AutoCloseable {
         }
 
         public Builder heartbeatInterval(Duration heartbeatInterval) {
-            Objects.requireNonNull(heartbeatInterval, "heartbeatInterval");
-            if (heartbeatInterval.isZero() || heartbeatInterval.isNegative()) {
-                throw new IllegalArgumentException("heartbeatInterval must be > 0");
-            }
-            this.heartbeatInterval = heartbeatInterval;
+            this.heartbeatInterval = Checks.positive(heartbeatInterval, "heartbeatInterval");
             return this;
         }
 
         public Builder nodeLease(Duration nodeLease) {
-            Objects.requireNonNull(nodeLease, "nodeLease");
-            if (nodeLease.isZero() || nodeLease.isNegative()) {
-                throw new IllegalArgumentException("nodeLease must be > 0");
-            }
-            this.nodeLease = nodeLease;
+            this.nodeLease = Checks.positive(nodeLease, "nodeLease");
             return this;
         }
 
         public Builder nodeRetention(Duration nodeRetention) {
-            Objects.requireNonNull(nodeRetention, "nodeRetention");
-            if (nodeRetention.isNegative()) {
-                throw new IllegalArgumentException("nodeRetention must be >= 0");
-            }
-            this.nodeRetention = nodeRetention;
+            this.nodeRetention = Checks.notNegative(nodeRetention, "nodeRetention");
             return this;
         }
 
@@ -505,36 +425,24 @@ public interface Varde extends AutoCloseable {
          * older ones. Default 30 days.
          */
         public Builder batchRetention(Duration batchRetention) {
-            Objects.requireNonNull(batchRetention, "batchRetention");
-            if (batchRetention.isNegative()) {
-                throw new IllegalArgumentException("batchRetention must be >= 0");
-            }
-            this.batchRetention = batchRetention;
+            this.batchRetention = Checks.notNegative(batchRetention, "batchRetention");
             return this;
         }
 
         public Builder shutdownDrainTimeout(Duration shutdownDrainTimeout) {
-            Objects.requireNonNull(shutdownDrainTimeout, "shutdownDrainTimeout");
-            if (shutdownDrainTimeout.isNegative()) {
-                throw new IllegalArgumentException("shutdownDrainTimeout must be >= 0");
-            }
-            this.shutdownDrainTimeout = shutdownDrainTimeout;
+            this.shutdownDrainTimeout = Checks.notNegative(shutdownDrainTimeout, "shutdownDrainTimeout");
             return this;
         }
 
         public Builder maxDbInFlight(int maxDbInFlight) {
-            if (maxDbInFlight < 1) {
-                throw new IllegalArgumentException("maxDbInFlight must be >= 1");
-            }
+            Checks.atLeast(1, maxDbInFlight, "maxDbInFlight");
             this.maxDbInFlight = maxDbInFlight;
             return this;
         }
 
         /** Maximum encoded payload size in bytes allowed on any push; 0 (default) means unlimited. */
         public Builder maxPayloadBytes(int maxPayloadBytes) {
-            if (maxPayloadBytes < 0) {
-                throw new IllegalArgumentException("maxPayloadBytes must be >= 0");
-            }
+            Checks.atLeast(0, maxPayloadBytes, "maxPayloadBytes");
             this.maxPayloadBytes = maxPayloadBytes;
             return this;
         }
@@ -571,11 +479,7 @@ public interface Varde extends AutoCloseable {
 
         /** Registers a topic-scoped JVM extension (pre-claim gate, task/batch interceptor, lifecycle). */
         public Builder extension(TopicExtension extension) {
-            Objects.requireNonNull(extension, "extension");
-            String name = extension.name();
-            if (name == null || name.isBlank()) {
-                throw new IllegalArgumentException("TopicExtension name must not be blank");
-            }
+            Checks.notBlank(extension.name(), "TopicExtension name");
             this.extensions.add(extension);
             return this;
         }
@@ -594,31 +498,24 @@ public interface Varde extends AutoCloseable {
 
         /** Registers a {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, or {@link PipelineHandler}. */
         public Builder handler(TopicSpec<?> handler) {
-            this.handlers.add(Objects.requireNonNull(handler, "handler"));
+            Objects.requireNonNull(handler, "handler");
+            topics.add(varde -> varde.register(handler));
             return this;
         }
 
         /** Registers multiple handlers ({@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, or {@link PipelineHandler}). */
         public Builder handlers(TopicSpec<?>... handlers) {
-            Objects.requireNonNull(handlers, "handlers");
-            for (TopicSpec<?> h : handlers) {
-                handler(h);
-            }
-            return this;
+            return handlers(List.of(handlers));
         }
 
         /** Registers a collection of handlers. */
         public Builder handlers(Collection<? extends TopicSpec<?>> handlers) {
-            Objects.requireNonNull(handlers, "handlers");
-            for (TopicSpec<?> h : handlers) {
-                handler(h);
-            }
+            handlers.forEach(this::handler);
             return this;
         }
 
         /** Registers every handler in {@code handlers}. */
         public Builder handlers(TopicHandlers handlers) {
-            Objects.requireNonNull(handlers, "handlers");
             return handlers(handlers.asList());
         }
 
@@ -626,7 +523,8 @@ public interface Varde extends AutoCloseable {
          * Registers a non-owning producer-only topic (no local worker threads, skips config drift checks).
          */
         public Builder producerTopic(Class<? extends TopicSpec<?>> topic) {
-            this.producerTopics.add(new ProducerTopicDecl(Objects.requireNonNull(topic, "topic"), null));
+            Objects.requireNonNull(topic, "topic");
+            topics.add(varde -> varde.registerProducer(topic));
             return this;
         }
 
@@ -637,16 +535,16 @@ public interface Varde extends AutoCloseable {
             Class<? extends TopicSpec<?>> topic,
             Consumer<TopicOptions.Builder> options
         ) {
-            this.producerTopics.add(new ProducerTopicDecl(
-                Objects.requireNonNull(topic, "topic"),
-                Objects.requireNonNull(options, "options")
-            ));
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(options, "options");
+            topics.add(varde -> varde.registerProducer(topic, options));
             return this;
         }
 
         /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-workflow}). */
         public Builder internalTopic(InternalTopic<?> topic) {
-            this.internalTopics.add(Objects.requireNonNull(topic, "topic"));
+            Objects.requireNonNull(topic, "topic");
+            topics.add(varde -> varde.registerInternal(topic));
             return this;
         }
 
@@ -691,9 +589,7 @@ public interface Varde extends AutoCloseable {
          * issue. Local to this node and not stored in {@code varde.topic}.
          */
         public Builder maxTotalQueueSize(long maxTotalQueueSize) {
-            if (maxTotalQueueSize < 0L) {
-                throw new IllegalArgumentException("maxTotalQueueSize must be >= 0, got " + maxTotalQueueSize);
-            }
+            Checks.atLeast(0, maxTotalQueueSize, "maxTotalQueueSize");
             this.maxTotalQueueSize = maxTotalQueueSize;
             return this;
         }
@@ -718,9 +614,6 @@ public interface Varde extends AutoCloseable {
                 nodeName,
                 migrateSchema,
                 synchronousCommit,
-                maintenanceDataSource != null ? maintenanceDataSource : dataSource,
-                reindexInterval,
-                reindexBloatThreshold,
                 listenNotifications,
                 processingEnabled,
                 List.copyOf(includeTopics),
@@ -747,19 +640,7 @@ public interface Varde extends AutoCloseable {
                 startNewTopicsPaused,
                 schema
             ));
-            for (TopicSpec<?> h : handlers) {
-                engine.register(h);
-            }
-            for (ProducerTopicDecl decl : producerTopics) {
-                if (decl.optionsConfigurer() != null) {
-                    engine.registerProducer(decl.topic(), decl.optionsConfigurer());
-                } else {
-                    engine.registerProducer(decl.topic());
-                }
-            }
-            for (InternalTopic<?> t : internalTopics) {
-                engine.registerInternal(t);
-            }
+            topics.forEach(topic -> topic.accept(engine));
             return engine;
         }
 

@@ -568,8 +568,9 @@ class VardeProductionConfigAndObservabilityTest {
                     }
                     assertThat(updated).isEqualTo(1);
 
-                    int purged = ((VardeEngine) varde).purgeExpiredOutcomesOnce();
-                    assertThat(purged).isEqualTo(1);
+                    while (System.nanoTime() < deadline && batches.isEmpty()) {
+                        ((VardeEngine) varde).purgeOnce(); // unless the node's own housekeeping is at it already
+                    }
                     assertThat(batches)
                         .hasSize(1)
                         .first()

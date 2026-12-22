@@ -130,28 +130,28 @@ public final class MicrometerVardeObserver implements VardeObserver {
         }
     }
 
-    /**
-     * Forwards to the per-topic callbacks and also records {@link TaskEvent.LostClaim} under
-     * {@code outcome=lost_claim} and {@link TaskEvent.Cancelled} under {@code outcome=cancelled}.
-     */
     @Override
     public void onEvent(TaskEvent event) {
-        if (event instanceof TaskEvent.LostClaim lost) {
-            recordOutcome(lost.topic(), "lost_claim", lost.handlerDuration());
-            return;
+        switch (event) {
+            case TaskEvent.Pushed pushed -> recordPush(pushed.topic(), pushed.status());
+            case TaskEvent.Claimed claimed -> {
+                recordQueueWait(claimed);
+                recordClaim(claimed.topic(), claimed.runs().size());
+            }
+            case TaskEvent.Outcome outcome -> recordOutcome(outcome.topic(), switch (outcome) {
+                case TaskEvent.Completed _ -> "succeeded";
+                case TaskEvent.Cancelled _ -> "cancelled";
+                case TaskEvent.Retried _ -> "retry";
+                case TaskEvent.DeadLettered _ -> "dead_letter";
+                case TaskEvent.Later _ -> "later";
+                case TaskEvent.Suspended _ -> "suspended";
+                case TaskEvent.Filtered _ -> "filtered";
+                case TaskEvent.LostClaim _ -> "lost_claim";
+            }, outcome.handlerDuration());
         }
-        if (event instanceof TaskEvent.Cancelled cancelled) {
-            recordOutcome(cancelled.topic(), "cancelled", cancelled.handlerDuration());
-            return;
-        }
-        if (event instanceof TaskEvent.Claimed claimed) {
-            recordQueueWait(claimed);
-        }
-        VardeObserver.super.onEvent(event);
     }
 
-    @Override
-    public void onPush(String topic, PushResult.Status status) {
+    private void recordPush(String topic, PushResult.Status status) {
         String statusTag = status.name().toLowerCase(Locale.ROOT);
         counters.computeIfAbsent("push:" + topic + ":" + statusTag, _ ->
             Counter.builder("varde.tasks.pushed")
@@ -161,43 +161,12 @@ public final class MicrometerVardeObserver implements VardeObserver {
         ).increment();
     }
 
-    @Override
-    public void onClaim(String topic, int count) {
+    private void recordClaim(String topic, int count) {
         counters.computeIfAbsent("claim:" + topic, _ ->
             Counter.builder("varde.tasks.claimed")
                 .tag("topic", topic)
                 .register(registry)
         ).increment(count);
-    }
-
-    @Override
-    public void onComplete(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "succeeded", handlerDuration);
-    }
-
-    @Override
-    public void onRetry(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "retry", handlerDuration);
-    }
-
-    @Override
-    public void onDeadLetter(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "dead_letter", handlerDuration);
-    }
-
-    @Override
-    public void onLater(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "later", handlerDuration);
-    }
-
-    @Override
-    public void onFiltered(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "filtered", handlerDuration);
-    }
-
-    @Override
-    public void onSuspend(String topic, Duration handlerDuration) {
-        recordOutcome(topic, "suspended", handlerDuration);
     }
 
     @Override

@@ -116,7 +116,7 @@ class RetentionPurgeCallbackTest {
         insertAudit(freshOrderId, "fresh-order");
 
         VardeEngine engine = (VardeEngine) ext.varde();
-        int purged = engine.purgeExpiredOutcomesOnce();
+        int purged = engine.purgeOnce();
         assertThat(purged).isEqualTo(2);
 
         // Global callback received both topics; topic-scoped callback received only purge-orders
@@ -143,7 +143,7 @@ class RetentionPurgeCallbackTest {
         // Second purge with nothing expired must not invoke callbacks
         globalBatches.clear();
         ordersBatches.clear();
-        assertThat(engine.purgeExpiredOutcomesOnce()).isZero();
+        assertThat(engine.purgeOnce()).isZero();
         assertThat(globalBatches).isEmpty();
         assertThat(ordersBatches).isEmpty();
     }
@@ -156,7 +156,7 @@ class RetentionPurgeCallbackTest {
 
         ext.advanceClock(Duration.ofDays(2));
         VardeEngine engine = (VardeEngine) ext.varde();
-        assertThat(engine.purgeExpiredDeadLettersOnce()).isEqualTo(1);
+        assertThat(engine.purgeOnce()).isEqualTo(1);
 
         assertThat(globalBatches)
             .hasSize(1)
@@ -182,7 +182,7 @@ class RetentionPurgeCallbackTest {
         VardeEngine engine = (VardeEngine) ext.varde();
 
         failCallback.set(true);
-        assertThatThrownBy(engine::purgeExpiredOutcomesOnce)
+        assertThatThrownBy(engine::purgeOnce)
             .hasRootCauseMessage("simulated side-table failure");
 
         // Both Varde's task_outcome delete AND the callback's side-table delete were rolled back
@@ -192,7 +192,7 @@ class RetentionPurgeCallbackTest {
 
         // Retry after transient failure clears succeeds and deletes both atomically
         failCallback.set(false);
-        assertThat(engine.purgeExpiredOutcomesOnce()).isEqualTo(1);
+        assertThat(engine.purgeOnce()).isEqualTo(1);
         assertThat(outcomeExists(taskId)).isFalse();
         assertThat(auditIds()).isEmpty();
     }

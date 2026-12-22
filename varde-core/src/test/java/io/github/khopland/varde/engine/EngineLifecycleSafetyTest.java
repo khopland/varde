@@ -3,7 +3,6 @@ package io.github.khopland.varde.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,7 +19,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
@@ -28,14 +26,12 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.engine.PostgresProtocol.EncodedPush;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -49,34 +45,16 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 class EngineLifecycleSafetyTest {
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
-    private final PostgresProtocol protocol = PostgresProtocol.create(() -> Duration.ZERO);
-
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
-        cfg.setUsername("postgres");
-        cfg.setPassword("");
-        cfg.setMaximumPoolSize(12);
-        ds = new HikariDataSource(cfg);
-        SchemaMigrator.migrate(ds);
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(12);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
-        if (ds != null) {
-            ds.close();
-        }
-        if (pg != null) {
-            pg.close();
-        }
+    static void closePool() {
+        ds.close();
     }
 
     // -----------------------------------------------------------------------
@@ -99,7 +77,7 @@ class EngineLifecycleSafetyTest {
     }
 
     private static Duration limit(Duration interval, Duration lease) {
-        return Duration.ofNanos(EngineHealth.maxSilentNanos(interval, lease));
+        return Duration.ofNanos(NodeLease.maxSilentNanos(interval, lease));
     }
 
     @Test
@@ -119,7 +97,7 @@ class EngineLifecycleSafetyTest {
             varde.start();
             long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3_600);
             while (System.nanoTime() < until) {
-                assertThat(engine(varde).healthReporter.isFenced()).isFalse();
+                assertThat(engine(varde).lease.isFenced()).isFalse();
                 Thread.sleep(20);
             }
             assertThat(ticks.get()).as("one tick per interval").isGreaterThanOrEqualTo(3);
@@ -136,7 +114,7 @@ class EngineLifecycleSafetyTest {
     void tasksThatRanAreCompletedWhenDrainingInterruptsCompleteAndClaim(Ordering ordering, int batch) throws Exception {
         String topic = "life-drain-" + ordering.name().toLowerCase(java.util.Locale.ROOT) + "-" + batch;
         TopicOptions options = options(ordering, batch);
-        List<Long> first = seed(topic, options, "first", batch);
+        List<Long> first = TestDb.seed(ds, topic, options, keys(batch));
 
         AtomicInteger handled = new AtomicInteger();
         AtomicReference<Varde> ref = new AtomicReference<>();
@@ -146,7 +124,7 @@ class EngineLifecycleSafetyTest {
             if (isCompleteAndClaim(sql) && closer.compareAndSet(null, new Thread(ref.get()::close, "closer"))) {
                 // The statement hits a transient error just as shutdown starts: its retry is refused
                 closer.get().start();
-                await(() -> engine(ref.get()).draining.get());
+                await(() -> engine(ref.get()).lifecycle.draining);
                 throw new SQLTransientConnectionException("connection reset", "08006");
             }
         };
@@ -175,7 +153,7 @@ class EngineLifecycleSafetyTest {
     void releasingPrefetchedTasksOnDrainReturnsTheirGatePermits() throws Exception {
         String topic = "life-gate";
         TopicOptions options = options(Ordering.FIFO, 3);
-        seed(topic, options, "g", 9);
+        TestDb.seed(ds, topic, options, keys(9));
 
         CountingGate gate = new CountingGate();
         AtomicReference<Varde> ref = new AtomicReference<>();
@@ -185,7 +163,7 @@ class EngineLifecycleSafetyTest {
             if (isCompleteAndClaim(sql) && closer.compareAndSet(null, new Thread(ref.get()::close, "closer"))) {
                 // The next batch is claimed, but shutdown starts before the worker runs it
                 closer.get().start();
-                await(() -> engine(ref.get()).draining.get());
+                await(() -> engine(ref.get()).lifecycle.draining);
             }
         };
         AtomicInteger handled = new AtomicInteger();
@@ -208,7 +186,7 @@ class EngineLifecycleSafetyTest {
         assertThat(gate.claimed).as("a batch and the prefetched one").hasValue(6);
         assertThat(gate.finished).as("every claimed task gives its permit back").hasValue(6);
         assertThat(query("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id"
-            + " WHERE t.name = 'life-gate' AND q.state = 0")).isEqualTo(6);
+            + " WHERE t.name = 'life-gate' AND q.stage = 0 AND q.node_id IS NULL")).isEqualTo(6);
     }
 
     @Test
@@ -231,12 +209,12 @@ class EngineLifecycleSafetyTest {
         for (int i = 0; i < 4; i++) {
             closers.add(Thread.ofPlatform().start(() -> {
                 varde.close();
-                if (!engine(varde).closed.get() || release.getCount() > 0) {
+                if (!engine(varde).closed || release.getCount() > 0) {
                     closedTooEarly.incrementAndGet();
                 }
             }));
         }
-        await(() -> engine(varde).draining.get());
+        await(() -> engine(varde).lifecycle.draining);
         Thread.sleep(200);
         assertThat(closers).as("the handler still runs").allMatch(Thread::isAlive);
         release.countDown();
@@ -295,7 +273,7 @@ class EngineLifecycleSafetyTest {
         varde.start();
         long id = push(varde, "life-forced", "k");
         assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
-        long node = engine(varde).nodeId.get();
+        long node = engine(varde).nodeId();
 
         varde.close();
 
@@ -340,9 +318,9 @@ class EngineLifecycleSafetyTest {
 
         assertThatThrownBy(varde::start).hasMessageContaining("no gate today");
 
-        assertThat(engine.nodeId).hasValue(-1);
+        assertThat(engine.nodeId()).isEqualTo(-1);
         assertThat(engine.topicIds).isEmpty();
-        assertThat(engine.workersByTopicId).isEmpty();
+        assertThat(engine.workers).isEmpty();
         assertThat(query("SELECT count(*) FROM varde.node WHERE id > " + before)).isEqualTo(1);
         assertThat(query("SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND id > " + before))
             .as("the failed attempt's node is not left to expire").isZero();
@@ -415,21 +393,11 @@ class EngineLifecycleSafetyTest {
     }
 
     private static boolean isCompleteAndClaim(String sql) {
-        return sql.equals(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_FIFO_LEAN).autoCommit())
-            || sql.equals(HotPlan.pin(TaskCompleter.SQL_COMPLETE_AND_CLAIM_SINGULAR_OWNED_LEAN).autoCommit());
+        return sql.contains("DELETE FROM varde.run_queue") && sql.contains("claims = q.claims + 1");
     }
 
-    /** Pushes before the engine starts, so its first claim takes a full batch. */
-    private List<Long> seed(String topic, TopicOptions options, String prefix, int count) throws SQLException {
-        try (Connection conn = ds.getConnection()) {
-            int id = protocol.ensureTopic(conn, topic, options);
-            List<EncodedPush> items = new ArrayList<>();
-            for (int i = 0; i < count; i++) {
-                items.add(new EncodedPush(prefix + i, "text", "v".getBytes(StandardCharsets.UTF_8), "{}", "{}",
-                    Insertion.APPEND, (short) 0, null, null, null, null, null, null, null));
-            }
-            return protocol.pushBatch(conn, id, items).stream().map(r -> r.taskId()).toList();
-        }
+    private static String[] keys(int count) {
+        return IntStream.range(0, count).mapToObj(i -> "k" + i).toArray(String[]::new);
     }
 
     private static Varde.Builder builder(String node) {

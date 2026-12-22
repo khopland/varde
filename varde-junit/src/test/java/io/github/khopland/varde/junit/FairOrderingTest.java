@@ -57,28 +57,6 @@ class FairOrderingTest {
         return drafts;
     }
 
-    private static int laneShard(DataSource ds, String key) throws SQLException {
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT hashtext(?) & 63")) {
-            ps.setString(1, key);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
-    }
-
-    /** A key other than {@code key} on the same shard, so both compete inside one shard's claim. */
-    private static String keyOnSameShard(DataSource ds, String key) throws SQLException {
-        int shard = laneShard(ds, key);
-        for (int i = 0; ; i++) {
-            String candidate = "light-" + i;
-            if (laneShard(ds, candidate) == shard) {
-                return candidate;
-            }
-        }
-    }
-
     private static long count(DataSource ds, String sql) throws SQLException {
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -98,7 +76,6 @@ class FairOrderingTest {
             Thread.yield();
         }
     }
-
 
     /** An engine on its own database, with a tester; manual ones only run tasks inside {@code drain}. */
     private record Node(EmbeddedVardePostgres.TestDatabase db, Varde varde, VardeTester tester) implements AutoCloseable {
@@ -165,19 +142,16 @@ class FairOrderingTest {
         })) {
             Varde varde = node.varde();
             DataSource ds = node.dataSource();
-            String sameShard = keyOnSameShard(ds, "heavy");
             varde.pushAll(tasks("heavy", 5000));
             varde.push(task("light-other", "light-other"));
-            varde.push(task("same-shard", sameShard));
+            varde.push(task("another", "another"));
 
-            assertThat(count(ds, "SELECT count(DISTINCT lane_shard) FROM varde.run_queue WHERE fairness_key = 'heavy'"))
-                .isEqualTo(1);
             node.tester().drain(TenantTopic.class, Duration.ofMinutes(2));
 
             assertThat(handled).hasSize(5002);
             // Each claim takes at most one heavy task per idle key ahead of them: both light tenants run in the
             // first claim (4 tasks), not after 5000 heavy ones
-            assertThat(handled.indexOf(sameShard)).isLessThan(4);
+            assertThat(handled.indexOf("another")).isLessThan(4);
             assertThat(handled.indexOf("light-other")).isLessThan(4);
         }
     }
@@ -221,7 +195,7 @@ class FairOrderingTest {
         }
     }
 
-    /** Two nodes lease different shards, but a key lives on one shard, so its limit holds cluster-wide. */
+    /** Two nodes claim tasks of the same key at the same time. */
     @Test
     void theLimitHoldsAcrossNodes() throws Exception {
         AtomicInteger heavyRunning = new AtomicInteger();
@@ -372,26 +346,25 @@ class FairOrderingTest {
             } finally {
                 fifo.close();
             }
-            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE fairness_key IS NULL AND lane_shard IS NULL"))
+            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key IS NULL"))
                 .isEqualTo(6);
 
             Varde fair = orderingNode(pool, Ordering.FAIR, 1, handled, false);
             fair.start();
             fair.close();
-            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE fairness_key IS NOT NULL")).isEqualTo(6);
-            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE fairness_key = 't1'")).isEqualTo(5);
+            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key LIKE 't_'")).isEqualTo(6);
+            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = 't1'")).isEqualTo(5);
 
             Varde singular = orderingNode(pool, Ordering.SINGULAR, 2, handled, false);
             singular.start();
             singular.close();
-            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE fairness_key IS NULL"
-                + " AND lane_shard = hashtext(identifier) & 63")).isEqualTo(6);
+            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = identifier")).isEqualTo(6);
 
             Varde backToFair = orderingNode(pool, Ordering.FAIR, 3, handled, true);
             backToFair.start();
             try {
                 // The pushed fairness key outlives the switch through SINGULAR
-                assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE fairness_key = 't1'")).isEqualTo(5);
+                assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = 't1'")).isEqualTo(5);
                 VardeTester.of(backToFair).drain(TenantTopic.class);
                 assertThat(handled).hasSize(6);
             } finally {
@@ -452,28 +425,24 @@ class FairOrderingTest {
             fail.set(false);
             assertThat(admin.reviveDeadLetters(VardeAdmin.Selector.builder(TenantTopic.class).limit(10).build())).isEqualTo(1);
             assertThat(count(node.dataSource(),
-                "SELECT count(*) FROM varde.run_queue WHERE fairness_key = 'tenant-a'"
-                    + " AND lane_shard = hashtext('tenant-a') & 63")).isEqualTo(1);
+                "SELECT count(*) FROM varde.run_queue WHERE lane_key = 'tenant-a'")).isEqualTo(1);
             node.tester().drain(TenantTopic.class);
             assertThat(handled).containsExactly("order-1");
         }
     }
 
-    /**
-     * When the first {@code keys_per_shard} keys after the FAIR cursor on a shard are all at
-     * {@code maxConcurrencyPerKey} with queued follow-ups, the cursor must still advance past them so idle keys
-     * later on the same shard are not starved.
-     */
+    /** A claim visits a limited number of keys, here 16, and the next one goes on from there. */
     @Test
-    void saturatedKeysAheadOfCursorDoNotStarveIdleKeysOnSameShard() throws Exception {
-        CountDownLatch saturatedStarted = new CountDownLatch(4);
+    void moreKeysAtTheirLimitThanAClaimVisitsDoNotHideTheKeyAfterThem() throws Exception {
+        int saturatedKeys = 20;
+        CountDownLatch saturatedStarted = new CountDownLatch(saturatedKeys);
         CountDownLatch releaseSaturated = new CountDownLatch(1);
         CountDownLatch idleRan = new CountDownLatch(1);
 
         try (Node node = Node.start(false, new TenantTopic() {
             @Override
             public void configure(TopicOptions.Builder o) {
-                o.ordering(Ordering.FAIR).maxConcurrencyPerKey(1).concurrency(8).batchSize(2);
+                o.ordering(Ordering.FAIR).maxConcurrencyPerKey(1).concurrency(saturatedKeys + 4).batchSize(2);
             }
 
             @Override
@@ -487,32 +456,16 @@ class FairOrderingTest {
                 return Decision.success();
             }
         })) {
-            // Find 5 keys that hash to the same shard (0), sorted ascending so the first 4 precede the 5th
-            List<String> sameShard = new ArrayList<>();
-            try (Connection c = node.dataSource().getConnection();
-                 PreparedStatement ps = c.prepareStatement(
-                     "SELECT k FROM generate_series(1, 2000) AS g(i),"
-                         + " LATERAL (SELECT 'k-' || lpad(g.i::text, 4, '0')) AS s(k)"
-                         + " WHERE (hashtext(k) & 63) = 0 ORDER BY k LIMIT 5");
-                 ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    sameShard.add(rs.getString(1));
-                }
-            }
-            assertThat(sameShard).hasSize(5);
-
             Varde varde = node.varde();
-            // Push 2 tasks for each of the first 4 keys: 1 runs (saturating maxConcurrencyPerKey=1), 1 stays READY
+            // One task of each key runs, the other waits
             List<TaskDraft<String>> saturated = new ArrayList<>();
-            for (int i = 0; i < 4; i++) {
-                saturated.add(task("sat-" + i + "-a", sameShard.get(i)));
-                saturated.add(task("sat-" + i + "-b", sameShard.get(i)));
+            for (int i = 0; i < saturatedKeys; i++) {
+                saturated.addAll(tasks("key-%02d".formatted(i), 2));
             }
             varde.pushAll(saturated);
             assertThat(saturatedStarted.await(15, TimeUnit.SECONDS)).isTrue();
 
-            // Now push a task for the 5th key on the same shard; it must run while the first 4 are still blocked
-            varde.push(task("idle-task", sameShard.get(4)));
+            varde.push(task("idle-task", "key-99"));
             assertThat(idleRan.await(15, TimeUnit.SECONDS)).isTrue();
 
             releaseSaturated.countDown();

@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
@@ -56,10 +55,6 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Map<String, String> systemMeta
     ) {
         public Run {
-            Objects.requireNonNull(topic, "topic");
-            Objects.requireNonNull(identifier, "identifier");
-            Objects.requireNonNull(createdAt, "createdAt");
-            Objects.requireNonNull(claimedAt, "claimedAt");
             headers = Map.copyOf(headers);
             systemMeta = Map.copyOf(systemMeta);
         }
@@ -79,18 +74,11 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         PushResult.Status status,
         @Nullable Long parentId,
         @Nullable Long rootId
-    ) implements TaskEvent {
-        public Pushed {
-            Objects.requireNonNull(topic, "topic");
-            Objects.requireNonNull(identifier, "identifier");
-            Objects.requireNonNull(status, "status");
-        }
-    }
+    ) implements TaskEvent {}
 
     /** One claim statement handed {@code runs} to this node. */
     record Claimed(String topic, List<Run> runs) implements TaskEvent {
         public Claimed {
-            Objects.requireNonNull(topic, "topic");
             runs = List.copyOf(runs);
         }
     }
@@ -128,11 +116,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration handlerDuration,
         Duration commitDuration,
         @Nullable String detail
-    ) implements Outcome {
-        public Completed(Run run, Duration handlerDuration, Duration commitDuration) {
-            this(run, handlerDuration, commitDuration, null);
-        }
-    }
+    ) implements Outcome {}
 
     /**
      * A retry committed and the task is waiting to run again.
@@ -148,25 +132,10 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         boolean counted,
         @Nullable Instant nextRunAt,
         @Nullable String step
-    ) implements Outcome {
-        public Retried {
-            Objects.requireNonNull(error, "error");
-        }
-
-        public Retried(
-            Run run,
-            Duration handlerDuration,
-            Duration commitDuration,
-            Throwable error,
-            boolean counted,
-            @Nullable Instant nextRunAt
-        ) {
-            this(run, handlerDuration, commitDuration, error, counted, nextRunAt, null);
-        }
-    }
+    ) implements Outcome {}
 
     /**
-     * The task moved to the dead-letter table.
+     * The task became a dead letter.
      *
      * @param exhausted true when a counted retry ran out of attempts (or retry window), false when
      *        the handler (or payload decoding) asked for the dead letter directly
@@ -178,21 +147,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Throwable error,
         boolean exhausted,
         @Nullable String step
-    ) implements Outcome {
-        public DeadLettered {
-            Objects.requireNonNull(error, "error");
-        }
-
-        public DeadLettered(
-            Run run,
-            Duration handlerDuration,
-            Duration commitDuration,
-            Throwable error,
-            boolean exhausted
-        ) {
-            this(run, handlerDuration, commitDuration, error, exhausted, null);
-        }
-    }
+    ) implements Outcome {}
 
     /** {@link Decision#later(Duration)} committed. */
     record Later(
@@ -201,15 +156,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration commitDuration,
         Duration delay,
         @Nullable String step
-    ) implements Outcome {
-        public Later {
-            Objects.requireNonNull(delay, "delay");
-        }
-
-        public Later(Run run, Duration handlerDuration, Duration commitDuration, Duration delay) {
-            this(run, handlerDuration, commitDuration, delay, null);
-        }
-    }
+    ) implements Outcome {}
 
     /** {@link Decision#suspend(String)} committed. */
     record Suspended(
@@ -218,11 +165,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration commitDuration,
         @Nullable String reason,
         @Nullable String step
-    ) implements Outcome {
-        public Suspended(Run run, Duration handlerDuration, Duration commitDuration, @Nullable String reason) {
-            this(run, handlerDuration, commitDuration, reason, null);
-        }
-    }
+    ) implements Outcome {}
 
     /** {@link Decision#filtered(String)} committed. */
     record Filtered(
@@ -231,15 +174,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration commitDuration,
         String reason,
         @Nullable String step
-    ) implements Outcome {
-        public Filtered {
-            Objects.requireNonNull(reason, "reason");
-        }
-
-        public Filtered(Run run, Duration handlerDuration, Duration commitDuration, String reason) {
-            this(run, handlerDuration, commitDuration, reason, null);
-        }
-    }
+    ) implements Outcome {}
 
     /** The task was cancelled while running and the cancellation committed. */
     record Cancelled(Run run, Duration handlerDuration, Duration commitDuration) implements Outcome {}
@@ -258,10 +193,5 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration commitDuration,
         Decision intended,
         Throwable cause
-    ) implements Outcome {
-        public LostClaim {
-            Objects.requireNonNull(intended, "intended");
-            Objects.requireNonNull(cause, "cause");
-        }
-    }
+    ) implements Outcome {}
 }

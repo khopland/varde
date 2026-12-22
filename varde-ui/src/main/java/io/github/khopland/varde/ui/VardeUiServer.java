@@ -526,7 +526,7 @@ public final class VardeUiServer implements AutoCloseable {
                 UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
                 return true;
             }
-            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id, summary.get().createdAt());
+            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id);
             UiHttp.sendJson(ex, 200, UiJson.taskDetail(summary.get(), payload));
             return true;
         }

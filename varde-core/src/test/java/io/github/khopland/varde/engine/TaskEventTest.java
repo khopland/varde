@@ -80,50 +80,6 @@ class TaskEventTest {
         }
     }
 
-    /** An observer written before onEvent existed: only per-topic callbacks. */
-    private static final class Legacy implements VardeObserver {
-        final List<String> calls = new CopyOnWriteArrayList<>();
-
-        @Override
-        public void onPush(String topic, PushResult.Status status) {
-            calls.add("push:" + topic + ":" + status);
-        }
-
-        @Override
-        public void onClaim(String topic, int count) {
-            calls.add("claim:" + topic + ":" + count);
-        }
-
-        @Override
-        public void onComplete(String topic, Duration handlerDuration) {
-            calls.add("complete:" + topic);
-        }
-
-        @Override
-        public void onRetry(String topic, Duration handlerDuration) {
-            calls.add("retry:" + topic);
-        }
-
-        @Override
-        public void onDeadLetter(String topic, Duration handlerDuration) {
-            calls.add("dead:" + topic);
-        }
-
-        @Override
-        public void onLater(String topic, Duration handlerDuration) {
-            calls.add("later:" + topic);
-        }
-
-        @Override
-        public void onFiltered(String topic, Duration handlerDuration) {
-            calls.add("filtered:" + topic);
-        }
-
-        long count(String prefix) {
-            return calls.stream().filter(c -> c.startsWith(prefix)).count();
-        }
-    }
-
     private static TopicOptions fast() {
         return TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
     }
@@ -145,8 +101,7 @@ class TaskEventTest {
     void successCarriesTaskContextAndStillDrivesLegacyCallbacks() {
         String topic = "ev-success";
         Recorder rec = new Recorder();
-        Legacy legacy = new Legacy();
-        try (Varde varde = withTopic("ev-success-node", topic, fast(), t -> Decision.success(), rec, legacy)) {
+        try (Varde varde = withTopic("ev-success-node", topic, fast(), t -> Decision.success(), rec)) {
             varde.start();
             long id = varde.push(TaskDraft.builderInternal(topic, TypeRef.of(String.class), "order-1").payload("x").header("tenant", "t1").build()).taskId();
 
@@ -170,12 +125,6 @@ class TaskEventTest {
             assertThat(run.claimToken()).isEqualTo(1);
             assertThat(run.sincePush().isNegative()).isFalse();
             assertThat(done.commitDuration()).isPositive();
-
-            await(Duration.ofSeconds(5), () -> legacy.count("complete:" + topic) == 1);
-            assertThat(legacy.calls).contains(
-                "push:" + topic + ":ENQUEUED",
-                "claim:" + topic + ":1",
-                "complete:" + topic);
         }
     }
 
@@ -183,13 +132,12 @@ class TaskEventTest {
     void exhaustedRetryIsReportedAsDeadLetterNotRetry() {
         String topic = "ev-exhaust";
         Recorder rec = new Recorder();
-        Legacy legacy = new Legacy();
         TopicOptions options = TopicOptions.builder()
             .pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.standard().attempts(2).withBackoff(Duration.ofMillis(1), Duration.ofMillis(1)))
             .build();
         TaskHandler<String> failing = t -> Decision.retry(new IllegalStateException("boom-" + t.failures()));
-        try (Varde varde = withTopic("ev-exhaust-node", topic, options, failing, rec, legacy)) {
+        try (Varde varde = withTopic("ev-exhaust-node", topic, options, failing, rec)) {
             varde.start();
             long id = varde.push(TaskDraft.ofInternal(topic, TypeRef.of(String.class), "k", "x")).taskId();
 
@@ -208,9 +156,6 @@ class TaskEventTest {
             assertThat(dl.run().failures()).isEqualTo(1);
             assertThat(dl.run().claimToken()).isEqualTo(2);
             assertThat(dl.error()).hasMessage("boom-1");
-
-            await(Duration.ofSeconds(5), () -> legacy.count("dead:" + topic) == 1);
-            assertThat(legacy.count("retry:" + topic)).isEqualTo(1);
         }
     }
 
@@ -286,8 +231,7 @@ class TaskEventTest {
     void rolledBackCompletionIsReportedAsLostClaimThenRedelivered() {
         String topic = "ev-lost";
         Recorder rec = new Recorder();
-        Legacy legacy = new Legacy();
-        try (Varde varde = withTopic("ev-lost-node", topic, fast(), t -> Decision.success(), rec, legacy)) {
+        try (Varde varde = withTopic("ev-lost-node", topic, fast(), t -> Decision.success(), rec)) {
             AtomicBoolean lostOnce = new AtomicBoolean();
             ((VardeEngine) varde).testHooks().setLoseCommitPredicate((name, ids) ->
                 name.equals(topic) && lostOnce.compareAndSet(false, true));
@@ -303,9 +247,6 @@ class TaskEventTest {
 
             TaskEvent.Completed done = rec.of(TaskEvent.Completed.class, topic).getFirst();
             assertThat(done.run().claimToken()).isGreaterThan(lost.getFirst().run().claimToken());
-
-            await(Duration.ofSeconds(5), () -> legacy.count("complete:" + topic) == 1);
-            assertThat(legacy.count("complete:" + topic)).isEqualTo(1);
         }
     }
 

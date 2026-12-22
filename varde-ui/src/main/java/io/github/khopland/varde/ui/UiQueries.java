@@ -205,41 +205,25 @@ final class UiQueries {
         }
     }
 
-    static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId, Instant createdAt) {
+    static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId) {
         String sql = """
-            SELECT COALESCE(q.content_type, d.content_type, o.content_type) AS content_type,
-                   COALESCE(octet_length(q.payload), octet_length(d.payload), octet_length(o.payload), 0) AS payload_len,
-                   COALESCE(
-                       substring(q.payload FROM 1 FOR ?),
-                       substring(d.payload FROM 1 FOR ?),
-                       substring(o.payload FROM 1 FOR ?)
-                   ) AS payload_slice,
-                   COALESCE(q.headers, d.headers, o.headers)::text AS headers_json,
-                   q.priority AS priority,
-                   q.run_at AS run_at,
-                   n.name AS locked_by
-              FROM (SELECT ?::bigint AS id, ?::timestamptz AS created_at) t
-              LEFT JOIN varde.run_queue q ON q.task_id = t.id
-              LEFT JOIN varde.node n ON n.id = q.node_id
-              LEFT JOIN varde.dead_letter d ON d.task_id = t.id
-              LEFT JOIN LATERAL (
-                  SELECT o.content_type, o.payload, o.headers
-                    FROM varde.task_outcome o
-                   WHERE o.task_id = t.id
-                     AND o.completed_at >= t.created_at
-                   ORDER BY o.completed_at DESC
-                   LIMIT 1
-              ) o ON q.task_id IS NULL AND d.task_id IS NULL
-             WHERE q.task_id IS NOT NULL OR d.task_id IS NOT NULL OR o.content_type IS NOT NULL
+            SELECT t.content_type, COALESCE(octet_length(t.payload), 0) AS payload_len,
+                   substring(t.payload FROM 1 FOR ?) AS payload_slice, t.headers::text AS headers_json,
+                   t.priority, t.run_at, n.name AS locked_by
+              FROM (
+                  SELECT content_type, payload, headers, priority, run_at, node_id FROM varde.run_queue WHERE task_id = ?
+                  UNION ALL
+                  SELECT content_type, payload, headers, NULL, NULL, NULL FROM varde.task_outcome WHERE task_id = ? AND outcome > 0
+              ) t
+              LEFT JOIN varde.node n ON n.id = t.node_id
+             LIMIT 1
             """;
         try (Connection conn = ds.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setInt(1, MAX_PAYLOAD_PREVIEW_BYTES);
-            ps.setInt(2, MAX_PAYLOAD_PREVIEW_BYTES);
-            ps.setInt(3, MAX_PAYLOAD_PREVIEW_BYTES);
-            ps.setLong(4, taskId);
-            ps.setTimestamp(5, Timestamp.from(createdAt));
+            ps.setLong(2, taskId);
+            ps.setLong(3, taskId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -992,11 +976,11 @@ final class UiQueries {
     /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */
     static List<UiJson.DeadLetterRow> listDeadLetterSummaries(DataSource dataSource, String topic, int limit) {
         String sql = """
-            SELECT d.task_id, d.identifier, d.failures, d.dead_at, d.last_error
-            FROM varde.dead_letter d
-            JOIN varde.topic t ON t.id = d.topic_id
-            WHERE t.name = ?
-            ORDER BY d.dead_at DESC
+            SELECT o.task_id, o.identifier, o.failures, o.completed_at, o.last_error
+            FROM varde.task_outcome o
+            JOIN varde.topic t ON t.id = o.topic_id
+            WHERE t.name = ? AND o.outcome = 6
+            ORDER BY o.completed_at DESC
             LIMIT ?
             """;
         List<UiJson.DeadLetterRow> rows = new ArrayList<>();
@@ -1037,16 +1021,17 @@ final class UiQueries {
             FROM varde.topic t
             LEFT JOIN (
                 SELECT topic_id,
-                       count(*) FILTER (WHERE state = 0) AS ready,
-                       count(*) FILTER (WHERE state = 1) AS active,
-                       count(*) FILTER (WHERE state = 2) AS scheduled,
-                       count(*) FILTER (WHERE state = 3) AS suspended
+                       count(*) FILTER (WHERE stage = 0 AND node_id IS NULL) AS ready,
+                       count(*) FILTER (WHERE node_id IS NOT NULL) AS active,
+                       count(*) FILTER (WHERE stage = 2) AS scheduled,
+                       count(*) FILTER (WHERE stage = 3) AS suspended
                 FROM varde.run_queue
                 GROUP BY topic_id
             ) rq ON rq.topic_id = t.id
             LEFT JOIN (
                 SELECT topic_id, count(*) AS dead_letter
-                FROM varde.dead_letter
+                FROM varde.task_outcome
+                WHERE outcome = 6
                 GROUP BY topic_id
             ) dl ON dl.topic_id = t.id
             ORDER BY t.name ASC

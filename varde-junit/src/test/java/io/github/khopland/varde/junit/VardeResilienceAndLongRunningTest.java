@@ -190,14 +190,18 @@ class VardeResilienceAndLongRunningTest {
             ps.executeUpdate();
         }
 
+        // The node's own housekeeping may be deleting the row already
         VardeEngine engine = (VardeEngine) ext.varde();
-        int purged = engine.purgeExpiredOutcomesOnce();
-        assertThat(purged).isGreaterThanOrEqualTo(1);
-
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.task_outcome WHERE task_id = 999999")) {
-            rs.next();
-            assertThat(rs.getInt(1)).isZero();
-        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        int rows;
+        do {
+            engine.purgeOnce();
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.task_outcome WHERE task_id = 999999")) {
+                rs.next();
+                rows = rs.getInt(1);
+            }
+        } while (rows > 0 && System.nanoTime() < deadline);
+        assertThat(rows).isZero();
     }
 }

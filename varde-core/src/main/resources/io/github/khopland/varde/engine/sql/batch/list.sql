@@ -3,7 +3,8 @@ SELECT b.batch_id, b.name, b.state, b.total_count, b.pending_count, b.succeeded_
        b.created_at, b.sealed_at, b.completed_at
 FROM varde.task_batch b
 LEFT JOIN varde.topic t ON t.id = b.on_complete_topic_id
-WHERE (?::boolean IS NOT TRUE OR b.state IN (0, 1))
-  AND (?::bigint IS NULL OR b.batch_id < ?::bigint)
+WHERE (:batch::bigint IS NULL OR b.batch_id = :batch::bigint)
+  AND (NOT :running::boolean OR b.state IN (0, 1))
+  AND (:before::bigint IS NULL OR b.batch_id < :before::bigint)
 ORDER BY b.batch_id DESC
-LIMIT ?
+LIMIT :limit::int

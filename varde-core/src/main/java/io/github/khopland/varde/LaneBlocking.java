@@ -2,7 +2,7 @@ package io.github.khopland.varde;
 
 /**
  * Head-of-line blocking policy for {@link Ordering#SINGULAR} topics when a task for an identifier
- * is parked in {@code dead_letter} or {@link VardeAdmin.QueueState#SUSPENDED}.
+ * is a dead letter or {@link VardeAdmin.QueueState#SUSPENDED}.
  *
  * <p>A {@code SINGULAR} topic always serializes active and retrying tasks per identifier; this policy
  * controls whether a dead-lettered or suspended task continues to hold its identifier's lane so later
@@ -41,11 +41,6 @@ public enum LaneBlocking {
     }
 
     public static LaneBlocking fromCode(short code) {
-        return switch (code) {
-            case 0 -> NONE;
-            case 1 -> ON_DEAD_LETTER;
-            case 2 -> ON_DEAD_LETTER_AND_SUSPENDED;
-            default -> throw new IllegalArgumentException("Unknown laneBlocking code: " + code);
-        };
+        return Checks.ofCode(values(), LaneBlocking::code, code);
     }
 }

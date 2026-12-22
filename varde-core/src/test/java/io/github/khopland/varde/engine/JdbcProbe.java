@@ -27,13 +27,8 @@ final class JdbcProbe {
 
     volatile Hook before = Hook.NONE;
     volatile Hook after = Hook.NONE;
-    final AtomicInteger executions = new AtomicInteger();
+    volatile Hook onCommit = Hook.NONE;
     final AtomicInteger commits = new AtomicInteger();
-
-    void reset() {
-        executions.set(0);
-        commits.set(0);
-    }
 
     DataSource wrap(DataSource delegate) {
         return proxy(DataSource.class, (method, args) -> {
@@ -47,6 +42,7 @@ final class JdbcProbe {
             Object result = invoke(delegate, method, args);
             if (method.getName().equals("commit")) {
                 commits.incrementAndGet();
+                onCommit.on("COMMIT");
             }
             if (method.getName().equals("prepareStatement") && result instanceof PreparedStatement ps) {
                 return wrap(ps, (String) args[0]);
@@ -61,7 +57,6 @@ final class JdbcProbe {
                 return invoke(delegate, method, args);
             }
             before.on(sql);
-            executions.incrementAndGet();
             Object result = invoke(delegate, method, args);
             after.on(sql);
             return result;

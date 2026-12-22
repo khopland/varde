@@ -1,35 +1,31 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.RetentionPurgeCallback;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
-
 import javax.sql.DataSource;
-
-import io.github.khopland.varde.BatchContextRegistration;
-import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.Retention;
-import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.RetentionPurgeCallback;
-import io.github.khopland.varde.extension.TopicExtension;
-import io.github.khopland.varde.TransactionBinding;
-
 import org.jspecify.annotations.Nullable;
 
-/** Everything {@link VardeEngine} is built from, as {@code Varde.Builder} collected it. */
+/** What {@code Varde.builder()} collected. */
 public record EngineConfig(
     DataSource dataSource,
     DataSource heartbeatDataSource,
     String nodeName,
     boolean migrateSchema,
     boolean defaultSynchronousCommit,
-    DataSource maintenanceDataSource,
-    Duration reindexInterval,
-    double reindexBloatThreshold,
     boolean listenNotifications,
     boolean processingEnabled,
     List<String> includeTopicGlobs,
@@ -56,4 +52,19 @@ public record EngineConfig(
     boolean startNewTopicsPaused,
     SqlSchema schema
 ) {
+    public EngineConfig {
+        includeTopicGlobs = List.copyOf(includeTopicGlobs);
+        excludeTopicGlobs = List.copyOf(excludeTopicGlobs);
+        topicOverrides = copy(topicOverrides);
+        globalPurgeCallbacks = List.copyOf(globalPurgeCallbacks);
+        topicPurgeCallbacks = copy(topicPurgeCallbacks);
+        extensions = List.copyOf(extensions);
+        batchContexts = List.copyOf(batchContexts);
+    }
+
+    private static <V> Map<String, List<V>> copy(Map<String, List<V>> byTopic) {
+        Map<String, List<V>> copy = new LinkedHashMap<>();
+        byTopic.forEach((topic, values) -> copy.put(topic, List.copyOf(values)));
+        return Collections.unmodifiableMap(copy);
+    }
 }

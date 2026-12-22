@@ -52,7 +52,7 @@ class VardeRuntimeHintsTest {
             .isNotEmpty()
             .contains(
                 "io/github/khopland/varde/db/V001__varde_schema.sql",
-                "io/github/khopland/varde/engine/sql/push/push_simple_batch.sql");
+                "io/github/khopland/varde/engine/sql/task/push.sql");
 
         for (String path : matchedPaths) {
             assertThat(RuntimeHintsPredicates.resource().forResource(path))
@@ -69,7 +69,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/db/V001__varde_schema.sql",
             "io/github/khopland/varde/engine/sql/admin/active_tasks.sql",
             "io/github/khopland/varde/engine/sql/claim/claim_fifo_body.sql",
-            "io/github/khopland/varde/engine/sql/push/push_simple_batch.sql",
+            "io/github/khopland/varde/engine/sql/task/push.sql",
             "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
             "io/github/khopland/varde/db/V002__varde_recurring.sql",
             "io/github/khopland/varde/db/V003__varde_feed.sql",

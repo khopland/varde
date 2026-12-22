@@ -1,62 +1,47 @@
-# Shards.tla
+# Claims.tla
 
-A TLA+ model of Varde's `SINGULAR` claim protocol under `READ COMMITTED`, one SQL statement per step, as
-implemented in `varde-core/.../engine/` (`TaskPusher`, `TaskClaimer`, `TaskCompleter`, `TaskFailer`, `HousekeepingStore`, and
-`AdminStore`). The single-threaded random test (`SqlStateMachineRandomTest`) checks the state machine's logic; this
-model checks the races between transactions that it cannot reach.
+A TLA+ model of how Varde claims `SINGULAR` and `FAIR` tasks under `READ COMMITTED`, with one step for each point where
+another transaction can get in between. The random test (`SqlStateMachineRandomTest`) checks the logic of the state machine
+on one thread; this model checks the races it cannot reach.
 
-It covers lock-free and `COALESCE` pushes (open inserts, `ON CONFLICT` waiting on row locks), the
-`SINGULAR` claim — one auto-committed statement on leased shards (`FOR SHARE OF ss` with
-snapshot-before-lock and `EvalPlanQual` epoch fencing), including fused `completeAndClaim` — shard lease
-acquisition, renewal, steal, and expiry, fail with backoff and `later`, dead letters, promotion, the two-statement fenced
-requeue of a crashed node's tasks, node crashes with late (fenced) commands, and revive and discard.
+It follows the statements in `varde-core/.../engine/sql`: plain and `COALESCE` pushes, the transaction that ends an attempt
+and claims the next tasks (`settle.sql` or `complete.sql`, then `singular.sql` or `fair.sql`, then `lane_check.sql`), the
+unique index `run_queue_lane_uq` that hands out the running slots of a key, lost answers, nodes that crash or only lose
+their lease, housekeeping, and an operator who revives, discards and resumes.
 
-With `Fair = TRUE` it models `Ordering.FAIR` with `maxConcurrencyPerKey = Cap` instead: the same leases and 1-RTT
-`FOR SHARE` claims, where a claim takes up to `Cap` minus the key's running tasks from each key. `Mutex` and `ExecMutex` then allow `Cap` tasks per key, and `Order` does not apply.
+Claims also take an advisory lock per key. The model leaves it out, so it shows that the lock is not needed for safety: it
+sends concurrent claims to different keys, and keeps two claims from waiting for each other's slots.
 
 | Property | Meaning |
 |---|---|
-| `Mutex` | At most one task per key (`Cap` under `Fair`) is active or being activated |
-| `DeadLetterBlocks` | Under `LaneBlocking /= "none"`, no task for a key is active or being activated while a dead letter exists for that key |
-| `SuspendedBlocks` | Under `LaneBlocking = "dead_and_suspended"`, no task for a key is active or being activated while a suspended task exists for that key |
-| `ExecMutex`, `ExecHeld` | A live node's execution is the only one for its key, and nothing takes it from under the node |
-| `Order` | A claim never takes a task while a task the claim saw ahead of it is still ahead of it (the `Ordering.SINGULAR` contract, modulo the documented commit-order caveat) |
+| `Mutex` | A key never runs more tasks than its limit: one on `SINGULAR`, `maxConcurrencyPerKey` on `FAIR` |
+| `ExecMutex`, `ExecHeld` | The same for attempts on nodes that hold their lease, and nothing takes a task from such a node |
+| `DeadLetterBlocks` | With lane blocking, no task of a key runs while the key has a dead letter |
+| `SuspendedBlocks` | With `ON_DEAD_LETTER_AND_SUSPENDED`, no task of a key runs while the key has a suspended task |
+| `Order` | A claim never takes a task while one that it saw ahead of it is still ahead of it (`Ordering.SINGULAR`, except for the documented commit-order caveat) |
 | `NoLostTask` | Every task id is exactly one of queued, dead letter, settled, or an open insert |
 | `Drains` (liveness) | Once pushing stops, every queued task leaves the queue and every dead letter is handled |
 
-Admin `reprioritize` is deliberately outside the model: it is refused on `SINGULAR` topics, because the model (and
-the `Order` property) treats a task's `(priority, task id)` position in its key's line as fixed once pushed. Admin
-`reschedule` of a `SINGULAR` task is covered by the existing steps: a claimed task moved later is a waiting retry (it
-keeps its key's place, like a backoff), and a never-claimed one is a delayed push.
+Admin `reprioritize` is not in the model, because it is refused on `SINGULAR` topics. Admin `reschedule` is: a claimed task
+moved later is a retry that waits and keeps its place, and one never claimed is a delayed push.
 
 ## Running
 
 ```bash
 curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-java -cp tla2tools.jar tlc2.TLC -workers auto -config Shards.cfg Shards.tla          # safety, ~1.2M distinct states
-java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ShardsLiveness.cfg Shards.tla  # liveness, ~1.0M distinct states
-java -cp tla2tools.jar tlc2.TLC -workers auto -config ShardsFair.cfg Shards.tla      # FAIR, Cap = 2, three tasks, ~33M distinct states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config Claims.cfg Claims.tla              # SINGULAR, ~11M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config ClaimsLaneBlocking.cfg Claims.tla  # ~3M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config ClaimsFair.cfg Claims.tla          # ~13M states
+# A node that crashes, ~1.6M states, and retries, ~1.4M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLiveness.cfg Claims.tla
+java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLivenessRetry.cfg Claims.tla
 ```
 
-`.github/workflows/model.yml` runs all four configs (`ShardsLaneBlocking.cfg` too) when the model or workflow changes,
-and weekly. `ShardsFair.cfg` has ~33M distinct states, about 10 minutes on 6 cores.
+`.github/workflows/model.yml` runs all five when the model changes, and weekly.
 
 ## Counterexamples
 
-Each counterexample is replayed against Postgres in `TlaCounterexampleReplayTest` or `AutoCommitHotPathTest`.
-
-- **1-RTT `FOR SHARE` snapshot-before-lock vs. a shard that the same node lost and took back**
-  (`AutoCommitHotPathTest.singularOwnedForShareEpochFencesStaleSnapshotOfTheSameNode`).
-  Under `READ COMMITTED`, PostgreSQL takes the statement's MVCC snapshot before evaluating `FOR SHARE OF ss` on
-  `varde.singular_shard`. When the shard was stolen, claimed from and taken back by the
-  same node before `FOR SHARE` unblocked, `EvalPlanQual` re-checked only `(node_id, lease_until)` and
-  passed — allowing the 1-RTT claim to scan its stale pre-lock snapshot and activate a second task for the same key
-  (`UseEpoch = FALSE` violates `Mutex` at depth 15). Adding a monotonically incremented `varde.singular_shard.epoch`
-  checked in the `owned` CTE (`ss.epoch = u.epoch`) fences stale snapshots under `EvalPlanQual`.
-
-- **Priority vs. a waiting retry** (`waitingRetryOrdersByPriorityAndTaskId`). Previously, the candidate query
-  compared only `task_id` in the waiting-retry check, which held a higher-priority task behind a lower-priority
-  waiting retry while letting an earlier lower-priority task run ahead of it (and then ran the higher-priority task
-  ahead of the retry anyway once due).
-  The claim now compares `(priority DESC, task_id ASC)` consistently across ready tasks and
-  waiting retries, and `run_queue_lane_wait_idx` indexes `(topic_id, identifier, priority DESC, task_id ASC)`.
+- **A claim that started before the key was blocked.** With `LaneCheck = FALSE`, `ClaimsLaneBlocking.cfg` violates
+  `DeadLetterBlocks`: a claim takes its snapshot, another task of the key is claimed, runs and becomes a dead letter, and
+  then the claim takes the key's free slot. The unique index cannot see that, so `lane_check.sql` looks again with a new
+  snapshot in the same transaction. `TaskStoreTest.aClaimDoesNotPassWhatBlockedTheKeyWhileItRan` replays it in Postgres.

@@ -6,9 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
 import java.util.List;
-import java.util.Map;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.FeedSource;
@@ -127,8 +125,7 @@ class WebSourceOriginsTest {
             assertThatThrownBy(() -> loop.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10)).isInstanceOf(IOException.class).hasMessageContaining("redirects");
         }
         assertThat(own.paths().stream().filter("/loop"::equals)).hasSize(Http.MAX_REDIRECTS + 1);
-        HttpHeaders down = HttpHeaders.of(Map.of("Location", List.of("http://example.com/x?token=1")), (_, _) -> true);
-        assertThatThrownBy(() -> Http.redirect(URI.create("https://example.com/"), 301, down, 0))
+        assertThatThrownBy(() -> Http.redirect(URI.create("https://example.com/"), 301, "http://example.com/x?token=1", 0))
             .isInstanceOf(IOException.class).hasMessageContaining("HTTPS").hasMessageNotContaining("token");
     }
 

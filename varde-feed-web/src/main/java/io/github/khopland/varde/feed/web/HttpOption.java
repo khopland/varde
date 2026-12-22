@@ -19,12 +19,21 @@ public final class HttpOption {
     }
 
     /**
-     * The HTTP client to use. One of the source's own unless set, which is shut down when the source closes. The source
+     * The JDK's HTTP client to use; see {@link #transport} for any other. One of the source's own unless set, which is shut down when the source closes. The source
      * follows redirects itself, so with a {@link #header} the client may not: it would send it along to other origins.
      */
     public static HttpOption client(HttpClient client) {
         Objects.requireNonNull(client, "client");
         return new HttpOption(http -> http.given = client);
+    }
+
+    /**
+     * Sends the requests to the source's own origin with a client of your choice. Those to other origins, after a redirect or
+     * with {@link #followOtherOrigins}, still go with {@link #client}, since yours may add credentials to all it sends.
+     */
+    public static HttpOption transport(HttpTransport transport) {
+        Objects.requireNonNull(transport, "transport");
+        return new HttpOption(http -> http.transport = new GuardedTransport(transport));
     }
 
     /** A header every request to the source's own origin carries, such as {@code Authorization}. Others never get it. */

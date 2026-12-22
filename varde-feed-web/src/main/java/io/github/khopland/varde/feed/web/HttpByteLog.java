@@ -4,8 +4,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpResponse;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -20,9 +20,9 @@ record HttpByteLog(URI address, Http http) implements ByteLog {
 
     @Override
     public byte[] read(long offset, int max) throws Exception {
-        HttpResponse<InputStream> response = range(offset, offset + max - 1);
+        Http.Answer response = range(offset, offset + max - 1);
         try (InputStream in = response.body()) {
-            switch (response.statusCode()) {
+            switch (response.status()) {
                 case 206 -> {
                     if (contentRange(response, 1) != offset) {
                         throw new IOException("GET " + Http.safe(address) + " sent another range than the one from " + offset);
@@ -50,26 +50,26 @@ record HttpByteLog(URI address, Http http) implements ByteLog {
 
     @Override
     public long length() throws Exception {
-        HttpResponse<InputStream> response = range(0, 0);
+        Http.Answer response = range(0, 0);
         response.body().close();
-        long length = switch (response.statusCode()) {
+        long length = switch (response.status()) {
             case 206, 416 -> contentRange(response, 2);
-            case 200 -> response.headers().firstValueAsLong("Content-Length").orElse(Long.MAX_VALUE);
+            case 200 -> Long.parseLong(Objects.requireNonNullElse(response.header("Content-Length"), "" + Long.MAX_VALUE).strip());
             default -> Long.MAX_VALUE;
         };
         if (length == Long.MAX_VALUE) {
-            throw new IOException("GET " + Http.safe(address) + " answered " + response.statusCode() + " without saying how long it is");
+            throw new IOException("GET " + Http.safe(address) + " answered " + response.status() + " without saying how long it is");
         }
         return length;
     }
 
-    private HttpResponse<InputStream> range(long from, long to) throws IOException, InterruptedException {
-        return http.get(address, Map.of("Range", "bytes=" + from + "-" + to, "Cache-Control", "no-cache"));
+    private Http.Answer range(long from, long to) throws IOException, InterruptedException {
+        return http.get(address, Map.of("Range", "bytes=" + from + "-" + to, "Cache-Control", "no-cache", "Accept-Encoding", "identity"));
     }
 
     /** Where the range sent starts (1), or how long the log is (2); the largest number if the server doesn't say. */
-    private static long contentRange(HttpResponse<?> response, int group) throws IOException {
-        String header = response.headers().firstValue("Content-Range").orElse("");
+    private static long contentRange(Http.Answer response, int group) throws IOException {
+        String header = Objects.requireNonNullElse(response.header("Content-Range"), "");
         Matcher matcher = CONTENT_RANGE.matcher(header.strip());
         if (!matcher.matches()) {
             throw new IOException("Not a Content-Range: '" + header + "'");

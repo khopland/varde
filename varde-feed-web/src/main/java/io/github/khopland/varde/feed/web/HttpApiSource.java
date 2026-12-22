@@ -79,7 +79,7 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
     public Page<E, C> read(String partition, C cursor, int max) throws Exception {
         return http.page(size -> addresses.uri(cursor, size), max, response -> {
             byte[] body = http.body(response, http.maxSize, 200, 204, 304);
-            return response.statusCode() != 200 ? Page.empty(cursor)
+            return response.status() != 200 ? Page.empty(cursor)
                 : parser.parse(new String(body, StandardCharsets.UTF_8), cursor);
         });
     }

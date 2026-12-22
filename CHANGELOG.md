@@ -46,6 +46,9 @@ tasks first, then drop the schema or give this version another schema name. See
 - `PublishedFeed.appendAll(events, key)` stores many events with one statement.
 - `varde-feed-web`: `EntryDecoder.json(type)` reads the records of a log as JSON, and `HttpOption.header(name, supplier)`
   works for every web source.
+- `varde-feed-web`: `HttpOption.transport(HttpTransport)` lets a web source send its requests with any HTTP client, such as
+  one that signs them or gets tokens by itself. `varde-spring-boot-starter` has `RestClientTransport` for Spring's
+  `RestClient`. See [feeds](docs/feeds.md#using-your-own-http-client).
 - `FeedClient.partition(name)` narrows every action to one partition, and `peek` takes any `Position`.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
@@ -102,7 +105,8 @@ tasks first, then drop the schema or give this version another schema name. See
 - `varde-feed-rabbitmq`: when many messages wait, a consumer takes them, instead of one request for each message.
 - `varde-feed-web`: `HttpApiSource` and the other web sources give up on an answer after 30 seconds unless told otherwise.
   `AtomArchiveSource` follows a document's `prev-archive` link before its `next` link. `PublishedFeedSource` and
-  `HttpApiSource` ask for fewer entries when an answer is larger than `HttpOption.maxSize`, instead of failing.
+  `HttpApiSource` ask for fewer entries when an answer is larger than `HttpOption.maxSize`, instead of failing. A header
+  from `HttpOption.header` replaces the one a source sends by itself, such as `Accept`, instead of being sent next to it.
 - **Breaking:** a source is made with `of(...)` on its class and changed with methods that return a new one, instead of
   builders and facades. Web sources take `HttpOption`s:
 

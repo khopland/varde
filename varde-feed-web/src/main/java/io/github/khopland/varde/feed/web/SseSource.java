@@ -5,7 +5,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -14,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -173,13 +173,13 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
             if (!lastId.isEmpty()) {
                 sent.put("Last-Event-ID", lastId);
             }
-            HttpResponse<InputStream> response = http.get(stream, stream, sent, false);
+            Http.Answer response = http.get(stream, stream, sent, false);
             try (InputStream in = new BufferedInputStream(response.body())) {
-                String type = response.headers().firstValue("Content-Type").orElse("text/event-stream");
-                if (response.statusCode() != 200 && response.statusCode() != 204) {
-                    throw new IOException("GET " + Http.safe(stream) + " answered " + response.statusCode());
+                String type = Objects.requireNonNullElse(response.header("Content-Type"), "text/event-stream");
+                if (response.status() != 200 && response.status() != 204) {
+                    throw new IOException("GET " + Http.safe(stream) + " answered " + response.status());
                 }
-                if (response.statusCode() == 200 && !type.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
+                if (response.status() == 200 && !type.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
                     throw new IOException("GET " + Http.safe(stream) + " answered with " + type + ", not an event stream");
                 }
                 received.put(new Received(null, null, null));

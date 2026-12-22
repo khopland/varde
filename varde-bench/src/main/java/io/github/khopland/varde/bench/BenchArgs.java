@@ -33,6 +33,7 @@ final class BenchArgs {
      *   <li>{@code --sample-interval=<duration>}: time-series resolution (default 10 s)</li>
      *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
      *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
+     *   <li>{@code --phases=<name,...>}: the phases of {@code workflow} to run (all)</li>
      *   <li>{@code --singular-share=<0..1>} (0.3), {@code --retry-share=<0..1>} (0.02), {@code --dead-letter-share}
      *       (0) and {@code --listen=false}: the load mix, and whether workers hold a {@code LISTEN} connection</li>
      *   <li>{@code --keep-succeeded-days=<n>} (0): record succeeded tasks in {@code task_outcome} and keep them n days</li>
@@ -126,9 +127,9 @@ final class BenchArgs {
                 maxLoad = Double.parseDouble(value(arg));
             } else if (arg.equals("--allow-any-database")) {
                 allowAnyDatabase = true;
-            } else if (!arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")
+            } else if (!arg.startsWith("--phases=") && !arg.startsWith("--sweep-keys=") && !arg.startsWith("--sweep-active=")
                 && !arg.startsWith("--ramp-") && !LOAD_MIX_FLAGS.matcher(arg).lookingAt()) {
-                // Read from VardeBenchmark.Config.args() by SweepScenario, SustainedBenchmark.Ramp and SustainedBenchmark.Options.from
+                // Read from VardeBenchmark.Config.args() by WorkflowScenario, SweepScenario, SustainedBenchmark.Ramp and SustainedBenchmark.Options.from
                 throw new IllegalArgumentException("Unknown argument: " + arg);
             }
         }

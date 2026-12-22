@@ -294,7 +294,7 @@ public final class SpecResolver {
     }
 
     /** Equal to the JDK's own {@link ParameterizedType} of the same type, and it to this one. */
-    private record Generic(Class<?> rawType, @Nullable Type ownerType, List<Type> arguments) implements ParameterizedType {
+    record Generic(Class<?> rawType, @Nullable Type ownerType, List<Type> arguments) implements ParameterizedType {
         @Override
         public Type[] getActualTypeArguments() {
             return arguments.toArray(Type[]::new);

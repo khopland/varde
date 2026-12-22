@@ -4,7 +4,6 @@ export type BulkAction = 'retry' | 'cancel' | 'delete' | 'suspend' | 'resume';
 
 export interface Capabilities {
   flows: boolean;
-  flowAdmin?: boolean;
   feeds: boolean;
   feedAdmin?: boolean;
   schedules: boolean;
@@ -158,16 +157,15 @@ export interface FlowRunSummary {
 }
 
 export interface FlowEvent {
-  generation: number;
-  branchPath: string;
+  /** Its place in the journal. */
   seq: number;
+  /** The branch it is in, such as `items[3]`; empty for the main one. */
+  branchPath: string;
   kind: string;
   status: string;
-  stepName: string | null;
-  attempt?: number;
-  durationMs?: number | null;
+  stepName: string;
+  durationMs?: number;
   payloadJson: string | null;
-  errorJson?: string | null;
   createdAt: string;
 }
 
@@ -178,7 +176,7 @@ export interface FlowSignal {
   payloadJson: string | null;
   receivedAt: string;
   consumedAt: string | null;
-  consumedSeq?: number | null;
+  consumedStepPath?: string | null;
 }
 
 export interface FlowRunDetail {

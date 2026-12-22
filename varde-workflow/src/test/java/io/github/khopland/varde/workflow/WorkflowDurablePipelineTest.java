@@ -62,7 +62,7 @@ final class WorkflowDurablePipelineTest {
             return out;
         })
         .publish(new Stage("CHARGING"))
-        .stepConcurrent("charge", Charge.class, (run, _) -> {
+        .step("charge", Charge.class, (run, _) -> {
             chargeAttempts.incrementAndGet();
             return new Charge("chg-" + run.input().orderId(), run.input().cents());
         })
@@ -145,9 +145,9 @@ final class WorkflowDurablePipelineTest {
         })
         .build();
 
-    private final VardeWorkflows workflows = VardeWorkflows.of(WorkflowHandlers.of(
+    private final VardeWorkflows workflows = VardeWorkflows.of(
         orderHandler, fraudHandler, batchWaveHandler, sagaHandler, signalHandler, parallelHandler, continueHandler
-    ));
+    );
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()

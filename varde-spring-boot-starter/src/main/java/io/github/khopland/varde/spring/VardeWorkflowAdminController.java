@@ -70,10 +70,10 @@ public class VardeWorkflowAdminController {
         return ResponseEntity.of(admin().stepGraph(workflow));
     }
 
-    /** Runs per status, for one workflow or all of them. */
+    /** Runs per workflow and status. */
     @GetMapping("/counts")
-    public Map<RunStatus, Long> counts(@RequestParam(required = false) @Nullable String workflow) {
-        return admin().statusCounts(workflow);
+    public Map<String, Map<RunStatus, Long>> counts() {
+        return admin().statusCounts();
     }
 
     /** One page of runs, newest first, with the number of runs that match in all. */
@@ -89,21 +89,16 @@ public class VardeWorkflowAdminController {
         @RequestParam(defaultValue = "50") int limit,
         @RequestParam(defaultValue = "0") int offset
     ) {
-        WorkflowAdmin.RunQuery.Builder query = WorkflowAdmin.RunQuery.builder()
+        WorkflowAdmin.RunQuery query = WorkflowAdmin.RunQuery.all()
             .workflowName(workflow)
             .businessKey(businessKey)
             .businessKeyPrefix(businessKeyPrefix)
             .parentRunId(parentRunId)
-            .createdAfter(createdAfter)
-            .createdBefore(createdBefore)
-            .limit(limit)
-            .offset(offset);
-        if (status != null && !status.isEmpty()) {
-            query.status(status.toArray(RunStatus[]::new));
-        }
-        WorkflowAdmin.RunQuery built = query.build();
+            .created(createdAfter, createdBefore)
+            .statuses(status == null ? List.of() : status)
+            .page(limit, offset);
         WorkflowAdmin admin = admin();
-        return new RunsPage(admin.runs(built), admin.countRuns(built));
+        return new RunsPage(admin.runs(query), admin.countRuns(query));
     }
 
     @GetMapping("/runs/{runId}")
@@ -111,35 +106,25 @@ public class VardeWorkflowAdminController {
         return ResponseEntity.of(admin().run(runId));
     }
 
-    /** The run's journal for {@code generation}, its current one when left out. */
+    /** What the run has done since it last started from the beginning. */
     @GetMapping("/runs/{runId}/journal")
-    public List<WorkflowAdmin.JournalEntry> journal(
-        @PathVariable UUID runId,
-        @RequestParam(required = false) @Nullable Integer generation,
-        @RequestParam(defaultValue = "500") int limit
-    ) {
-        WorkflowAdmin admin = admin();
-        if (generation != null) {
-            return admin.journal(runId, generation, limit);
-        }
-        return admin.run(runId)
-            .map(info -> admin.journal(runId, info.generation(), limit))
-            .orElse(List.of());
+    public List<WorkflowAdmin.JournalEntry> journal(@PathVariable UUID runId) {
+        return admin().details(runId).map(WorkflowAdmin.RunDetails::journal).orElse(List.of());
     }
 
     @GetMapping("/runs/{runId}/signals")
-    public List<WorkflowAdmin.SignalInfo> signals(@PathVariable UUID runId, @RequestParam(defaultValue = "100") int limit) {
-        return admin().signals(runId, limit);
+    public List<WorkflowAdmin.SignalInfo> signals(@PathVariable UUID runId) {
+        return admin().details(runId).map(WorkflowAdmin.RunDetails::signals).orElse(List.of());
     }
 
     @GetMapping("/runs/{runId}/state")
-    public List<WorkflowAdmin.StateEntry> state(@PathVariable UUID runId, @RequestParam(defaultValue = "100") int limit) {
-        return admin().state(runId, limit);
+    public List<WorkflowAdmin.StateEntry> state(@PathVariable UUID runId) {
+        return admin().details(runId).map(WorkflowAdmin.RunDetails::state).orElse(List.of());
     }
 
     @GetMapping("/runs/{runId}/children")
-    public List<WorkflowAdmin.RunInfo> children(@PathVariable UUID runId, @RequestParam(defaultValue = "100") int limit) {
-        return admin().children(runId, limit);
+    public List<WorkflowAdmin.RunInfo> children(@PathVariable UUID runId) {
+        return admin().children(runId);
     }
 
     @PostMapping("/runs/{runId}/cancel")

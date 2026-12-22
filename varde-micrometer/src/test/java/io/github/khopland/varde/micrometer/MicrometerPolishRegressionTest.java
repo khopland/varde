@@ -112,7 +112,7 @@ class MicrometerPolishRegressionTest {
     void feedAndFlowMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
         VardeExtension ext = VardeExtension.create();
         VardeWorkflows flows = VardeWorkflows.builder()
-            .handler(new SampleWorkflow())
+            .handlers(new SampleWorkflow())
             .build();
         VardeFeeds feeds = VardeFeeds.builder()
             .handler(new SampleFeedHandler())
@@ -131,7 +131,7 @@ class MicrometerPolishRegressionTest {
             flowMetrics.bindTo(reg1);
             flowMetrics.bindTo(reg2);
 
-            RunHandle<Void> run = flows.workflow(SampleWorkflow.class).start("wf-1", "hello");
+            RunHandle<Void> run = flows.start(SampleWorkflow.class, "wf-1", "hello");
             WorkflowTester.of(flows, ext.tester()).runToEnd(run);
             feedMetrics.refreshNow();
             flowMetrics.refreshNow();
@@ -145,7 +145,6 @@ class MicrometerPolishRegressionTest {
 
             // Even after closing the underlying pool, scraping metrics must never throw and break /actuator/prometheus
             ext.varde().close();
-            flows.close();
             feeds.close();
             assertThat(reg1.get("varde.workflow.runs.attention").gauge().value()).isGreaterThanOrEqualTo(0.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);

@@ -29,6 +29,10 @@
       <artifactId>varde-junit</artifactId>
     </dependency>
     <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-workflow</artifactId>
+    </dependency>
+    <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
     </dependency>

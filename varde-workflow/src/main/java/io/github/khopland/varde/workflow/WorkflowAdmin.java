@@ -1,538 +1,346 @@
 package io.github.khopland.varde.workflow;
 
-import java.sql.Connection;
-import java.sql.SQLException;
+import static java.util.stream.Collectors.toMap;
+
+import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.workflow.Backend.Message;
+import io.github.khopland.varde.workflow.Backend.Save;
+import io.github.khopland.varde.workflow.Journal.Entry;
+import io.github.khopland.varde.workflow.RunStore.Found;
+import io.github.khopland.varde.workflow.Values.Stored;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.EnumSet;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.engine.ExtensionJdbc;
-
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
 
-/**
- * Operator API for inspecting and managing durable workflow runs, obtained via {@link VardeWorkflows#admin()}.
- */
+/** Looks into runs and changes them, for operators. */
 public final class WorkflowAdmin {
 
     private final VardeWorkflows workflows;
     private final @Nullable Duration queryTimeout;
 
-    WorkflowAdmin(VardeWorkflows workflows) {
-        this(workflows, null);
-    }
-
-    private WorkflowAdmin(VardeWorkflows workflows, @Nullable Duration queryTimeout) {
-        this.workflows = Objects.requireNonNull(workflows, "workflows");
+    WorkflowAdmin(VardeWorkflows workflows, @Nullable Duration queryTimeout) {
+        this.workflows = workflows;
         this.queryTimeout = queryTimeout;
     }
 
     public WorkflowAdmin withQueryTimeout(Duration timeout) {
-        if (!Objects.requireNonNull(timeout, "timeout").isPositive()) {
-            throw new IllegalArgumentException("A query timeout must be positive, not " + timeout);
-        }
-        return new WorkflowAdmin(workflows, timeout);
+        return new WorkflowAdmin(workflows, Checks.positive(timeout, "timeout"));
     }
 
-    private WorkflowAdminStore store() {
-        WorkflowStore base = workflows.runtime().store();
-        return new WorkflowAdminStore(queryTimeout == null ? base : base.withQueryTimeout(queryTimeout));
+    private RunStore store() {
+        RunStore store = workflows.engine().store;
+        return queryTimeout == null ? store : store.withQueryTimeout(queryTimeout);
     }
 
-    private static int checkLimit(int limit) {
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
-        return limit;
-    }
-
-    // -------------------------------------------------------------------------
-    // Queries
-    // -------------------------------------------------------------------------
+    // ---- looking ----
 
     public List<String> registeredWorkflows() {
-        return workflows.registeredWorkflowNames();
+        return workflows.definitions().keySet().stream().sorted().toList();
     }
 
-    /** Returns the static compiled step graph for {@code workflowName}, or empty if not registered. */
+    /** The steps of a workflow that this node has registered. */
     public Optional<List<StepDescriptor>> stepGraph(String workflowName) {
-        Objects.requireNonNull(workflowName, "workflowName");
-        WorkflowDefinition<?, ?> def = workflows.definitionByName(workflowName);
-        return def == null ? Optional.empty() : Optional.of(def.workflow().stepGraph());
+        return Optional.ofNullable(workflows.definitions().get(workflowName)).map(known -> known.workflow().stepGraph());
     }
 
     public Optional<RunInfo> run(UUID runId) {
-        Objects.requireNonNull(runId, "runId");
-        try {
-            return Optional.ofNullable(store().readRunInfo(runId));
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read run " + runId, e);
-        }
+        return Optional.ofNullable(store().find(runId)).map(Found::info);
     }
 
+    /** Runs that match, the newest first. */
     public List<RunInfo> runs(RunQuery query) {
-        Objects.requireNonNull(query, "query");
-        try {
-            return store().listRuns(query);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list workflow runs", e);
-        }
+        return store().list(query);
     }
 
+    /** How many runs match, without the limit and offset of the query. */
     public long countRuns(RunQuery query) {
-        Objects.requireNonNull(query, "query");
-        try {
-            return store().countRuns(query);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to count workflow runs", e);
-        }
+        return store().count(query).values().stream().flatMap(counts -> counts.values().stream()).mapToLong(Long::longValue).sum();
     }
 
-    public Map<RunStatus, Long> statusCounts(@Nullable String workflowName) {
-        try {
-            return store().statusCounts(workflowName);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to count workflow runs by status", e);
-        }
-    }
-
-    public List<JournalEntry> journal(UUID runId) {
-        Objects.requireNonNull(runId, "runId");
-        try {
-            WorkflowAdminStore adminStore = store();
-            RunInfo info = adminStore.readRunInfo(runId);
-            if (info == null) {
-                return List.of();
-            }
-            return adminStore.readJournal(runId, info.generation(), Integer.MAX_VALUE);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read journal of run " + runId, e);
-        }
-    }
-
-    public List<JournalEntry> journal(UUID runId, int generation) {
-        return journal(runId, generation, Integer.MAX_VALUE);
-    }
-
-    public List<JournalEntry> journal(UUID runId, int generation, int limit) {
-        Objects.requireNonNull(runId, "runId");
-        if (generation < 0) {
-            throw new IllegalArgumentException("generation must be >= 0");
-        }
-        checkLimit(limit);
-        try {
-            return store().readJournal(runId, generation, limit);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read journal of run " + runId, e);
-        }
-    }
-
-    public List<SignalInfo> signals(UUID runId) {
-        return signals(runId, Integer.MAX_VALUE);
-    }
-
-    public List<SignalInfo> signals(UUID runId, int limit) {
-        Objects.requireNonNull(runId, "runId");
-        checkLimit(limit);
-        try {
-            return store().readSignals(runId, limit);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read signals of run " + runId, e);
-        }
+    /** How many runs there are in each status, for each workflow that has runs. */
+    public Map<String, Map<RunStatus, Long>> statusCounts() {
+        return store().count(RunQuery.all());
     }
 
     public List<RunInfo> children(UUID parentRunId) {
-        return children(parentRunId, Integer.MAX_VALUE);
+        return runs(RunQuery.all().parentRunId(parentRunId).page(Integer.MAX_VALUE, 0));
     }
 
-    public List<RunInfo> children(UUID parentRunId, int limit) {
-        Objects.requireNonNull(parentRunId, "parentRunId");
-        checkLimit(limit);
-        try {
-            return store().readChildren(parentRunId, limit);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read children of run " + parentRunId, e);
+    /** What a run has done, received and published in its current generation. */
+    public Optional<RunDetails> details(UUID runId) {
+        RunStore store = store();
+        Found found = store.find(runId);
+        List<RunRow> runs = store.load(List.of(runId));
+        if (found == null || runs.isEmpty()) {
+            return Optional.empty();
         }
-    }
-
-    public List<StateEntry> state(UUID runId) {
-        return state(runId, Integer.MAX_VALUE);
-    }
-
-    public List<StateEntry> state(UUID runId, int limit) {
-        Objects.requireNonNull(runId, "runId");
-        checkLimit(limit);
-        try {
-            return store().readStateEntries(runId, limit);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to read state entries of run " + runId, e);
+        List<Entry> all = runs.getFirst().journal().entries();
+        Map<String, Entry> waits = all.stream().filter(e -> !e.isSignal() && e.ref() != null)
+            .collect(toMap(e -> String.valueOf(e.ref()), e -> e, (first, _) -> first));
+        Map<String, String> starts = all.stream().filter(e -> e.kind() == EventKind.CHILD_START)
+            .collect(toMap(e -> Journal.childPath(e.text()), Entry::path, (first, _) -> first));
+        List<JournalEntry> journal = new ArrayList<>();
+        List<SignalInfo> signals = new ArrayList<>();
+        List<StateEntry> state = new ArrayList<>();
+        Map<String, byte[]> payloads = new HashMap<>();
+        payloads.put("input", runs.getFirst().input.bytes());
+        if (found.output() != null) {
+            payloads.put("output", found.output().bytes());
         }
+        for (Entry entry : all) {
+            Stored value = entry.value();
+            String contentType = value == null ? null : value.contentType();
+            int size = value == null ? 0 : value.bytes().length;
+            String key;
+            if (entry.isSignal()) {
+                Entry wait = waits.get(entry.path());
+                key = "signal/" + Journal.taskOf(entry);
+                signals.add(new SignalInfo(Journal.taskOf(entry), String.valueOf(entry.name()), entry.ref(), contentType, size,
+                    entry.at(), wait == null ? null : wait.at(), wait == null ? null : wait.path()));
+            } else if (entry.isState()) {
+                key = "state/" + Journal.stateOf(entry);
+                if (value != null) {
+                    state.add(new StateEntry(Journal.stateOf(entry), contentType, size, entry.at()));
+                }
+            } else {
+                String path = shownPath(entry, starts);
+                key = "step/" + path;
+                if (path.indexOf(Journal.VALUE) < 0) {
+                    String name = entry.name() != null ? entry.name() : path.substring(path.lastIndexOf('/') + 1);
+                    journal.add(new JournalEntry(path, entry.kind(), name, entry.status(), value == null ? null : value.type(),
+                        contentType, size, entry.durationMs(), entry.at()));
+                }
+            }
+            if (value != null && entry.kind() != EventKind.CHILD_START) {
+                payloads.put(key, value.bytes());
+            }
+        }
+        return Optional.of(new RunDetails(found.info(), journal, signals, state, payloads));
     }
 
-    // -------------------------------------------------------------------------
-    // Operator actions
-    // -------------------------------------------------------------------------
+    /** A child has one path in the workflow, but several in the journal. */
+    private static String shownPath(Entry entry, Map<String, String> starts) {
+        String path = entry.kind() == EventKind.CHILD_DONE ? starts.getOrDefault(entry.path(), entry.path())
+            : entry.kind() == EventKind.COMPENSATION ? entry.path().substring(1) : entry.path();
+        return path.endsWith("/start") ? path.substring(0, path.length() - "/start".length()) : path;
+    }
 
+    // ---- changing ----
+
+    /** Asks a run to stop, see {@link WorkflowOperations#cancel(UUID, String)}. */
     public boolean cancel(UUID runId, @Nullable String reason) {
         return workflows.cancel(runId, reason);
     }
 
+    /** Ends a run at once. It undoes nothing, but its children are cancelled. */
     public boolean terminate(UUID runId, @Nullable String reason) {
-        Objects.requireNonNull(runId, "runId");
-        WorkflowRuntime rt = workflows.runtime();
-        WorkflowAdminStore adminStore = store();
-        Instant now = rt.now();
-        Optional<Varde.Pusher> pusher = ExtensionJdbc.inTransaction(
-            rt.dataSource(), "Failed to terminate run " + runId, conn -> {
-                RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null || !info.status().isOpen()) {
-                    return Optional.empty();
-                }
-                WorkflowDefinition<?, ?> def = workflows.definitionByName(info.workflowName());
-                Duration retention = def != null ? def.options().retention() : WorkflowOptions.DEFAULT_RETENTION;
-                WorkflowStore.FinishedParent fp = adminStore.terminate(conn, runId, reason, now, now.plus(retention));
-                if (fp == null) {
-                    return Optional.empty();
-                }
-                List<WorkflowStore.RunRef> cancelledChildren = rt.store().propagateCancel(conn, runId, reason, now);
-                Varde.Pusher p = rt.varde().on(conn);
-                if (fp.parentId() != null && fp.parentWorkflow() != null && fp.parentStatus() == RunStatus.WAITING) {
-                    WorkflowWaiter.enqueueDriverTask(
-                        p, WorkflowDefinition.TOPIC_PREFIX + fp.parentWorkflow(),
-                        fp.parentId(), StartOptions.defaults(), now);
-                }
-                for (WorkflowStore.RunRef child : cancelledChildren) {
-                    WorkflowWaiter.enqueueDriverTask(
-                        p, WorkflowDefinition.TOPIC_PREFIX + child.workflowName(),
-                        child.id(), StartOptions.defaults(), now);
-                }
-                return Optional.of(p);
-            });
-        if (pusher.isEmpty()) {
-            return false;
-        }
-        pusher.get().afterCommit();
-        return true;
+        Engine engine = workflows.engine();
+        return change(runId, RunStatus::isOpen, (run, messages) -> {
+            run.status = RunStatus.TERMINATED;
+            run.cancelRequested = true;
+            run.cancelReason = reason != null ? reason : run.cancelReason;
+            messages.addAll(engine.cancelChildren(run));
+            if (run.parent != null && run.parentWorkflow != null) {
+                messages.add(new Message(run.parentWorkflow, run.parent, Activation.result(run.id,
+                    new RunOutcome.Terminated<>(run.cancelReason), engine.now())));
+            }
+        });
     }
 
+    /** Continues a run that is {@link RunStatus#STUCK} or {@link RunStatus#COMPENSATION_FAILED}. */
     public boolean revive(UUID runId) {
-        Objects.requireNonNull(runId, "runId");
-        WorkflowRuntime rt = workflows.runtime();
-        WorkflowAdminStore adminStore = store();
-        Instant now = rt.now();
-        Optional<Varde.Pusher> pusher = ExtensionJdbc.inTransaction(
-            rt.dataSource(), "Failed to revive run " + runId, conn -> {
-                RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null) {
-                    return Optional.empty();
-                }
-                RunStatus toStatus;
-                if (info.status() == RunStatus.STUCK) {
-                    toStatus = RunStatus.RUNNING;
-                } else if (info.status() == RunStatus.COMPENSATION_FAILED) {
-                    toStatus = RunStatus.COMPENSATING;
-                } else {
-                    return Optional.empty();
-                }
-                if (!adminStore.revive(conn, runId, info.status(), toStatus, now)) {
-                    return Optional.empty();
-                }
-                Varde.Pusher p = rt.varde().on(conn);
-                WorkflowWaiter.enqueueDriverTask(
-                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
-                    runId, StartOptions.defaults(), now);
-                return Optional.of(p);
-            });
-        if (pusher.isEmpty()) {
-            return false;
-        }
-        pusher.get().afterCommit();
-        return true;
+        return change(runId, status -> status == RunStatus.STUCK || status == RunStatus.COMPENSATION_FAILED, (run, messages) -> {
+            run.status = run.status == RunStatus.STUCK ? RunStatus.RUNNING : RunStatus.COMPENSATING;
+            run.failures = 0;
+            messages.add(new Message(run.workflow, run.id, null));
+        });
     }
 
+    /** Continues a failed, cancelled, terminated or stuck run at the step it ended at. Steps that it has undone run again. */
     public boolean retryFromFailure(UUID runId) {
-        Objects.requireNonNull(runId, "runId");
-        WorkflowRuntime rt = workflows.runtime();
-        WorkflowAdminStore adminStore = store();
-        Instant now = rt.now();
-        Optional<Varde.Pusher> pusher;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
-                RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null || !adminStore.reopenSameGen(txConn, runId, now)) {
-                    return Optional.empty();
-                }
-                adminStore.clearCompensationEvents(txConn, runId, info.generation());
-                Varde.Pusher p = rt.varde().on(txConn);
-                WorkflowWaiter.enqueueDriverTask(
-                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
-                    runId, StartOptions.defaults(), now);
-                return Optional.of(p);
-            });
-        } catch (SQLException e) {
-            if ("23505".equals(e.getSQLState())) {
-                throw new IllegalStateException("Another run already claims its business key", e);
-            }
-            throw new VardeException("Failed to retry run " + runId + " from failure", e);
-        }
-        if (pusher.isEmpty()) {
-            return false;
-        }
-        pusher.get().afterCommit();
-        return true;
+        return reopen(runId, run -> {
+            Set<String> undone = new HashSet<>();
+            run.journal().entries(e -> e.kind() == EventKind.COMPENSATION)
+                .forEach(e -> undone.add(e.path().substring("/comp/".length())));
+            return e -> e.kind() != EventKind.COMPENSATION && !undone.contains(Journal.stepOf(e));
+        });
     }
 
-    public boolean rerunFromStart(UUID runId) {
-        Objects.requireNonNull(runId, "runId");
-        WorkflowRuntime rt = workflows.runtime();
-        WorkflowAdminStore adminStore = store();
-        Instant now = rt.now();
-        Optional<Varde.Pusher> pusher;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
-                RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null || !adminStore.reopenNextGen(txConn, runId, now)) {
-                    return Optional.empty();
-                }
-                adminStore.clearAllState(txConn, runId);
-                Varde.Pusher p = rt.varde().on(txConn);
-                WorkflowWaiter.enqueueDriverTask(
-                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
-                    runId, StartOptions.defaults(), now);
-                return Optional.of(p);
-            });
-        } catch (SQLException e) {
-            if ("23505".equals(e.getSQLState())) {
-                throw new IllegalStateException("Another run already claims its business key", e);
-            }
-            throw new VardeException("Failed to rerun " + runId + " from start", e);
-        }
-        if (pusher.isEmpty()) {
-            return false;
-        }
-        pusher.get().afterCommit();
-        return true;
-    }
-
-    /**
-     * Resets {@code runId} so {@code stepPath} and every step recorded at or after its ordinal are removed
-     * and re-executed. Signals consumed by removed steps are returned to the inbox.
-     */
+    /** Continues an ended or stuck run as if it had only done what comes before this step. */
     public boolean resetToStep(UUID runId, String stepPath) {
-        Objects.requireNonNull(runId, "runId");
-        Objects.requireNonNull(stepPath, "stepPath");
-        if (stepPath.isBlank()) {
-            throw new IllegalArgumentException("stepPath must not be blank");
-        }
-        WorkflowRuntime rt = workflows.runtime();
-        WorkflowAdminStore adminStore = store();
-        Instant now = rt.now();
-        Optional<Varde.Pusher> pusher;
-        try (Connection conn = rt.dataSource().getConnection()) {
-            pusher = ExtensionJdbc.inTransaction(conn, txConn -> {
-                RunInfo info = adminStore.readRunInfo(runId);
-                if (info == null) {
-                    return Optional.empty();
+        Checks.notBlank(stepPath, "stepPath");
+        return reopen(runId, run -> {
+            Set<String> kept = new HashSet<>();
+            for (Entry entry : run.journal().entries()) {
+                String step = Journal.stepOf(entry);
+                if (step.equals(stepPath) || step.startsWith(stepPath + "/") || step.startsWith(stepPath + "[")) {
+                    return e -> e.isLoose() || kept.contains(e.path());
                 }
-                Integer ordinal = adminStore.findStepOrdinal(txConn, runId, info.generation(), stepPath);
-                if (ordinal == null) {
-                    return Optional.empty();
-                }
-                if (!adminStore.reopenSameGen(txConn, runId, now)) {
-                    return Optional.empty();
-                }
-                adminStore.truncateFromOrdinal(txConn, runId, info.generation(), ordinal);
-                Varde.Pusher p = rt.varde().on(txConn);
-                WorkflowWaiter.enqueueDriverTask(
-                    p, WorkflowDefinition.TOPIC_PREFIX + info.workflowName(),
-                    runId, StartOptions.defaults(), now);
-                return Optional.of(p);
-            });
-        } catch (SQLException e) {
-            if ("23505".equals(e.getSQLState())) {
-                throw new IllegalStateException("Another run already claims its business key", e);
+                kept.add(entry.path());
             }
-            throw new VardeException("Failed to reset run " + runId + " to step '" + stepPath + "'", e);
-        }
-        if (pusher.isEmpty()) {
-            return false;
-        }
-        pusher.get().afterCommit();
-        return true;
+            return null;
+        });
     }
 
-    // -------------------------------------------------------------------------
-    // DTOs
-    // -------------------------------------------------------------------------
+    /** Starts an ended or stuck run over with the same input. */
+    public boolean rerunFromStart(UUID runId) {
+        return reopen(runId, run -> {
+            List<Entry> open = run.journal().openSignals();
+            run.generation++;
+            return open::contains;
+        });
+    }
 
+    /** Opens a run again with a part of its journal, or not at all if {@code selection} has none. */
+    private boolean reopen(UUID runId, Function<RunRow, @Nullable Predicate<Entry>> selection) {
+        return change(runId, status -> status.isTerminal() || status == RunStatus.STUCK, (run, messages) -> {
+            Predicate<Entry> selected = selection.apply(run);
+            if (selected == null) {
+                return;
+            }
+            List<Entry> kept = new ArrayList<>(run.journal().entries(selected));
+            // The result of a child that failed may have changed since, so the run must ask for it
+            Set<String> failed = new HashSet<>();
+            kept.removeIf(e -> e.kind() == EventKind.CHILD_DONE && e.status() == StepStatus.FAILED && failed.add(e.path()));
+            kept.replaceAll(e -> e.kind() == EventKind.CHILD_START && failed.contains(Journal.childPath(e.text()))
+                ? e.with(e.status(), e.value(), Activation.FOREIGN) : e);
+            run.replaceJournal(Journal.of(kept));
+            run.status = RunStatus.RUNNING;
+            run.failures = 0;
+            run.cancelRequested = false;
+            run.cancelReason = null;
+            run.error = null;
+            messages.add(new Message(run.workflow, run.id, null));
+        });
+    }
+
+    /** Changes the run and adds the messages that follow. Without messages for an open run, nothing has changed. */
+    private boolean change(UUID runId, Predicate<RunStatus> possible, BiConsumer<RunRow, List<Message>> change) {
+        Engine engine = workflows.engine();
+        while (true) {
+            List<RunRow> runs = store().load(List.of(runId));
+            if (runs.isEmpty() || !possible.test(runs.getFirst().status)) {
+                return false;
+            }
+            RunRow run = runs.getFirst();
+            List<Message> messages = new ArrayList<>();
+            change.accept(run, messages);
+            if (run.status.isOpen() && messages.isEmpty()) {
+                return false;
+            }
+            Instant now = engine.now();
+            try {
+                store().save(new Save(run, run.journal().unsaved(), now,
+                    run.status.isTerminal() ? now.plus(engine.retention(run.workflow)) : null, null, List.of(),
+                    messages, List.of(), List.of()));
+                if (run.status.isTerminal()) {
+                    engine.finished(run);
+                }
+                return true;
+            } catch (VardeException e) {
+                String state = RunStore.sqlState(e);
+                if (RunStore.KEY_TAKEN.equals(state)) {
+                    throw new IllegalStateException("Another run already claims its business key", e.getCause());
+                }
+                if (!RunStore.FENCE_LOST.equals(state)) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** {@code revision} counts the changes to the run. */
     public record RunInfo(
-        UUID id,
-        String workflowName,
-        String businessKey,
-        RunStatus status,
-        long activation,
-        int generation,
-        int workflowVersion,
-        @Nullable UUID parentRunId,
-        @Nullable String parentStepPath,
-        boolean cancelRequested,
-        @Nullable String cancelReason,
-        int failedActivations,
-        @Nullable WorkflowError error,
-        Instant createdAt,
-        Instant updatedAt,
-        @Nullable Instant finishedAt,
+        UUID id, String workflowName, String businessKey, RunStatus status, long revision, int generation, int workflowVersion,
+        @Nullable UUID parentRunId, boolean cancelRequested, @Nullable String cancelReason, int failedActivations,
+        @Nullable WorkflowError error, Instant createdAt, Instant updatedAt, @Nullable Instant finishedAt,
         @Nullable Instant expiresAt
     ) {}
 
     public record JournalEntry(
-        int generation,
-        String stepPath,
-        int ordinal,
-        EventKind kind,
-        String name,
-        short status,
-        int attempt,
-        @Nullable String valueType,
-        @Nullable String contentType,
-        int payloadBytes,
-        @Nullable WorkflowError error,
-        @Nullable Integer durationMs,
-        Instant createdAt
+        String stepPath, EventKind kind, String name, StepStatus status, @Nullable String valueType,
+        @Nullable String contentType, int payloadBytes, int durationMs, Instant createdAt
     ) {}
 
+    /** {@code consumedStepPath} is the step that waited for the signal. */
     public record SignalInfo(
-        long id,
-        String signalName,
-        @Nullable String dedupKey,
-        String contentType,
-        int payloadBytes,
-        Instant receivedAt,
-        @Nullable Instant consumedAt,
-        @Nullable String consumedStepPath
+        long id, String signalName, @Nullable String dedupKey, @Nullable String contentType, int payloadBytes, Instant receivedAt,
+        @Nullable Instant consumedAt, @Nullable String consumedStepPath
     ) {}
 
-    public record StateEntry(
-        String stateKey,
-        String contentType,
-        int payloadBytes,
-        Instant updatedAt
+    /**
+     * A run with everything in its row.
+     *
+     * @param payloads the stored bytes of {@code input}, {@code output}, {@code step/<path>}, {@code signal/<id>} and
+     *                 {@code state/<key>}
+     */
+    public record RunDetails(
+        RunInfo run, List<JournalEntry> journal, List<SignalInfo> signals, List<StateEntry> state, Map<String, byte[]> payloads
     ) {}
 
+    public record StateEntry(String stateKey, @Nullable String contentType, int payloadBytes, Instant updatedAt) {}
+
+    /** Which runs to find. What is null does not matter. */
     public record RunQuery(
-        @Nullable String workflowName,
-        @Nullable String businessKey,
-        @Nullable String businessKeyPrefix,
-        @Nullable UUID parentRunId,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Set<RunStatus> statuses,
-        int limit,
-        int offset
+        @Nullable String workflowName, @Nullable String businessKey, @Nullable String businessKeyPrefix,
+        @Nullable UUID parentRunId, @Nullable Instant createdAfter, @Nullable Instant createdBefore,
+        Set<RunStatus> statuses, int limit, int offset
     ) {
         public RunQuery {
-            if (limit < 1) {
-                throw new IllegalArgumentException("limit must be >= 1");
-            }
-            if (offset < 0) {
-                throw new IllegalArgumentException("offset must be >= 0");
-            }
+            Checks.atLeast(1, limit, "limit");
+            Checks.atLeast(0, offset, "offset");
         }
 
+        /** The 50 newest runs. The methods return a query for some of them, or for another page. */
         public static RunQuery all() {
-            return builder().build();
+            return new RunQuery(null, null, null, null, null, null, Set.of(), 50, 0);
         }
 
-        public static Builder builder() {
-            return new Builder();
+        public RunQuery workflowName(@Nullable String name) {
+            return new RunQuery(name, businessKey, businessKeyPrefix, parentRunId, createdAfter, createdBefore,
+                statuses, limit, offset);
         }
 
-        public static final class Builder {
-            private @Nullable String workflowName;
-            private @Nullable String businessKey;
-            private @Nullable String businessKeyPrefix;
-            private @Nullable UUID parentRunId;
-            private @Nullable Instant createdAfter;
-            private @Nullable Instant createdBefore;
-            private @Nullable EnumSet<RunStatus> statuses;
-            private int limit = 50;
-            private int offset = 0;
+        public RunQuery businessKey(@Nullable String key) {
+            return new RunQuery(workflowName, key, businessKeyPrefix, parentRunId, createdAfter, createdBefore,
+                statuses, limit, offset);
+        }
 
-            private Builder() {}
+        public RunQuery businessKeyPrefix(@Nullable String prefix) {
+            return new RunQuery(workflowName, businessKey, prefix, parentRunId, createdAfter, createdBefore,
+                statuses, limit, offset);
+        }
 
-            public Builder workflowName(@Nullable String workflowName) {
-                this.workflowName = workflowName;
-                return this;
-            }
+        public RunQuery parentRunId(@Nullable UUID parent) {
+            return new RunQuery(workflowName, businessKey, businessKeyPrefix, parent, createdAfter, createdBefore,
+                statuses, limit, offset);
+        }
 
-            public Builder businessKey(@Nullable String businessKey) {
-                this.businessKey = businessKey;
-                return this;
-            }
+        public RunQuery created(@Nullable Instant from, @Nullable Instant to) {
+            return new RunQuery(workflowName, businessKey, businessKeyPrefix, parentRunId, from, to,
+                statuses, limit, offset);
+        }
 
-            public Builder businessKeyPrefix(@Nullable String businessKeyPrefix) {
-                this.businessKeyPrefix = businessKeyPrefix;
-                return this;
-            }
+        public RunQuery statuses(Collection<RunStatus> any) {
+            return new RunQuery(workflowName, businessKey, businessKeyPrefix, parentRunId, createdAfter, createdBefore,
+                Set.copyOf(any), limit, offset);
+        }
 
-            public Builder parentRunId(@Nullable UUID parentRunId) {
-                this.parentRunId = parentRunId;
-                return this;
-            }
-
-            public Builder createdAfter(@Nullable Instant createdAfter) {
-                this.createdAfter = createdAfter;
-                return this;
-            }
-
-            public Builder createdBefore(@Nullable Instant createdBefore) {
-                this.createdBefore = createdBefore;
-                return this;
-            }
-
-            public Builder statuses(java.util.Collection<RunStatus> statuses) {
-                Objects.requireNonNull(statuses, "statuses");
-                for (RunStatus status : statuses) {
-                    status(status);
-                }
-                return this;
-            }
-
-            public Builder status(RunStatus... statuses) {
-                Objects.requireNonNull(statuses, "statuses");
-                for (RunStatus status : statuses) {
-                    Objects.requireNonNull(status, "status");
-                    if (this.statuses == null) {
-                        this.statuses = EnumSet.of(status);
-                    } else {
-                        this.statuses.add(status);
-                    }
-                }
-                return this;
-            }
-
-            public Builder limit(int limit) {
-                this.limit = limit;
-                return this;
-            }
-
-            public Builder offset(int offset) {
-                this.offset = offset;
-                return this;
-            }
-
-            public RunQuery build() {
-                return new RunQuery(workflowName, businessKey, businessKeyPrefix, parentRunId,
-                    createdAfter, createdBefore, statuses == null ? null : Set.copyOf(statuses), limit, offset);
-            }
+        public RunQuery page(int most, int skip) {
+            return new RunQuery(workflowName, businessKey, businessKeyPrefix, parentRunId, createdAfter, createdBefore,
+                statuses, most, skip);
         }
     }
 }

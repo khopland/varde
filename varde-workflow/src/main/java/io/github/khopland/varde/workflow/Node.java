@@ -1,0 +1,128 @@
+package io.github.khopland.varde.workflow;
+
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.workflow.Workflow.Context;
+import io.github.khopland.varde.workflow.Workflow.Run;
+import io.github.khopland.varde.workflow.Workflow.RunStep;
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiPredicate;
+import org.jspecify.annotations.Nullable;
+
+/** A named node of a compiled workflow. The builder fills in the options after it has added the node. */
+final class Node<I> {
+
+    /** What a node does. */
+    sealed interface Body<I> {}
+
+    /** The code of a step. A batch step returns a map from run id to result. */
+    @FunctionalInterface
+    interface Code<I> {
+        @Nullable Object run(@Nullable Connection conn, List<Run<I>> runs, Context ctx) throws Exception;
+    }
+
+    /**
+     * Runs code and records its result. {@code batch} code runs for all runs that are at the step, {@code sql} code in the
+     * transaction that records it; {@code pure} code may run again, so the steps before it need not be saved first.
+     */
+    record Call<I>(Code<I> code, boolean batch, boolean sql, boolean pure) implements Body<I> {}
+
+    /** Waits for one of some signals, or until a deadline. */
+    record Await<I>(List<Expected<I>> signals, @Nullable RunStep<I, Instant> deadline) implements Body<I> {}
+
+    record Expected<I>(String signal, Class<?> type, BiPredicate<Run<I>, @Nullable Object> filter) {}
+
+    record Child<I>(WorkflowDescriptor<?, ?> workflow, RunStep<I, ?> input, ChildOptions options, boolean awaited)
+        implements Body<I> {}
+
+    /** Waits for the child that the step {@code start} started. */
+    record AwaitChild<I>(String start) implements Body<I> {}
+
+    /** Runs the first branch if the condition holds, and the second if not. */
+    record When<I>(RunStep<I, Boolean> condition) implements Body<I> {}
+
+    /** Runs every branch, or the only branch once for each item. The first branch to complete ends a race. */
+    record Fork<I>(@Nullable Items<I> items, boolean race) implements Body<I> {}
+
+    record Items<I>(RunStep<I, ? extends List<?>> items, Workflow.Key<?> item, Workflow.@Nullable Key<?> results) {}
+
+    record Undo<I>(String name, Workflow.RunAction<I> action) {}
+
+    /** The step of a {@code mapParallel}, whose result only {@link Fork} reads. */
+    static final String MAPPER = "map";
+
+    final String name;
+    final String kind;
+    Body<I> body;
+    final Workflow.@Nullable Key<?> output;
+    final List<List<Node<I>>> branches;
+    /** Its place in the whole workflow. */
+    int order;
+    int concurrency;
+    @Nullable RetryPolicy retry;
+    @Nullable Duration timeout;
+    Workflow.@Nullable RunErrorHandler<I> errorHandler;
+    @Nullable RunStep<I, WorkflowDecision> onTimeout;
+    @Nullable Undo<I> undo;
+
+    Node(String name, String kind, Body<I> body, Workflow.@Nullable Key<?> output, List<List<Node<I>>> branches) {
+        Checks.notBlank(name, "step name");
+        Checks.that(name.chars().noneMatch(c -> c == '/' || c == '[' || c == ']' || c == Journal.VALUE),
+            "Step name '" + name + "' must not contain '/', '[', ']' or a line break");
+        this.name = name;
+        this.kind = kind;
+        this.body = body;
+        this.output = output;
+        this.branches = branches;
+    }
+
+    /** What the journal says that a step did. */
+    EventKind event() {
+        return switch (kind) {
+            case "PUSH" -> EventKind.PUSH;
+            case "PUBLISH", "CLEAR_STATE" -> EventKind.STATE;
+            case "TRANSACT", "TRANSACT_BATCH" -> EventKind.TRANSACT;
+            case "AWAIT_SIGNAL" -> EventKind.SIGNAL;
+            case "AWAIT_ANY" -> EventKind.WAIT_ANY;
+            case "SLEEP" -> EventKind.TIMER;
+            default -> EventKind.STEP;
+        };
+    }
+
+    boolean isBatch() {
+        return body instanceof Call<I> call && call.batch();
+    }
+
+    /** What comes before the names of the nodes in a branch. */
+    String branchPrefix(String path, int branch) {
+        return switch (body) {
+            case When<I> _ -> path + (branch == 0 ? "/then/" : "/else/");
+            case Fork<I>(Items<I> items, _) when items != null -> path + "[" + branch + "]/";
+            default -> path + "/" + branch + "/";
+        };
+    }
+
+    /** Numbers the nodes, checks their names, and describes them. */
+    static <I> List<StepDescriptor> describe(List<Node<I>> nodes, String prefix, int[] count) {
+        List<StepDescriptor> out = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (Node<I> node : nodes) {
+            String path = prefix + node.name;
+            Checks.that(names.add(node.name), "Duplicate workflow step path: '" + path + "'");
+            node.order = count[0]++;
+            List<StepDescriptor> children = new ArrayList<>();
+            for (int i = 0; i < node.branches.size(); i++) {
+                String branch = node.body instanceof Fork<I> f && f.items() != null ? path + "[*]/" : node.branchPrefix(path, i);
+                children.addAll(describe(node.branches.get(i), branch, count));
+            }
+            out.add(new StepDescriptor(path, node.name, node.kind, node.isBatch(),
+                node.undo == null ? null : node.undo.name(), children));
+        }
+        return out;
+    }
+}

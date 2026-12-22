@@ -1,110 +1,144 @@
 package io.github.khopland.varde.workflow;
 
-import java.sql.Connection;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-
 import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
-
+import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.workflow.Node.Await;
+import io.github.khopland.varde.workflow.Node.AwaitChild;
+import io.github.khopland.varde.workflow.Node.Body;
+import io.github.khopland.varde.workflow.Node.Call;
+import io.github.khopland.varde.workflow.Node.Child;
+import io.github.khopland.varde.workflow.Node.Code;
+import io.github.khopland.varde.workflow.Node.Expected;
+import io.github.khopland.varde.workflow.Node.Fork;
+import io.github.khopland.varde.workflow.Node.Items;
+import io.github.khopland.varde.workflow.Node.When;
+import java.lang.reflect.ParameterizedType;
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The compiled durable pipeline of a {@link WorkflowHandler}, built with {@link #builder()} or
- * {@link #forSpec(Class)}.
+ * The steps of a workflow, built with {@link #forSpec(Class)} or in {@link WorkflowHandler#workflow}. A run records each
+ * step that it completes in Postgres, and does not run that step again after a crash, a retry or a wait.
  *
- * <p>Mirrors {@link io.github.khopland.varde.Pipeline} in structure and batch processing, with every
- * durable step checkpointed in Postgres ({@code varde.workflow_event}) under its unique step path.
- * Claimed runs in a batch coalesce as they advance through the pipeline, sharing bulk lookups,
- * bulk external calls, and bulk fenced checkpoint commits.
- *
- * @param <I> workflow input type
- * @param <O> workflow output type ({@link Void} for workflows without a result)
+ * @param <I> the input of a run
+ * @param <O> what a run returns, {@link Void} for nothing
  */
-public final class Workflow<I, O> {
+public final class Workflow<I, O> implements WorkflowHandler<I, O> {
 
-    /**
-     * The deterministic idempotency key of the workflow step running on this thread, or empty outside a step.
-     */
-    public static Optional<String> currentIdempotencyKey() {
-        return WorkflowScope.currentIdempotencyKey();
+    private static final ScopedValue<String> IDEMPOTENCY_KEY = ScopedValue.newInstance();
+
+    private final @Nullable Class<? extends WorkflowSpec<I, O>> spec;
+    private final Consumer<WorkflowOptions.Builder> options;
+    private final List<Node<I>> nodes;
+    private final RunStep<I, O> output;
+    private final List<StepDescriptor> stepGraph;
+
+    private Workflow(Builder<I, O> builder, RunStep<I, O> output) {
+        this.spec = builder.spec;
+        this.options = builder.options;
+        this.nodes = builder.nodes();
+        this.output = output;
+        this.stepGraph = Node.describe(nodes, "", new int[1]);
     }
 
-    /**
-     * Type-safe key distinguishing multiple values of the same Java type or generic types in {@link Context}.
-     *
-     * @param <C> value type
-     */
-    public static final class Key<C> {
-        private final String name;
-        private final Class<C> rawClass;
-        private final TypeRef<C> typeRef;
+    /** Builds the workflow of a spec without a handler class of its own. */
+    public static <I, O> Builder<I, O> forSpec(Class<? extends WorkflowSpec<I, O>> spec) {
+        WorkflowDescriptor.resolve(spec);
+        return new Builder<>(spec);
+    }
 
-        private Key(String name, Class<C> rawClass, TypeRef<C> typeRef) {
-            this.name = requireNonBlank(name, "name");
-            this.rawClass = Objects.requireNonNull(rawClass, "rawClass");
-            this.typeRef = Objects.requireNonNull(typeRef, "typeRef");
-        }
+    /** Runs a workflow in memory, for unit tests. */
+    public static <I, O> WorkflowRunner<I, O> runner(WorkflowHandler<I, O> handler) {
+        return new WorkflowRunner<>(handler);
+    }
+
+    /** The idempotency key of the step that runs on this thread, if any. */
+    public static Optional<String> currentIdempotencyKey() {
+        return IDEMPOTENCY_KEY.isBound() ? Optional.of(IDEMPOTENCY_KEY.get()) : Optional.empty();
+    }
+
+    static <R extends @Nullable Object> R withIdempotencyKey(String key, ScopedValue.CallableOp<R, Exception> code)
+        throws Exception {
+        return ScopedValue.where(IDEMPOTENCY_KEY, key).call(code);
+    }
+
+    @Override
+    public @Nullable Class<? extends WorkflowSpec<I, O>> workflowSpec() {
+        return spec;
+    }
+
+    @Override
+    public void configure(WorkflowOptions.Builder builder) {
+        options.accept(builder);
+    }
+
+    @Override
+    public Workflow<I, O> workflow(Builder<I, O> steps) {
+        return this;
+    }
+
+    /** The steps, as a tree. */
+    public List<StepDescriptor> stepGraph() {
+        return stepGraph;
+    }
+
+    List<Node<I>> nodes() {
+        return nodes;
+    }
+
+    RunStep<I, O> output() {
+        return output;
+    }
+
+    /** Names a value in a {@link Context}, to tell values of one class apart or to say what a generic one holds. */
+    public record Key<C>(@Nullable String name, TypeRef<C> type) {
 
         public static <C> Key<C> of(String name, Class<C> type) {
-            Objects.requireNonNull(type, "type");
-            return new Key<>(name, type, TypeRef.of(type));
+            return of(name, TypeRef.of(type));
         }
 
-        @SuppressWarnings("unchecked")
         public static <C> Key<C> of(String name, TypeRef<C> type) {
-            Objects.requireNonNull(type, "type");
-            Class<C> raw = (Class<C>) CheckpointValues.rawClass(type.type());
-            return new Key<>(name, raw, type);
+            return new Key<>(Checks.notBlank(name, "name"), type);
         }
 
-        public String name() {
-            return name;
+        /** The key of the values that have none. */
+        static <C> Key<C> of(Class<C> type) {
+            return of(TypeRef.of(type));
         }
 
-        public Class<C> rawClass() {
-            return rawClass;
+        static <C> Key<C> of(TypeRef<C> type) {
+            return new Key<>(null, type);
         }
 
-        public TypeRef<C> typeRef() {
-            return typeRef;
+        Class<?> rawClass() {
+            return Values.rawClass(type.type());
         }
 
-        @Override
-        public boolean equals(@Nullable Object o) {
-            return this == o || (o instanceof Key<?> other && name.equals(other.name) && rawClass.equals(other.rawClass));
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * rawClass.hashCode() + name.hashCode();
+        String slot() {
+            return name == null ? rawClass().getName() : rawClass().getName() + Journal.VALUE + name;
         }
 
         @Override
         public String toString() {
-            return rawClass.getSimpleName() + "[" + name + "]";
+            return name == null ? rawClass().getName() : rawClass().getName() + " '" + name + "'";
         }
     }
 
-    /**
-     * Per-run handle passed to workflow steps (mirrors {@link io.github.khopland.varde.Task} in {@code Pipeline}).
-     *
-     * @param <I> workflow input type
-     */
+    /** A run at one of its steps. */
     public interface Run<I> {
         UUID id();
 
@@ -112,19 +146,22 @@ public final class Workflow<I, O> {
 
         String businessKey();
 
+        /** How often the run has started from the beginning, by {@code continueAsNew} or an operator. */
         int generation();
 
+        /** {@link WorkflowOptions#version} when the run started. */
         int workflowVersion();
 
-        @Nullable I input();
+        /** The input, which is null only if the run was started with null. */
+        I input();
 
-        /** Deterministic key {@code "<workflow>/<runId>[/g<gen>]/<stepPath>"} for external idempotency. */
+        /** The same key each time this run is at this step: {@code workflow/run/step}. */
         String idempotencyKey();
 
-        /** Engine clock time for this step execution. */
+        /** The engine's time. */
         Instant now();
 
-        /** Deterministic UUID for this step execution. */
+        /** The same id each time this run is at this step. */
         UUID uuid();
 
         boolean isCancelRequested();
@@ -133,274 +170,73 @@ public final class Workflow<I, O> {
     }
 
     /**
-     * Per-batch and per-run context passed to every workflow step (mirrors {@code Pipeline.Context}).
-     *
-     * <p>Batch-wide values (populated by {@code prefetch}) live in memory for the current activation.
-     * Per-run values (produced by durable steps or registered via {@link #register(Run, Class, Object)})
-     * are persisted in Postgres with the step's checkpoint and restored automatically on later activations.
+     * The values that a step can use. A step's result, and what it registers for a run, is stored with the step and is there
+     * for all later steps of that run. What is registered without a run is shared by the batch and lost when the runs wait.
      */
     public static final class Context {
+        private final Scope shared = new Scope(null);
 
-        record Slot(Class<?> type, @Nullable String qualifier) {
-            String describe() {
-                return qualifier == null
-                    ? type.getName()
-                    : type.getName() + " (qualifier '" + qualifier + "')";
-            }
-
-            String requireCall(@Nullable String runArg) {
-                String args = qualifier == null
-                    ? type.getSimpleName() + ".class"
-                    : type.getSimpleName() + ".class, \"" + qualifier + "\"";
-                return runArg == null ? "require(" + args + ")" : "require(" + runArg + ", " + args + ")";
-            }
-        }
-
-        @FunctionalInterface
-        interface StatePublisher {
-            void publish(UUID runId, Class<?> stateType, @Nullable Object value);
-        }
-
-        private final String workflowName;
-        private final Set<UUID> runIds;
-        private final StatePublisher statePublisher;
-        private final ConcurrentHashMap<Slot, Object> batchValues;
-        private final ConcurrentHashMap<UUID, ConcurrentHashMap<Slot, Object>> runValues;
-        private final ConcurrentHashMap<UUID, List<ExtraSlot>> pendingExtraSlots;
-        private final @Nullable Map<Slot, Object> scopedOverrides;
-
-        record ExtraSlot(Slot slot, TypeRef<?> typeRef, Object value) {}
-
-        Context(String workflowName, Set<UUID> runIds, StatePublisher statePublisher) {
-            this.workflowName = Objects.requireNonNull(workflowName, "workflowName");
-            this.runIds = Set.copyOf(runIds);
-            this.statePublisher = Objects.requireNonNull(statePublisher, "statePublisher");
-            this.batchValues = new ConcurrentHashMap<>();
-            this.runValues = new ConcurrentHashMap<>();
-            this.pendingExtraSlots = new ConcurrentHashMap<>();
-            this.scopedOverrides = null;
-        }
-
-        private Context(Context parent, Map<Slot, Object> scopedOverrides) {
-            this.workflowName = parent.workflowName;
-            this.runIds = parent.runIds;
-            this.statePublisher = parent.statePublisher;
-            this.batchValues = parent.batchValues;
-            this.runValues = parent.runValues;
-            this.pendingExtraSlots = parent.pendingExtraSlots;
-            this.scopedOverrides = Map.copyOf(scopedOverrides);
-        }
-
-        Context withScopedOverride(Slot slot, Object value) {
-            Map<Slot, Object> merged = scopedOverrides != null ? new LinkedHashMap<>(scopedOverrides) : new LinkedHashMap<>();
-            merged.put(slot, value);
-            return new Context(this, merged);
-        }
-
-        // ---- Batch-wide ephemeral slots (prefetch) ----
+        Context() {}
 
         public <C> void register(Class<C> type, C value) {
-            Objects.requireNonNull(type, "type");
-            Objects.requireNonNull(value, "value");
-            registerBatchSlot(new Slot(type, null), value);
-        }
-
-        public <C> void register(Class<C> type, String qualifier, C value) {
-            Objects.requireNonNull(type, "type");
-            String q = requireNonBlank(qualifier, "qualifier");
-            Objects.requireNonNull(value, "value");
-            registerBatchSlot(new Slot(type, q), value);
+            register(Key.of(type), value);
         }
 
         public <C> void register(Key<C> key, C value) {
-            Objects.requireNonNull(key, "key");
-            register(key.rawClass(), key.name(), value);
-        }
-
-        private void registerBatchSlot(Slot slot, Object value) {
-            batchValues.put(slot, value);
+            shared.put(key.slot(), Objects.requireNonNull(value, "value"));
         }
 
         public <C> Optional<C> probe(Class<C> type) {
-            Objects.requireNonNull(type, "type");
-            Object val = batchValues.get(new Slot(type, null));
-            return val != null ? Optional.of(type.cast(val)) : Optional.empty();
+            return probe(Key.of(type));
         }
 
-        public <C> Optional<C> probe(Class<C> type, String qualifier) {
-            Objects.requireNonNull(type, "type");
-            Object val = batchValues.get(new Slot(type, requireNonBlank(qualifier, "qualifier")));
-            return val != null ? Optional.of(type.cast(val)) : Optional.empty();
-        }
-
-        @SuppressWarnings("unchecked")
         public <C> Optional<C> probe(Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            Object val = batchValues.get(new Slot(key.rawClass(), key.name()));
-            return val != null ? Optional.of((C) val) : Optional.empty();
+            return Optional.ofNullable(shared.get(key));
         }
 
         public <C> C require(Class<C> type) {
-            return probe(type).orElseThrow(() -> missingBatch(new Slot(type, null)));
-        }
-
-        public <C> C require(Class<C> type, String qualifier) {
-            String q = requireNonBlank(qualifier, "qualifier");
-            return probe(type, q).orElseThrow(() -> missingBatch(new Slot(type, q)));
+            return require(Key.of(type));
         }
 
         public <C> C require(Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return probe(key).orElseThrow(() -> missingBatch(new Slot(key.rawClass(), key.name())));
+            return probe(key).orElseThrow(() -> new IllegalStateException("Nothing registered " + key
+                + " for the batch; if a step produced it for a run, use require(run, ...)"));
         }
-
-        private IllegalStateException missingBatch(Slot slot) {
-            for (ConcurrentHashMap<Slot, Object> perRun : runValues.values()) {
-                if (perRun.containsKey(slot)) {
-                    return new IllegalStateException(
-                        "No batch context registered for " + slot.describe() + " on workflow '" + workflowName
-                            + "', but it is registered per-run; use " + slot.requireCall("run"));
-                }
-            }
-            return new IllegalStateException(
-                "No context registered for " + slot.describe() + " on workflow '" + workflowName + "'");
-        }
-
-        // ---- Per-run durable slots ----
 
         public <C> void register(Run<?> run, Class<C> type, C value) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(type, "type");
-            Objects.requireNonNull(value, "value");
-            registerRunSlot(run.id(), new Slot(type, null), TypeRef.of(type), value, true);
-        }
-
-        public <C> void register(Run<?> run, Class<C> type, String qualifier, C value) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(type, "type");
-            String q = requireNonBlank(qualifier, "qualifier");
-            Objects.requireNonNull(value, "value");
-            registerRunSlot(run.id(), new Slot(type, q), TypeRef.of(type), value, true);
+            register(run, Key.of(type), value);
         }
 
         public <C> void register(Run<?> run, Key<C> key, C value) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(value, "value");
-            registerRunSlot(run.id(), new Slot(key.rawClass(), key.name()), key.typeRef(), value, true);
-        }
-
-        void putRestored(UUID runId, Slot slot, Object value) {
-            runValues.computeIfAbsent(runId, _ -> new ConcurrentHashMap<>()).put(slot, value);
-        }
-
-        void registerRunSlot(UUID runId, Slot slot, TypeRef<?> typeRef, Object value, boolean trackExtra) {
-            if (!runIds.contains(runId)) {
-                throw new IllegalArgumentException("Run " + runId + " does not belong to this batch");
-            }
-            runValues.computeIfAbsent(runId, _ -> new ConcurrentHashMap<>()).put(slot, value);
-            if (trackExtra) {
-                pendingExtraSlots.computeIfAbsent(runId, _ -> java.util.Collections.synchronizedList(new ArrayList<>()))
-                    .add(new ExtraSlot(slot, typeRef, value));
-            }
-        }
-
-        List<ExtraSlot> drainExtraSlots(UUID runId) {
-            List<ExtraSlot> extras = pendingExtraSlots.remove(runId);
-            return extras == null ? List.of() : List.copyOf(extras);
-        }
-
-        void clearExtraSlots(UUID runId) {
-            pendingExtraSlots.remove(runId);
+            Visit.of(run).register(key, Objects.requireNonNull(value, "value"));
         }
 
         public <C> Optional<C> probe(Run<?> run, Class<C> type) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(type, "type");
-            return probeRunSlot(run.id(), type, new Slot(type, null));
+            return probe(run, Key.of(type));
         }
 
-        public <C> Optional<C> probe(Run<?> run, Class<C> type, String qualifier) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(type, "type");
-            return probeRunSlot(run.id(), type, new Slot(type, requireNonBlank(qualifier, "qualifier")));
-        }
-
-        @SuppressWarnings("unchecked")
         public <C> Optional<C> probe(Run<?> run, Key<C> key) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(key, "key");
-            Slot slot = new Slot(key.rawClass(), key.name());
-            if (scopedOverrides != null && scopedOverrides.containsKey(slot)) {
-                return Optional.of((C) scopedOverrides.get(slot));
-            }
-            ConcurrentHashMap<Slot, Object> perRun = runValues.get(run.id());
-            if (perRun == null) {
-                return Optional.empty();
-            }
-            Object val = perRun.get(slot);
-            return val != null ? Optional.of((C) val) : Optional.empty();
-        }
-
-        private <C> Optional<C> probeRunSlot(UUID runId, Class<C> type, Slot slot) {
-            if (scopedOverrides != null && scopedOverrides.containsKey(slot)) {
-                return Optional.of(type.cast(scopedOverrides.get(slot)));
-            }
-            ConcurrentHashMap<Slot, Object> perRun = runValues.get(runId);
-            if (perRun == null) {
-                return Optional.empty();
-            }
-            Object val = perRun.get(slot);
-            return val != null ? Optional.of(type.cast(val)) : Optional.empty();
+            return Optional.ofNullable(Visit.of(run).scope.get(key));
         }
 
         public <C> C require(Run<?> run, Class<C> type) {
-            return probe(run, type).orElseThrow(() -> missingRun(run.id(), new Slot(type, null)));
-        }
-
-        public <C> C require(Run<?> run, Class<C> type, String qualifier) {
-            String q = requireNonBlank(qualifier, "qualifier");
-            return probe(run, type, q).orElseThrow(() -> missingRun(run.id(), new Slot(type, q)));
+            return require(run, Key.of(type));
         }
 
         public <C> C require(Run<?> run, Key<C> key) {
-            Objects.requireNonNull(key, "key");
-            return probe(run, key).orElseThrow(() -> missingRun(run.id(), new Slot(key.rawClass(), key.name())));
+            return probe(run, key).orElseThrow(() -> new IllegalStateException("No step of run " + run.id()
+                + " has produced " + key + (shared.get(key) != null ? "; it is registered for the batch, use require(...)" : "")));
         }
 
-        private IllegalStateException missingRun(UUID runId, Slot slot) {
-            if (batchValues.containsKey(slot)) {
-                return new IllegalStateException(
-                    "No per-run context registered for " + slot.describe() + " on run " + runId
-                        + ", but it is registered batch-wide; use " + slot.requireCall(null));
-            }
-            return new IllegalStateException(
-                "No context registered for " + slot.describe() + " on run " + runId);
-        }
-
-        // ---- Live queryable state ----
-
-        @SuppressWarnings("unchecked")
+        /** Publishes what {@link RunHandle#query} answers, at once. */
         public void publish(Run<?> run, Object value) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(value, "value");
-            publish(run, (Class<Object>) value.getClass(), value);
-        }
-
-        public <V> void publish(Run<?> run, Class<V> stateType, @Nullable V value) {
-            Objects.requireNonNull(run, "run");
-            Objects.requireNonNull(stateType, "stateType");
-            statePublisher.publish(run.id(), stateType, value);
+            Visit.of(run).publish(value.getClass(), value);
         }
 
         public void clearState(Run<?> run, Class<?> stateType) {
-            publish(run, stateType, null);
+            Visit.of(run).publish(stateType, null);
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Functional step interfaces
-    // -------------------------------------------------------------------------
 
     @FunctionalInterface
     public interface RunStep<I, V> {
@@ -410,16 +246,6 @@ public final class Workflow<I, O> {
     @FunctionalInterface
     public interface RunAction<I> {
         void run(Run<I> run, Context ctx) throws Exception;
-    }
-
-    @FunctionalInterface
-    public interface RunDecision<I> {
-        WorkflowDecision run(Run<I> run, Context ctx) throws Exception;
-    }
-
-    @FunctionalInterface
-    public interface RunPredicate<I> {
-        boolean test(Run<I> run, Context ctx) throws Exception;
     }
 
     @FunctionalInterface
@@ -437,6 +263,7 @@ public final class Workflow<I, O> {
         WorkflowDecision handle(Run<I> run, Context ctx, WorkflowError error) throws Exception;
     }
 
+    /** Returns the results by run id. */
     @FunctionalInterface
     public interface BatchStep<I, V> {
         Map<UUID, V> run(List<Run<I>> runs, Context ctx) throws Exception;
@@ -447,11 +274,7 @@ public final class Workflow<I, O> {
         void run(List<Run<I>> runs, Context ctx) throws Exception;
     }
 
-    @FunctionalInterface
-    public interface BatchDecision<I> {
-        Map<UUID, WorkflowDecision> run(List<Run<I>> runs, Context ctx) throws Exception;
-    }
-
+    /** Returns the results by run id. */
     @FunctionalInterface
     public interface BatchTxStep<I, V> {
         Map<UUID, V> run(Connection conn, List<Run<I>> runs, Context ctx) throws Exception;
@@ -464,956 +287,452 @@ public final class Workflow<I, O> {
 
     @FunctionalInterface
     public interface SignalFilter<I, S> {
-        boolean test(Run<I> run, @Nullable S signal);
-    }
-
-    // -------------------------------------------------------------------------
-    // Compiled workflow state
-    // -------------------------------------------------------------------------
-
-    private final List<WorkflowNodes.Node<I>> nodes;
-    private final @Nullable RunStep<I, O> outputExtractor;
-    private final List<StepDescriptor> stepGraph;
-    private final Map<String, WorkflowNodes.CompensationSpec<I>> compensationsByPath;
-
-    private Workflow(
-        List<WorkflowNodes.Node<I>> nodes,
-        @Nullable RunStep<I, O> outputExtractor
-    ) {
-        this.nodes = List.copyOf(nodes);
-        this.outputExtractor = outputExtractor;
-        List<StepDescriptor> graph = new ArrayList<>(nodes.size());
-        Map<String, WorkflowNodes.CompensationSpec<I>> comps = new LinkedHashMap<>();
-        validateAndIndex(this.nodes, "", graph, comps, new HashSet<>());
-        this.stepGraph = List.copyOf(graph);
-        this.compensationsByPath = Map.copyOf(comps);
-    }
-
-    List<WorkflowNodes.Node<I>> nodes() {
-        return nodes;
-    }
-
-    @Nullable RunStep<I, O> outputExtractor() {
-        return outputExtractor;
-    }
-
-    /** Static step graph of this workflow, for inspection and UI rendering. */
-    public List<StepDescriptor> stepGraph() {
-        return stepGraph;
-    }
-
-    WorkflowNodes.@Nullable CompensationSpec<I> compensationFor(String stepPath) {
-        WorkflowNodes.CompensationSpec<I> direct = compensationsByPath.get(stepPath);
-        if (direct != null) {
-            return direct;
-        }
-        // Normalize dynamic forEachParallel indices like "items[3]/ship" -> "items[*]/ship"
-        String normalized = stepPath.replaceAll("\\[\\d+]", "[*]");
-        return compensationsByPath.get(normalized);
-    }
-
-    private void validateAndIndex(
-        List<WorkflowNodes.Node<I>> list,
-        String prefix,
-        List<StepDescriptor> outGraph,
-        Map<String, WorkflowNodes.CompensationSpec<I>> comps,
-        Set<String> seenPaths
-    ) {
-        Set<String> childStartNames = new HashSet<>();
-        for (WorkflowNodes.Node<I> node : list) {
-            String path = prefix.isEmpty() ? node.name() : prefix + "/" + node.name();
-            if (!seenPaths.add(path)) {
-                throw new IllegalArgumentException("Duplicate workflow step path: '" + path + "'");
-            }
-            outGraph.add(node.describe(path));
-            if (node.compensation() != null) {
-                comps.put(path, node.compensation());
-            }
-            if (node instanceof WorkflowNodes.ChildNode<?, ?, ?> cn && !cn.awaitImmediately) {
-                childStartNames.add(cn.name());
-            }
-            if (node instanceof WorkflowNodes.AwaitChildNode<?> ac && !childStartNames.contains(ac.startChildStepName)) {
-                throw new IllegalArgumentException(
-                    "awaitChild step '" + path + "' references unknown startChild step '" + ac.startChildStepName + "'");
-            }
-            if (node instanceof WorkflowNodes.WhenNode<I> wn) {
-                validateAndIndex(wn.thenNodes, path + "/then", new ArrayList<>(), comps, seenPaths);
-                validateAndIndex(wn.elseNodes, path + "/else", new ArrayList<>(), comps, seenPaths);
-            } else if (node instanceof WorkflowNodes.ParallelNode<I> pn) {
-                for (int i = 0; i < pn.branches.size(); i++) {
-                    validateAndIndex(pn.branches.get(i), path + "/" + i, new ArrayList<>(), comps, seenPaths);
-                }
-            } else if (node instanceof WorkflowNodes.ForEachParallelNode<I, ?, ?> fn) {
-                validateAndIndex(fn.bodyNodes, path + "[*]", new ArrayList<>(), comps, seenPaths);
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Entry points
-    // -------------------------------------------------------------------------
-
-    public static <I, O> Builder<I, O> builder() {
-        return new Builder<>();
+        boolean test(Run<I> run, S signal);
     }
 
     /**
-     * Starts a fluent builder that configures {@link WorkflowOptions} and steps for {@code spec},
-     * returning a {@link WorkflowHandler} ready for {@link VardeWorkflows.Builder#handler} or Spring
-     * {@code @Bean} auto-discovery (mirrors {@code Pipeline.forTopic(Class)}).
+     * Adds steps. A method that takes a class stores the result under it; one that takes a {@link Key} stores it under that.
+     * {@code retry}, {@code timeout} and the like apply to the step before them.
      */
-    public static <I, O> SpecBuilder<I, O> forSpec(Class<? extends WorkflowSpec<I, O>> spec) {
-        Objects.requireNonNull(spec, "spec");
-        WorkflowDescriptor.resolve(spec);
-        return new SpecBuilder<>(spec);
-    }
-
-    /** Compiles a {@link WorkflowHandler}'s steps for inspection or in-memory testing. */
-    public static <I, O> Workflow<I, O> of(WorkflowHandler<I, O> handler) {
-        Objects.requireNonNull(handler, "handler");
-        return Objects.requireNonNull(handler.workflow(builder()), "WorkflowHandler.workflow() returned null");
-    }
-
-    /** Creates an in-memory {@link WorkflowRunner} for unit testing {@code handler} without Postgres. */
-    public static <I, O> WorkflowRunner<I, O> runner(WorkflowHandler<I, O> handler) {
-        Objects.requireNonNull(handler, "handler");
-        Class<?> specClass = handler.workflowSpec() != null ? handler.workflowSpec() : handler.getClass();
-        String name = WorkflowDescriptor.resolveRaw(specClass).name();
-        return new WorkflowRunner<>(name, of(handler));
-    }
-
-    // -------------------------------------------------------------------------
-    // Builders
-    // -------------------------------------------------------------------------
-
-    @SuppressWarnings("unchecked")
     public abstract static class StepBuilder<I, SELF extends StepBuilder<I, SELF>> {
-        final List<WorkflowNodes.Node<I>> nodes = new ArrayList<>();
-        private int publishCounter;
+        private final List<Node<I>> nodes = new ArrayList<>();
 
         StepBuilder() {}
 
-        final SELF self() {
+        @SuppressWarnings("unchecked")
+        private SELF self() {
             return (SELF) this;
         }
 
-        // ---- Per-run durable steps ----
-
-        public <V> SELF step(String name, Class<V> resultType, RunStep<I, V> fn) {
-            Objects.requireNonNull(resultType, "resultType");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(resultType), fn, false, 0));
+        private SELF add(String name, String kind, Body<I> body, @Nullable Key<?> output, List<List<Node<I>>> branches) {
+            nodes.add(new Node<>(name, kind, body, output, branches));
             return self();
+        }
+
+        final SELF call(String name, String kind, @Nullable Key<?> output, RunStep<I, ?> fn) {
+            return call(name, kind, output, false, (_, runs, ctx) -> fn.run(runs.getFirst(), ctx));
+        }
+
+        private SELF call(String name, String kind, @Nullable Key<?> output, boolean pure, Code<I> code) {
+            return add(name, kind, new Call<>(code, false, false, pure), output, List.of());
+        }
+
+        private SELF batch(String name, String kind, @Nullable Key<?> output, BatchStep<I, ?> fn) {
+            return add(name, kind, new Call<>((_, runs, ctx) -> fn.run(runs, ctx), true, false, false), output, List.of());
+        }
+
+        List<Node<I>> nodes() {
+            return List.copyOf(nodes);
+        }
+
+        /** Runs once for each run, for the runs of a batch at the same time. */
+        public <V> SELF step(String name, Class<V> resultType, RunStep<I, V> fn) {
+            return step(name, Key.of(resultType), fn);
         }
 
         public <V> SELF step(String name, Key<V> key, RunStep<I, V> fn) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), fn, false, 0));
-            return self();
+            return call(name, "STEP", key, fn);
         }
 
         public SELF doStep(String name, RunAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<I, Void>(
-                requireStepName(name), null, (run, ctx) -> {
-                    fn.run(run, ctx);
-                    return null;
-                }, false, 0));
-            return self();
+            return call(name, "STEP", null, (run, ctx) -> {
+                fn.run(run, ctx);
+                return null;
+            });
         }
 
-        public <V> SELF stepConcurrent(String name, Class<V> resultType, RunStep<I, V> fn) {
-            return stepConcurrent(name, 0, resultType, fn);
+        /** A step that decides how the run goes on. */
+        public SELF with(String name, RunStep<I, WorkflowDecision> fn) {
+            return call(name, "DECISION", null, fn);
         }
 
-        public <V> SELF stepConcurrent(String name, int maxConcurrency, Class<V> resultType, RunStep<I, V> fn) {
-            Objects.requireNonNull(resultType, "resultType");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(resultType), fn, true, maxConcurrency));
-            return self();
-        }
-
-        public <V> SELF stepConcurrent(String name, Key<V> key, RunStep<I, V> fn) {
-            return stepConcurrent(name, 0, key, fn);
-        }
-
-        public <V> SELF stepConcurrent(String name, int maxConcurrency, Key<V> key, RunStep<I, V> fn) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), fn, true, maxConcurrency));
-            return self();
-        }
-
-        public SELF doStepConcurrent(String name, RunAction<I> fn) {
-            return doStepConcurrent(name, 0, fn);
-        }
-
-        public SELF doStepConcurrent(String name, int maxConcurrency, RunAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PerRunStep<I, Void>(
-                requireStepName(name), null, (run, ctx) -> {
-                    fn.run(run, ctx);
-                    return null;
-                }, true, maxConcurrency));
-            return self();
-        }
-
-        public SELF with(String name, RunDecision<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.DecisionStep<>(requireStepName(name), fn));
-            return self();
-        }
-
-        // ---- Batch steps ----
-
-        /** Ephemeral per-activation batch prefetch (not persisted to Postgres). */
-        public SELF prefetch(String name, BatchAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.PrefetchNode<>(requireStepName(name), fn));
-            return self();
-        }
-
-        /** Durable batch step: runs once for all runs at this step and persists each run's result. */
+        /** Runs once for all runs of the batch that are at this step. */
         public <V> SELF stepBatch(String name, Class<V> resultType, BatchStep<I, V> fn) {
-            Objects.requireNonNull(resultType, "resultType");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.BatchStepNode<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(resultType), fn));
-            return self();
+            return stepBatch(name, Key.of(resultType), fn);
         }
 
         public <V> SELF stepBatch(String name, Key<V> key, BatchStep<I, V> fn) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.BatchStepNode<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), fn));
-            return self();
+            return batch(name, "STEP_BATCH", key, fn);
         }
 
         public SELF doBatch(String name, BatchAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.BatchStepNode<I, Void>(
-                requireStepName(name), null, (runs, ctx) -> {
-                    fn.run(runs, ctx);
-                    return Map.of();
-                }));
-            return self();
+            return batch(name, "STEP_BATCH", null, (runs, ctx) -> {
+                fn.run(runs, ctx);
+                return Map.of();
+            });
         }
 
-        public SELF withBatch(String name, BatchDecision<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.BatchDecisionNode<>(requireStepName(name), fn));
-            return self();
+        /** A batch step that decides how each run goes on. A run that is not in the map continues. */
+        public SELF withBatch(String name, BatchStep<I, WorkflowDecision> fn) {
+            return batch(name, "DECISION_BATCH", null, fn);
         }
 
-        // ---- Transactional steps ----
+        /** Loads what the following steps need, for all runs that have one of them to do. It is not recorded. */
+        public SELF prefetch(String name, BatchAction<I> fn) {
+            return add(name, "PREFETCH", new Call<>((_, runs, ctx) -> {
+                fn.run(runs, ctx);
+                return Map.of();
+            }, true, false, true), null, List.of());
+        }
 
+        /** Runs in the transaction that records the step, so that its SQL takes effect exactly once. */
         public <V> SELF transact(String name, Class<V> resultType, RunTxStep<I, V> fn) {
-            Objects.requireNonNull(resultType, "resultType");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(resultType), fn));
-            return self();
+            return transact(name, Key.of(resultType), fn);
         }
 
         public <V> SELF transact(String name, Key<V> key, RunTxStep<I, V> fn) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), fn));
-            return self();
+            return transact(name, (Key<?>) key, false, (conn, runs, ctx) -> fn.run(conn, runs.getFirst(), ctx));
         }
 
         public SELF transactVoid(String name, RunTxAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactStep<I, Void>(
-                requireStepName(name), null, (conn, run, ctx) -> {
-                    fn.run(conn, run, ctx);
-                    return null;
-                }));
-            return self();
+            return transact(name, null, false, (conn, runs, ctx) -> {
+                fn.run(conn, runs.getFirst(), ctx);
+                return null;
+            });
         }
 
+        /** One transaction for all runs that are at this step, or one for each run if that fails. */
         public <V> SELF transactBatch(String name, Class<V> resultType, BatchTxStep<I, V> fn) {
-            Objects.requireNonNull(resultType, "resultType");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactBatchStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(resultType), fn));
-            return self();
+            return transactBatch(name, Key.of(resultType), fn);
         }
 
         public <V> SELF transactBatch(String name, Key<V> key, BatchTxStep<I, V> fn) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactBatchStep<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), fn));
-            return self();
+            return transact(name, (Key<?>) key, true, fn::run);
         }
 
         public SELF transactBatchVoid(String name, BatchTxAction<I> fn) {
-            Objects.requireNonNull(fn, "fn");
-            nodes.add(new WorkflowNodes.TransactBatchStep<I, Void>(
-                requireStepName(name), null, (conn, runs, ctx) -> {
-                    fn.run(conn, runs, ctx);
-                    return Map.of();
-                }));
-            return self();
+            return transact(name, null, true, (conn, runs, ctx) -> {
+                fn.run(conn, runs, ctx);
+                return Map.of();
+            });
         }
 
-        // ---- Timers ----
+        private SELF transact(String name, @Nullable Key<?> output, boolean batch, TxCode<I> code) {
+            return add(name, batch ? "TRANSACT_BATCH" : "TRANSACT", new Call<>(
+                (conn, runs, ctx) -> code.run(Objects.requireNonNull(conn), runs, ctx), batch, true, false), output, List.of());
+        }
 
         public SELF sleep(String name, Duration duration) {
-            Objects.requireNonNull(duration, "duration");
-            if (duration.isNegative()) {
-                throw new IllegalArgumentException("duration must not be negative");
-            }
-            nodes.add(new WorkflowNodes.SleepNode<>(requireStepName(name), (_, _) -> duration, null));
-            return self();
+            Checks.notNegative(duration, "duration");
+            return sleep(name, (_, _) -> duration);
         }
 
-        public SELF sleep(String name, RunStep<I, Duration> durationFn) {
-            Objects.requireNonNull(durationFn, "durationFn");
-            nodes.add(new WorkflowNodes.SleepNode<>(requireStepName(name), durationFn, null));
-            return self();
+        public SELF sleep(String name, RunStep<I, Duration> duration) {
+            return sleepUntil(name, (run, ctx) -> run.now().plus(Objects.requireNonNull(duration.run(run, ctx), "duration")));
         }
 
-        public SELF sleepUntil(String name, RunStep<I, Instant> targetFn) {
-            Objects.requireNonNull(targetFn, "targetFn");
-            nodes.add(new WorkflowNodes.SleepNode<>(requireStepName(name), null, targetFn));
-            return self();
+        public SELF sleepUntil(String name, RunStep<I, Instant> time) {
+            return add(name, "SLEEP", new Await<>(List.of(), time), null, List.of());
         }
 
-        // ---- Signals & waits ----
-
+        /** Waits for a signal of this type, which {@link #where} can select and {@link #timeout} can give up on. */
         public <S> SELF await(String name, Class<S> signalType) {
-            return await(name, signalType, (Duration) null);
+            return await(name, Key.of(signalType));
         }
 
-        public <S> SELF await(String name, Class<S> signalType, @Nullable Duration timeout) {
-            Objects.requireNonNull(signalType, "signalType");
-            if (timeout != null && timeout.isNegative()) {
-                throw new IllegalArgumentException("timeout must not be negative");
-            }
-            nodes.add(new WorkflowNodes.AwaitSignalNode<>(
-                requireStepName(name), signalType, WorkflowNodes.OutputSlot.of(signalType), timeout));
-            return self();
+        public <S> SELF await(String name, Class<S> signalType, Duration timeout) {
+            return await(name, signalType).timeout(timeout);
         }
 
-        public <S> SELF await(String name, Key<S> key, Class<S> signalType, @Nullable Duration timeout) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(signalType, "signalType");
-            if (timeout != null && timeout.isNegative()) {
-                throw new IllegalArgumentException("timeout must not be negative");
-            }
-            nodes.add(new WorkflowNodes.AwaitSignalNode<>(
-                requireStepName(name), signalType, WorkflowNodes.OutputSlot.of(key), timeout));
-            return self();
+        public <S> SELF await(String name, Key<S> key) {
+            return add(name, "AWAIT_SIGNAL",
+                new Await<>(List.of(new Expected<>(SpecResolver.resolveName(key.rawClass()), key.rawClass(), (_, _) -> true)), null),
+                key, List.of());
         }
 
-        /**
-         * Configures a typed signal wait with full type inference for {@code where}, {@code timeout},
-         * {@code onTimeout}, and {@code storeAs}.
-         */
-        public <S> SELF await(String name, Class<S> signalType, Consumer<AwaitBuilder<I, S>> configurer) {
-            String stepName = requireStepName(name);
-            Objects.requireNonNull(signalType, "signalType");
-            Objects.requireNonNull(configurer, "configurer");
-            AwaitBuilder<I, S> ab = new AwaitBuilder<>(signalType);
-            configurer.accept(ab);
-            WorkflowNodes.AwaitSignalNode<I, S> node = new WorkflowNodes.AwaitSignalNode<>(
-                stepName, signalType, ab.outputSlot, ab.timeout);
-            node.filter = ab.filter;
-            node.onTimeout = ab.onTimeout;
-            nodes.add(node);
-            return self();
-        }
-
+        /** Waits for the first of several signals and timers, and stores a {@link WaitResult}. */
         public SELF awaitAny(String name, Wait... waits) {
-            return awaitAny(name, List.of(Objects.requireNonNull(waits, "waits")));
+            return awaitAny(name, Key.of(WaitResult.class), waits);
         }
 
-        public SELF awaitAny(String name, List<Wait> waits) {
-            Objects.requireNonNull(waits, "waits");
-            if (waits.isEmpty()) {
-                throw new IllegalArgumentException("awaitAny requires at least one Wait");
+        public SELF awaitAny(String name, Key<WaitResult> key, Wait... waits) {
+            Checks.that(waits.length > 0, "awaitAny requires at least one Wait");
+            List<Expected<I>> signals = new ArrayList<>();
+            List<Wait.Timer> timers = new ArrayList<>();
+            for (Wait wait : waits) {
+                switch (wait) {
+                    case Wait.Signal<?> signal -> signals.add(new Expected<>(signal.signalName(), signal.signalType(),
+                        (_, payload) -> signal.accepts(payload)));
+                    case Wait.Timer timer -> timers.add(timer);
+                }
             }
-            nodes.add(new WorkflowNodes.AwaitAnyNode<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(WaitResult.class), waits));
-            return self();
+            return add(name, "AWAIT_ANY", new Await<>(signals, timers.isEmpty() ? null : (run, _) -> timers.stream()
+                .map(timer -> timer.end().apply(run.now())).min(Instant::compareTo).orElseThrow()), key, List.of());
         }
 
-        public SELF awaitAny(String name, Key<WaitResult> key, List<Wait> waits) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(waits, "waits");
-            if (waits.isEmpty()) {
-                throw new IllegalArgumentException("awaitAny requires at least one Wait");
-            }
-            nodes.add(new WorkflowNodes.AwaitAnyNode<>(
-                requireStepName(name), WorkflowNodes.OutputSlot.of(key), waits));
-            return self();
-        }
-
-        // ---- Control flow ----
-
-        public SELF when(String name, RunPredicate<I> condition, Consumer<BranchBuilder<I>> thenBranch) {
-            Objects.requireNonNull(condition, "condition");
-            Objects.requireNonNull(thenBranch, "thenBranch");
-            BranchBuilder<I> tb = new BranchBuilder<>();
-            thenBranch.accept(tb);
-            nodes.add(new WorkflowNodes.WhenNode<>(requireStepName(name), condition, tb.nodes));
-            return self();
+        public SELF when(String name, RunStep<I, Boolean> condition, Consumer<BranchBuilder<I>> then) {
+            return when(name, condition, then, _ -> {});
         }
 
         public SELF when(
-            String name,
-            RunPredicate<I> condition,
-            Consumer<BranchBuilder<I>> thenBranch,
-            Consumer<BranchBuilder<I>> elseBranch
+            String name, RunStep<I, Boolean> condition, Consumer<BranchBuilder<I>> then, Consumer<BranchBuilder<I>> otherwise
         ) {
-            Objects.requireNonNull(condition, "condition");
-            Objects.requireNonNull(thenBranch, "thenBranch");
-            Objects.requireNonNull(elseBranch, "elseBranch");
-            BranchBuilder<I> tb = new BranchBuilder<>();
-            thenBranch.accept(tb);
-            BranchBuilder<I> eb = new BranchBuilder<>();
-            elseBranch.accept(eb);
-            WorkflowNodes.WhenNode<I> wn = new WorkflowNodes.WhenNode<>(requireStepName(name), condition, tb.nodes);
-            wn.elseNodes = List.copyOf(eb.nodes);
-            nodes.add(wn);
-            return self();
+            return add(name, "WHEN", new When<>(condition), null, List.of(branch(then), branch(otherwise)));
         }
 
-        public SELF otherwise(Consumer<BranchBuilder<I>> elseBranch) {
-            Objects.requireNonNull(elseBranch, "elseBranch");
-            WorkflowNodes.Node<I> last = requireLastNode("otherwise");
-            if (!(last instanceof WorkflowNodes.WhenNode<I> wn)) {
-                throw new IllegalStateException("otherwise() can only follow a when() step");
-            }
-            BranchBuilder<I> eb = new BranchBuilder<>();
-            elseBranch.accept(eb);
-            wn.elseNodes = List.copyOf(eb.nodes);
-            return self();
-        }
-
+        /** Runs branches at the same time and continues when all have completed. */
         @SafeVarargs
+        @SuppressWarnings("varargs")
         public final SELF parallel(String name, Consumer<BranchBuilder<I>>... branches) {
-            Objects.requireNonNull(branches, "branches");
-            if (branches.length < 2) {
-                throw new IllegalArgumentException("parallel requires at least two branches");
-            }
-            List<List<WorkflowNodes.Node<I>>> built = new ArrayList<>(branches.length);
-            for (Consumer<BranchBuilder<I>> branch : branches) {
-                Objects.requireNonNull(branch, "branch");
-                BranchBuilder<I> bb = new BranchBuilder<>();
-                branch.accept(bb);
-                built.add(bb.nodes);
-            }
-            nodes.add(new WorkflowNodes.ParallelNode<>(requireStepName(name), built, false));
-            return self();
+            return add(name, "PARALLEL", new Fork<>(null, false), null, branches(branches));
         }
 
+        /** Runs branches at the same time and continues when one has completed. The others are interrupted. */
         @SafeVarargs
+        @SuppressWarnings("varargs")
         public final SELF race(String name, Consumer<BranchBuilder<I>>... branches) {
-            Objects.requireNonNull(branches, "branches");
-            if (branches.length < 2) {
-                throw new IllegalArgumentException("race requires at least two branches");
-            }
-            List<List<WorkflowNodes.Node<I>>> built = new ArrayList<>(branches.length);
-            for (Consumer<BranchBuilder<I>> branch : branches) {
-                Objects.requireNonNull(branch, "branch");
-                BranchBuilder<I> bb = new BranchBuilder<>();
-                branch.accept(bb);
-                built.add(bb.nodes);
-            }
-            nodes.add(new WorkflowNodes.ParallelNode<>(requireStepName(name), built, true));
-            return self();
+            return add(name, "RACE", new Fork<>(null, true), null, branches(branches));
+        }
+
+        private static <I> List<List<Node<I>>> branches(Consumer<BranchBuilder<I>>[] branches) {
+            Checks.that(branches.length > 1, "at least two branches are required");
+            return Stream.of(branches).map(StepBuilder::branch).toList();
+        }
+
+        private static <I> List<Node<I>> branch(Consumer<BranchBuilder<I>> steps) {
+            BranchBuilder<I> branch = new BranchBuilder<>();
+            steps.accept(branch);
+            return branch.nodes();
         }
 
         /**
-         * Durable fan-out over a dynamic list of items. Each item is registered in {@link Context} under
-         * {@code itemType} for its scoped iteration ({@code "<name>[i]"}), and runs concurrently on virtual threads.
+         * Runs the steps in {@code body} for the items at the same time. They find their item under its type.
+         * Their results are not visible after the loop; use {@link #mapParallel} to collect results.
          */
         public <A> SELF forEachParallel(
-            String name,
-            RunStep<I, List<A>> itemsFn,
-            Class<A> itemType,
-            Consumer<BranchBuilder<I>> body
+            String name, RunStep<I, List<A>> items, Class<A> itemType, Consumer<BranchBuilder<I>> body
         ) {
-            return forEachParallel(name, 0, itemsFn, itemType, body);
+            return forEachParallel(name, items, Key.of(itemType), body);
         }
 
         public <A> SELF forEachParallel(
-            String name,
-            int maxConcurrency,
-            RunStep<I, List<A>> itemsFn,
-            Class<A> itemType,
-            Consumer<BranchBuilder<I>> body
+            String name, RunStep<I, List<A>> items, Key<A> itemKey, Consumer<BranchBuilder<I>> body
         ) {
-            Objects.requireNonNull(itemsFn, "itemsFn");
-            Objects.requireNonNull(itemType, "itemType");
-            Objects.requireNonNull(body, "body");
-            BranchBuilder<I> bb = new BranchBuilder<>();
-            body.accept(bb);
-            nodes.add(new WorkflowNodes.ForEachParallelNode<I, A, Void>(
-                requireStepName(name), itemsFn, itemType, null, null, null, maxConcurrency, bb.nodes));
-            return self();
+            return add(name, "FOR_EACH_PARALLEL", new Fork<>(new Items<>(items, itemKey, null), false), null,
+                List.of(branch(body)));
         }
 
-        /**
-         * Durable fan-out over a dynamic list of items, binding each item under {@code itemKey} (avoiding
-         * shadowing any outer context value of the same class).
-         */
-        public <A> SELF forEachParallel(
-            String name,
-            RunStep<I, List<A>> itemsFn,
-            Key<A> itemKey,
-            Consumer<BranchBuilder<I>> body
-        ) {
-            return forEachParallel(name, 0, itemsFn, itemKey, body);
-        }
-
-        public <A> SELF forEachParallel(
-            String name,
-            int maxConcurrency,
-            RunStep<I, List<A>> itemsFn,
-            Key<A> itemKey,
-            Consumer<BranchBuilder<I>> body
-        ) {
-            Objects.requireNonNull(itemsFn, "itemsFn");
-            Objects.requireNonNull(itemKey, "itemKey");
-            Objects.requireNonNull(body, "body");
-            BranchBuilder<I> bb = new BranchBuilder<>();
-            body.accept(bb);
-            nodes.add(new WorkflowNodes.ForEachParallelNode<I, A, Void>(
-                requireStepName(name), itemsFn, itemKey.rawClass(), itemKey.name(), null, null, maxConcurrency, bb.nodes));
-            return self();
-        }
-
-        /**
-         * Durable fan-out/fan-in: maps each item in {@code itemsFn} concurrently on virtual threads,
-         * checkpointing each item's work and collecting the results in input order under {@code resultKey}.
-         */
+        /** Maps the items to results at the same time, and stores the list. Each result is a step. */
         public <A, B> SELF mapParallel(
-            String name,
-            RunStep<I, List<A>> itemsFn,
-            Key<A> itemKey,
-            Key<List<B>> resultKey,
-            RunStep<I, B> mapper
+            String name, RunStep<I, List<A>> items, Key<A> itemKey, Key<List<B>> resultKey, RunStep<I, B> mapper
         ) {
-            return mapParallel(name, 0, itemsFn, itemKey, resultKey, mapper);
+            Checks.that(resultKey.type().type() instanceof ParameterizedType, "resultKey must be a key of a List<...>");
+            TypeRef<?> element = TypeRef.ofType(((ParameterizedType) resultKey.type().type()).getActualTypeArguments()[0]);
+            return add(name, "MAP_PARALLEL", new Fork<>(new Items<>(items, itemKey, resultKey), false), null,
+                List.of(branch(b -> b.call(Node.MAPPER, "STEP", Key.of(Node.MAPPER, element), mapper))));
         }
 
-        public <A, B> SELF mapParallel(
-            String name,
-            int maxConcurrency,
-            RunStep<I, List<A>> itemsFn,
-            Key<A> itemKey,
-            Key<List<B>> resultKey,
-            RunStep<I, B> mapper
-        ) {
-            Objects.requireNonNull(itemsFn, "itemsFn");
-            Objects.requireNonNull(itemKey, "itemKey");
-            Objects.requireNonNull(resultKey, "resultKey");
-            Objects.requireNonNull(mapper, "mapper");
-            nodes.add(new WorkflowNodes.ForEachParallelNode<>(
-                requireStepName(name), itemsFn, itemKey.rawClass(), itemKey.name(),
-                resultKey, mapper, maxConcurrency, List.of()));
-            return self();
+        /** Starts the run over with new input and an empty journal. Signals that no step has taken stay. */
+        public SELF continueAsNew(String name, RunStep<I, Object> nextInput) {
+            return call(name, "CONTINUE_AS_NEW", null, (run, ctx) -> WorkflowDecision.continueAsNew(nextInput.run(run, ctx)));
         }
 
-        public SELF continueAsNew(String name, RunStep<I, Object> nextInputFn) {
-            Objects.requireNonNull(nextInputFn, "nextInputFn");
-            nodes.add(new WorkflowNodes.ContinueAsNewNode<>(requireStepName(name), nextInputFn));
-            return self();
-        }
-
-        // ---- Child workflows ----
-
-        public <CI, CO> SELF child(
-            String name,
-            Class<? extends WorkflowSpec<CI, CO>> childSpec,
-            RunStep<I, CI> inputFn
-        ) {
-            return child(name, childSpec, ChildOptions.defaults(), inputFn);
-        }
-
-        @SuppressWarnings("unchecked")
-        public <CI, CO> SELF child(
-            String name,
-            Class<? extends WorkflowSpec<CI, CO>> childSpec,
-            ChildOptions options,
-            RunStep<I, CI> inputFn
-        ) {
-            WorkflowDescriptor<CI, CO> desc = WorkflowDescriptor.resolve(childSpec);
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(inputFn, "inputFn");
-            Class<?> rawOut = CheckpointValues.rawClass(desc.outputType().type());
-            WorkflowNodes.OutputSlot slot = rawOut == Void.class
-                ? null
-                : new WorkflowNodes.OutputSlot(rawOut, desc.outputType(), null);
-            nodes.add(new WorkflowNodes.ChildNode<>(
-                requireStepName(name), desc, inputFn, options, true, slot));
-            return self();
+        /** Starts a child run and waits for its result. The run fails if the child does. */
+        public <CI, CO> SELF child(String name, Class<? extends WorkflowSpec<CI, CO>> spec, RunStep<I, CI> input) {
+            return child(name, spec, ChildOptions.defaults(), input);
         }
 
         public <CI, CO> SELF child(
-            String name,
-            Key<CO> key,
-            Class<? extends WorkflowSpec<CI, CO>> childSpec,
-            ChildOptions options,
-            RunStep<I, CI> inputFn
+            String name, Class<? extends WorkflowSpec<CI, CO>> spec, ChildOptions options, RunStep<I, CI> input
         ) {
-            WorkflowDescriptor<CI, CO> desc = WorkflowDescriptor.resolve(childSpec);
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(inputFn, "inputFn");
-            nodes.add(new WorkflowNodes.ChildNode<>(
-                requireStepName(name), desc, inputFn, options, true, WorkflowNodes.OutputSlot.of(key)));
-            return self();
+            return child(name, Key.of(WorkflowDescriptor.resolve(spec).outputType()), spec, options, input);
+        }
+
+        public <CI, CO> SELF child(
+            String name, Key<CO> key, Class<? extends WorkflowSpec<CI, CO>> spec, ChildOptions options, RunStep<I, CI> input
+        ) {
+            return add(name, "CHILD", new Child<>(WorkflowDescriptor.resolve(spec), input, options, true), key, List.of());
+        }
+
+        /** Starts a child run and goes on. */
+        public <CI, CO> SELF startChild(String name, Class<? extends WorkflowSpec<CI, CO>> spec, RunStep<I, CI> input) {
+            return startChild(name, spec, ChildOptions.defaults(), input);
         }
 
         public <CI, CO> SELF startChild(
-            String name,
-            Class<? extends WorkflowSpec<CI, CO>> childSpec,
-            RunStep<I, CI> inputFn
+            String name, Class<? extends WorkflowSpec<CI, CO>> spec, ChildOptions options, RunStep<I, CI> input
         ) {
-            return startChild(name, childSpec, ChildOptions.defaults(), inputFn);
+            return add(name, "START_CHILD", new Child<>(WorkflowDescriptor.resolve(spec), input, options, false), null, List.of());
         }
 
-        public <CI, CO> SELF startChild(
-            String name,
-            Class<? extends WorkflowSpec<CI, CO>> childSpec,
-            ChildOptions options,
-            RunStep<I, CI> inputFn
-        ) {
-            WorkflowDescriptor<CI, CO> desc = WorkflowDescriptor.resolve(childSpec);
-            Objects.requireNonNull(options, "options");
-            Objects.requireNonNull(inputFn, "inputFn");
-            nodes.add(new WorkflowNodes.ChildNode<>(
-                requireStepName(name), desc, inputFn, options, false, null));
-            return self();
+        /** Waits for the child that the step {@code startChild} started, and stores its result. */
+        public SELF awaitChild(String name, String startChild) {
+            return awaitChild(name, startChild, Key.of(started(startChild).workflow().outputType()));
         }
 
-        public <CO> SELF awaitChild(String name, String startChildStepName, Class<CO> outputType) {
-            Objects.requireNonNull(outputType, "outputType");
-            nodes.add(new WorkflowNodes.AwaitChildNode<>(
-                requireStepName(name), requireStepName(startChildStepName),
-                outputType == Void.class ? null : WorkflowNodes.OutputSlot.of(outputType)));
-            return self();
+        public <CO> SELF awaitChild(String name, String startChild, Key<CO> key) {
+            started(startChild);
+            return add(name, "AWAIT_CHILD", new AwaitChild<>(startChild), key, List.of());
         }
 
-        public <CO> SELF awaitChild(String name, String startChildStepName, Key<CO> key) {
-            Objects.requireNonNull(key, "key");
-            nodes.add(new WorkflowNodes.AwaitChildNode<>(
-                requireStepName(name), requireStepName(startChildStepName), WorkflowNodes.OutputSlot.of(key)));
-            return self();
+        private Child<I> started(String step) {
+            for (Node<I> node : nodes) {
+                if (node.name.equals(step) && node.body instanceof Child<I> child && !child.awaited()) {
+                    return child;
+                }
+            }
+            throw new IllegalArgumentException("There is no startChild step '" + step + "' before this awaitChild step");
         }
 
-        public SELF awaitChild(String name, String startChildStepName) {
-            nodes.add(new WorkflowNodes.AwaitChildNode<>(
-                requireStepName(name), requireStepName(startChildStepName), null));
-            return self();
-        }
-
-        // ---- Task dispatch ----
-
-        public <T> SELF sameKey(String name, Class<? extends TopicSpec<T>> topic, RunStep<I, T> payloadFn) {
-            Objects.requireNonNull(topic, "topic");
-            Objects.requireNonNull(payloadFn, "payloadFn");
-            nodes.add(new WorkflowNodes.PushTaskNode<>(requireStepName(name), (run, ctx) -> {
-                T payload = payloadFn.run(run, ctx);
-                return payload == null ? null : TaskDraft.of(topic, run.businessKey(), payload);
-            }));
-            return self();
+        /** Pushes a task with the run's business key, if {@code payload} returns one. */
+        public <T> SELF sameKey(String name, Class<? extends TopicSpec<T>> topic, RunStep<I, T> payload) {
+            return push(name, (run, ctx) -> {
+                T value = payload.run(run, ctx);
+                return value == null ? null : TaskDraft.of(topic, run.businessKey(), value);
+            });
         }
 
         public SELF sameKey(String name, Class<? extends KeyTopicSpec> topic) {
-            Objects.requireNonNull(topic, "topic");
-            nodes.add(new WorkflowNodes.PushTaskNode<>(requireStepName(name), (run, _) ->
-                TaskDraft.of(topic, run.businessKey())));
-            return self();
+            return push(name, (run, _) -> TaskDraft.of(topic, run.businessKey()));
         }
 
-        public SELF push(String name, RunStep<I, TaskDraft<?>> draftFn) {
-            Objects.requireNonNull(draftFn, "draftFn");
-            nodes.add(new WorkflowNodes.PushTaskNode<>(requireStepName(name), draftFn));
-            return self();
+        /** Pushes a task in the transaction that records the step, unless {@code draft} returns null. */
+        public SELF push(String name, RunStep<I, TaskDraft<?>> draft) {
+            return call(name, "PUSH", null, true, (_, runs, ctx) -> {
+                Visit.of(runs.getFirst()).push(draft.run(runs.getFirst(), ctx));
+                return null;
+            });
         }
 
-        // ---- Live state ----
-
+        /** Publishes what {@link RunHandle#query} answers. */
         public SELF publish(Object value) {
-            Objects.requireNonNull(value, "value");
-            return publish("__publish_" + ++publishCounter, (_, _) -> value);
+            return publish("publish-" + (nodes.size() + 1), (_, _) -> value);
         }
 
-        public SELF publish(String name, RunStep<I, Object> valueFn) {
-            Objects.requireNonNull(valueFn, "valueFn");
-            nodes.add(new WorkflowNodes.PublishStateNode<>(requireStepName(name), null, valueFn));
-            return self();
+        public SELF publish(String name, RunStep<I, Object> value) {
+            return call(name, "PUBLISH", null, true, (_, runs, ctx) -> {
+                Object state = value.run(runs.getFirst(), ctx);
+                if (state != null) {
+                    ctx.publish(runs.getFirst(), state);
+                }
+                return null;
+            });
         }
 
         public SELF clearState(Class<?> stateType) {
-            Objects.requireNonNull(stateType, "stateType");
-            nodes.add(new WorkflowNodes.PublishStateNode<>("__clear_" + ++publishCounter, stateType, null));
-            return self();
+            return call("clear-" + (nodes.size() + 1), "CLEAR_STATE", null, true, (_, runs, ctx) -> {
+                ctx.clearState(runs.getFirst(), stateType);
+                return null;
+            });
         }
 
-        // ---- Composition ----
-
+        /** Adds the steps of a reusable fragment. */
         public SELF apply(Consumer<SELF> fragment) {
-            Objects.requireNonNull(fragment, "fragment");
             fragment.accept(self());
             return self();
         }
 
-        // ---- Modifiers on the preceding step ----
-
-        public SELF retry(RetryPolicy policy) {
-            Objects.requireNonNull(policy, "policy");
-            WorkflowNodes.Node<I> last = requireLastNode("retry");
-            updateOptions(last, o -> o.toBuilder().retryPolicy(policy).build());
-            return self();
-        }
-
-        public SELF timeout(Duration timeout) {
-            Objects.requireNonNull(timeout, "timeout");
-            WorkflowNodes.Node<I> last = requireLastNode("timeout");
-            updateOptions(last, o -> o.toBuilder().timeout(timeout).build());
-            return self();
-        }
-
-        public SELF onError(RunErrorHandler<I> handler) {
-            Objects.requireNonNull(handler, "handler");
-            WorkflowNodes.Node<I> last = requireLastNode("onError");
-            switch (last) {
-                case WorkflowNodes.PerRunStep<I, ?> s -> s.errorHandler = handler;
-                case WorkflowNodes.DecisionStep<I> s -> s.errorHandler = handler;
-                case WorkflowNodes.BatchStepNode<I, ?> s -> s.errorHandler = handler;
-                case WorkflowNodes.BatchDecisionNode<I> s -> s.errorHandler = handler;
-                case WorkflowNodes.TransactStep<I, ?> s -> s.errorHandler = handler;
-                case WorkflowNodes.TransactBatchStep<I, ?> s -> s.errorHandler = handler;
-                default -> throw new IllegalStateException("onError() is not supported on " + last.kindLabel());
-            }
-            return self();
-        }
-
-        public SELF compensate(String compensationName, RunAction<I> undo) {
-            String cname = requireStepName(compensationName);
-            Objects.requireNonNull(undo, "undo");
-            WorkflowNodes.Node<I> last = requireLastNode("compensate");
-            WorkflowNodes.CompensationSpec<I> spec = new WorkflowNodes.CompensationSpec<>(cname, undo);
-            switch (last) {
-                case WorkflowNodes.PerRunStep<I, ?> s -> s.compensation = spec;
-                case WorkflowNodes.DecisionStep<I> s -> s.compensation = spec;
-                case WorkflowNodes.BatchStepNode<I, ?> s -> s.compensation = spec;
-                case WorkflowNodes.BatchDecisionNode<I> s -> s.compensation = spec;
-                case WorkflowNodes.TransactStep<I, ?> s -> s.compensation = spec;
-                case WorkflowNodes.TransactBatchStep<I, ?> s -> s.compensation = spec;
-                case WorkflowNodes.ChildNode<I, ?, ?> s -> s.compensation = spec;
-                default -> throw new IllegalStateException("compensate() is not supported on " + last.kindLabel());
-            }
-            return self();
-        }
-
-        public <S> SELF where(Class<S> signalType, SignalFilter<I, S> filter) {
-            Objects.requireNonNull(signalType, "signalType");
-            return where(filter);
-        }
-
-        @SuppressWarnings("unchecked")
-        public <S> SELF where(SignalFilter<I, S> filter) {
-            Objects.requireNonNull(filter, "filter");
-            WorkflowNodes.Node<I> last = requireLastNode("where");
-            if (!(last instanceof WorkflowNodes.AwaitSignalNode<?, ?> asn)) {
-                throw new IllegalStateException("where() can only follow an await() step");
-            }
-            ((WorkflowNodes.AwaitSignalNode<I, S>) asn).filter = filter;
-            return self();
-        }
-
-        public SELF onTimeout(RunDecision<I> handler) {
-            Objects.requireNonNull(handler, "handler");
-            WorkflowNodes.Node<I> last = requireLastNode("onTimeout");
-            if (!(last instanceof WorkflowNodes.AwaitSignalNode<?, ?> asn)) {
-                throw new IllegalStateException("onTimeout() can only follow an await() step");
-            }
-            ((WorkflowNodes.AwaitSignalNode<I, ?>) asn).onTimeout = handler;
-            return self();
-        }
-
-        private WorkflowNodes.Node<I> requireLastNode(String modifier) {
-            if (nodes.isEmpty()) {
-                throw new IllegalStateException(modifier + "() must be called after a step");
+        private Node<I> last(String modifier, boolean fits) {
+            if (nodes.isEmpty() || !fits) {
+                throw new IllegalStateException(modifier + "() does not apply to "
+                    + (nodes.isEmpty() ? "a workflow without steps" : nodes.getLast().kind + " '" + nodes.getLast().name + "'"));
             }
             return nodes.getLast();
         }
 
-        private void updateOptions(WorkflowNodes.Node<I> node, java.util.function.UnaryOperator<StepOptions> fn) {
-            switch (node) {
-                case WorkflowNodes.PerRunStep<I, ?> s -> s.options = fn.apply(s.options);
-                case WorkflowNodes.DecisionStep<I> s -> s.options = fn.apply(s.options);
-                case WorkflowNodes.BatchStepNode<I, ?> s -> s.options = fn.apply(s.options);
-                case WorkflowNodes.BatchDecisionNode<I> s -> s.options = fn.apply(s.options);
-                case WorkflowNodes.TransactStep<I, ?> s -> s.options = fn.apply(s.options);
-                case WorkflowNodes.TransactBatchStep<I, ?> s -> s.options = fn.apply(s.options);
-                default -> throw new IllegalStateException("Step options are not supported on " + node.kindLabel());
+        private @Nullable Body<I> lastBody() {
+            return nodes.isEmpty() ? null : nodes.getLast().body;
+        }
+
+        private boolean afterStep() {
+            return lastBody() instanceof Call<I> call && !call.pure();
+        }
+
+        public SELF retry(RetryPolicy policy) {
+            Checks.that(policy.budget() == null, "Step retry policies cannot have a time budget (giveUpAfter)");
+            last("retry", afterStep()).retry = policy;
+            return self();
+        }
+
+        /** Interrupts a step, or ends the wait for a signal, after this time. */
+        public SELF timeout(Duration timeout) {
+            Checks.notNegative(timeout, "timeout");
+            if (lastBody() instanceof Await<I> await && await.deadline() == null) {
+                nodes.getLast().body = new Await<>(await.signals(), (run, _) -> run.now().plus(timeout));
+            } else {
+                last("timeout", afterStep()).timeout = Checks.positive(timeout, "timeout");
             }
+            return self();
+        }
+
+        /** How many items a loop may have begun and not completed. Without this, items that only wait do not hold others back. */
+        public SELF concurrency(int concurrency) {
+            last("concurrency", lastBody() instanceof Fork<I> fork && fork.items() != null).concurrency =
+                Checks.atLeast(1, concurrency, "concurrency");
+            return self();
+        }
+
+        /** Decides how the run goes on when a step has failed for the last time. */
+        public SELF onError(RunErrorHandler<I> handler) {
+            last("onError", afterStep()).errorHandler = handler;
+            return self();
+        }
+
+        /** Undoes a completed step when the run fails or is cancelled. The last step is undone first. */
+        public SELF compensate(String name, RunAction<I> undo) {
+            last("compensate", afterStep() || lastBody() instanceof Child<I>).undo =
+                new Node.Undo<>(Checks.notBlank(name, "name"), undo);
+            return self();
+        }
+
+        /** Selects the signals that end a wait. */
+        @SuppressWarnings("unchecked")
+        public <S> SELF where(Class<S> signalType, SignalFilter<I, S> filter) {
+            Node<I> node = last("where", lastBody() instanceof Await<I> a && a.signals().size() == 1);
+            Expected<I> signal = ((Await<I>) node.body).signals().getFirst();
+            Checks.that(signal.type().equals(signalType), "'" + node.name + "' does not wait for " + signalType.getName());
+            node.body = new Await<>(List.of(new Expected<>(signal.signal(), signalType,
+                (run, payload) -> filter.test(run, (S) payload))), ((Await<I>) node.body).deadline());
+            return self();
+        }
+
+        /** Decides how the run goes on when a wait for a signal times out. */
+        public SELF onTimeout(RunStep<I, WorkflowDecision> handler) {
+            last("onTimeout", lastBody() instanceof Await<I> a && !a.signals().isEmpty()).onTimeout = handler;
+            return self();
         }
     }
 
-    /** Scoped type-safe configurator for {@link StepBuilder#await(String, Class, Consumer)}. */
-    public static final class AwaitBuilder<I, S> {
-        private WorkflowNodes.OutputSlot outputSlot;
-        private @Nullable Duration timeout;
-        private @Nullable SignalFilter<I, S> filter;
-        private @Nullable RunDecision<I> onTimeout;
-
-        private AwaitBuilder(Class<S> signalType) {
-            this.outputSlot = WorkflowNodes.OutputSlot.of(signalType);
-        }
-
-        public AwaitBuilder<I, S> storeAs(Key<S> key) {
-            this.outputSlot = WorkflowNodes.OutputSlot.of(Objects.requireNonNull(key, "key"));
-            return this;
-        }
-
-        public AwaitBuilder<I, S> timeout(Duration timeout) {
-            Objects.requireNonNull(timeout, "timeout");
-            if (timeout.isNegative()) {
-                throw new IllegalArgumentException("timeout must not be negative");
-            }
-            this.timeout = timeout;
-            return this;
-        }
-
-        public AwaitBuilder<I, S> where(SignalFilter<I, S> filter) {
-            this.filter = Objects.requireNonNull(filter, "filter");
-            return this;
-        }
-
-        public AwaitBuilder<I, S> onTimeout(RunDecision<I> handler) {
-            this.onTimeout = Objects.requireNonNull(handler, "handler");
-            return this;
-        }
+    @FunctionalInterface
+    private interface TxCode<I> {
+        @Nullable Object run(Connection conn, List<Run<I>> runs, Context ctx) throws Exception;
     }
 
-    /** Sub-builder for {@code when}, {@code otherwise}, {@code parallel}, {@code race}, and {@code forEachParallel}. */
+    /** The steps of a branch. */
     public static final class BranchBuilder<I> extends StepBuilder<I, BranchBuilder<I>> {
         BranchBuilder() {}
     }
 
-    /** Root workflow builder passed to {@link WorkflowHandler#workflow(Builder)}. */
+    /** The steps of a whole workflow, and what it returns. */
     public static final class Builder<I, O> extends StepBuilder<I, Builder<I, O>> {
-        Builder() {}
+        private final @Nullable Class<? extends WorkflowSpec<I, O>> spec;
+        private Consumer<WorkflowOptions.Builder> options = _ -> {};
 
-        /** Finishes the workflow, returning the per-run value stored under {@code outputType}. */
-        public Workflow<I, O> returns(Class<O> outputType) {
-            Objects.requireNonNull(outputType, "outputType");
-            return new Workflow<>(nodes, (run, ctx) -> ctx.require(run, outputType));
-        }
-
-        /** Finishes the workflow, returning the per-run value stored under {@code key}. */
-        public Workflow<I, O> returns(Key<O> key) {
-            Objects.requireNonNull(key, "key");
-            return new Workflow<>(nodes, (run, ctx) -> ctx.require(run, key));
-        }
-
-        /** Finishes the workflow, computing the output from {@code outputFn}. */
-        public Workflow<I, O> returns(RunStep<I, O> outputFn) {
-            Objects.requireNonNull(outputFn, "outputFn");
-            return new Workflow<>(nodes, outputFn);
-        }
-
-        /** Finishes a void workflow (or one whose output is produced by {@link WorkflowDecision#complete}). */
-        public Workflow<I, O> build() {
-            return new Workflow<>(nodes, null);
-        }
-    }
-
-    /** Fluent builder returned by {@link Workflow#forSpec(Class)}, producing a {@link WorkflowHandler}. */
-    public static final class SpecBuilder<I, O> extends StepBuilder<I, SpecBuilder<I, O>> {
-        private final Class<? extends WorkflowSpec<I, O>> spec;
-        private Consumer<WorkflowOptions.Builder> optionsConfigurer = _ -> {};
-
-        private SpecBuilder(Class<? extends WorkflowSpec<I, O>> spec) {
+        Builder(@Nullable Class<? extends WorkflowSpec<I, O>> spec) {
             this.spec = spec;
         }
 
-        public SpecBuilder<I, O> configure(Consumer<WorkflowOptions.Builder> configurer) {
-            Objects.requireNonNull(configurer, "configurer");
-            Consumer<WorkflowOptions.Builder> prev = this.optionsConfigurer;
-            this.optionsConfigurer = b -> {
-                prev.accept(b);
-                configurer.accept(b);
-            };
+        public Builder<I, O> configure(Consumer<WorkflowOptions.Builder> configurer) {
+            options = options.andThen(configurer);
             return this;
         }
 
-        public WorkflowHandler<I, O> returns(Class<O> outputType) {
-            Objects.requireNonNull(outputType, "outputType");
-            Workflow<I, O> compiled = new Workflow<>(nodes, (run, ctx) -> ctx.require(run, outputType));
-            return bind(compiled);
+        /** Returns the result of the step that produced this type. */
+        public Workflow<I, O> returns(Class<O> outputType) {
+            return returns(Key.of(outputType));
         }
 
-        public WorkflowHandler<I, O> returns(Key<O> key) {
-            Objects.requireNonNull(key, "key");
-            Workflow<I, O> compiled = new Workflow<>(nodes, (run, ctx) -> ctx.require(run, key));
-            return bind(compiled);
+        public Workflow<I, O> returns(Key<O> key) {
+            return returns((run, ctx) -> ctx.require(run, key));
         }
 
-        public WorkflowHandler<I, O> returns(RunStep<I, O> outputFn) {
-            Objects.requireNonNull(outputFn, "outputFn");
-            Workflow<I, O> compiled = new Workflow<>(nodes, outputFn);
-            return bind(compiled);
+        public Workflow<I, O> returns(RunStep<I, O> output) {
+            return new Workflow<>(this, output);
         }
 
-        public WorkflowHandler<I, O> build() {
-            Workflow<I, O> compiled = new Workflow<>(nodes, null);
-            return bind(compiled);
+        /** Returns nothing. */
+        public Workflow<I, O> build() {
+            return returns((_, _) -> null);
         }
-
-        private WorkflowHandler<I, O> bind(Workflow<I, O> compiled) {
-            Class<? extends WorkflowSpec<I, O>> boundSpec = this.spec;
-            Consumer<WorkflowOptions.Builder> configurer = this.optionsConfigurer;
-            return new WorkflowHandler<>() {
-                @Override
-                public Class<? extends WorkflowSpec<I, O>> workflowSpec() {
-                    return boundSpec;
-                }
-
-                @Override
-                public void configure(WorkflowOptions.Builder options) {
-                    configurer.accept(options);
-                }
-
-                @Override
-                public Workflow<I, O> workflow(Builder<I, O> steps) {
-                    return compiled;
-                }
-            };
-        }
-    }
-
-    private static String requireNonBlank(String value, String param) {
-        Objects.requireNonNull(value, param);
-        if (value.isBlank()) {
-            throw new IllegalArgumentException(param + " must not be blank");
-        }
-        return value;
-    }
-
-    private static String requireStepName(String name) {
-        requireNonBlank(name, "step name");
-        if (name.indexOf('/') >= 0 || name.indexOf('[') >= 0 || name.indexOf(']') >= 0) {
-            throw new IllegalArgumentException(
-                "Step name '" + name + "' must not contain '/', '[' or ']'");
-        }
-        return name;
     }
 }

@@ -1,45 +1,33 @@
 package io.github.khopland.varde.workflow;
 
-/** Lifecycle state of a workflow run in {@code varde.workflow_run}. */
+/** Where a run is in its life. The database holds the ordinals. */
 public enum RunStatus {
-    RUNNING((short) 0, false),
-    WAITING((short) 1, false),
-    COMPENSATING((short) 2, false),
-    COMPLETED((short) 3, true),
-    FAILED((short) 4, true),
-    CANCELLED((short) 5, true),
-    TERMINATED((short) 6, true),
-    STUCK((short) 7, false),
-    COMPENSATION_FAILED((short) 8, false);
+    RUNNING,
+    /** Nothing to do until a signal, a timer or a child wakes it. */
+    WAITING,
+    /** Undoing its steps, because it failed or was cancelled. */
+    COMPENSATING,
+    COMPLETED, FAILED, CANCELLED, TERMINATED,
+    /** Something in its journal cannot be read or stored; {@link WorkflowAdmin#revive} continues it. */
+    STUCK,
+    /** An undo step kept failing; {@link WorkflowAdmin#revive} continues it. */
+    COMPENSATION_FAILED;
 
-    private final short code;
-    private final boolean terminal;
-
-    RunStatus(short code, boolean terminal) {
-        this.code = code;
-        this.terminal = terminal;
-    }
-
-    short code() {
-        return code;
-    }
-
-    /** True once the run has finished and will not activate again unless reopened by an operator. */
     public boolean isTerminal() {
-        return terminal;
+        return this == COMPLETED || this == FAILED || this == CANCELLED || this == TERMINATED;
     }
 
-    /** True while the run is still open (not terminal). */
     public boolean isOpen() {
-        return !terminal;
+        return !isTerminal();
     }
 
-    static RunStatus fromCode(short code) {
-        for (RunStatus s : values()) {
-            if (s.code == code) {
-                return s;
-            }
-        }
-        throw new IllegalArgumentException("Unknown RunStatus code: " + code);
+    @SuppressWarnings("EnumOrdinal")
+    static RunStatus of(int code) {
+        return values()[code];
+    }
+
+    @SuppressWarnings("EnumOrdinal")
+    short code() {
+        return (short) ordinal();
     }
 }

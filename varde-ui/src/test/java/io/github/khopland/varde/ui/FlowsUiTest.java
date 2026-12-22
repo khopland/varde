@@ -45,7 +45,7 @@ class FlowsUiTest {
     }
 
     private final VardeWorkflows flows = VardeWorkflows.builder()
-        .handler(new OrderWorkflow())
+        .handlers(new OrderWorkflow())
         .build();
 
     @RegisterExtension
@@ -83,7 +83,8 @@ class FlowsUiTest {
                 HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + run.id())).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
             assertThat(detail.statusCode()).isEqualTo(200);
-            assertThat(detail.body()).contains("\"name\":\"validate\"").contains("\"journal\":[");
+            assertThat(detail.body()).contains("\"name\":\"validate\"").contains("\"payloadText\":\"valid:42\"")
+                .contains("\"inputText\":\"42\"").contains("\"outputText\":null");
 
             HttpResponse<String> terminate = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + run.id() + "/terminate?reason=ops"))
@@ -118,7 +119,7 @@ class FlowsUiTest {
 
     @Test
     void aBusinessKeyTakenByAnotherRunIsAConflict() throws Exception {
-        StartOptions whileOpen = StartOptions.builder().keyUniqueness(KeyUniqueness.WHILE_OPEN).build();
+        StartOptions whileOpen = StartOptions.defaults().keyUniqueness(KeyUniqueness.WHILE_OPEN);
         RunHandle<String> first = flows.start(OrderWorkflow.class, "ord-1", "1", whileOpen);
         flows.admin().terminate(first.id(), "stop");
         flows.start(OrderWorkflow.class, "ord-1", "2", whileOpen);

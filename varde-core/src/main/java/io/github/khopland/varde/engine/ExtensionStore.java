@@ -1,0 +1,177 @@
+package io.github.khopland.varde.engine;
+
+import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.PushInterceptor.PushContext;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Lets one of Varde's own extension modules write its tables together with the tasks it pushes. Internal: not part of
+ * the public API.
+ */
+public final class ExtensionStore {
+
+    /** Reads the results of the statements given to {@link #write}. */
+    @FunctionalInterface
+    public interface Reader<R extends @Nullable Object> {
+        R read(Db.Results results) throws SQLException;
+    }
+
+    /** A task to push with {@link #write}. */
+    public static final class Push {
+        private final PushPath.Prepared prepared;
+
+        private Push(PushPath.Prepared prepared) {
+            this.prepared = prepared;
+        }
+    }
+
+    private final VardeEngine engine;
+    private final EngineTx tx;
+    private final @Nullable CallerTx caller;
+
+    private ExtensionStore(VardeEngine engine, EngineTx tx, @Nullable CallerTx caller) {
+        this.engine = engine;
+        this.tx = tx;
+        this.caller = caller;
+    }
+
+    public static ExtensionStore of(ExtensionContext context) {
+        VardeEngine engine = (VardeEngine) context.varde();
+        return new ExtensionStore(engine, engine.tx, null);
+    }
+
+    public ExtensionStore withQueryTimeout(Duration timeout) {
+        return new ExtensionStore(engine, tx.withQueryTimeout(timeout), caller);
+    }
+
+    /** Works on {@code connection}, whose owner commits and then calls {@link #committed}. */
+    public ExtensionStore on(Connection connection) {
+        return new ExtensionStore(engine, tx, new CallerTx(engine, connection));
+    }
+
+    /** Works in the transaction that is open on this thread, if there is one. */
+    public ExtensionStore joined() {
+        CallerTx open = new CallerTx(engine, null);
+        return caller == null && open.isOpen() ? new ExtensionStore(engine, tx, open) : this;
+    }
+
+    /** Whether this works in a transaction that someone else commits. */
+    public boolean isJoined() {
+        return caller != null;
+    }
+
+    public void committed() {
+        if (caller != null) {
+            caller.committed();
+        }
+    }
+
+    public Db.Call sql(Sql sql) {
+        return engine.db.sql(sql);
+    }
+
+    public <T> List<T> list(Db.Call call, Db.Row<T> row) {
+        return caller != null ? caller.run(true, (conn, _) -> call.list(conn, row)) : tx.auto(conn -> call.list(conn, row));
+    }
+
+    public <T> @Nullable T one(Db.Call call, Db.Row<T> row) {
+        List<T> rows = list(call, row);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /** Pushes a task and tells whether it was a new one. */
+    public PushResult push(TaskDraft<?> draft) {
+        return engine.pushes.push(caller != null ? caller : new CallerTx(engine, null), List.of(draft)).getFirst();
+    }
+
+    /** Encodes a draft on the thread that wants to push it, where its trace context is. */
+    public Push prepare(TaskDraft<?> draft) {
+        VardeObserver.PushScope scope = engine.pushes.openScope(draft.topicName());
+        try {
+            return new Push(engine.pushes.prepare(
+                engine.pushes.intercept(List.of(draft), PushContext.producer()), PushContext.producer(), null, scope.systemMeta()));
+        } finally {
+            engine.pushes.close(scope, null);
+        }
+    }
+
+    /**
+     * Runs {@code calls} and pushes {@code tasks} in one transaction, and in one round trip when every push is a new
+     * task without a deduplication key or batch. Repeats it after an error that did not commit anything.
+     */
+    public <R extends @Nullable Object> R write(List<Db.Call> calls, List<Push> tasks, Reader<R> reader) {
+        Map<String, PushPath.Prepared> byTopic = new LinkedHashMap<>();
+        tasks.forEach(task -> byTopic.merge(task.prepared.topic(), task.prepared, PushPath.Prepared::and));
+        List<PushPath.Prepared> pushes = List.copyOf(byTopic.values());
+        boolean pipelined = pushes.stream().allMatch(
+            push -> TaskStore.isPlain(push.items()) && engine.topicIds.containsKey(push.topic()));
+        List<PushPath.Pushed> pushed = new ArrayList<>();
+        EngineTx.Work<R> work = conn -> {
+            pushed.clear();
+            return pipelined ? pipeline(conn, calls, pushes, pushed, reader) : oneByOne(conn, calls, pushes, pushed, reader);
+        };
+        if (caller != null) {
+            return caller.run(pipelined, (conn, afterCommit) -> {
+                R result = work.run(conn);
+                afterCommit.accept(() -> pushed.forEach(engine.pushes::announce));
+                return result;
+            });
+        }
+        R result = tx.retrying(pipelined, () -> engine.closed, work);
+        pushed.forEach(engine.pushes::announce);
+        return result;
+    }
+
+    private <R extends @Nullable Object> R pipeline(
+        Connection conn, List<Db.Call> calls, List<PushPath.Prepared> pushes, List<PushPath.Pushed> pushed, Reader<R> reader
+    ) throws SQLException {
+        List<Db.Call> all = new ArrayList<>(calls);
+        List<Integer> topics = new ArrayList<>();
+        for (PushPath.Prepared push : pushes) {
+            Integer topic = engine.topicIds.get(push.topic());
+            topics.add(topic != null ? topic : -1);
+            all.add(engine.tasks.append(topics.getLast(), push.items()));
+        }
+        List<PushPath.Prepared> missed = new ArrayList<>();
+        R result;
+        try (Db.Results results = engine.db.run(conn, all)) {
+            result = reader.read(results);
+            for (int i = 0; i < pushes.size(); i++) {
+                List<PushResult> tasks = TaskStore.appended(results);
+                if (tasks.isEmpty()) {
+                    missed.add(pushes.get(i));
+                } else {
+                    pushed.add(engine.pushes.pushed(pushes.get(i), topics.get(i), tasks));
+                }
+            }
+        }
+        for (PushPath.Prepared push : missed) { // someone deleted the topic, so push again to a new one
+            engine.topicIds.remove(push.topic());
+            pushed.add(engine.pushes.write(conn, push, true));
+        }
+        return result;
+    }
+
+    private <R extends @Nullable Object> R oneByOne(
+        Connection conn, List<Db.Call> calls, List<PushPath.Prepared> pushes, List<PushPath.Pushed> pushed, Reader<R> reader
+    ) throws SQLException {
+        R result;
+        try (Db.Results results = engine.db.run(conn, calls)) {
+            result = reader.read(results);
+        }
+        for (PushPath.Prepared push : pushes) {
+            pushed.add(engine.pushes.write(conn, push, true));
+        }
+        return result;
+    }
+}

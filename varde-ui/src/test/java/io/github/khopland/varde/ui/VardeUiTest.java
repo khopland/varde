@@ -419,7 +419,6 @@ class VardeUiTest {
             // Index stats, snapshots, and optional module lists return 200 JSON arrays
             assertThat(get(client, base + "/api/index-stats").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/snapshots").statusCode()).isEqualTo(200);
-            assertThat(get(client, base + "/api/flows").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/feeds").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/schedules").body()).isEqualTo("[]");
         }

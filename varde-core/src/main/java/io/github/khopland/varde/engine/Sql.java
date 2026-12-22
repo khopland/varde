@@ -10,7 +10,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A statement from a module's {@code sql/} directory. For Varde's own modules, not part of the public API. Parameters are written {@code :name::type}; {@code :now} and {@code :clock} are
+ * A statement from the {@code sql/} directory beside the class that owns it. For Varde's own modules, not part of the
+ * public API. Parameters are written {@code :name::type}; {@code :now} and {@code :clock} are
  * the database's transaction and wall clock, moved by the test clock's offset. {@code {{> file}}} includes another file
  * and {@code {{name}}} is a slot that the caller of {@link #load} fills.
  */
@@ -41,7 +42,7 @@ public final class Sql {
         return load(Sql.class, name, slots);
     }
 
-    /** Loads a statement from {@code sql/} beside {@code owner}. */
+    /** Loads a statement from {@code sql/} beside {@code owner}; {@code slots} are name, text, name, text... */
     public static Sql load(Class<?> owner, String name, String... slots) {
         String text = include(owner, read(owner, name));
         for (int i = 0; i < slots.length; i += 2) {

@@ -90,14 +90,14 @@ async function mapWithConcurrency<T, R>(
 
 interface RawFlowRun {
   id: string;
-  workflowName: string;
+  workflow: string;
   businessKey?: string | null;
-  workflowVersion: number;
+  version: number;
   generation?: number;
   failedActivations?: number;
   cancelRequested?: boolean;
   status: string;
-  errorJson: unknown;
+  error: unknown;
   parentRunId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -111,8 +111,8 @@ function adaptFlowRun(
 ): FlowRunSummary {
   return {
     runId: r.id,
-    flowName: r.workflowName,
-    flowVersion: r.workflowVersion,
+    flowName: r.workflow,
+    flowVersion: r.version,
     businessKey: r.businessKey ?? null,
     generation: r.generation ?? 0,
     failedActivations: r.failedActivations ?? 0,
@@ -120,7 +120,7 @@ function adaptFlowRun(
     state: r.status,
     inputJson,
     outputJson,
-    error: r.errorJson ? JSON.stringify(r.errorJson) : null,
+    error: r.error ? JSON.stringify(r.error) : null,
     parentRunId: r.parentRunId,
     rootRunId: r.parentRunId ?? r.id,
     createdAt: r.createdAt,
@@ -172,7 +172,6 @@ export const httpClient = {
   capabilities: async (): Promise<Capabilities> => {
     const raw = await request<{
       flow: boolean;
-      flowAdmin?: boolean;
       feed: boolean;
       feedAdmin?: boolean;
       recurring: boolean;
@@ -180,7 +179,6 @@ export const httpClient = {
     }>('/api/capabilities');
     return {
       flows: raw.flow,
-      flowAdmin: Boolean(raw.flowAdmin),
       feeds: raw.feed,
       feedAdmin: Boolean(raw.feedAdmin),
       schedules: raw.recurring,
@@ -628,10 +626,10 @@ export const httpClient = {
     limit?: number;
   }): Promise<FlowRunSummary[]> => {
     const raw = await request<RawFlowRun[]>(
-      `/api/flows${qs({
+      `/api/flows/runs${qs({
         workflow: params.flowName,
         status: params.state,
-        key: params.businessKey,
+        businessKey: params.businessKey,
         limit: params.limit ?? 50,
       })}`,
     );
@@ -643,60 +641,41 @@ export const httpClient = {
       run: RawFlowRun;
       inputText: string | null;
       outputText: string | null;
-      events: Array<{
-        generation: number;
+      journal: Array<{
         branchPath: string;
-        seq: number;
         kind: string;
         name: string;
         status: string;
-        attempt?: number;
-        durationMs?: number | null;
+        durationMs: number;
         payloadText: string | null;
-        errorJson?: unknown;
         createdAt: string;
       }>;
-      state: Array<{ stateKey: string; payloadText: string | null }>;
+      state: Array<{ key: string; payloadText: string | null }>;
       signals: Array<{
         id: number;
-        signalName: string;
-        dedupKey?: string | null;
+        name: string;
+        dedupKey: string | null;
         payloadText: string | null;
         receivedAt: string;
         consumedAt: string | null;
-        consumedSeq?: number | null;
+        consumedStepPath: string | null;
       }>;
       children: RawFlowRun[];
-    }>(`/api/flows/${encodeURIComponent(runId)}`);
+    }>(`/api/flows/runs/${encodeURIComponent(runId)}`);
     const stateMap: Record<string, string> = {};
     for (const s of raw.state) {
-      stateMap[s.stateKey] = s.payloadText ?? '';
+      stateMap[s.key] = s.payloadText ?? '';
     }
     return {
       run: adaptFlowRun(raw.run, raw.inputText, raw.outputText),
-      events: raw.events.map((e) => ({
-        generation: e.generation,
-        branchPath: e.branchPath,
-        seq: e.seq,
-        kind: e.kind,
-        status: e.status,
-        stepName: e.name || null,
-        attempt: e.attempt ?? 1,
-        durationMs: e.durationMs ?? null,
-        payloadJson: e.payloadText,
-        errorJson: e.errorJson ? JSON.stringify(e.errorJson) : null,
-        createdAt: e.createdAt,
+      events: raw.journal.map(({ name, payloadText, ...e }, i) => ({
+        ...e,
+        seq: i + 1,
+        stepName: name,
+        payloadJson: payloadText,
       })),
       state: stateMap,
-      signals: raw.signals.map((s) => ({
-        id: s.id,
-        name: s.signalName,
-        dedupKey: s.dedupKey ?? null,
-        payloadJson: s.payloadText,
-        receivedAt: s.receivedAt,
-        consumedAt: s.consumedAt,
-        consumedSeq: s.consumedSeq ?? null,
-      })),
+      signals: raw.signals.map(({ payloadText, ...s }) => ({ ...s, payloadJson: payloadText })),
       children: raw.children.map((c) => adaptFlowRun(c)),
     };
   },

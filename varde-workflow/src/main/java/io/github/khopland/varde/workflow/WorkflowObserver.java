@@ -1,15 +1,11 @@
 package io.github.khopland.varde.workflow;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
-/**
- * Lifecycle hook for observing workflow activations and steps without coupling {@code varde-workflow}
- * to any metrics or tracing library. Register on {@link VardeWorkflows.Builder#observer(WorkflowObserver)}.
- */
+/** Hears about activations, which are the times that a run executes, and about the steps in them. */
 public interface WorkflowObserver {
 
     WorkflowObserver NOOP = new WorkflowObserver() {};
@@ -18,19 +14,18 @@ public interface WorkflowObserver {
 
     enum ActivationOutcome {
         COMPLETED,
+        /** The run waits for a signal, a timer or a child. */
         PARKED,
-        RETRIED,
-        FAILED,
-        CANCELLED,
-        STUCK,
-        COMPENSATION_FAILED,
-        CONTINUED_AS_NEW,
+        RETRIED, FAILED, CANCELLED, STUCK, COMPENSATION_FAILED, CONTINUED_AS_NEW,
+        /** Someone else changed the run in the meantime, so the activation starts over. */
         FENCE_LOST,
+        /** There was nothing to do. */
         SKIPPED
     }
 
     enum StepOutcome {
         SUCCEEDED,
+        /** An earlier activation did it. */
         SKIPPED,
         FAILED
     }
@@ -42,141 +37,83 @@ public interface WorkflowObserver {
         void close();
     }
 
+    /** Opens a scope on the thread of the activation. {@code activation} grows with each one of a run. */
     default Scope openActivationScope(String workflow, UUID runId, long activation) {
         return NOOP_SCOPE;
     }
 
     default void onActivationCompleted(
-        String workflow,
-        UUID runId,
-        long activation,
-        ActivationOutcome outcome,
-        long durationNanos
+        String workflow, UUID runId, long activation, ActivationOutcome outcome, long durationNanos
     ) {}
 
+    /** Opens a scope on the thread of the step. */
     default Scope openStepScope(String workflow, UUID runId, String stepName) {
         return NOOP_SCOPE;
     }
 
-    default void onStepCompleted(
-        String workflow,
-        UUID runId,
-        String stepName,
-        StepOutcome outcome,
-        long durationNanos
-    ) {}
+    default void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long durationNanos) {}
 
     static WorkflowObserver composite(List<WorkflowObserver> observers) {
-        Objects.requireNonNull(observers, "observers");
-        List<WorkflowObserver> copy = observers.stream().filter(o -> o != NOOP).toList();
-        if (copy.isEmpty()) {
-            return NOOP;
-        }
-        if (copy.size() == 1) {
-            return copy.getFirst();
-        }
-        return new CompositeWorkflowObserver(copy);
+        return observers.stream().filter(observer -> !observer.equals(NOOP)).reduce(PairOfObservers::new).orElse(NOOP);
     }
 }
 
-final class CompositeWorkflowObserver implements WorkflowObserver {
+/** Passes everything on to both. When one throws, the other still gets its turn. */
+record PairOfObservers(WorkflowObserver first, WorkflowObserver second) implements WorkflowObserver {
 
-    private final List<WorkflowObserver> observers;
+    private record Pair(Scope first, Scope second) implements Scope {
+        @Override
+        public void onError(Throwable error) {
+            try {
+                second.onError(error);
+            } finally {
+                first.onError(error);
+            }
+        }
 
-    CompositeWorkflowObserver(List<WorkflowObserver> observers) {
-        this.observers = List.copyOf(observers);
+        @Override
+        public void close() {
+            try (first) {
+                second.close();
+            }
+        }
+    }
+
+    private Scope open(Function<WorkflowObserver, Scope> opener) {
+        Scope opened = opener.apply(first);
+        try {
+            return new Pair(opened, opener.apply(second));
+        } catch (Throwable t) {
+            opened.close();
+            throw t;
+        }
+    }
+
+    private void both(Consumer<WorkflowObserver> action) {
+        try {
+            action.accept(first);
+        } finally {
+            action.accept(second);
+        }
     }
 
     @Override
     public Scope openActivationScope(String workflow, UUID runId, long activation) {
-        return openAll(o -> o.openActivationScope(workflow, runId, activation));
+        return open(o -> o.openActivationScope(workflow, runId, activation));
     }
 
     @Override
-    public void onActivationCompleted(
-        String workflow,
-        UUID runId,
-        long activation,
-        ActivationOutcome outcome,
-        long durationNanos
-    ) {
-        for (WorkflowObserver observer : observers) {
-            observer.onActivationCompleted(workflow, runId, activation, outcome, durationNanos);
-        }
+    public void onActivationCompleted(String workflow, UUID runId, long activation, ActivationOutcome outcome, long nanos) {
+        both(o -> o.onActivationCompleted(workflow, runId, activation, outcome, nanos));
     }
 
     @Override
     public Scope openStepScope(String workflow, UUID runId, String stepName) {
-        return openAll(o -> o.openStepScope(workflow, runId, stepName));
+        return open(o -> o.openStepScope(workflow, runId, stepName));
     }
 
     @Override
-    public void onStepCompleted(
-        String workflow,
-        UUID runId,
-        String stepName,
-        StepOutcome outcome,
-        long durationNanos
-    ) {
-        for (WorkflowObserver observer : observers) {
-            observer.onStepCompleted(workflow, runId, stepName, outcome, durationNanos);
-        }
-    }
-
-    private Scope openAll(Function<WorkflowObserver, Scope> opener) {
-        List<Scope> opened = new ArrayList<>(observers.size());
-        try {
-            for (WorkflowObserver observer : observers) {
-                Scope s = opener.apply(observer);
-                if (!s.equals(NOOP_SCOPE)) {
-                    opened.add(s);
-                }
-            }
-        } catch (Throwable t) {
-            for (int i = opened.size() - 1; i >= 0; i--) {
-                try {
-                    opened.get(i).close();
-                } catch (Throwable suppressed) {
-                    t.addSuppressed(suppressed);
-                }
-            }
-            throw t;
-        }
-        if (opened.isEmpty()) {
-            return NOOP_SCOPE;
-        }
-        if (opened.size() == 1) {
-            return opened.getFirst();
-        }
-        return new Scope() {
-            @Override
-            public void onError(Throwable error) {
-                for (int i = opened.size() - 1; i >= 0; i--) {
-                    opened.get(i).onError(error);
-                }
-            }
-
-            @Override
-            public void close() {
-                Throwable first = null;
-                for (int i = opened.size() - 1; i >= 0; i--) {
-                    try {
-                        opened.get(i).close();
-                    } catch (Throwable t) {
-                        if (first == null) {
-                            first = t;
-                        } else {
-                            first.addSuppressed(t);
-                        }
-                    }
-                }
-                if (first instanceof RuntimeException re) {
-                    throw re;
-                }
-                if (first instanceof Error e) {
-                    throw e;
-                }
-            }
-        };
+    public void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long nanos) {
+        both(o -> o.onStepCompleted(workflow, runId, stepName, outcome, nanos));
     }
 }

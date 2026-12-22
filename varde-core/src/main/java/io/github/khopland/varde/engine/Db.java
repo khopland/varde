@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -34,7 +35,8 @@ public final class Db {
         "bigint", new Type("int8", Long[]::new), "int", new Type("int4", Integer[]::new),
         "smallint", new Type("int2", Short[]::new), "boolean", new Type("bool", Boolean[]::new),
         "text", new Type("text", String[]::new), "jsonb", new Type("jsonb", String[]::new),
-        "bytea", new Type("bytea", byte[][]::new), "timestamptz", new Type("timestamptz", String[]::new));
+        "bytea", new Type("bytea", byte[][]::new), "timestamptz", new Type("timestamptz", String[]::new),
+        "uuid", new Type("uuid", UUID[]::new));
 
     /**
      * Plan settings for claims: a generic plan on every run, and never a plan that reads the whole queue because its
@@ -95,7 +97,9 @@ public final class Db {
         }
 
         /** Sets an array parameter to one value per item, or to NULL when every value is null. */
-        public <T extends @Nullable Object> Call column(String name, List<T> items, Function<? super T, ? extends @Nullable Object> value) {
+        public <T extends @Nullable Object> Call column(
+            String name, List<T> items, Function<? super T, ? extends @Nullable Object> value
+        ) {
             List<@Nullable Object> column = new ArrayList<>(items.size());
             boolean any = false;
             for (T item : items) {

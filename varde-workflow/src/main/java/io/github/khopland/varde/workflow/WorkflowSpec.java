@@ -1,14 +1,9 @@
 package io.github.khopland.varde.workflow;
 
 /**
- * Pure contract marker interface identifying a durable Varde workflow and its input/output types.
+ * The name and types of a workflow, as an interface that starters and workers share. A {@link WorkflowHandler} is one too.
  *
- * <p>Use directly as a shared interface between starter and worker services (e.g.
- * {@code interface OrderFulfillmentSpec extends WorkflowSpec<OrderRequest, Receipt> {}}), or
- * implement {@link WorkflowHandler} / {@link VoidWorkflowHandler} directly on a single-service
- * handler class.
- *
- * @param <I> workflow input type
- * @param <O> workflow output type ({@link Void} for workflows without a result)
+ * @param <I> the input of a run
+ * @param <O> what a run returns, {@link Void} for nothing
  */
 public interface WorkflowSpec<I, O> {}

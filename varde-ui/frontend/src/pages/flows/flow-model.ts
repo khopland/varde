@@ -14,13 +14,8 @@ export function inferEventState(kind: string, status?: string): string {
   const k = kind.toUpperCase();
   if (s === 'FAILED' || s === 'TIMED_OUT' || k.includes('FAIL') || k.includes('ERROR')) return 'FAILED';
   if (s === 'SKIPPED' || k.includes('CANCEL')) return 'CANCELLED';
-  if (k.includes('WAIT') || k.includes('SLEEP') || k.includes('SIGNAL')) return 'WAITING';
-  if (s === 'OK' || k.includes('COMPLET') || k.includes('DONE')) return 'COMPLETED';
-  return 'RUNNING';
-}
-
-export function eventKey(ev: { generation: number; branchPath: string; seq: number }): string {
-  return `${ev.generation}:${ev.branchPath}:${ev.seq}`;
+  if (s === 'PENDING') return 'WAITING';
+  return 'COMPLETED';
 }
 
 export function parentBranchOf(branch: string): string {
@@ -84,16 +79,9 @@ export const ACTION_META: Record<
 };
 
 /** The execution graph of a run: the run, each journal event under the step it follows, and child runs. */
-export function buildFlowGraph(
-  detail: FlowRunDetail,
-  generationFilter: string,
-  multiGeneration: boolean,
-): { nodes: Node<DagNodeData>[]; edges: Edge[] } {
+export function buildFlowGraph(detail: FlowRunDetail): { nodes: Node<DagNodeData>[]; edges: Edge[] } {
   if (!detail) return { nodes: [], edges: [] };
   const { run, events, children } = detail;
-  const filteredEvents =
-    generationFilter === 'all' ? events : events.filter((ev) => String(ev.generation) === generationFilter);
-
   const nodes: Node<DagNodeData>[] = [];
   const edges: Edge[] = [];
 
@@ -113,53 +101,37 @@ export function buildFlowGraph(
     },
   });
 
-  const prevByGenBranch = new Map<string, string>();
-  const resolveParent = (gen: number, branch: string): string => {
-    const direct = prevByGenBranch.get(`${gen}:${branch}`);
-    if (direct) return direct;
-    if (branch === 'comp') {
-      const mainTail = prevByGenBranch.get(`${gen}:`);
-      return mainTail ?? rootId;
+  const lastOfBranch = new Map<string, string>();
+  const resolveParent = (branch: string): string => {
+    for (let cur = branch; ; cur = parentBranchOf(cur)) {
+      const last = lastOfBranch.get(cur);
+      if (last || !cur) return last ?? rootId;
     }
-    let cur = branch;
-    while (cur) {
-      cur = parentBranchOf(cur);
-      const ancestor = prevByGenBranch.get(`${gen}:${cur}`);
-      if (ancestor) return ancestor;
-    }
-    return rootId;
   };
 
   const childStartNodeIds: string[] = [];
 
-  for (const ev of filteredEvents) {
-    if (ev.kind === 'FLOW_STARTED') continue;
-    const nodeId = `node-${eventKey(ev)}`;
+  for (const ev of events) {
+    const nodeId = `node-${ev.seq}`;
     const evState = inferEventState(ev.kind, ev.status);
-    const branch = ev.branchPath ?? '';
-    const isComp = branch === 'comp' || ev.kind === 'COMPENSATION';
-    const parentNodeId = resolveParent(ev.generation, branch);
-
-    const metaParts: string[] = [];
-    if (ev.durationMs != null) metaParts.push(formatDurationMs(ev.durationMs));
-    if (ev.attempt && ev.attempt > 1) metaParts.push(`attempt ${ev.attempt}`);
-    if (metaParts.length === 0) metaParts.push(formatRelativeTime(ev.createdAt));
+    const isComp = ev.kind === 'COMPENSATION';
+    const branch = isComp ? 'comp' : ev.branchPath;
+    const parentNodeId = resolveParent(branch);
 
     const subtitleParts: string[] = [ev.kind];
-    if (branch) subtitleParts.push(branch === 'comp' ? 'saga comp' : `branch ${branch}`);
-    if (multiGeneration) subtitleParts.push(`g${ev.generation}`);
+    if (branch) subtitleParts.push(isComp ? 'saga comp' : `branch ${branch}`);
 
     nodes.push({
       id: nodeId,
       type: 'varde',
       position: { x: 0, y: 0 },
       data: {
-        title: ev.stepName ?? ev.kind,
+        title: ev.stepName,
         subtitle: subtitleParts.join(' · '),
         state: evState,
-        meta: metaParts.join(' · '),
-        error: ev.errorJson ?? null,
-        kind: ev.kind.toUpperCase().includes('WAIT') ? 'wait' : 'step',
+        meta: ev.durationMs ? formatDurationMs(ev.durationMs) : formatRelativeTime(ev.createdAt),
+        error: null,
+        kind: evState === 'WAITING' ? 'wait' : 'step',
       },
     });
     edges.push({
@@ -179,12 +151,8 @@ export function buildFlowGraph(
         strokeDasharray: isComp ? '5 3' : undefined,
       },
     });
-    prevByGenBranch.set(`${ev.generation}:${branch}`, nodeId);
-
-    if (ev.kind === 'CHILD_START' || ev.kind === 'CHILD_FLOW_STARTED') {
-      childStartNodeIds.push(nodeId);
-    }
-
+    lastOfBranch.set(branch, nodeId);
+    if (ev.kind === 'CHILD_START') childStartNodeIds.push(nodeId);
   }
 
   // Hang each child run off a child-start step, in order, or off the root

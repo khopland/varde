@@ -230,6 +230,14 @@ public final class VardeBenchmark {
                 bundle.summary(result);
                 writeJsonOut(cfg, BenchJson.pretty(result));
             }
+            case WORKFLOW -> {
+                CostScenario.Result result = WorkflowScenario.run(cfg);
+                printCost(result);
+                WorkflowScenario.printRates(result);
+                bundle.fingerprint(Fingerprint.collect(null, cfg.fingerprintExtras()));
+                bundle.summary(result);
+                writeJsonOut(cfg, BenchJson.pretty(result));
+            }
             case SWEEP -> {
                 SweepScenario.Result result = SweepScenario.run(cfg, SweepScenario.Options.from(cfg.args(), cfg.tasks()));
                 for (String note : result.notes()) {

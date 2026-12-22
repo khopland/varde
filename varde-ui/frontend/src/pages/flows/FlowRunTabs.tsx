@@ -2,13 +2,12 @@ import * as React from 'react';
 import { ExternalLink, GitBranch, Undo2 } from 'lucide-react';
 import type { FlowEvent, FlowRunDetail } from '@/api/types';
 import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
-import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DagCanvas } from '@/components/varde/DagCanvas';
 import { JsonCodeBlock } from '@/components/varde/JsonCodeBlock';
 import { StatusBadge } from '@/components/varde/StatusBadge';
-import { buildFlowGraph, eventKey, runDurationMs } from './flow-model';
+import { buildFlowGraph, runDurationMs } from './flow-model';
 
 /**
  * A run's execution graph, journal, children, and state and signals. Its filters start over for each run: give it
@@ -23,19 +22,12 @@ export function FlowRunTabs({
   setSelectedRunId: (runId: string) => void;
   setSelectedTaskId: (taskId: number) => void;
 }) {
-  const [generationFilter, setGenerationFilter] = React.useState<string>('all');
   const [branchFilter, setBranchFilter] = React.useState<string>('all');
   const [kindFilter, setKindFilter] = React.useState<string>('all');
 
-  const generations = React.useMemo(() => {
-    const set = new Set<number>();
-    for (const ev of detail.events) set.add(ev.generation);
-    return Array.from(set).sort((a, b) => a - b);
-  }, [detail]);
-
   const branches = React.useMemo(() => {
     const set = new Set<string>();
-    for (const ev of detail.events) set.add(ev.branchPath ?? '');
+    for (const ev of detail.events) set.add(ev.branchPath);
     return Array.from(set).sort();
   }, [detail]);
 
@@ -47,44 +39,23 @@ export function FlowRunTabs({
 
   const visibleEvents = React.useMemo<FlowEvent[]>(() => {
     return detail.events.filter((ev) => {
-      if (generationFilter !== 'all' && String(ev.generation) !== generationFilter) return false;
-      if (branchFilter !== 'all' && (ev.branchPath ?? '') !== branchFilter) return false;
+      if (branchFilter !== 'all' && ev.branchPath !== branchFilter) return false;
       if (kindFilter !== 'all' && ev.kind !== kindFilter) return false;
       return true;
     });
-  }, [detail, generationFilter, branchFilter, kindFilter]);
+  }, [detail, branchFilter, kindFilter]);
 
-  const flowGraph = React.useMemo(
-    () => buildFlowGraph(detail, generationFilter, generations.length > 1),
-    [detail, generationFilter, generations.length],
-  );
+  const flowGraph = React.useMemo(() => buildFlowGraph(detail), [detail]);
   const stateEntries = Object.entries(detail.state);
 
   return (
         <Tabs defaultValue="graph">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="graph">Execution graph</TabsTrigger>
-              <TabsTrigger value="timeline">Events ({detail.events.length})</TabsTrigger>
-              <TabsTrigger value="children">Children ({detail.children.length})</TabsTrigger>
-              <TabsTrigger value="state">State &amp; signals</TabsTrigger>
-            </TabsList>
-            {generations.length > 1 && (
-              <select
-                aria-label="Filter generation"
-                value={generationFilter}
-                onChange={(e) => setGenerationFilter(e.target.value)}
-                className="h-7 rounded-md border border-border bg-card px-2 font-mono text-[11px] outline-none focus:ring-2 focus:ring-ring"
-              >
-                <option value="all">All generations ({generations.length})</option>
-                {generations.map((g) => (
-                  <option key={g} value={String(g)}>
-                    Generation {g}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          <TabsList>
+            <TabsTrigger value="graph">Execution graph</TabsTrigger>
+            <TabsTrigger value="timeline">Events ({detail.events.length})</TabsTrigger>
+            <TabsTrigger value="children">Children ({detail.children.length})</TabsTrigger>
+            <TabsTrigger value="state">State &amp; signals</TabsTrigger>
+          </TabsList>
 
           <TabsContent value="graph">
             <DagCanvas
@@ -154,36 +125,26 @@ export function FlowRunTabs({
                   <div className="py-8 text-center text-xs text-muted-foreground">No events match the filter.</div>
                 ) : (
                   visibleEvents.map((ev) => {
-                    const isComp = ev.branchPath === 'comp' || ev.kind === 'COMPENSATION';
+                    const isComp = ev.kind === 'COMPENSATION';
                     return (
-                      <div key={eventKey(ev)} className="flex items-start justify-between gap-3 p-3 text-xs">
+                      <div key={ev.seq} className="flex items-start justify-between gap-3 p-3 text-xs">
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              {generations.length > 1 ? `g${ev.generation} · ` : ''}#{ev.seq}
+                              #{ev.seq}
                               {ev.branchPath ? ` (${ev.branchPath})` : ''}
                             </span>
                             {isComp && <Undo2 className="h-3 w-3 text-amber-500" />}
                             <span className="font-mono font-semibold">{ev.kind}</span>
                             {ev.status && <StatusBadge state={ev.status} showDot={false} />}
                             {ev.stepName && <span className="font-mono text-primary">{ev.stepName}</span>}
-                            {ev.durationMs != null && (
+                            {Boolean(ev.durationMs) && (
                               <span className="font-mono text-[10px] text-muted-foreground">
                                 {formatDurationMs(ev.durationMs)}
                               </span>
                             )}
-                            {ev.attempt != null && ev.attempt > 1 && (
-                              <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
-                                attempt {ev.attempt}
-                              </Badge>
-                            )}
                           </div>
                           {ev.payloadJson && <JsonCodeBlock value={ev.payloadJson} maxHeight="max-h-28" />}
-                          {ev.errorJson && (
-                            <div className="rounded border border-red-500/30 bg-red-500/5 p-2">
-                              <JsonCodeBlock value={ev.errorJson} maxHeight="max-h-28" />
-                            </div>
-                          )}
                         </div>
                         <span
                           className="shrink-0 font-mono text-[11px] text-muted-foreground"
@@ -302,9 +263,9 @@ export function FlowRunTabs({
                           )}
                         </div>
                         <div className="flex items-center gap-2">
-                          {sig.consumedSeq != null && (
+                          {sig.consumedStepPath && (
                             <span className="font-mono text-[10px] text-muted-foreground">
-                              seq #{sig.consumedSeq}
+                              by {sig.consumedStepPath}
                             </span>
                           )}
                           <StatusBadge state={sig.consumedAt ? 'DONE' : 'PENDING'} showDot={false} />

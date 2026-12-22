@@ -1,25 +1,42 @@
 package io.github.khopland.varde.workflow;
 
-import java.util.Objects;
-
+import io.github.khopland.varde.engine.ExtensionJdbc;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
-/** Plain-text error summary recorded on a failed, stuck, or failed-step workflow run. */
+/** Why a step or run failed. */
 public record WorkflowError(String type, @Nullable String message, @Nullable String stackTrace) {
 
-    public WorkflowError {
-        Objects.requireNonNull(type, "type");
-    }
+    static final WorkflowError UNKNOWN = new WorkflowError("WorkflowFailure", "Workflow failed", null);
+    private static final int MAX_TRACE = 8_000;
 
     public static WorkflowError of(Throwable t) {
-        Objects.requireNonNull(t, "t");
-        java.io.StringWriter sw = new java.io.StringWriter();
-        t.printStackTrace(new java.io.PrintWriter(sw));
-        String trace = sw.toString();
-        if (trace.length() > 8_000) {
-            trace = trace.substring(0, 8_000) + "\n... (truncated)";
+        StringWriter trace = new StringWriter();
+        t.printStackTrace(new PrintWriter(trace));
+        String text = trace.toString();
+        return new WorkflowError(t.getClass().getName(), t.getMessage(),
+            text.length() > MAX_TRACE ? text.substring(0, MAX_TRACE) + "\n... (truncated)" : text);
+    }
+
+    String json() {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("type", type);
+        if (message != null) {
+            fields.put("message", message.replace("\0", ""));
         }
-        return new WorkflowError(t.getClass().getName(), t.getMessage(), trace);
+        if (stackTrace != null) {
+            fields.put("stackTrace", stackTrace.replace("\0", ""));
+        }
+        return ExtensionJdbc.headersJson(fields);
+    }
+
+    static @Nullable WorkflowError parse(@Nullable String json) {
+        Map<String, String> fields = ExtensionJdbc.headers(json);
+        String type = fields.get("type");
+        return type == null ? null : new WorkflowError(type, fields.get("message"), fields.get("stackTrace"));
     }
 
     @Override

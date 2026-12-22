@@ -228,17 +228,7 @@ final class TaskStore {
         }
         Sql sql = kind.dedup ? PUSH_DEDUP : kind.replaces() ? PUSH_REPLACE
             : kind.insertion == Insertion.COALESCE ? PUSH_COALESCE : PUSH;
-        calls.add(db.sql(sql).set("topic", topicId).set("batch", kind.batchId).set("batch_member", kind.batchMember)
-            .column("identifiers", rows, EncodedPush::identifier).column("content_types", rows, EncodedPush::contentType)
-            .column("payloads", rows, EncodedPush::payload).column("headers", rows, EncodedPush::headersJson)
-            .column("system_metas", rows, EncodedPush::systemMetaJson)
-            .column("priorities", rows, e -> e.priority() != 0 ? e.priority() : null)
-            .column("run_ats", rows, EncodedPush::runAt).column("delays", rows, EncodedPush::delayMicros)
-            .column("ttls", rows, EncodedPush::ttlMicros).column("parent_ids", rows, EncodedPush::parentId)
-            .column("root_ids", rows, EncodedPush::rootId).column("dedup_keys", rows, EncodedPush::dedupKey)
-            .column("windows", rows, EncodedPush::dedupWindowMicros)
-            .column("suspended", rows, e -> e.suspended() ? true : null)
-            .column("suspend_reasons", rows, EncodedPush::suspendReason));
+        calls.add(insert(sql, topicId, kind, rows));
         if (kind.dedup) {
             calls.add(db.sql(DEDUP_RESOLVE).set("topic", topicId).column("dedup_keys", rows, EncodedPush::dedupKey)
                 .column("window_keys", rows, e -> e.dedupWindowMicros() != null ? e.dedupKey() : null));
@@ -273,6 +263,35 @@ final class TaskStore {
             Pushed p = Objects.requireNonNull(byKey.get(key));
             results[i] = new PushResult(p.taskId, kind.status(p.inserted, merged.remove(key) != null));
         }
+    }
+
+    private Db.Call insert(Sql sql, int topicId, Kind kind, List<EncodedPush> rows) {
+        return db.sql(sql).set("topic", topicId).set("batch", kind.batchId).set("batch_member", kind.batchMember)
+            .column("identifiers", rows, EncodedPush::identifier).column("content_types", rows, EncodedPush::contentType)
+            .column("payloads", rows, EncodedPush::payload).column("headers", rows, EncodedPush::headersJson)
+            .column("system_metas", rows, EncodedPush::systemMetaJson)
+            .column("priorities", rows, e -> e.priority() != 0 ? e.priority() : null)
+            .column("run_ats", rows, EncodedPush::runAt).column("delays", rows, EncodedPush::delayMicros)
+            .column("ttls", rows, EncodedPush::ttlMicros).column("parent_ids", rows, EncodedPush::parentId)
+            .column("root_ids", rows, EncodedPush::rootId).column("dedup_keys", rows, EncodedPush::dedupKey)
+            .column("windows", rows, EncodedPush::dedupWindowMicros)
+            .column("suspended", rows, e -> e.suspended() ? true : null)
+            .column("suspend_reasons", rows, EncodedPush::suspendReason);
+    }
+
+    /** Whether {@link #append} can push {@code items}. */
+    static boolean isPlain(List<EncodedPush> items) {
+        return items.size() <= PushPath.CHUNK && items.stream().allMatch(
+            item -> item.insertion() == Insertion.APPEND && item.dedupKey() == null && item.batchId() == null);
+    }
+
+    /** Pushes new tasks with one statement, whose rows are for {@link #appended}. Returns none when the topic is gone. */
+    Db.Call append(int topicId, List<EncodedPush> items) {
+        return insert(PUSH, topicId, new Kind(Insertion.APPEND, false, null, false), items);
+    }
+
+    static List<PushResult> appended(Db.Results rs) throws SQLException {
+        return rs.list(row -> new PushResult(row.getLong("task_id"), PushResult.Status.ENQUEUED));
     }
 
     /** Why a push inserted nothing. */

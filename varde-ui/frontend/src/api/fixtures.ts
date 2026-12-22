@@ -27,7 +27,6 @@ const iso = (offsetSec: number) => new Date(now + offsetSec * 1000).toISOString(
 
 export const fixtureCapabilities: Capabilities = {
   flows: true,
-  flowAdmin: true,
   feeds: true,
   feedAdmin: true,
   schedules: true,
@@ -242,12 +241,11 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: null,
     },
     events: [
-      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ orderId: 'ORD-88412' }), createdAt: iso(-185) },
-      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), createdAt: iso(-178) },
-      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), createdAt: iso(-168) },
-      { generation: 0, branchPath: 'b0', seq: 4, kind: 'CHILD_FLOW_STARTED', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, createdAt: iso(-167) },
-      { generation: 0, branchPath: 'b1', seq: 4, kind: 'STEP_STARTED', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, createdAt: iso(-165) },
-      { generation: 0, branchPath: '', seq: 5, kind: 'WAIT_SIGNAL', status: 'OK', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), createdAt: iso(-15) },
+      { branchPath: '', seq: 1, kind: 'STEP', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), createdAt: iso(-178) },
+      { branchPath: '', seq: 2, kind: 'STEP', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), createdAt: iso(-168) },
+      { branchPath: 'prepare[0]', seq: 3, kind: 'CHILD_START', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, createdAt: iso(-167) },
+      { branchPath: 'prepare[1]', seq: 4, kind: 'STEP', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, createdAt: iso(-165) },
+      { branchPath: '', seq: 5, kind: 'SIGNAL', status: 'PENDING', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), createdAt: iso(-15) },
     ],
     state: {
       paymentRef: '"vp_772189"',
@@ -290,10 +288,8 @@ const fixtureFlows: FlowRunDetail[] = [
       completedAt: iso(-3910),
     },
     events: [
-      { generation: 0, branchPath: '', seq: 1, kind: 'FLOW_STARTED', status: 'OK', stepName: null, payloadJson: null, createdAt: iso(-4200) },
-      { generation: 0, branchPath: '', seq: 2, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, createdAt: iso(-4100) },
-      { generation: 0, branchPath: '', seq: 3, kind: 'STEP_COMPLETED', status: 'OK', stepName: 'generate-payouts', payloadJson: null, createdAt: iso(-3980) },
-      { generation: 0, branchPath: '', seq: 4, kind: 'FLOW_COMPLETED', status: 'OK', stepName: null, payloadJson: JSON.stringify({ settledCount: 412 }), createdAt: iso(-3910) },
+      { branchPath: '', seq: 1, kind: 'STEP', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, createdAt: iso(-4100) },
+      { branchPath: '', seq: 2, kind: 'STEP', status: 'OK', stepName: 'generate-payouts', payloadJson: null, createdAt: iso(-3980) },
     ],
     state: { settledCount: '412' },
     signals: [],

@@ -17,7 +17,7 @@ final class UiTestSupport {
     static void dropModuleTables(VardeExtension ext) throws SQLException {
         String schema = ext.varde().schema();
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("DROP TABLE " + schema + ".workflow_run, " + schema + ".feed, " + schema + ".schedule CASCADE");
+            st.execute("DROP TABLE " + schema + ".feed, " + schema + ".schedule CASCADE");
         }
     }
 }

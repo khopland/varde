@@ -61,13 +61,13 @@ public class VardeWorkflowAutoConfiguration {
     ) {
         return () -> {
             workflowHandlers.orderedStream().forEach(flows::register);
-            groupedWorkflowHandlers.orderedStream().forEach(flows::register);
+            groupedWorkflowHandlers.orderedStream().flatMap(group -> group.handlers().stream()).forEach(flows::register);
         };
     }
 
     @Bean
     public VardeConfigurer vardeWorkflowsConfigurer(VardeWorkflows flows) {
-        return flows::configure;
+        return flows::accept;
     }
 
     private static void applyOverride(VardeWorkflowProperties.WorkflowOverride override, WorkflowOptions.Builder b) {

@@ -171,9 +171,9 @@ class VardePackagingAndAutoConfigPolishTest {
                     // Inspect the registered WorkflowOptions via reflection or behavior:
                     // Handler configured attempts(9) + deadLetterAt(IllegalStateException.class);
                     // YAML overrode initialDelay=3s and multiplier=4.0 -> both must be preserved!
-                    var defMethod = VardeWorkflows.class.getDeclaredMethod("requireDefinitionByName", String.class);
+                    var defMethod = VardeWorkflows.class.getDeclaredMethod("definitions");
                     defMethod.setAccessible(true);
-                    Object def = defMethod.invoke(flows, "custom-retry-wf");
+                    Object def = java.util.Objects.requireNonNull(((java.util.Map<?, ?>) defMethod.invoke(flows)).get("custom-retry-wf"));
                     var optionsMethod = def.getClass().getDeclaredMethod("options");
                     optionsMethod.setAccessible(true);
                     WorkflowOptions opts = (WorkflowOptions) optionsMethod.invoke(def);

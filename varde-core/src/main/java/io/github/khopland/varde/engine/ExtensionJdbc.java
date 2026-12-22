@@ -135,6 +135,11 @@ public final class ExtensionJdbc {
         return HeadersJson.encode(headers);
     }
 
+    /** Reads what {@link #headersJson} wrote; null is an empty map. */
+    public static Map<String, String> headers(@Nullable String json) {
+        return HeadersJson.decode(json);
+    }
+
     /** Rolls back after {@code primary} ended a transaction; a failure to roll back is added to it as suppressed. */
     public static void rollbackQuietly(Connection conn, Throwable primary) {
         try {

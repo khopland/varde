@@ -13,6 +13,9 @@ are the feed modules: 3 tables instead of 6, a bit over half the code, and pages
 tasks first, then drop the schema or give this version another schema name. See
 [configuration](docs/configuration.md#schema-migration).
 
+`varde-workflow` is rewritten too: one table instead of four, half the code, and a fraction of the database work per run. Its
+API is smaller, and the sections below say what replaces what is gone.
+
 ### Added
 
 - `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
@@ -50,6 +53,10 @@ tasks first, then drop the schema or give this version another schema name. See
   one that signs them or gets tokens by itself. `varde-spring-boot-starter` has `RestClientTransport` for Spring's
   `RestClient`. See [feeds](docs/feeds.md#using-your-own-http-client).
 - `FeedClient.partition(name)` narrows every action to one partition, and `peek` takes any `Position`.
+- `WorkflowAdmin.details(runId)` returns a run with its journal, signals and state.
+- `ChildOptions`, `StartOptions` and `WorkflowAdmin.RunQuery` are changed one part at a time:
+  `StartOptions.defaults().delay(Duration.ofMinutes(5))`.
+- The benchmark scenario `workflow` measures runs per second and database work per run for typical workflows.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
 
@@ -66,7 +73,7 @@ tasks first, then drop the schema or give this version another schema name. See
   Postgres crash, a task that was just claimed may start again while its first run is still going. See
   [tasks](docs/tasks.md#options).
 - Lowered the minimum supported Postgres version from 17 to **Postgres 15+**, with CI verifying core behavior,
-  randomized state-machine tests and hot-statement query plans against Postgres 15 alongside Postgres 17. Java 25,
+  randomized state-machine tests, workflows and hot-statement query plans against Postgres 15 alongside Postgres 17. Java 25,
   Spring Boot 4 and Jackson 3 remain required.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
   release, also after 1.0. See the [README](README.md#experimental-modules).
@@ -81,6 +88,19 @@ tasks first, then drop the schema or give this version another schema name. See
   as many tasks at once on each node: 16 for a task handler, 16 batches of 10 for a batch handler or pipeline. Set
   `varde.defaults.concurrency: 4`, or `defaultTopicOptions(o -> o.concurrency(4))`, to keep the old limit. See
   [tasks](docs/tasks.md#options).
+- Workflow runs that are active at the same time share round trips to the database, and so do starts, signals and lookups. A
+  run takes all signals and child results that wait for it at once, branches of a run save their steps together, and a run
+  that does not wait writes its last step and its end together. Results are stored compressed. See
+  [architecture](docs/architecture.md#workflows).
+- `step` and `doStep` run at the same time for the runs of a batch, as `stepConcurrent` did.
+- Cancelling a workflow run sends it a message, so `cancel` never waits for a step that is running. The run is `CANCELLED`
+  once it has handled the message and undone its steps; a cancel that comes during the last step is too late.
+- A workflow step that returns after its `timeout` counts as completed. In a `race`, the completed steps of the other
+  branches are undone only if the run fails.
+- `forEachParallel` and `mapParallel` without `.concurrency(n)` start all items, and items that only wait do not hold others
+  back.
+- `WorkflowAdmin.retryFromFailure` runs steps again that were undone, and `resetToStep` also takes the path of a step in a
+  branch or loop.
 - An idle node uses less CPU: the connection that listens for work of other nodes no longer wakes up ten times a second.
 - A feed reads a partition page after page until it has caught up, for up to a second at a time, instead of one page per
   poll task, and the tasks a page pushes go to Postgres together.
@@ -164,6 +184,33 @@ tasks first, then drop the schema or give this version another schema name. See
 - **Breaking:** `TaskDraft`, `RetryPolicy`, `TopicHandlers` and `BatchContextRegistration` are records.
   `TaskDraft.toString()` leaves out the payload and the headers. A draft with a blank identifier is refused by `build()`
   or the push, not already by the builder.
+- **Breaking:** the `varde-workflow` builder:
+  - `Workflow.forSpec(...)` returns a `Workflow.Builder`, and `returns(...)` or `build()` a `Workflow`, which is a
+    `WorkflowHandler`.
+  - `when(name, condition, then, otherwise)` replaces `when(...).otherwise(...)`.
+  - `where`, `timeout` and `onTimeout` go after `await` instead of in a lambda, and `where` takes the signal's type:
+    `.await("approval", Approval.class).where(Approval.class, filter).timeout(d)`. `awaitAny` takes its waits one by one,
+    not as a list.
+  - `.concurrency(n)` after a loop replaces the overloads with a number.
+  - `awaitChild(name, startChild)` takes no class; it knows what the child returns.
+  - Two results of one type need a `Workflow.Key`, also in `register`, `probe` and `require`, which no longer take a
+    `String`. A list, map or other type with parameters needs one as well, instead of a raw `List.class`.
+- **Breaking:** the rest of `varde-workflow`:
+  - `VardeWorkflows.workflow(...)` and its `WorkflowClient` are gone. Pass the workflow's class to `VardeWorkflows` instead.
+    To start a run when a task completes, use `task.onCommit(conn -> workflows.on(conn).start(...))`.
+  - `VardeWorkflows.of(...)`, `Builder.handlers(...)` and `WorkflowHandlers.of(...)` take handlers one by one, not as a
+    collection. `VardeWorkflows` has no `close()`, and `Varde.builder(ds).configure(workflows)` replaces its own
+    `configure(builder)`.
+  - `WorkflowAdmin.details(runId)` replaces `journal`, `signals`, `state` and `payloads`, and `statusCounts()` returns the
+    counts of every workflow. `RunInfo` has a `revision` instead of an `activation`, and no `parentStepPath`. `JournalEntry`
+    has no `ordinal`, `attempt` or `generation`.
+  - `WorkflowFailedException` has `runId()` and `outcome()` instead of `status()`, `error()` and `reason()`.
+  - `StartOptions`, `ChildOptions` and `RunQuery` have no builders.
+  - The admin endpoints for a run's journal, signals and state have no `generation` and `limit`, and `GET /flows/counts`
+    returns the counts by workflow and status.
+  - The dashboard shows workflows only if its server has them: `VardeUiServer.Builder.workflows(workflows)`, which the
+    starter sets.
+  - Only the journal of a run's current generation is kept, so `continueAsNew` drops the one before.
 
 ### Removed
 
@@ -180,9 +227,22 @@ tasks first, then drop the schema or give this version another schema name. See
   `maintenanceDataSource`, and `varde.reindex-interval` and `varde.reindex-bloat-threshold`, are gone.
   `VardeAdmin.indexStats()` and the index gauges stay, and [operations](docs/operations.md#indexes) says how to rebuild
   an index yourself.
+- **Breaking:** in `varde-workflow`: `stepConcurrent` and `doStepConcurrent` (use `step` and `doStep`), `StepOptions`,
+  `StepFailedException`, `ChildHandle`, `RunHandle.outputType()` and `WorkflowOptions.toBuilder()`.
 
 ### Fixed
 
+- A workflow run that waits with a timeout goes on when its signal, child result or cancellation comes. It used to notice
+  only when the timeout was due.
+- A signal or child result that comes just as a workflow run starts to wait no longer leaves it waiting forever.
+- `KeyUniqueness.forDuration` holds after the run has finished.
+- An exception in the function of a workflow's `returns`, items, child input or signal filter fails or retries that run
+  alone, not its whole batch over and over.
+- A workflow step whose `onError` returns `continueWorkflow()` is recorded and does not run again.
+- `mapParallel` keeps the results it has when a run is retried, and loop items that run at the same time no longer mix up
+  their values.
+- A child step in a workflow that uses `continueAsNew` starts a new child in each round.
+- The dashboard draws the steps of a workflow as a chain instead of a star.
 - `varde-feed`: the document of a published feed, and `latest`, showed old events as the newest when more than 1,000 had
   been appended since they were last read. A feed without sinks that got more events than that a minute never reached the
   end of its retention.
@@ -203,13 +263,12 @@ tasks first, then drop the schema or give this version another schema name. See
     `varde.task_view`, which still has a `state` by name.
   - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
 - `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it.
-- `V010__varde_workflow_consolidation.sql` (`varde-workflow`) folds `varde.workflow_state` into
-  `varde.workflow_run.state_json` (`jsonb`, preserving `PayloadCodec` bytes) and `varde.workflow_signal` into
-  `varde.workflow_event` (`generation = -1`, `kind = 12`, with partial indexes matching prior plans), reducing
-  `varde-workflow` from 4 tables to 2.
 - **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
   `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in
   `feed_history`. `feed_partition`, `feed_replay`, `feed_log` and `feed_log_event` are gone.
+- **Breaking (direct SQL consumers):** `V004__varde_workflow.sql` is new and creates the only table of `varde-workflow`,
+  `workflow_run`. `workflow_event`, `workflow_signal` and `workflow_state` are gone: what a run has done, received and
+  published is in its row, in a format that SQL cannot read. Use `WorkflowAdmin` or the dashboard.
 
 ## [0.2.0] - 2026-12-20
 

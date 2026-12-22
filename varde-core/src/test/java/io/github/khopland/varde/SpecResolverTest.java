@@ -172,4 +172,10 @@ class SpecResolverTest {
         Type t = SpecResolver.resolveTypeArgument(ConcreteInheritedHandler.class, TopicSpec.class, 0);
         assertThat(TypeRef.ofType(t)).isEqualTo(new TypeRef<Map<String, OrderPlaced>>() {});
     }
+
+    @Test
+    void theTypeOfAListEqualsTheOneInSource() {
+        assertThat(TypeRef.listOf(OrderPlaced.class).type()).isEqualTo(new TypeRef<List<OrderPlaced>>() {}.type())
+            .hasSameHashCodeAs(new TypeRef<List<OrderPlaced>>() {}.type());
+    }
 }

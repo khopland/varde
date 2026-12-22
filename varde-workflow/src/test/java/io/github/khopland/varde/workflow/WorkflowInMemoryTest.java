@@ -27,6 +27,8 @@ final class WorkflowInMemoryTest {
     private static final Workflow.Key<List<String>> MAPPED =
         Workflow.Key.of("mapped", new TypeRef<List<String>>() {});
 
+    private static final Workflow.Key<String> PREFIX = Workflow.Key.of("prefix", String.class);
+
     @Test
     void runsStepsMapParallelSignalsChildrenAndCompensationsInMemory() {
         List<String> undoLog = new CopyOnWriteArrayList<>();
@@ -37,10 +39,10 @@ final class WorkflowInMemoryTest {
                 (run, ctx) -> ctx.require(run, ITEM).toUpperCase(java.util.Locale.ROOT))
             .child("check", ChildSpec.class, (run, ctx) -> String.join(",", ctx.require(run, MAPPED)))
             .sleep("wait", Duration.ofHours(1))
-            .await("approval", Approval.class, w -> w
+            .await("approval", Approval.class)
                 .timeout(Duration.ofHours(2))
-                .where((_, sig) -> sig != null && sig.approved())
-                .onTimeout((_, _) -> WorkflowDecision.fail("expired")))
+                .where(Approval.class, (_, sig) -> sig != null && sig.approved())
+                .onTimeout((_, _) -> WorkflowDecision.fail("expired"))
             .sameKey("audit", AuditTopic.class)
             .publish(new Stage("DONE"))
             .returns((run, ctx) -> ctx.require(run, String.class) + ":" + ctx.require(run, Approval.class).by());
@@ -75,10 +77,10 @@ final class WorkflowInMemoryTest {
         interface BatchSpec extends WorkflowSpec<String, String> {}
 
         WorkflowHandler<String, String> handler = Workflow.forSpec(BatchSpec.class)
-            .prefetch("pf", (runs, ctx) -> ctx.register(String.class, "prefix", "P:"))
+            .prefetch("pf", (runs, ctx) -> ctx.register(PREFIX, "P:"))
             .stepBatch("bulk", String.class, (runs, ctx) -> {
                 batchCalls.incrementAndGet();
-                String prefix = ctx.require(String.class, "prefix");
+                String prefix = ctx.require(PREFIX);
                 return runs.stream().collect(Collectors.toMap(
                     Workflow.Run::id, r -> prefix + r.input() + "(" + runs.size() + ")"));
             })

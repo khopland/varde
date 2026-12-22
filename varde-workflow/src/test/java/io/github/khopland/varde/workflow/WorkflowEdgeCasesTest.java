@@ -56,7 +56,7 @@ final class WorkflowEdgeCasesTest {
         .build();
     private final OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
 
-    private final VardeWorkflows workflows = VardeWorkflows.of(WorkflowHandlers.of(
+    private final VardeWorkflows workflows = VardeWorkflows.of(
         // 1. transactBatch fallback: batch throws if any run input is "BAD"; 1-by-1 lets good runs commit
         Workflow.forSpec(TxFallbackFlow.class)
             .configure(opts -> opts.batchSize(10).retryPolicy(RetryPolicy.none()))
@@ -127,7 +127,7 @@ final class WorkflowEdgeCasesTest {
 
         Workflow.forSpec(AsyncChildParentFlow.class)
             .startChild("spawn", SlowChildFlow.class, (run, _) -> run.input())
-            .awaitChild("join", "spawn", String.class)
+            .awaitChild("join", "spawn")
             .returns(String.class),
 
         // 8. PublishedFeed refusal outside transact + exact-once inside transact
@@ -141,7 +141,7 @@ final class WorkflowEdgeCasesTest {
             })
             .transactVoid("emit", (conn, run, _) -> orderEvents.on(conn).append(run.businessKey(), "emitted:" + run.input()))
             .returns((run, _) -> run.input())
-    ));
+    );
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()

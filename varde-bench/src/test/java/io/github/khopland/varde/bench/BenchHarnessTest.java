@@ -319,6 +319,17 @@ class BenchHarnessTest {
     }
 
     @Test
+    void aLimitForOneMetricLeavesTheOthersAlone() {
+        List<Map<String, Double>> a = List.of(Map.of("fifo.drain.commits", 1.0, "retry.drain.commits", 1.0),
+            Map.of("fifo.drain.commits", 1.0, "retry.drain.commits", 1.0));
+        List<Map<String, Double>> b = List.of(Map.of("fifo.drain.commits", 1.2, "retry.drain.commits", 1.2),
+            Map.of("fifo.drain.commits", 1.2, "retry.drain.commits", 1.2));
+        Compare.Result r = Compare.compare("a", a, "b", b, Map.of("commits", 1.0, "fifo.drain.commits", 30.0));
+        assertThat(verdict(r, "fifo.drain.commits")).isEqualTo("same");
+        assertThat(verdict(r, "retry.drain.commits")).isEqualTo("regressed");
+    }
+
+    @Test
     void compareGatesNothingWithASingleRunPerSide() {
         List<Map<String, Double>> a = List.of(Map.of("all.drain.roundTrips", 1.0));
         List<Map<String, Double>> b = List.of(Map.of("all.drain.roundTrips", 1.5));

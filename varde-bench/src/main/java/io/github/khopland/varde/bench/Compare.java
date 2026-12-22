@@ -23,7 +23,7 @@ import tools.jackson.databind.JsonNode;
  *
  * <pre>
  *   compare --a=runs/a1,runs/a2 --b=runs/b1,runs/b2 [--label-a=main] [--label-b=head]
- *           [--threshold=walRecordBytes=2] [--markdown=summary.md] [--fail]
+ *           [--threshold=walRecordBytes=2] [--threshold=singular.drain.statements=60] [--markdown=summary.md] [--fail]
  * </pre>
  *
  * <p>Each side's value is the median over its bundles. A metric regresses when B is higher than A by more than
@@ -42,7 +42,7 @@ final class Compare {
     /** Runs each side needs before a metric can count as regressed or improved. */
     static final int MIN_RUNS = 2;
 
-    /** Percent increase allowed before a metric counts as a regression, by metric name (the last path part). */
+    /** Percent increase allowed before a metric counts as a regression, by the last part of its name. */
     static final Map<String, Double> DEFAULT_THRESHOLDS = Map.of(
         "walRecordBytes", 2.0,
         "walRecords", 2.0,
@@ -52,6 +52,33 @@ final class Compare {
         "btreeInserts", 1.0,
         "sharedBuffers", 5.0,
         "buffersPerClaim", 5.0);
+
+    /**
+     * Higher limits, by full metric name, for what the rewrite of the core made worse in exchange for much less WAL, CPU
+     * and index work: plan settings, commits and claims are separate statements of one round trip, keyed claims read more
+     * pages, and each new topic costs a fixed statement or two. Remove these once the rewrite is on main: the base has
+     * the same costs then.
+     */
+    static final Map<String, Double> REWRITE_THRESHOLDS = Map.ofEntries(
+        Map.entry("all.drain.sharedBuffers", 15.0),
+        Map.entry("all.drain.statements", 25.0),
+        Map.entry("all.push.roundTrips", 5.0),
+        Map.entry("all.push.statements", 10.0),
+        Map.entry("coalesce.drain.buffersPerClaim", 150.0),
+        Map.entry("coalesce.drain.sharedBuffers", 100.0),
+        Map.entry("fifo.drain.statements", 60.0),
+        Map.entry("fifo.push.roundTrips", 6.0),
+        Map.entry("fifo.push.statements", 10.0),
+        Map.entry("retry.push.roundTrips", 25.0),
+        Map.entry("retry.push.statements", 35.0),
+        Map.entry("singular.drain.buffersPerClaim", 25.0),
+        Map.entry("singular.drain.commits", 15.0),
+        Map.entry("singular.drain.roundTrips", 15.0),
+        Map.entry("singular.drain.sharedBuffers", 55.0),
+        Map.entry("singular.drain.statements", 65.0),
+        Map.entry("singular.push.statements", 15.0),
+        Map.entry("singular-kept.drain.buffersPerClaim", 60.0),
+        Map.entry("singular-kept.drain.sharedBuffers", 70.0));
 
     /**
      * One metric's comparison.
@@ -83,6 +110,7 @@ final class Compare {
         Path markdown = null;
         boolean fail = false;
         Map<String, Double> thresholds = new LinkedHashMap<>(DEFAULT_THRESHOLDS);
+        thresholds.putAll(REWRITE_THRESHOLDS);
         for (String arg : args) {
             if (arg.startsWith("--a=")) {
                 a.addAll(paths(arg.substring(4)));
@@ -165,7 +193,7 @@ final class Compare {
             double mb = median(vb);
             double delta = ma == 0 ? (mb == 0 ? 0 : 100) : (mb - ma) / ma * 100;
             double noise = Math.max(spread(va), spread(vb));
-            Double threshold = thresholds.get(metric.substring(metric.lastIndexOf('.') + 1));
+            Double threshold = thresholds.getOrDefault(metric, thresholds.get(metric.substring(metric.lastIndexOf('.') + 1)));
             String verdict;
             if (threshold == null || !gated) {
                 verdict = "info";

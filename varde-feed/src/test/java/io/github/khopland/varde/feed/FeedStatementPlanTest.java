@@ -97,8 +97,8 @@ final class FeedStatementPlanTest {
         hot.put("go through old keys", new Hot(7_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
         hot.put("append an event", new Hot(12, _ -> store.append(null, log, "text", List.of("k"), List.of(new byte[1]))));
         hot.put("append events", new Hot(550, _ -> store.append(null, log, "text", keys, keys.stream().map(_ -> new byte[1]).toList())));
-        hot.put("read events", new Hot(15, _ -> assertThat(store.events(log, 50_000, Long.MAX_VALUE, PAGE, false, -1).rows()).hasSize(PAGE)));
-        hot.put("read events backward", new Hot(15, _ -> assertThat(store.events(log, 0, 50_000, PAGE, true, -1).rows()).hasSize(PAGE)));
+        hot.put("read events", new Hot(15, _ -> assertThat(store.events(log, 50_000, Long.MAX_VALUE, PAGE, false, 0).rows()).hasSize(PAGE)));
+        hot.put("read events backward", new Hot(15, _ -> assertThat(store.events(log, 0, 50_000, PAGE, true, 0).rows()).hasSize(PAGE)));
         hot.put("number events", new Hot(3_000, _ -> assertThat(store.events(log, 100_000, Long.MAX_VALUE, PAGE, false, PAGE).rows()).hasSize(PAGE)));
         hot.put("find a time", new Hot(120, _ -> assertThat(store.positionAt(log, Instant.now().minusSeconds(50_000))).isPositive()));
         hot.put("delete old events", new Hot(15_000, _ -> assertThat(store.trimEvents(log, Duration.ofSeconds(90_000))).isPositive()));

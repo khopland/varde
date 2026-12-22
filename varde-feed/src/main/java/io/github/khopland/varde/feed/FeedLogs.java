@@ -82,7 +82,7 @@ final class FeedLogs {
 
         /** The position before the first event published at or after {@code time}. */
         long positionAt(Instant time) {
-            events(0, 0, 0, false, 0); // numbers what was appended
+            events(0, 0, 0, false, FeedStore.NUMBER_ALL);
             return started().store().positionAt(id, time);
         }
 
@@ -329,7 +329,7 @@ final class FeedLogs {
         Long after = query.after() != null || query.before() != null ? query.after() : at;
         FeedStore.Events read = log.events(after != null ? after : 0,
             query.before() != null ? query.before() - 1 : Long.MAX_VALUE, max == 0 ? 0 : max + 1, after == null,
-            query.before() != null ? -1 : max);
+            query.before() != null ? 0 : after != null ? max + 1 : FeedStore.NUMBER_ALL);
         boolean more = max > 0 && read.rows().size() > max;
         List<FeedEvent<E>> events = log.decode(more ? read.rows().subList(0, max) : read.rows());
         URI older = after == null && more ? olderThan(address, events.getLast().position()) : null;
@@ -363,7 +363,7 @@ final class FeedLogs {
     void deleteOldEvents() {
         for (Log<?> log : logs.values()) {
             try {
-                log.events(0, 0, 0, false, 0); // so that a feed nobody reads grows old too
+                log.events(0, 0, 0, false, FeedStore.NUMBER_ALL); // so that a feed nobody reads grows old too
                 long deleted = FeedStore.BATCH;
                 for (int i = 0; i < MAX_DELETE_BATCHES && deleted == FeedStore.BATCH && !Thread.currentThread().isInterrupted(); i++) {
                     deleted = started().store().trimEvents(log.id, log.publication.retention());

@@ -1,5 +1,9 @@
 # Workflows (`varde-workflow`)
 
+> **Experimental.** The API and behaviour of this module may change in any release; see
+> [experimental modules](../README.md#experimental-modules). [Pipelines](pipelines.md) are part of `varde-core` and are
+> not experimental.
+
 A workflow is a **batch-capable durable pipeline** backed by Postgres. Like [`Pipeline`](pipelines.md) in `varde-core`,
 you declare a sequence of named steps that share a typed `Workflow.Context` and can process multiple ready runs together
 in batches. Unlike an ephemeral `Pipeline`, every durable step is checkpointed in `varde.workflow_event` under its

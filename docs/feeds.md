@@ -1,5 +1,8 @@
 # Feeds (`varde-feed`)
 
+> **Experimental.** The API and behaviour of the feed modules may change in any release; see
+> [experimental modules](../README.md#experimental-modules).
+
 Varde can read an external stream or queue, and [publish feeds of your own](#publishing-a-feed).
 
 ## Reading a feed

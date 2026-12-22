@@ -12,7 +12,7 @@
 
   <artifactId>varde-feed-test</artifactId>
   <name>Varde Feed Test</name>
-  <description>In-memory test feeds and TCKs for Varde Feed sources.</description>
+  <description>Experimental. In-memory test feeds and TCKs for Varde Feed sources.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.feed.test</varde.module.name>

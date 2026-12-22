@@ -12,7 +12,7 @@
 
   <artifactId>varde-workflow</artifactId>
   <name>Varde Workflow</name>
-  <description>Batch-capable durable pipelines and workflows for Varde, stored in Postgres next to the task queue.</description>
+  <description>Experimental. Batch-capable durable pipelines and workflows for Varde, stored in Postgres next to the task queue.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.workflow</varde.module.name>

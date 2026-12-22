@@ -12,7 +12,7 @@
 
   <artifactId>varde-feed-rabbitmq</artifactId>
   <name>Varde Feed RabbitMQ</name>
-  <description>RabbitMQ queue feed source for Varde via AckSource: messages are acknowledged only after Postgres commits.</description>
+  <description>Experimental. RabbitMQ queue feed source for Varde via AckSource: messages are acknowledged only after Postgres commits.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.feed.rabbitmq</varde.module.name>

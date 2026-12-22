@@ -1,10 +1,7 @@
 package io.github.khopland.varde.feed.web;
 
-import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -22,6 +19,9 @@ import io.github.khopland.varde.feed.source.Page;
  *         (body, cursor) -> parseEventPage(body, cursor),
  *         HttpOption.header("Authorization", () -> "Bearer " + tokens.get()));
  * }</pre>
+ *
+ * <p>{@code max} is the feed's page size, 500 unless set, or less if so many entries are larger than {@link
+ * HttpOption#maxSize}. Set a smaller page size if the API refuses that many.
  */
 public final class HttpApiSource<E, C> implements CursorSource<E, C> {
 
@@ -77,9 +77,10 @@ public final class HttpApiSource<E, C> implements CursorSource<E, C> {
 
     @Override
     public Page<E, C> read(String partition, C cursor, int max) throws Exception {
-        HttpResponse<InputStream> response = http.get(addresses.uri(cursor, max), Map.of("Accept", "application/json"));
-        byte[] body = http.body(response, http.maxSize, 200, 204, 304);
-        return response.statusCode() != 200 ? Page.empty(cursor)
-            : parser.parse(new String(body, StandardCharsets.UTF_8), cursor);
+        return http.page(size -> addresses.uri(cursor, size), max, response -> {
+            byte[] body = http.body(response, http.maxSize, 200, 204, 304);
+            return response.statusCode() != 200 ? Page.empty(cursor)
+                : parser.parse(new String(body, StandardCharsets.UTF_8), cursor);
+        });
     }
 }

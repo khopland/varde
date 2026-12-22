@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
 import org.jspecify.annotations.Nullable;
@@ -37,6 +38,18 @@ final class Http {
     @FunctionalInterface
     interface Parser<T> {
         T parse(byte[] body, URI address) throws Exception;
+    }
+
+    @FunctionalInterface
+    interface Reader<T> {
+        T read(HttpResponse<InputStream> response) throws Exception;
+    }
+
+    /** An answer larger than its limit. */
+    private static final class TooLargeException extends IOException {
+        TooLargeException(String message) {
+            super(message);
+        }
     }
 
     final List<Supplier<Map<String, String>>> headers = new ArrayList<>();
@@ -142,12 +155,26 @@ final class Http {
                 if (response.statusCode() == status) {
                     byte[] bytes = in.readNBytes(limit);
                     if (bytes.length == limit && in.read() >= 0) {
-                        throw new IOException("GET " + safe(response.uri()) + " answered with more than " + limit + " bytes");
+                        throw new TooLargeException("GET " + safe(response.uri()) + " answered with more than " + limit + " bytes");
                     }
                     return bytes;
                 }
             }
             throw new IOException("GET " + safe(response.uri()) + " answered " + response.statusCode());
+        }
+    }
+
+    /** Gets a page of up to {@code max} entries as JSON, or of half as many, and so on, while the answer is too large. */
+    <T> T page(IntFunction<URI> addresses, int max, Reader<T> reader) throws Exception {
+        for (int size = max; ; size /= 2) {
+            URI address = addresses.apply(size);
+            try {
+                return reader.read(get(address, Map.of("Accept", "application/json")));
+            } catch (TooLargeException e) {
+                if (size <= 1 || addresses.apply(size / 2).equals(address)) {
+                    throw e;
+                }
+            }
         }
     }
 

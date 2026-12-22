@@ -27,7 +27,7 @@ import org.jspecify.annotations.Nullable;
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>
  *   <li>{@code retention}: how long finished tasks (outcome and payload, for replay) are kept, per outcome,
  *       and optionally how long dead letters are kept. See {@link Retention}.</li>
- *   <li>{@code replaceable}: whether pushes use {@link Insertion#REPLACE} or {@link Insertion#SUPERSEDE} or the
+ *   <li>{@code replaceable}: whether pushes use {@link Insertion#REPLACE} or {@link Insertion#REPLACE_WAITING} or the
  *       topic's waiting tasks are cancelled by key ({@link Varde#cancelPending(String, String)}). A replaceable topic
  *       indexes its non-active tasks by key, which costs each push an index entry; on any other topic those operations
  *       scan the topic's tasks. Stored in {@code varde.topic}.</li>
@@ -265,7 +265,7 @@ public record TopicOptions(
         }
 
         /**
-         * Declares that this topic uses {@link Insertion#REPLACE}, {@link Insertion#SUPERSEDE}, or
+         * Declares that this topic uses {@link Insertion#REPLACE}, {@link Insertion#REPLACE_WAITING}, or
          * {@link Varde#cancelPending(String, String)} (default {@code false}). Its non-active tasks are then
          * indexed by key, so those operations find them without scanning, at the cost of an index entry per push.
          * A stored setting: bump {@link #settingsVersion} when changing it.

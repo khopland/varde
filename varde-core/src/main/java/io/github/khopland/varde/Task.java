@@ -126,16 +126,6 @@ public interface Task<T> {
         push(TaskDraft.builder(topic, identifier).replace().build());
     }
 
-    /** Stages a downstream task on {@code topic} with {@link Insertion#SUPERSEDE}. */
-    default <C> void supersede(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
-        push(TaskDraft.builder(topic, identifier).payload(payload).supersede().build());
-    }
-
-    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#SUPERSEDE}. */
-    default void supersede(Class<? extends KeyTopicSpec> topic, String identifier) {
-        push(TaskDraft.builder(topic, identifier).supersede().build());
-    }
-
     /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
     default <C> void coalesce(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
         push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
@@ -166,11 +156,6 @@ public interface Task<T> {
         java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier, payload);
     }
 
-    /** Stages a downstream task on {@code topic} with {@link Insertion#SUPERSEDE}. */
-    default <C> void supersede(Topic<C> topic, String identifier, @Nullable C payload) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).supersede(identifier, payload);
-    }
-
     /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
     default <C> void coalesce(Topic<C> topic, String identifier, @Nullable C payload) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier, payload);
@@ -184,11 +169,6 @@ public interface Task<T> {
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
     default void replace(Topic<Void> topic, String identifier) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier);
-    }
-
-    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#SUPERSEDE}. */
-    default void supersede(Topic<Void> topic, String identifier) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).supersede(identifier);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */

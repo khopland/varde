@@ -104,23 +104,6 @@ public interface Varde extends AutoCloseable {
     }
 
     /**
-     * Enqueues a task on {@code topic} with {@link Insertion#SUPERSEDE}. Automatically stages onto
-     * the active {@link TopicScope} task when called inside a handler.
-     */
-    default <T> @Nullable PushResult supersede(
-        Class<? extends TopicSpec<T>> topic,
-        String identifier,
-        @Nullable T payload
-    ) {
-        return topic(topic).supersede(identifier, payload);
-    }
-
-    /** Enqueues a key-only task on {@code topic} with {@link Insertion#SUPERSEDE}. */
-    default @Nullable PushResult supersede(Class<? extends KeyTopicSpec> topic, String identifier) {
-        return topic(topic).supersede(identifier);
-    }
-
-    /**
      * Enqueues a task on {@code topic} with {@link Insertion#COALESCE}. Automatically stages onto
      * the active {@link TopicScope} task when called inside a handler.
      */

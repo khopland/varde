@@ -135,7 +135,7 @@ class HotStatementPlanTest {
                 "run_queue_dedup_uq", "dedup_window_pkey"),
             plain("push: coalesce batch", TaskPusher.SQL_PUSH_COALESCE_BATCH),
             byKey("push: replace batch", TaskPusher.SQL_PUSH_REPLACE_BATCH, "dead_letter_topic_ident_idx"),
-            byKey("push: supersede batch", TaskPusher.SQL_PUSH_SUPERSEDE_BATCH),
+            byKey("push: replace waiting batch", TaskPusher.SQL_PUSH_REPLACE_WAITING_BATCH),
             byKey("cancel pending", Sql.load("admin/cancel_pending")),
             plain("prune dedup windows", Sql.load("housekeeping/prune_dedup_windows"), "dedup_window_expires_idx"),
             plain("push: into a batch", TaskPusher.SQL_PUSH_BATCH_APPEND, "task_batch_pkey"),

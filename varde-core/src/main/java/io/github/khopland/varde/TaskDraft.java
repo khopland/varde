@@ -230,6 +230,7 @@ public final class TaskDraft<T> {
             return this;
         }
 
+        /** What to do about tasks of the same identifier that are already waiting (default {@link Insertion#APPEND}). */
         public Builder<T> insertion(Insertion insertion) {
             this.insertion = Objects.requireNonNull(insertion, "insertion");
             return this;
@@ -242,11 +243,6 @@ public final class TaskDraft<T> {
 
         public Builder<T> replace() {
             this.insertion = Insertion.REPLACE;
-            return this;
-        }
-
-        public Builder<T> supersede() {
-            this.insertion = Insertion.SUPERSEDE;
             return this;
         }
 
@@ -365,7 +361,7 @@ public final class TaskDraft<T> {
          * batch was sealed: the batch then waits for them as well.
          *
          * <p>Batch members are plain appends: a draft with a batch cannot use {@code dedupKey}, {@code COALESCE},
-         * {@code REPLACE} or {@code SUPERSEDE}.
+         * {@code REPLACE} or {@code REPLACE_WAITING}.
          */
         public Builder<T> batch(long batchId) {
             if (batchId <= 0) {
@@ -399,7 +395,7 @@ public final class TaskDraft<T> {
          * Builds the draft.
          *
          * @throws IllegalArgumentException if the draft combines options that contradict each other:
-         *     {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or {@code SUPERSEDE} (each is its own
+         *     {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or {@code REPLACE_WAITING} (each is its own
          *     answer to "what if such a task is already waiting?"), or {@code suspended} with {@code COALESCE}
          *     (later pushes could not merge into a suspended task), or a {@code batch} with {@code dedupKey} or
          *     any insertion other than {@code APPEND}
@@ -415,7 +411,7 @@ public final class TaskDraft<T> {
             }
             if (batchId != null && (dedupKey != null || insertion != Insertion.APPEND)) {
                 throw new IllegalArgumentException("A batch member must be a plain append, without dedupKey, "
-                    + "COALESCE, REPLACE or SUPERSEDE (topic '" + topicName + "', identifier '" + identifier + "')");
+                    + "COALESCE, REPLACE or REPLACE_WAITING (topic '" + topicName + "', identifier '" + identifier + "')");
             }
             return new TaskDraft<>(this);
         }

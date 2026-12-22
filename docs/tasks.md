@@ -46,7 +46,6 @@ it with `builder.producerTopic(OrdersTopic.class)`, which never overwrites the c
 ```java
 varde.push(OrdersHandler.class, "order-42", order);       // always a new task
 varde.coalesce(StatsHandler.class, "customer-7", stats);  // merge into one that is waiting and never ran
-varde.supersede(PricesHandler.class, "sku-1", price);     // cancel ready/scheduled ones, then add this
 varde.replace(PricesHandler.class, "sku-1", price);       // cancel ready/scheduled/suspended and dead letters, then add this
 
 varde.topic(OrdersHandler.class).draft("order-42", order)
@@ -56,11 +55,12 @@ varde.topic(OrdersHandler.class).draft("order-42", order)
     .push();
 ```
 
-Both `replace` and `supersede` need the topic declared with `TopicOptions.builder().replaceable(true)` (or
+`replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
 `varde.topics.<name>.replaceable=true`). That indexes the topic's waiting (`READY`, `SCHEDULED`, `SUSPENDED`) tasks by
 key, which costs each of its pushes an index entry, so topics that never replace don't pay for it. `replace` also clears
 any `dead_letter` rows for the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with
-`LaneBlocking` to unblock a key when fresh state arrives; `supersede` leaves `SUSPENDED` tasks and dead letters alone.
+`LaneBlocking` to unblock a key when fresh state arrives. To leave `SUSPENDED` tasks and dead letters alone, push a draft
+with `.insertion(Insertion.REPLACE_WAITING)`, which cancels only the `READY` and `SCHEDULED` ones.
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
@@ -142,7 +142,7 @@ public Decision handle(Task<ImportDone> task) {
   counted before the member that pushed them, so the batch cannot complete early. Other pushes into a sealed batch fail.
 - Reviving a dead letter of a batch that has not completed takes it back into the batch. After the batch completed it
   runs on its own.
-- Members are plain appends: a draft with `batch(id)` cannot use `dedupKey`, `COALESCE`, `REPLACE` or `SUPERSEDE`.
+- Members are plain appends: a draft with `batch(id)` cannot use `dedupKey`, `COALESCE`, `REPLACE` or `REPLACE_WAITING`.
   The `onComplete` draft cannot be delayed, prioritised, suspended or deduplicated.
 - `varde.batches().cancel(id)` stops a batch that has not completed: waiting members are cancelled, running ones are asked
   to stop, and `onComplete` never runs.

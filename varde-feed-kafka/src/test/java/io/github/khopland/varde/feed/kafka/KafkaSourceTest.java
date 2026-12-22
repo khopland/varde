@@ -15,7 +15,9 @@ import io.github.khopland.varde.feed.source.Page;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
@@ -46,7 +48,7 @@ class KafkaSourceTest {
             mock.addRecord(new ConsumerRecord<>(topic, 0, 2L, "k2", "v2"));
         });
 
-        try (KafkaSource<String, String> source = KafkaFeeds.custom(topic, () -> mock)) {
+        try (KafkaSource<String, String> source = KafkaSource.of(topic, () -> mock)) {
             source.open();
             assertThat(source.partitions()).containsExactly("0", "1");
             assertThat(source.beginning("0")).isEqualTo(0L);
@@ -72,21 +74,18 @@ class KafkaSourceTest {
     }
 
     @Test
-    void aConsumerThatCannotBeResetIsClosedAndReplaced() throws Exception {
+    void aConsumerThatFailsIsClosedAndReplaced() throws Exception {
         List<MockConsumer<String, String>> made = new ArrayList<>();
-        try (KafkaSource<String, String> source = KafkaFeeds.custom("orders", () -> {
-            MockConsumer<String, String> consumer = made.isEmpty() ? new MockConsumer<>("earliest") {
-                @Override
-                public synchronized void unsubscribe() {
-                    throw new IllegalStateException("can't unsubscribe");
-                }
-            } : mock("orders");
-            consumer.updatePartitions("orders", List.of(new PartitionInfo("orders", 0, null, null, null)));
+        try (KafkaSource<String, String> source = KafkaSource.of("orders", () -> {
+            MockConsumer<String, String> consumer = mock("orders");
+            if (made.isEmpty()) {
+                consumer.setPollException(new KafkaException("broken"));
+            }
             made.add(consumer);
             return consumer;
         })) {
             source.open();
-            assertThatThrownBy(source::partitions).hasMessage("can't unsubscribe");
+            assertThatThrownBy(() -> source.read("0", 0L, 10)).hasMessage("broken");
             assertThat(made.getFirst().closed()).isTrue();
             assertThat(source.partitions()).containsExactly("0");
             assertThat(made).hasSize(2);
@@ -95,11 +94,55 @@ class KafkaSourceTest {
     }
 
     @Test
+    void theNextReadGoesOnWithWhatWasPolledUnlessItReadsFromElsewhere() throws Exception {
+        List<Long> sought = new ArrayList<>();
+        AtomicInteger polls = new AtomicInteger();
+        MockConsumer<String, String> mock = new MockConsumer<>("earliest") {
+            @Override
+            public synchronized void seek(TopicPartition partition, long offset) {
+                super.seek(partition, offset);
+                sought.add(offset);
+            }
+
+            @Override
+            public synchronized ConsumerRecords<String, String> poll(Duration timeout) {
+                polls.incrementAndGet();
+                for (long offset = sought.getLast(); offset < 5; offset++) {
+                    addRecord(new ConsumerRecord<>("orders", 0, offset, "k", "v" + offset));
+                }
+                return super.poll(timeout);
+            }
+        };
+        TopicPartition tp = new TopicPartition("orders", 0);
+        mock.updatePartitions("orders", List.of(new PartitionInfo("orders", 0, null, null, null)));
+        mock.updateBeginningOffsets(Map.of(tp, 0L));
+        mock.updateEndOffsets(Map.of(tp, 5L));
+        try (KafkaSource<String, String> source = KafkaSource.of("orders", () -> mock)) {
+            source.open();
+            assertThat(values(source.read("0", 0L, 2))).containsExactly("v0", "v1");
+            assertThat(source.behind("0", 2L)).isEqualTo(3);
+            Page<ConsumerRecord<String, String>, Long> second = source.read("0", 2L, 2);
+            assertThat(values(second)).containsExactly("v2", "v3");
+            assertThat(second.more()).isTrue();
+            assertThat(polls).hasValue(1);
+
+            // The page didn't commit, so it is read again.
+            assertThat(values(source.read("0", 2L, 10))).containsExactly("v2", "v3", "v4");
+            assertThat(polls).hasValue(2);
+            assertThat(sought).containsExactly(0L, 2L);
+        }
+    }
+
+    private static List<String> values(Page<ConsumerRecord<String, String>, Long> page) {
+        return page.entries().stream().map(ConsumerRecord::value).toList();
+    }
+
+    @Test
     void keepsNoMoreIdleConsumersThanAllowed() throws Exception {
         List<MockConsumer<String, String>> made = Collections.synchronizedList(new ArrayList<>());
         int readers = 6;
         CountDownLatch allIn = new CountDownLatch(readers);
-        KafkaSource<String, String> source = KafkaSource.<String, String>builder("orders", () -> {
+        KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", () -> {
             MockConsumer<String, String> consumer = mock("orders");
             made.add(consumer);
             allIn.countDown();
@@ -109,7 +152,7 @@ class KafkaSourceTest {
                 throw new IllegalStateException(e);
             }
             return consumer;
-        }).maxIdleConsumers(2).build();
+        }).maxIdleConsumers(2);
         source.open();
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < readers; i++) {
@@ -120,15 +163,6 @@ class KafkaSourceTest {
         assertThat(made.stream().filter(MockConsumer::closed)).hasSize(readers - 2);
         source.close();
         assertThat(made).allMatch(MockConsumer::closed);
-    }
-
-    @Test
-    void consumersPollAPageAtATimeUnlessSetOtherwise() {
-        assertThat(KafkaSource.consumerConfig(Map.of(), 25)).containsEntry(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 25)
-            .containsEntry(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        assertThat(KafkaSource.consumerConfig(Map.of(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 7), 25))
-            .containsEntry(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 7);
-        assertThat(KafkaSource.consumerConfig(Map.of(), 0)).doesNotContainKey(ConsumerConfig.MAX_POLL_RECORDS_CONFIG);
     }
 
     /** Fails if it is used after it was closed. */
@@ -148,21 +182,6 @@ class KafkaSourceTest {
     }
 
     private static final Map<String, Object> NOWHERE = Map.of(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "127.0.0.1:1");
-
-    @Test
-    void sharedDeserializersAreClosedWithTheSourceNotWithAConsumer() {
-        Closable keys = new Closable();
-        Closable values = new Closable();
-        KafkaSource<String, String> source = KafkaSource.builder("orders", NOWHERE, keys, values).requestTimeout(Duration.ofMillis(50)).build();
-        source.open();
-        // The call fails, for want of a broker, and the consumer is closed.
-        assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);
-        assertThat(keys.closes).hasValue(0);
-        assertThat(values.closes).hasValue(0);
-        source.close();
-        assertThat(keys.closes).hasValue(1);
-        assertThat(values.closes).hasValue(1);
-    }
 
     @Test
     void readsBackwardNewestFirstInChunksWithoutSkippingOrDuplicating() throws Exception {
@@ -186,7 +205,7 @@ class KafkaSourceTest {
             }
 
             @Override
-            public synchronized org.apache.kafka.clients.consumer.ConsumerRecords<String, String> poll(Duration timeout) {
+            public synchronized ConsumerRecords<String, String> poll(Duration timeout) {
                 for (ConsumerRecord<String, String> r : all) {
                     if (r.offset() >= sought) {
                         addRecord(r);
@@ -200,9 +219,8 @@ class KafkaSourceTest {
         mock.updateBeginningOffsets(Map.of(tp0, 10L));
         mock.updateEndOffsets(Map.of(tp0, 15L));
 
-        try (KafkaSource<String, String> source = KafkaSource.<String, String>builder(topic, () -> mock)
-                .pollTimeout(Duration.ofMillis(100))
-                .build()) {
+        try (KafkaSource<String, String> source = KafkaSource.<String, String>of(topic, () -> mock)
+                .pollTimeout(Duration.ofMillis(100))) {
             source.open();
             long latest = source.latest("0");
             assertThat(latest).isEqualTo(15L);
@@ -232,10 +250,10 @@ class KafkaSourceTest {
     @Test
     void suppliedDeserializersBelongToOneConsumerEach() {
         List<Closable> keys = new ArrayList<>();
-        KafkaSource<String, String> source = KafkaSource.<String, String>builder("orders", NOWHERE, () -> {
+        KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", NOWHERE, () -> {
             keys.add(new Closable());
             return keys.getLast();
-        }, Closable::new).requestTimeout(Duration.ofMillis(50)).build();
+        }, Closable::new).requestTimeout(Duration.ofMillis(50));
         source.open();
         assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);
         assertThatThrownBy(source::partitions).isInstanceOf(TimeoutException.class);

@@ -10,13 +10,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A statement from {@code engine/sql/}. Parameters are written {@code :name::type}; {@code :now} and {@code :clock} are
+ * A statement from a module's {@code sql/} directory. For Varde's own modules, not part of the public API. Parameters are written {@code :name::type}; {@code :now} and {@code :clock} are
  * the database's transaction and wall clock, moved by the test clock's offset. {@code {{> file}}} includes another file
  * and {@code {{name}}} is a slot that the caller of {@link #load} fills.
  */
-final class Sql {
+public final class Sql {
 
-    private static final String ROOT = "/io/github/khopland/varde/engine/sql/";
     private static final Pattern INCLUDE = Pattern.compile("\\{\\{> ([\\w/]+)}}\\n?");
     private static final Pattern SLOT = Pattern.compile("\\{\\{\\w+}}");
     private static final Pattern COMMENT = Pattern.compile("--.*");
@@ -37,15 +36,20 @@ final class Sql {
         this.unshifted = shifted(0L);
     }
 
-    /** Loads a statement; {@code slots} are name, text, name, text... */
+    /** Loads a statement of the engine; {@code slots} are name, text, name, text... */
     static Sql load(String name, String... slots) {
-        String text = include(read(name));
+        return load(Sql.class, name, slots);
+    }
+
+    /** Loads a statement from {@code sql/} beside {@code owner}. */
+    public static Sql load(Class<?> owner, String name, String... slots) {
+        String text = include(owner, read(owner, name));
         for (int i = 0; i < slots.length; i += 2) {
             String slot = "{{" + slots[i] + "}}";
             if (!text.contains(slot)) {
                 throw new IllegalStateException(name + ".sql has no slot " + slot);
             }
-            text = include(text.replace(slot, slots[i + 1]));
+            text = include(owner, text.replace(slot, slots[i + 1]));
         }
         if (SLOT.matcher(text).find()) {
             throw new IllegalStateException(name + ".sql has an unfilled slot");
@@ -53,15 +57,15 @@ final class Sql {
         return new Sql(text);
     }
 
-    private static String include(String text) {
+    private static String include(Class<?> owner, String text) {
         Matcher m = INCLUDE.matcher(text);
-        return m.find() ? include(m.replaceAll(r -> Matcher.quoteReplacement(read(r.group(1))))) : text;
+        return m.find() ? include(owner, m.replaceAll(r -> Matcher.quoteReplacement(read(owner, r.group(1))))) : text;
     }
 
-    private static String read(String name) {
-        try (InputStream in = Sql.class.getResourceAsStream(ROOT + name + ".sql")) {
+    private static String read(Class<?> owner, String name) {
+        try (InputStream in = owner.getResourceAsStream("sql/" + name + ".sql")) {
             if (in == null) {
-                throw new IllegalStateException("Missing SQL resource " + ROOT + name + ".sql");
+                throw new IllegalStateException("Missing SQL resource " + owner.getPackageName() + " sql/" + name + ".sql");
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {

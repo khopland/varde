@@ -20,7 +20,7 @@ import org.springframework.web.servlet.function.ServerResponse;
  * Exposes the documents of {@link FeedPublication}s over HTTP. Nothing is exposed until the application
  * does so, since only it knows who may read them.
  *
- * <p>All of them, at the paths given to {@link FeedPublication.Builder#serve}:
+ * <p>All of them, at the paths given to {@link FeedPublication#serve}:
  * <pre>{@code
  * @Bean
  * RouterFunction<ServerResponse> feedRoutes(VardeFeeds feeds) {
@@ -59,7 +59,7 @@ public final class PublishedFeedEndpoints {
      * Answers a controller's request with the document served at {@code path}. The controller may be mapped
      * to another path: the document's links are made from the request's address.
      *
-     * @param path as given to {@link FeedPublication.Builder#serve}
+     * @param path as given to {@link FeedPublication#serve}
      * @throws IllegalArgumentException if no publication serves {@code path}
      */
     public static ResponseEntity<byte[]> respond(VardeFeeds feeds, String path, RequestEntity<?> request) {

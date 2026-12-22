@@ -35,6 +35,7 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.FeedSink;
 import io.github.khopland.varde.feed.PartitionStatus;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.StartAt;
 import io.github.khopland.varde.feed.VardeFeeds;
@@ -97,7 +98,7 @@ final class PublishedFeedTest {
 
     private final VardeFeeds feeds = VardeFeeds.builder()
         .keeperInterval(Duration.ofMillis(50))
-        .publish(OrderEvents.class, out -> out
+        .publish(FeedPublication.of(OrderEvents.class)
             .to("a", a)
             .to("b", b)
             .to("new", onlyNew, StartAt.LATEST)
@@ -144,6 +145,25 @@ final class PublishedFeedTest {
             assertThat(event.contentType()).isEqualTo("text");
             assertThat(event.encoded()).asString(StandardCharsets.UTF_8).isEqualTo("paid");
         });
+    }
+
+    @Test
+    void manyEventsAreAppendedTogetherInOrder() {
+        List<String> values = IntStream.range(0, 50).mapToObj(i -> "v" + i).toList();
+        orderEvents.appendAll(List.of(), value -> value);
+        orderEvents.appendAll(values, value -> value.endsWith("7") ? null : "k-" + value);
+        work.set(task -> {
+            orderEvents.appendAll(List.of("first", "second"), _ -> task.identifier());
+            return Decision.success();
+        });
+        ext.varde().push(WorkHandler.class, "order-1", "x");
+        ext.tester().drainOnly(WorkHandler.class);
+        poll(RELAY_B);
+        assertThat(b.values()).startsWith(values.toArray(String[]::new)).endsWith("first", "second").hasSize(52);
+        assertThat(b.events.get(7).key()).isNull();
+        assertThat(b.events.get(8).key()).isEqualTo("k-v8");
+        assertThat(b.events).extracting(FeedEvent::id).doesNotHaveDuplicates();
+        assertThat(b.events.getLast().key()).isEqualTo("order-1");
     }
 
     @Test
@@ -238,7 +258,7 @@ final class PublishedFeedTest {
             AtomicBoolean written = new AtomicBoolean();
             Future<?> serving = pool.submit(() -> {
                 while (!written.get()) {
-                    feeds.sink(OrderEvents.class, "b").peekBeginning(FeedSource.SINGLE, 10); // numbers events as well
+                    feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.BEGINNING, 10); // numbers events as well
                 }
             });
             while (writing.stream().anyMatch(f -> !f.isDone())) {
@@ -272,7 +292,7 @@ final class PublishedFeedTest {
         poll(RELAY_B);
         assertThat(b.values()).containsExactly("e1", "e2", "e3", "e4", "e5");
         assertThat(a.events).isEmpty();
-        PartitionStatus failing = feeds.sink(OrderEvents.class, "a").status().getFirst();
+        PartitionStatus failing = feeds.sink(OrderEvents.class, "a").status().partitions().getFirst();
         assertThat(failing.lastError()).contains("sink is down");
         assertThat(failing.lag()).isEqualTo(5);
 
@@ -280,19 +300,19 @@ final class PublishedFeedTest {
         pollUntil(RELAY_A, () -> a.events.size() >= 5 && errorOf("a") == null); // pages of 2
         assertThat(a.values()).containsExactly("e1", "e2", "e3", "e4", "e5");
         assertThat(a.events).extracting(FeedEvent::id).isEqualTo(b.events.stream().map(FeedEvent::id).toList());
-        assertThat(feeds.sink(OrderEvents.class, "a").status().getFirst().lag()).isZero();
+        assertThat(feeds.sink(OrderEvents.class, "a").status().partitions().getFirst().lag()).isZero();
     }
 
     @Test
     void sinksCanStartAtTheLatestEventAndBeReplayed() {
         // Another node appended these before this one first started the sink
         orderEvents.append(null, "old");
-        feeds.sink(OrderEvents.class, "new").resetAndRestart();
+        feeds.sink(OrderEvents.class, "new").reset();
         orderEvents.append(null, "fresh");
         poll(RELAY_NEW);
         assertThat(onlyNew.values()).containsExactly("fresh");
 
-        feeds.sink(OrderEvents.class, "new").replay(FeedSource.SINGLE, "0", "1");
+        feeds.sink(OrderEvents.class, "new").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("1"));
         poll(RELAY_NEW);
         assertThat(onlyNew.values()).containsExactly("fresh", "old");
     }
@@ -312,10 +332,10 @@ final class PublishedFeedTest {
         assertThat(a.events).isEmpty();
         assertThat(errorOf("a"))
             .contains("Events 1 to 2 of published feed 'order-events' were deleted by its retention");
-        assertThatThrownBy(() -> feeds.sink(OrderEvents.class, "b").replay(FeedSource.SINGLE, "0", "3"))
+        assertThatThrownBy(() -> feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("3")))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("oldest cursor left is 2");
 
-        feeds.sink(OrderEvents.class, "a").resetToBeginning(FeedSource.SINGLE);
+        feeds.sink(OrderEvents.class, "a").partition(FeedSource.SINGLE).seek(Position.BEGINNING);
         pollUntil(RELAY_A, () -> !a.events.isEmpty());
         assertThat(a.values()).containsExactly("e3");
     }
@@ -384,13 +404,13 @@ final class PublishedFeedTest {
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("NUL");
         assertThatThrownBy(() -> feeds.sink(OrderEvents.class, "a").inject(List.of()))
             .isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class, out -> out.to("a", a).to("a", b)))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("already has a sink named 'a'");
-        assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class, out -> out.to("No Spaces", a)))
+        assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class).to("a", a).to("a", b))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("already goes to 'a'");
+        assertThatThrownBy(() -> FeedPublication.of(OrderEvents.class).to("No Spaces", a))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> VardeFeeds.builder()
-            .publish(OrderEvents.class, _out -> {})
-            .publish(OrderEvents.class, _out -> {})
+            .publish(FeedPublication.of(OrderEvents.class))
+            .publish(FeedPublication.of(OrderEvents.class))
             .build()).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate published feed");
     }
 
@@ -399,7 +419,7 @@ final class PublishedFeedTest {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
             try {
-                feeds.sink(OrderEvents.class, "b").peekAt(FeedSource.SINGLE, Long.toString(position - 1), 1);
+                feeds.sink(OrderEvents.class, "b").partition(FeedSource.SINGLE).peek(Position.cursor(Long.toString(position - 1)), 1);
             } catch (VardeException deleted) {
                 return;
             }
@@ -409,7 +429,7 @@ final class PublishedFeedTest {
     }
 
     private void poll(String feed) {
-        feeds.admin().pollNow(feed); // rather than at its next scheduled poll
+        feeds.feed(feed).pollNow(); // rather than at its next scheduled poll
         try (var _ = ext.tester().claimOnly("feed." + feed)) {
             ext.tester().awaitIdle();
         }
@@ -424,14 +444,14 @@ final class PublishedFeedTest {
         try (var _ = ext.tester().claimOnly("feed." + feed)) {
             while (!done.getAsBoolean()) {
                 assertThat(System.nanoTime()).as("polled %s for 10 s", feed).isLessThan(deadline);
-                feeds.admin().pollNow(feed);
+                feeds.feed(feed).pollNow();
                 Thread.sleep(20);
             }
         }
     }
 
     private @Nullable String errorOf(String sink) {
-        return feeds.sink(OrderEvents.class, sink).status().getFirst().lastError();
+        return feeds.sink(OrderEvents.class, sink).status().partitions().getFirst().lastError();
     }
 
     /** Counts how often its connection is borrowed and given back. */

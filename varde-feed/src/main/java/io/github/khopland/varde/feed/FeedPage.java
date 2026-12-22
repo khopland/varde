@@ -33,10 +33,6 @@ public record FeedPage<E>(
     @Nullable Long atPosition
 ) {
 
-    public FeedPage(String feed, List<FeedEvent<E>> events, URI address, @Nullable URI older, Instant updated) {
-        this(feed, events, address, older, updated, 0L, 0L, older != null, null);
-    }
-
     public FeedPage {
         Objects.requireNonNull(feed, "feed");
         events = List.copyOf(events);

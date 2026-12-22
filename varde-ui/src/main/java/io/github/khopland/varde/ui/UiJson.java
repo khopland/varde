@@ -242,14 +242,6 @@ final class UiJson {
         ));
     }
 
-    static String feeds(List<UiQueries.FeedSummaryRow> list) {
-        return write(list);
-    }
-
-    static String feedDetail(UiQueries.FeedDetail d) {
-        return write(d);
-    }
-
     static String schedules(List<UiQueries.ScheduleRow> list) {
         return write(list);
     }

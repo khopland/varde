@@ -24,9 +24,9 @@ import org.postgresql.util.PGobject;
 
 /**
  * Runs {@link Sql} statements, one at a time or several in one round trip. Several statements in auto-commit mode are
- * one transaction, and each sees what committed before it started.
+ * one transaction, and each sees what committed before it started. For Varde's own modules, not part of the public API.
  */
-final class Db {
+public final class Db {
 
     private record Type(String name, IntFunction<Object[]> array) {}
 
@@ -45,16 +45,16 @@ final class Db {
 
     private final Supplier<Duration> clockOffset;
 
-    Db(Supplier<Duration> clockOffset) {
+    public Db(Supplier<Duration> clockOffset) {
         this.clockOffset = clockOffset;
     }
 
     @FunctionalInterface
-    interface Row<T> {
+    public interface Row<T> {
         T map(ResultSet rs) throws SQLException;
     }
 
-    Call sql(Sql sql) {
+    public Call sql(Sql sql) {
         return new Call(sql);
     }
 
@@ -62,12 +62,13 @@ final class Db {
         return sql(PLAN);
     }
 
-    Call asyncCommit() {
+    /** The transaction may be lost in a crash of the database, but not without those after it. */
+    public Call asyncCommit() {
         return sql(ASYNC);
     }
 
     /** The database clock, moved by the test clock's offset. */
-    Instant now(Connection conn) throws SQLException {
+    public Instant now(Connection conn) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT now()"); ResultSet rs = ps.executeQuery()) {
             rs.next();
             return rs.getTimestamp(1).toInstant().plusNanos(offsetMicros() * 1_000L);
@@ -80,7 +81,7 @@ final class Db {
     }
 
     /** One statement with its parameters. */
-    final class Call {
+    public final class Call {
         private final Sql sql;
         private final Map<String, @Nullable Object> args = new HashMap<>();
 
@@ -88,13 +89,13 @@ final class Db {
             this.sql = sql;
         }
 
-        Call set(String name, @Nullable Object value) {
+        public Call set(String name, @Nullable Object value) {
             args.put(name, value);
             return this;
         }
 
         /** Sets an array parameter to one value per item, or to NULL when every value is null. */
-        <T> Call column(String name, List<T> items, Function<? super T, ? extends @Nullable Object> value) {
+        public <T extends @Nullable Object> Call column(String name, List<T> items, Function<? super T, ? extends @Nullable Object> value) {
             List<@Nullable Object> column = new ArrayList<>(items.size());
             boolean any = false;
             for (T item : items) {
@@ -105,30 +106,30 @@ final class Db {
             return set(name, any ? column : null);
         }
 
-        <T> List<T> list(Connection conn, Row<T> row) throws SQLException {
+        public <T> List<T> list(Connection conn, Row<T> row) throws SQLException {
             try (Results results = run(conn, List.of(this))) {
                 return results.list(row);
             }
         }
 
-        <T> @Nullable T one(Connection conn, Row<T> row) throws SQLException {
+        public <T> @Nullable T one(Connection conn, Row<T> row) throws SQLException {
             List<T> rows = list(conn, row);
             return rows.isEmpty() ? null : rows.getFirst();
         }
 
-        int update(Connection conn) throws SQLException {
+        public int update(Connection conn) throws SQLException {
             try (Results results = run(conn, List.of(this))) {
                 return results.count();
             }
         }
 
-        boolean exists(Connection conn) throws SQLException {
+        public boolean exists(Connection conn) throws SQLException {
             return Boolean.TRUE.equals(one(conn, rs -> rs.getBoolean(1)));
         }
     }
 
     /** Sends the statements in one round trip. Read the results in the same order. */
-    Results run(Connection conn, List<Call> calls) throws SQLException {
+    public Results run(Connection conn, List<Call> calls) throws SQLException {
         long offset = offsetMicros();
         StringBuilder text = new StringBuilder();
         for (Call call : calls) {
@@ -153,7 +154,7 @@ final class Db {
         }
     }
 
-    static final class Results implements AutoCloseable {
+    public static final class Results implements AutoCloseable {
         private final PreparedStatement ps;
         private boolean first = true;
 
@@ -161,7 +162,7 @@ final class Db {
             this.ps = ps;
         }
 
-        <T> List<T> list(Row<T> row) throws SQLException {
+        public <T> List<T> list(Row<T> row) throws SQLException {
             next();
             List<T> out = new ArrayList<>();
             try (ResultSet rs = Objects.requireNonNull(ps.getResultSet(), "statement returned no rows")) {
@@ -172,12 +173,12 @@ final class Db {
             return out;
         }
 
-        int count() throws SQLException {
+        public int count() throws SQLException {
             next();
             return ps.getUpdateCount();
         }
 
-        void skip() throws SQLException {
+        public void skip() throws SQLException {
             next();
         }
 
@@ -218,13 +219,13 @@ final class Db {
         }
     }
 
-    static @Nullable Instant instant(ResultSet rs, String column) throws SQLException {
+    public static @Nullable Instant instant(ResultSet rs, String column) throws SQLException {
         Timestamp value = rs.getTimestamp(column);
         return value != null ? value.toInstant() : null;
     }
 
     /** A column that is never NULL. */
-    static Instant time(ResultSet rs, String column) throws SQLException {
+    public static Instant time(ResultSet rs, String column) throws SQLException {
         return rs.getTimestamp(column).toInstant();
     }
 

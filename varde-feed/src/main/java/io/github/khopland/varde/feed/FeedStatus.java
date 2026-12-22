@@ -2,13 +2,14 @@ package io.github.khopland.varde.feed;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * Feed-level status snapshot combining feed pause metadata, configuration summary, and per-partition
- * {@link PartitionStatus} entries.
+ * A feed and its partitions.
+ *
+ * @param paused       the whole feed is paused
+ * @param deduplicated the handler gives entries a {@link FeedHandler#dedupKey}
  */
 public record FeedStatus(
     String feed,
@@ -19,11 +20,4 @@ public record FeedStatus(
     FeedDirection direction,
     boolean deduplicated,
     List<PartitionStatus> partitions
-) {
-
-    public FeedStatus {
-        Objects.requireNonNull(feed, "feed");
-        Objects.requireNonNull(direction, "direction");
-        partitions = List.copyOf(Objects.requireNonNull(partitions, "partitions"));
-    }
-}
+) {}

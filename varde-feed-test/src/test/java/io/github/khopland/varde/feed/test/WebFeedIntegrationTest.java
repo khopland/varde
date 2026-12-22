@@ -22,9 +22,12 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.varde.feed.web.ByteLog;
+import io.github.khopland.varde.feed.web.EntryDecoder;
 import io.github.khopland.varde.feed.web.FeedItem;
-import io.github.khopland.varde.feed.web.Framed;
-import io.github.khopland.varde.feed.web.WebFeeds;
+import io.github.khopland.varde.feed.web.Framing;
+import io.github.khopland.varde.feed.web.LogSource;
+import io.github.khopland.varde.feed.web.WebFeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.AfterEach;
@@ -264,7 +267,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public FeedSource source() {
-            return WebFeeds.atom(uri);
+            return WebFeedSource.of(uri.toString());
         }
 
         @Override
@@ -288,7 +291,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public FeedSource source() {
-            return WebFeeds.rss(uri);
+            return WebFeedSource.of(uri.toString());
         }
 
         @Override
@@ -312,7 +315,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public FeedSource source() {
-            return WebFeeds.jsonFeed(uri);
+            return WebFeedSource.of(uri.toString());
         }
 
         @Override
@@ -327,7 +330,7 @@ final class WebFeedIntegrationTest {
     }
 
     @VardeName("jsonseq")
-    private static final class JsonSeqFeed implements FeedHandler<Framed<String>> {
+    private static final class JsonSeqFeed implements FeedHandler<LogSource.Entry<String>> {
         private final Path file;
 
         JsonSeqFeed(Path file) {
@@ -336,7 +339,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public FeedSource source() {
-            return WebFeeds.jsonSeq(file);
+            return LogSource.of(ByteLog.file(file), Framing.JSON_SEQ, EntryDecoder.text());
         }
 
         @Override
@@ -345,13 +348,13 @@ final class WebFeedIntegrationTest {
         }
 
         @Override
-        public void onEntry(Framed<String> framed, FeedContext ctx) {
+        public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
             ctx.push(SeqTopicHandler.class, Long.toString(framed.offset()), framed.value());
         }
     }
 
     @VardeName("ndjson")
-    private static final class NdjsonFeed implements FeedHandler<Framed<String>> {
+    private static final class NdjsonFeed implements FeedHandler<LogSource.Entry<String>> {
         private final Path file;
 
         NdjsonFeed(Path file) {
@@ -360,7 +363,7 @@ final class WebFeedIntegrationTest {
 
         @Override
         public FeedSource source() {
-            return WebFeeds.ndjson(file);
+            return LogSource.of(ByteLog.file(file), Framing.LINES, EntryDecoder.text());
         }
 
         @Override
@@ -369,7 +372,7 @@ final class WebFeedIntegrationTest {
         }
 
         @Override
-        public void onEntry(Framed<String> framed, FeedContext ctx) {
+        public void onEntry(LogSource.Entry<String> framed, FeedContext ctx) {
             ctx.push(NdjsonTopicHandler.class, Long.toString(framed.offset()), framed.value());
         }
     }

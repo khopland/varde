@@ -51,13 +51,12 @@ class WebFeedImprovementsTest {
             respond(exchange, 200, "application/json", "{\"items\":[\"e" + tokenCounter.get() + "\"]}");
         });
         try {
-            HttpApiSource<String, Long> api = HttpApiSource.<String, Long>builder(
+            HttpApiSource<String, Long> api = HttpApiSource.of(
                     (after, max) -> uri(origin, after == 0 ? "/items" : "/redirect"),
                     CursorCodec.number(),
                     0L,
-                    (body, cur) -> Page.of(List.of(body), cur + 1, false))
-                .header("Authorization", () -> "Bearer tok-" + tokenCounter.incrementAndGet())
-                .build();
+                    (body, cur) -> Page.of(List.of(body), cur + 1, false),
+                    HttpOption.header("Authorization", () -> "Bearer tok-" + tokenCounter.incrementAndGet()));
             try (api) {
                 Page<String, Long> p1 = api.read("0", 0L, 10);
                 Page<String, Long> p2 = api.read("0", p1.next(), 10);
@@ -70,10 +69,7 @@ class WebFeedImprovementsTest {
             // Dynamic headers must also reject a client configured to follow redirects automatically.
             HttpClient redirecting = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
             try {
-                assertThatThrownBy(() -> WebFeedSource.builder(uri(origin, "/feed"))
-                    .client(redirecting)
-                    .header("Authorization", () -> "Bearer x")
-                    .build())
+                assertThatThrownBy(() -> WebFeedSource.of(uri(origin, "/feed").toString(), HttpOption.client(redirecting), HttpOption.header("Authorization", () -> "Bearer x")))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("Redirect.NEVER");
             } finally {
@@ -140,14 +136,14 @@ class WebFeedImprovementsTest {
                 respond(exchange, 200, "application/atom+xml;charset=UTF-8", xml);
             }
         });
-        try (AtomArchiveSource source = WebFeeds.atomArchive(uri(server, "/feed/current"))) {
+        try (AtomArchiveSource source = AtomArchiveSource.of(uri(server, "/feed/current").toString())) {
             // Round-trip cursor codec
-            ArchiveCursor sample = ArchiveCursor.at(uri(server, "/feed/2"), "e3");
+            ArchiveCursor sample = new ArchiveCursor(uri(server, "/feed/2"), "e3");
             assertThat(source.cursors().decode(source.cursors().encode(sample))).isEqualTo(sample);
 
             // Forward from beginning across all 3 pages (including undated e2 and back-dated e4!)
             ArchiveCursor cur = source.beginning("0");
-            assertThat(cur).isEqualTo(ArchiveCursor.startOf(uri(server, "/feed/1")));
+            assertThat(cur).isEqualTo(new ArchiveCursor(uri(server, "/feed/1"), null));
             List<String> forwardIds = new ArrayList<>();
             while (true) {
                 Page<FeedItem, ArchiveCursor> page = source.read("0", cur, 2);
@@ -163,7 +159,7 @@ class WebFeedImprovementsTest {
 
             // Backward from latest across all 3 pages
             ArchiveCursor back = source.latest("0");
-            assertThat(back).isEqualTo(ArchiveCursor.at(uri(server, "/feed/3"), "e5"));
+            assertThat(back).isEqualTo(new ArchiveCursor(uri(server, "/feed/3"), "e5"));
             List<String> backwardIds = new ArrayList<>();
             while (true) {
                 Page<FeedItem, ArchiveCursor> page = source.readBackward("0", back, 2);
@@ -178,7 +174,7 @@ class WebFeedImprovementsTest {
             assertThat(source.readBackward("0", back, 2).entries()).isEmpty();
 
             // Lower-bounded backward read from e5 stopping strictly above e2 (crosses pages 3 -> 2 -> 1)
-            ArchiveCursor stopAtE2 = ArchiveCursor.at(uri(server, "/feed/1"), "e2");
+            ArchiveCursor stopAtE2 = new ArchiveCursor(uri(server, "/feed/1"), "e2");
             ArchiveCursor boundedCur = source.latest("0");
             List<String> boundedIds = new ArrayList<>();
             while (true) {
@@ -254,7 +250,7 @@ class WebFeedImprovementsTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        try (PublishedFeedSource<OrderPayload> source = WebFeeds.publishedFeed(uri(server, "/feeds/orders"), OrderPayload.class)) {
+        try (PublishedFeedSource<OrderPayload> source = PublishedFeedSource.of(uri(server, "/feeds/orders").toString(), OrderPayload.class)) {
             assertThat(source.beginning("0")).isEqualTo(0L);
             assertThat(source.latest("0")).isEqualTo(4L);
             assertThat(source.behind("0", 1L)).isEqualTo(3L);

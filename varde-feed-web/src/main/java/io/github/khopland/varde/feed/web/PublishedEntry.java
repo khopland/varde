@@ -7,28 +7,19 @@ import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * One event received from a {@link SequenceJsonFormat} HTTP endpoint via {@link PublishedFeedSource}.
+ * An event read by a {@link PublishedFeedSource}, as {@link SequenceJsonFormat} wrote it.
  *
- * @param position    monotonic sequence number assigned by the publisher
- * @param id          unique event id
- * @param key         optional entity/partition key
- * @param payload     deserialized event payload
- * @param appendedAt  when the publisher's transaction appended the event
- * @param publishedAt when the publisher numbered the event
- * @param <E>         payload type
+ * @param position    its place in the published feed
+ * @param id          stays the same when the event is read again
+ * @param key         what it is about, if the publisher said
+ * @param payload     the event
+ * @param appendedAt  when the publisher's transaction appended it
+ * @param publishedAt when the publisher gave it its position
  */
-public record PublishedEntry<E>(
-    long position,
-    UUID id,
-    @Nullable String key,
-    E payload,
-    Instant appendedAt,
-    Instant publishedAt
-) {
+public record PublishedEntry<E>(long position, UUID id, @Nullable String key, E payload, Instant appendedAt, Instant publishedAt) {
+
     public PublishedEntry {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(payload, "payload");
-        Objects.requireNonNull(appendedAt, "appendedAt");
-        Objects.requireNonNull(publishedAt, "publishedAt");
     }
 }

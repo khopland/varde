@@ -50,7 +50,7 @@ class WebSourceOriginsTest {
     @Test
     void followsOlderDocumentsOnTheSameOriginWithItsHeaders() throws Exception {
         own.text("/feed", "application/feed+json", jsonFeed("2", "/older")).text("/older", "application/feed+json", jsonFeed("1", null));
-        try (WebFeedSource source = WebFeedSource.builder(own.uri("/feed")).header("Authorization", "secret").build()) {
+        try (WebFeedSource source = WebFeedSource.of(own.uri("/feed").toString(), HttpOption.header("Authorization", "secret"))) {
             assertThat(ids(source.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10))).containsExactly("1", "2");
         }
         assertThat(own.authorizations()).containsExactly("secret", "secret");
@@ -61,7 +61,7 @@ class WebSourceOriginsTest {
         other.text("/older", "application/feed+json", jsonFeed("1", null));
         for (String link : List.of(other.uri("/older").toString(), "file:///etc/passwd", "ftp://127.0.0.1/x")) {
             try (StubServer feed = new StubServer().text("/feed", "application/feed+json", jsonFeed("2", link));
-                 WebFeedSource source = WebFeedSource.builder(feed.uri("/feed")).header("Authorization", "secret").build()) {
+                 WebFeedSource source = WebFeedSource.of(feed.uri("/feed").toString(), HttpOption.header("Authorization", "secret"))) {
                 assertThat(ids(source.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10))).containsExactly("2");
             }
         }
@@ -72,7 +72,7 @@ class WebSourceOriginsTest {
     void followsOtherOriginsWhenToldToButWithoutTheHeaders() throws Exception {
         own.text("/feed", "application/feed+json", jsonFeed("2", other.uri("/older").toString()));
         other.text("/older", "application/feed+json", jsonFeed("1", null));
-        try (WebFeedSource source = WebFeedSource.builder(own.uri("/feed")).header("Authorization", "secret").followOtherOrigins().build()) {
+        try (WebFeedSource source = WebFeedSource.of(own.uri("/feed").toString(), HttpOption.header("Authorization", "secret"), HttpOption.followOtherOrigins())) {
             assertThat(ids(source.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10))).containsExactly("1", "2");
         }
         assertThat(own.authorizations()).containsExactly("secret");
@@ -83,7 +83,7 @@ class WebSourceOriginsTest {
     void aRedirectToAnotherOriginIsFollowedWithoutTheHeadersAlsoWhenItComesBack() throws Exception {
         own.redirect("/feed", other.uri("/hop")).text("/back", "application/feed+json", jsonFeed("1", null));
         other.redirect("/hop", own.uri("/back"));
-        try (WebFeedSource source = WebFeedSource.builder(own.uri("/feed")).header("Authorization", "secret").build()) {
+        try (WebFeedSource source = WebFeedSource.of(own.uri("/feed").toString(), HttpOption.header("Authorization", "secret"))) {
             assertThat(ids(source.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10))).containsExactly("1");
         }
         assertThat(own.authorizations()).containsExactly("secret", "null");
@@ -93,7 +93,7 @@ class WebSourceOriginsTest {
     @Test
     void aRedirectOnTheSameOriginKeepsTheHeaders() throws Exception {
         own.redirect("/feed", own.uri("/moved")).text("/moved", "application/feed+json", jsonFeed("1", null));
-        try (WebFeedSource source = WebFeedSource.builder(own.uri("/feed")).header("Authorization", "secret").build()) {
+        try (WebFeedSource source = WebFeedSource.of(own.uri("/feed").toString(), HttpOption.header("Authorization", "secret"))) {
             source.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10);
         }
         assertThat(own.authorizations()).containsExactly("secret", "secret");
@@ -104,12 +104,11 @@ class WebSourceOriginsTest {
         own.redirect("/api", other.uri("/api")).redirect("/log", other.uri("/log")).redirect("/events", other.uri("/events"));
         other.text("/api", "application/json", "[]").text("/log", "text/plain", "a\n")
             .text("/events", "text/event-stream", "id: 1\ndata: x\n\n");
-        try (HttpApiSource<String, Long> api = HttpApiSource.<String, Long>builder(
-                (_, _) -> own.uri("/api"), CursorCodec.number(), 0L, (body, _) -> Page.last(List.of(body), 1L))
-                .header("Authorization", "secret").build();
-             LogSource<String> log = LogSource.builder(
-                 HttpByteLog.builder(own.uri("/log")).header("Authorization", "secret").build(), Framing.lines(), EntryDecoder.text()).build();
-             SseSource events = SseSource.builder(own.uri("/events")).header("Authorization", "secret").build()) {
+        try (HttpApiSource<String, Long> api = HttpApiSource.of((_, _) -> own.uri("/api"), CursorCodec.number(), 0L,
+                 (body, _) -> Page.last(List.of(body), 1L), HttpOption.header("Authorization", "secret"));
+             LogSource<String> log = LogSource.of(
+                 ByteLog.http(own.uri("/log").toString(), HttpOption.header("Authorization", "secret")), Framing.LINES, EntryDecoder.text());
+             SseSource events = SseSource.of(own.uri("/events").toString(), HttpOption.header("Authorization", "secret"))) {
             assertThat(api.read(FeedSource.SINGLE, 0L, 10).entries()).containsExactly("[]");
             assertThat(log.read(FeedSource.SINGLE, 0L, 10).entries()).hasSize(1);
             assertThat(events.read(FeedSource.SINGLE, "7", 10).entries()).hasSize(1);
@@ -122,8 +121,8 @@ class WebSourceOriginsTest {
     @Test
     void refusesRedirectsOffHttpDowngradesAndLoops() throws Exception {
         own.redirect("/file", URI.create("file:///etc/passwd")).redirect("/loop", own.uri("/loop"));
-        try (WebFeedSource file = WebFeedSource.builder(own.uri("/file")).build();
-             WebFeedSource loop = WebFeedSource.builder(own.uri("/loop")).build()) {
+        try (WebFeedSource file = WebFeedSource.of(own.uri("/file").toString());
+             WebFeedSource loop = WebFeedSource.of(own.uri("/loop").toString())) {
             assertThatThrownBy(() -> file.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10)).isInstanceOf(IOException.class).hasMessageContaining("302");
             assertThatThrownBy(() -> loop.read(FeedSource.SINGLE, ItemCursor.BEGINNING, 10)).isInstanceOf(IOException.class).hasMessageContaining("redirects");
         }
@@ -136,10 +135,10 @@ class WebSourceOriginsTest {
     @Test
     void refusesAClientThatWouldSendTheHeadersAlong() {
         HttpClient following = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
-        assertThatThrownBy(() -> WebFeedSource.builder(own.uri("/")).client(following).header("Authorization", "secret").build())
+        assertThatThrownBy(() -> WebFeedSource.of(own.uri("/").toString(), HttpOption.client(following), HttpOption.header("Authorization", "secret")))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Redirect.NEVER").hasMessageNotContaining("secret");
-        WebFeedSource.builder(own.uri("/")).client(following).build().close();
-        WebFeedSource.builder(own.uri("/")).client(HttpClient.newHttpClient()).header("Authorization", "secret").build().close();
+        WebFeedSource.of(own.uri("/").toString(), HttpOption.client(following)).close();
+        WebFeedSource.of(own.uri("/").toString(), HttpOption.client(HttpClient.newHttpClient()), HttpOption.header("Authorization", "secret")).close();
     }
 
     @Test

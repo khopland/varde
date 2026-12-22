@@ -61,29 +61,30 @@ final class LiveBridgeTest {
     private Instant now = START;
     private final FakeSource source = new FakeSource();
 
-    private LiveBridge.Builder<String> bridge() {
-        Clock clock = new Clock() {
-            @Override
-            public java.time.ZoneId getZone() {
-                return ZoneOffset.UTC;
-            }
+    private final Clock clock = new Clock() {
+        @Override
+        public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
 
-            @Override
-            public Clock withZone(java.time.ZoneId zone) {
-                return this;
-            }
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
 
-            @Override
-            public Instant instant() {
-                return now;
-            }
-        };
-        return LiveBridge.builder(source).waitTime(Duration.ZERO).takeoverAfter(Duration.ofSeconds(10)).clock(clock);
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    };
+
+    private LiveBridge<String> bridge(LiveSource<String> from, Duration waitTime, Clock at) {
+        return new LiveBridge<>(from, 100, waitTime, Duration.ofSeconds(10), at);
     }
 
     @Test
     void anEmptyPollLeavesTheCursorAlone() throws Exception {
-        LiveBridge<String> bridge = bridge().build();
+        LiveBridge<String> bridge = bridge(source, Duration.ZERO, clock);
         bridge.open();
         String claimed = bridge.read(P, "", 10).next();
         assertThat(claimed).isNotEmpty();
@@ -102,10 +103,9 @@ final class LiveBridgeTest {
 
     @Test
     void aQuietPartitionIsNotTakenFromTheInstanceThatReadsIt() throws Exception {
-        LiveBridge<String> bridge = bridge().build();
+        LiveBridge<String> bridge = bridge(source, Duration.ZERO, clock);
         FakeSource elsewhere = new FakeSource();
-        LiveBridge<String> other = LiveBridge.builder(elsewhere).waitTime(Duration.ZERO).takeoverAfter(Duration.ofSeconds(10))
-            .clock(Clock.fixed(START.plusSeconds(60), ZoneOffset.UTC)).build();
+        LiveBridge<String> other = bridge(elsewhere, Duration.ZERO, Clock.fixed(START.plusSeconds(60), ZoneOffset.UTC));
         bridge.open();
         other.open();
         String cursor = bridge.read(P, "", 10).next();
@@ -121,42 +121,46 @@ final class LiveBridgeTest {
     }
 
     @Test
-    void anIdleSubscriptionEndsThoughNothingIsReadAnyMore() throws Exception {
-        LiveBridge<String> bridge = LiveBridge.builder(source).waitTime(Duration.ZERO).idleTimeout(Duration.ofMillis(20)).build();
+    void aSubscriptionThatIsNoLongerReadEndsWhenSomethingComes() throws Exception {
+        LiveBridge<String> bridge = bridge(source, Duration.ZERO, clock);
         bridge.open();
         String cursor = bridge.read(P, "", 10).next();
+        now = now.plus(Duration.ofMinutes(4));
+        source.sinks.get(P).accept("a");
+        now = now.plus(Duration.ofMinutes(2));
+        source.sinks.get(P).accept("b");
         assertThat(source.left.await(30, TimeUnit.SECONDS)).isTrue();
 
         bridge.read(P, cursor, 10);
         assertThat(source.subscribed).hasValue(2);
+        assertThat(bridge.dropped()).isEqualTo(2);
         bridge.close();
     }
 
     @Test
-    void aSubscriptionIsNotIdleWhileItIsRead() throws Exception {
-        LiveBridge<String> bridge = LiveBridge.builder(source).waitTime(Duration.ofSeconds(30)).idleTimeout(Duration.ofMillis(1)).build();
+    void aReadWaitsForAMessageAndAFullBufferKeepsTheNewest() throws Exception {
+        LiveBridge<String> bridge = new LiveBridge<>(source, 2, Duration.ofSeconds(30), Duration.ofSeconds(10), clock);
         bridge.open();
         Thread publisher = Thread.ofVirtual().start(() -> {
-            // Many rounds of eviction pass before something comes.
-            boolean ended = false;
-            try {
-                ended = source.left.await(200, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            while (source.sinks.get(P) == null) {
+                Thread.onSpinWait();
             }
-            Consumer<? super String> sink = source.sinks.get(P);
-            if (!ended && sink != null) {
-                sink.accept("a");
-            }
+            source.sinks.get(P).accept("a");
         });
         assertThat(bridge.read(P, "", 10).entries()).containsExactly("a");
         publisher.join();
+
+        List.of("b", "c", "d").forEach(source.sinks.get(P));
+        Page<String, String> page = bridge.read(P, "", 1);
+        assertThat(page.entries()).containsExactly("c");
+        assertThat(page.more()).isTrue();
+        assertThat(bridge.dropped()).isEqualTo(1);
         bridge.close();
     }
 
     @Test
     void aFailedOpenCanBeTriedAgainAndAClosedBridgeSubscribesNoMore() throws Exception {
-        LiveBridge<String> bridge = bridge().build();
+        LiveBridge<String> bridge = bridge(source, Duration.ZERO, clock);
         source.failOpen = true;
         assertThatThrownBy(bridge::open).hasMessage("can't open");
         source.failOpen = false;

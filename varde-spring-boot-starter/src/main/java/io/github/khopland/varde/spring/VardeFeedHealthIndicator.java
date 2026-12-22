@@ -3,14 +3,17 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import io.github.khopland.varde.feed.Feed;
-import io.github.khopland.varde.feed.FeedAdmin;
 import io.github.khopland.varde.feed.FeedHealthAction;
+import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
@@ -20,15 +23,11 @@ import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;
 
 /**
- * Spring Boot Actuator {@link AbstractHealthIndicator} reporting {@link VardeFeeds} status,
- * per-feed partition counts, paused feeds/partitions, and max lag.
+ * Actuator health of {@link VardeFeeds}: each feed's partitions, pauses, failures and largest lag.
  *
- * <p>Respects each feed's {@link FeedHealthAction} ({@code DOWN}, {@code DEGRADED}, or
- * {@code IGNORE}) with {@link io.github.khopland.varde.feed.FeedOptions#healthGracePeriod()
- * healthGracePeriod}, and {@link FeedHealthAction} with
- * {@linkplain Feed#pauseGracePeriod() pauseGracePeriod} for whole-feed pauses and non-completed
- * paused partitions. Failing and paused partitions are always included in the health details
- * regardless of severity or grace period so operators can inspect them.
+ * <p>A partition that has failed for longer than {@link FeedOptions#healthGracePeriod()} has the effect of
+ * {@link FeedOptions#healthOnError()}, and a feed or partition paused for longer than {@link FeedOptions#pauseGracePeriod()}
+ * that of {@link FeedOptions#healthOnPause()}. The details have them in any case.
  */
 public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
 
@@ -57,124 +56,77 @@ public final class VardeFeedHealthIndicator extends AbstractHealthIndicator {
     @Override
     protected void doHealthCheck(Health.Builder builder) {
         if (!feeds.isRunning()) {
-            builder.unknown()
-                .withDetail("running", false)
-                .withDetail("feeds", feeds.feeds().stream().map(Feed::name).toList());
+            builder.unknown().withDetail("running", false).withDetail("feeds", feeds.feeds().stream().map(Feed::name).toList());
             return;
         }
         Instant now = clock.instant();
+        Set<FeedHealthAction> effects = EnumSet.noneOf(FeedHealthAction.class);
         Map<String, Object> details = new LinkedHashMap<>();
-        boolean anyDown = false;
-        boolean anyDegraded = false;
-        FeedAdmin admin = feeds.admin().withQueryTimeout(queryTimeout);
+        Map<String, FeedStatus> statuses = feeds.admin().withQueryTimeout(queryTimeout).statuses().stream()
+            .collect(Collectors.toMap(FeedStatus::feed, Function.identity()));
         for (Feed<?> feed : feeds.feeds()) {
-            FeedStatus feedStatus = admin.feedStatus(feed.name());
-            List<PartitionStatus> partitions = feedStatus.partitions();
-            long paused = partitions.stream().filter(PartitionStatus::paused).count();
-            long maxLag = partitions.stream()
-                .map(PartitionStatus::lag)
-                .filter(Objects::nonNull)
-                .mapToLong(Long::longValue)
-                .max()
-                .orElse(-1L);
-            Map<String, Object> info = new LinkedHashMap<>();
-            info.put("source", feed.source().description());
-            info.put("partitions", partitions.size());
-            info.put("paused", paused);
-            if (maxLag >= 0) {
-                info.put("maxLag", maxLag);
-            }
-            FeedHealthAction errorPolicy = feed.healthOnError();
-            Duration errorGrace = feed.healthGracePeriod();
-            if (errorPolicy != FeedHealthAction.DOWN) {
-                info.put("healthOnError", errorPolicy.name());
-            }
-            if (feedStatus.paused()) {
-                info.put("feedPaused", true);
-                if (feedStatus.pausedAt() != null) {
-                    info.put("pausedAt", feedStatus.pausedAt().toString());
-                }
-                if (feedStatus.pausedReason() != null) {
-                    info.put("pausedReason", feedStatus.pausedReason());
-                }
-                if (feedStatus.pausedBy() != null) {
-                    info.put("pausedBy", feedStatus.pausedBy());
-                }
-            }
-
-            Map<String, Object> failing = new LinkedHashMap<>();
-            Map<String, Object> pausedPartitions = new LinkedHashMap<>();
-            boolean feedPastErrorGrace = false;
-            FeedHealthAction pausePolicy = feed.healthOnPause();
-            Duration pauseGrace = feed.pauseGracePeriod();
-            boolean pauseTriggered = feedStatus.paused() && isPastGrace(feedStatus.pausedAt(), now, pauseGrace);
-
-            for (PartitionStatus p : partitions) {
-                if (p.failing()) {
-                    Map<String, Object> f = new LinkedHashMap<>();
-                    f.put("since", String.valueOf(p.failingSince()));
-                    f.put("failures", p.failures());
-                    if (p.lastError() != null) {
-                        f.put("error", p.lastError());
-                    }
-                    failing.put(p.partition(), f);
-                    if (isPastGrace(p.failingSince(), now, errorGrace)) {
-                        feedPastErrorGrace = true;
-                    }
-                }
-                if (p.partitionPaused() && !p.completed()) {
-                    Map<String, Object> pp = new LinkedHashMap<>();
-                    if (p.pausedAt() != null) {
-                        pp.put("since", p.pausedAt().toString());
-                    }
-                    if (p.pausedReason() != null) {
-                        pp.put("reason", p.pausedReason());
-                    }
-                    if (p.pausedBy() != null) {
-                        pp.put("by", p.pausedBy());
-                    }
-                    pausedPartitions.put(p.partition(), pp);
-                    if (isPastGrace(p.pausedAt(), now, pauseGrace)) {
-                        pauseTriggered = true;
-                    }
-                }
-            }
-            if (!failing.isEmpty()) {
-                info.put("failing", failing);
-                if (feedPastErrorGrace) {
-                    if (errorPolicy == FeedHealthAction.DOWN) {
-                        anyDown = true;
-                    } else if (errorPolicy == FeedHealthAction.DEGRADED) {
-                        anyDegraded = true;
-                    }
-                }
-            }
-            if (!pausedPartitions.isEmpty()) {
-                info.put("pausedPartitions", pausedPartitions);
-            }
-            if (pauseTriggered && pausePolicy != FeedHealthAction.IGNORE) {
-                info.put("pauseHealth", pausePolicy.name());
-                if (pausePolicy == FeedHealthAction.DOWN) {
-                    anyDown = true;
-                } else {
-                    anyDegraded = true;
-                }
-            }
-            details.put(feed.name(), info);
+            details.put(feed.name(), check(feed, Objects.requireNonNull(statuses.get(feed.name())), now, effects));
         }
         // Use standard UP/DOWN statuses so SimpleStatusAggregator never lets an unknown
         // custom status code outrank DOWN; surface degraded state explicitly in details,
         // also while another feed is down.
-        (anyDown ? builder.down() : builder.up())
-            .withDetail("degraded", anyDegraded)
+        (effects.contains(FeedHealthAction.DOWN) ? builder.down() : builder.up())
+            .withDetail("degraded", effects.contains(FeedHealthAction.DEGRADED))
             .withDetail("running", true)
             .withDetail("feeds", details);
     }
 
-    private static boolean isPastGrace(@Nullable Instant since, Instant now, Duration grace) {
-        if (grace.isZero() || since == null) {
-            return true;
+    /** Returns the feed's details, and adds to {@code effects} what its state does to the health. */
+    private static Map<String, Object> check(Feed<?> feed, FeedStatus status, Instant now, Set<FeedHealthAction> effects) {
+        FeedOptions options = feed.options();
+        Map<String, Object> failing = new LinkedHashMap<>();
+        Map<String, Object> paused = new LinkedHashMap<>();
+        boolean failed = false;
+        boolean stopped = status.paused() && isPast(options.pauseGracePeriod(), status.pausedAt(), now);
+        for (PartitionStatus p : status.partitions()) {
+            if (p.failing()) {
+                failing.put(p.partition(), details("since", p.failingSince(), "failures", p.failures(), "error", p.lastError()));
+                failed |= isPast(options.healthGracePeriod(), p.failingSince(), now);
+            }
+            if (p.partitionPaused() && !p.completed()) {
+                paused.put(p.partition(), details("since", p.pausedAt(), "reason", p.pausedReason(), "by", p.pausedBy()));
+                stopped |= isPast(options.pauseGracePeriod(), p.pausedAt(), now);
+            }
         }
-        return Duration.between(since, now).compareTo(grace) >= 0;
+        if (failed) {
+            effects.add(options.healthOnError());
+        }
+        if (stopped) {
+            effects.add(options.healthOnPause());
+        }
+        return details(
+            "source", feed.source().description(),
+            "partitions", status.partitions().size(),
+            "paused", status.partitions().stream().filter(PartitionStatus::paused).count(),
+            "maxLag", status.partitions().stream().map(PartitionStatus::lag).filter(Objects::nonNull).max(Long::compare).orElse(null),
+            "healthOnError", options.healthOnError() != FeedHealthAction.DOWN ? options.healthOnError().name() : null,
+            "feedPaused", status.paused() ? true : null,
+            "pausedAt", status.pausedAt(),
+            "pausedReason", status.pausedReason(),
+            "pausedBy", status.pausedBy(),
+            "failing", failing.isEmpty() ? null : failing,
+            "pausedPartitions", paused.isEmpty() ? null : paused,
+            "pauseHealth", stopped && options.healthOnPause() != FeedHealthAction.IGNORE ? options.healthOnPause().name() : null);
+    }
+
+    /** Names and values in turn; those without a value are left out. */
+    private static Map<String, Object> details(@Nullable Object... pairs) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            Object value = pairs[i + 1];
+            if (value != null) {
+                details.put(String.valueOf(pairs[i]), value instanceof Instant ? value.toString() : value);
+            }
+        }
+        return details;
+    }
+
+    private static boolean isPast(Duration grace, @Nullable Instant since, Instant now) {
+        return grace.isZero() || since == null || Duration.between(since, now).compareTo(grace) >= 0;
     }
 }

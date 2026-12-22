@@ -285,7 +285,7 @@ class VardeFeedHealthIndicatorTest {
     @Test
     void pausedFeedWithDefaultIgnorePolicyStaysUpAndNotDegraded() {
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
-        feeds.admin().pause("flaky", "planned maintenance", "ops");
+        feeds.feed("flaky").pause("planned maintenance", "ops");
 
         Health health = indicator.health();
         assertThat(health.getStatus()).isEqualTo(Status.UP);
@@ -302,8 +302,8 @@ class VardeFeedHealthIndicatorTest {
         AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds, now::get);
 
-        feeds.admin().pause("degraded-on-pause", "deploy freeze", "alice");
-        Instant pausedAt = feeds.admin().feedStatus("degraded-on-pause").pausedAt();
+        feeds.feed("degraded-on-pause").pause("deploy freeze", "alice");
+        Instant pausedAt = feeds.feed("degraded-on-pause").status().pausedAt();
         assertThat(pausedAt).isNotNull();
 
         // Inside 5m grace period: UP and not degraded
@@ -323,7 +323,7 @@ class VardeFeedHealthIndicatorTest {
         assertThat(feedInfo.get("pauseHealth")).isEqualTo("DEGRADED");
 
         // Resuming restores degraded=false
-        feeds.admin().resume("degraded-on-pause");
+        feeds.feed("degraded-on-pause").resume();
         Health resumed = indicator.health();
         assertThat(resumed.getStatus()).isEqualTo(Status.UP);
         assertThat(resumed.getDetails()).containsEntry("degraded", false);
@@ -334,8 +334,8 @@ class VardeFeedHealthIndicatorTest {
         AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds, now::get);
 
-        feeds.admin().pause("degraded-on-pause", "default", "investigating", "bob");
-        Instant pausedAt = feeds.admin().status("degraded-on-pause").getFirst().pausedAt();
+        feeds.feed("degraded-on-pause").partition("default").pause("investigating", "bob");
+        Instant pausedAt = feeds.feed("degraded-on-pause").status().partitions().getFirst().pausedAt();
         assertThat(pausedAt).isNotNull();
 
         now.set(pausedAt.plus(Duration.ofMinutes(6)));
@@ -351,9 +351,9 @@ class VardeFeedHealthIndicatorTest {
     @Test
     void wholeFeedPauseWithDownPolicyReportsDownEvenWithZeroPartitions() {
         VardeFeedHealthIndicator indicator = new VardeFeedHealthIndicator(feeds);
-        assertThat(feeds.admin().status("down-on-pause")).isEmpty();
+        assertThat(feeds.feed("down-on-pause").status().partitions()).isEmpty();
 
-        feeds.admin().pause("down-on-pause", "halted", "ops");
+        feeds.feed("down-on-pause").pause("halted", "ops");
         Health health = indicator.health();
         assertThat(health.getStatus()).isEqualTo(Status.DOWN);
         assertThat(health.getDetails()).containsEntry("degraded", false);

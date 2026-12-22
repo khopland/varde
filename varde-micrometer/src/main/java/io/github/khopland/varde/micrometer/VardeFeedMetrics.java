@@ -6,9 +6,10 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.ToDoubleFunction;
 
-import io.github.khopland.varde.feed.Feed;
 import io.github.khopland.varde.feed.FeedAdmin;
+import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
 
@@ -155,10 +156,8 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
             FeedAdmin admin = queryTimeout.isZero() ? feeds.admin() : feeds.admin().withQueryTimeout(queryTimeout);
             Instant takenAt = admin.databaseNow();
             Map<Key, PartitionStatus> map = new LinkedHashMap<>();
-            for (Feed<?> feed : feeds.feeds()) {
-                for (PartitionStatus st : admin.status(feed.name())) {
-                    map.put(new Key(st.feed(), st.partition()), st);
-                }
+            for (FeedStatus feed : admin.statuses()) {
+                feed.partitions().forEach(status -> map.put(new Key(feed.feed(), status.partition()), status));
             }
             return new Snapshot(Map.copyOf(map), takenAt);
         }
@@ -183,88 +182,36 @@ public final class VardeFeedMetrics implements MeterBinder, AutoCloseable {
     }
 
     private void registerPartitionGauges(MeterRegistry registry, Key key) {
-        Gauge.builder(LAG, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null && st.lag() != null ? st.lag().doubleValue() : Double.NaN;
+        gauge(registry, key, LAG, "Unread entries behind the partition cursor (when source supports Lag)",
+            st -> st.lag() != null ? st.lag() : Double.NaN);
+        gauge(registry, key, PAUSED, "1 when the feed partition is paused, 0 otherwise", st -> st.paused() ? 1 : 0);
+        gauge(registry, key, FAILING,
+            "1 while the partition's polls keep failing (e.g. a halted poison delivery), 0 otherwise", st -> st.failing() ? 1 : 0);
+        gauge(registry, key, FAILURES, "Consecutive failed polls of the partition", PartitionStatus::failures);
+        gauge(registry, key, ITEMS_REJECTED, "Deliveries rejected (DEAD_LETTER poison policy or skipFailing)",
+            PartitionStatus::itemsRejected);
+        gauge(registry, key, ITEMS_INGESTED, "Total accepted entries ingested by this feed partition",
+            PartitionStatus::itemsIngested);
+        gauge(registry, key, CURSOR_AGE_SECONDS,
+            "Seconds since the partition cursor last moved, by the database clock at the last refresh", this::cursorAgeSeconds);
+    }
+
+    private void gauge(MeterRegistry registry, Key key, String name, String description, ToDoubleFunction<PartitionStatus> value) {
+        Gauge.builder(name, () -> {
+                PartitionStatus status = binder.latest().partitions().get(key);
+                return status != null ? value.applyAsDouble(status) : 0.0;
             })
             .tag("feed", key.feed())
             .tag("partition", key.partition())
-            .description("Unread entries behind the partition cursor (when source supports Lag)")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(PAUSED, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null && st.paused() ? 1.0 : 0.0;
-            })
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .description("1 when the feed partition is paused, 0 otherwise")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(FAILING, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null && st.failing() ? 1.0 : 0.0;
-            })
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .description("1 while the partition's polls keep failing (e.g. a halted poison delivery), 0 otherwise")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(FAILURES, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null ? (double) st.failures() : 0.0;
-            })
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .description("Consecutive failed polls of the partition")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(ITEMS_REJECTED, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null ? (double) st.itemsRejected() : 0.0;
-            })
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .description("Deliveries rejected (DEAD_LETTER poison policy or skipFailing)")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(ITEMS_INGESTED, this, m -> {
-                PartitionStatus st = m.status(key);
-                return st != null ? (double) st.itemsIngested() : 0.0;
-            })
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .description("Total accepted entries ingested by this feed partition")
-            .strongReference(true)
-            .register(registry);
-
-        Gauge.builder(CURSOR_AGE_SECONDS, this, m -> m.cursorAgeSeconds(key))
-            .tag("feed", key.feed())
-            .tag("partition", key.partition())
-            .baseUnit("seconds")
-            .description("Seconds since the partition cursor last moved, by the database clock at the last refresh")
+            .description(description)
+            .baseUnit(name.equals(CURSOR_AGE_SECONDS) ? "seconds" : null)
             .strongReference(true)
             .register(registry);
     }
 
-    private @Nullable PartitionStatus status(Key key) {
-        return binder.latest().partitions().get(key);
-    }
-
-    private double cursorAgeSeconds(Key key) {
-        Snapshot snapshot = binder.latest();
-        PartitionStatus st = snapshot.partitions().get(key);
-        Instant movedAt = st != null ? st.lastMovedAt() : null;
-        if (movedAt == null) {
-            return 0.0;
-        }
-        long millis = Duration.between(movedAt, snapshot.takenAt()).toMillis();
-        return millis <= 0 ? 0.0 : millis / 1000.0;
+    private double cursorAgeSeconds(PartitionStatus status) {
+        Instant movedAt = status.lastMovedAt();
+        return movedAt == null ? 0.0 : Math.max(0, Duration.between(movedAt, binder.latest().takenAt()).toMillis()) / 1000.0;
     }
 
     /** Builder for {@link VardeFeedMetrics}, with the same settings as {@link VardeQueueMetrics.Builder}. */

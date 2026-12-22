@@ -16,6 +16,7 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PoisonPolicy;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.ReplayStatus;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.Bounded;
@@ -115,9 +116,9 @@ final class VardeFeedsRobustnessTest {
         received.clear();
 
         replaySource.emptyReads.set(2);
-        String id = feeds.admin().replay("replayable", "0", "0", "3");
+        String id = feeds.feed("replayable").partition("0").replay(Position.cursor("0"), Position.cursor("3"));
         pollReady(REPLAY_POLLS);
-        assertThat(feeds.admin().replays("replayable", true)).singleElement()
+        assertThat(feeds.feed("replayable").replays()).singleElement()
             .extracting(ReplayStatus::state).isEqualTo(ReplayStatus.State.RUNNING);
 
         for (int i = 0; i < 3; i++) {
@@ -125,7 +126,7 @@ final class VardeFeedsRobustnessTest {
             pollReady(REPLAY_POLLS);
         }
         ext.tester().drainOnly(RobustOutHandler.class);
-        ReplayStatus status = feeds.admin().replays("replayable", true).getFirst();
+        ReplayStatus status = feeds.feed("replayable").replays().getFirst();
         assertThat(status.id()).isEqualTo(id);
         assertThat(status.state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(status.itemsReplayed()).isEqualTo(3);
@@ -135,12 +136,12 @@ final class VardeFeedsRobustnessTest {
     @Test
     void replayPastTheEndOfTheSourceFinishesOnceCaughtUp() {
         replaySource.items.addAll(List.of("r0", "r1"));
-        feeds.admin().replay("replayable", "0", "0", "100");
+        feeds.feed("replayable").partition("0").replay(Position.cursor("0"), Position.cursor("100"));
         for (int i = 0; i < 3; i++) {
             pollReady(REPLAY_POLLS);
             ext.tester().advanceClock(Duration.ofSeconds(15));
         }
-        ReplayStatus status = feeds.admin().replays("replayable", true).stream()
+        ReplayStatus status = feeds.feed("replayable").replays().stream()
             .filter(r -> r.toCursor().equals("100")).findFirst().orElseThrow();
         assertThat(status.state()).isEqualTo(ReplayStatus.State.COMPLETED);
         assertThat(status.itemsReplayed()).isEqualTo(2);
@@ -149,22 +150,22 @@ final class VardeFeedsRobustnessTest {
     @Test
     void pausingAWholeFeedCoversPartitionsFoundLater() {
         unreachable.reachable.set(true);
-        feeds.admin().pause("multi");
+        feeds.feed("multi").pause();
         multiSource.addPartition("b");
         feeds.seedAllPartitions();
-        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::partition, PartitionStatus::paused)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("a", true),
                 org.assertj.core.groups.Tuple.tuple("b", true));
 
         // Pausing the feed doesn't touch the partitions' own flags
-        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partitionPaused).containsOnly(false);
-        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::feedPaused).containsOnly(true);
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::partitionPaused).containsOnly(false);
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::feedPaused).containsOnly(true);
 
-        feeds.admin().resume("multi");
+        feeds.feed("multi").resume();
         multiSource.addPartition("c");
         feeds.seedAllPartitions();
-        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::paused).containsOnly(false);
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::paused).containsOnly(false);
     }
 
     @Test
@@ -173,18 +174,18 @@ final class VardeFeedsRobustnessTest {
         multiSource.addPartition("b");
         feeds.seedAllPartitions();
 
-        feeds.admin().pause("multi", "b");
-        feeds.admin().pause("multi");
-        feeds.admin().resume("multi");
-        assertThat(feeds.admin().status("multi")).extracting(PartitionStatus::partition, PartitionStatus::paused)
+        feeds.feed("multi").partition("b").pause();
+        feeds.feed("multi").pause();
+        feeds.feed("multi").resume();
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::partition, PartitionStatus::paused)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple("a", false),
                 org.assertj.core.groups.Tuple.tuple("b", true));
 
         // Resuming a partition while its feed is paused keeps it paused by the feed
-        feeds.admin().pause("multi");
-        feeds.admin().resume("multi", "b");
-        PartitionStatus b = feeds.admin().status("multi").get(1);
+        feeds.feed("multi").pause();
+        feeds.feed("multi").partition("b").resume();
+        PartitionStatus b = feeds.feed("multi").status().partitions().get(1);
         assertThat(b.partitionPaused()).isFalse();
         assertThat(b.feedPaused()).isTrue();
         assertThat(b.paused()).isTrue();
@@ -195,20 +196,20 @@ final class VardeFeedsRobustnessTest {
         String polls = "feed.hooked";
         hooked.items.add("m1");
         // The feed is paused while the poll is between its read and its commit
-        hooked.onRead = () -> feeds.admin().pause("hooked");
+        hooked.onRead = () -> feeds.feed("hooked").pause();
         pollReady(polls);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).isEmpty();
-        PartitionStatus fenced = feeds.admin().status("hooked").getFirst();
+        PartitionStatus fenced = feeds.feed("hooked").status().partitions().getFirst();
         assertThat(fenced.cursor()).isEqualTo("0");
         assertThat(fenced.failing()).isFalse();
 
         hooked.onRead = () -> { };
-        feeds.admin().resume("hooked");
+        feeds.feed("hooked").resume();
         pollReady(polls);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("m1");
-        assertThat(feeds.admin().status("hooked").getFirst().cursor()).isEqualTo("1");
+        assertThat(feeds.feed("hooked").status().partitions().getFirst().cursor()).isEqualTo("1");
     }
 
     @Test
@@ -219,7 +220,7 @@ final class VardeFeedsRobustnessTest {
         ext.tester().advanceClock(Duration.ofSeconds(15));
         pollReady(BROKEN_POLLS);
 
-        PartitionStatus failing = feeds.admin().status("broken").getFirst();
+        PartitionStatus failing = feeds.feed("broken").status().partitions().getFirst();
         assertThat(failing.failing()).isTrue();
         assertThat(failing.lastError()).contains("decoder boom");
 
@@ -231,14 +232,14 @@ final class VardeFeedsRobustnessTest {
         pollReady(BROKEN_POLLS);
         ext.tester().drainOnly(RobustOutHandler.class);
         assertThat(received).containsExactly("b1");
-        assertThat(feeds.admin().status("broken").getFirst().failing()).isFalse();
+        assertThat(feeds.feed("broken").status().partitions().getFirst().failing()).isFalse();
     }
 
     @Test
     void cursorFeedsAllowDeadLetterAndSkipFailing() {
         assertThat(VardeFeeds.of(new DeadLetterCursorFeed()).feeds()).hasSize(1);
-        feeds.admin().skipFailing("idle");
-        assertThat(feeds.admin().status("idle")).isNotEmpty();
+        feeds.feed("idle").skipFailing();
+        assertThat(feeds.feed("idle").status().partitions()).isNotEmpty();
     }
 
     // -------------------------------------------------------------------------
@@ -455,11 +456,6 @@ final class VardeFeedsRobustnessTest {
         @Override
         public Long after(String partition, String entry) {
             return (long) items.indexOf(entry) + 1;
-        }
-
-        @Override
-        public int compare(String partition, Long left, Long right) {
-            return Long.compare(left, right);
         }
 
         @Override

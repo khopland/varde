@@ -1,7 +1,6 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import io.github.khopland.varde.feed.DedupScope;
@@ -11,179 +10,56 @@ import io.github.khopland.varde.feed.PoisonPolicy;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
-/** Configuration properties for {@code varde-feed} under {@code varde.feed.*}. */
+/**
+ * Configuration properties for {@code varde-feed} under {@code varde.feed.*}.
+ *
+ * @param enabled        whether to run feeds
+ * @param autoStart      whether feeds start with the engine
+ * @param keeperInterval how often new partitions are looked for and old rows are deleted
+ * @param defaults       options of every feed
+ * @param feeds          options by feed, over the feed's own and {@code defaults}
+ */
 @ConfigurationProperties(prefix = "varde.feed")
-public class VardeFeedProperties {
-    private boolean enabled = true;
-    private boolean autoStart = true;
-    private Duration keeperInterval = Duration.ofMinutes(1);
-    private boolean startNewFeedsPaused = false;
-    private final FeedOverride defaults = new FeedOverride();
-    private final Map<String, FeedOverride> feeds = new LinkedHashMap<>();
+public record VardeFeedProperties(
+    @DefaultValue("true") boolean enabled,
+    @DefaultValue("true") boolean autoStart,
+    @DefaultValue("1m") Duration keeperInterval,
+    @DefaultValue FeedOverride defaults,
+    @DefaultValue Map<String, FeedOverride> feeds
+) {
 
-    public boolean isEnabled() {
-        return enabled;
-    }
-
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
-    }
-
-    public boolean isAutoStart() {
-        return autoStart;
-    }
-
-    public void setAutoStart(boolean autoStart) {
-        this.autoStart = autoStart;
-    }
-
-    public Duration getKeeperInterval() {
-        return keeperInterval;
-    }
-
-    public void setKeeperInterval(Duration keeperInterval) {
-        this.keeperInterval = keeperInterval;
-    }
-
-    public boolean isStartNewFeedsPaused() {
-        return startNewFeedsPaused;
-    }
-
-    public void setStartNewFeedsPaused(boolean startNewFeedsPaused) {
-        this.startNewFeedsPaused = startNewFeedsPaused;
-    }
-
-    public FeedOverride getDefaults() {
-        return defaults;
-    }
-
-    public Map<String, FeedOverride> getFeeds() {
-        return feeds;
-    }
-
-    /** Per-feed option overrides under {@code varde.feed.defaults.*} and {@code varde.feed.feeds.<name>.*}. */
-    public static final class FeedOverride {
-        private @Nullable Integer pageSize;
-        private @Nullable Duration pollInterval;
-        private @Nullable Integer concurrency;
-        private @Nullable PoisonPolicy poisonPolicy;
-        private @Nullable Boolean startPaused;
-        /** How long the deduplication keys of a feed are remembered after they were last seen. */
-        private @Nullable Duration dedupRetention;
-        /** Deduplication scope: {@code PERSISTENT} (default) or {@code RUN}. */
-        private @Nullable DedupScope dedupScope;
-        /** How failing partitions affect Actuator health: {@code DOWN} (default), {@code DEGRADED}, or {@code IGNORE}. */
-        private @Nullable FeedHealthAction healthOnError;
-        /** How long a partition may fail before affecting Actuator health. */
-        private @Nullable Duration healthGracePeriod;
-        /** Auto-pause a partition after this many consecutive poll failures ({@code 0} disables auto-pause). */
-        private @Nullable Integer maxConsecutiveFailures;
-        @NestedConfigurationProperty
-        private final VardeProperties.RetryOverride retry = new VardeProperties.RetryOverride();
-        /** How a paused feed or partition affects Actuator health reporting ({@code IGNORE}, {@code DEGRADED}, {@code DOWN}). */
-        private @Nullable FeedHealthAction healthOnPause;
-        /** How long a pause is tolerated before {@code healthOnPause} takes effect. */
-        private @Nullable Duration pauseGracePeriod;
-
-        public @Nullable Integer getPageSize() {
-            return pageSize;
-        }
-
-        public void setPageSize(@Nullable Integer pageSize) {
-            this.pageSize = pageSize;
-        }
-
-        public @Nullable Duration getPollInterval() {
-            return pollInterval;
-        }
-
-        public void setPollInterval(@Nullable Duration pollInterval) {
-            this.pollInterval = pollInterval;
-        }
-
-        public @Nullable Integer getConcurrency() {
-            return concurrency;
-        }
-
-        public void setConcurrency(@Nullable Integer concurrency) {
-            this.concurrency = concurrency;
-        }
-
-        public @Nullable PoisonPolicy getPoisonPolicy() {
-            return poisonPolicy;
-        }
-
-        public void setPoisonPolicy(@Nullable PoisonPolicy poisonPolicy) {
-            this.poisonPolicy = poisonPolicy;
-        }
-
-        public @Nullable Boolean getStartPaused() {
-            return startPaused;
-        }
-
-        public void setStartPaused(@Nullable Boolean startPaused) {
-            this.startPaused = startPaused;
-        }
-
-        public @Nullable Duration getDedupRetention() {
-            return dedupRetention;
-        }
-
-        public void setDedupRetention(@Nullable Duration dedupRetention) {
-            this.dedupRetention = dedupRetention;
-        }
-
-        public @Nullable DedupScope getDedupScope() {
-            return dedupScope;
-        }
-
-        public void setDedupScope(@Nullable DedupScope dedupScope) {
-            this.dedupScope = dedupScope;
-        }
-
-        public @Nullable FeedHealthAction getHealthOnError() {
-            return healthOnError;
-        }
-
-        public void setHealthOnError(@Nullable FeedHealthAction healthOnError) {
-            this.healthOnError = healthOnError;
-        }
-
-        public @Nullable Duration getHealthGracePeriod() {
-            return healthGracePeriod;
-        }
-
-        public void setHealthGracePeriod(@Nullable Duration healthGracePeriod) {
-            this.healthGracePeriod = healthGracePeriod;
-        }
-
-        public @Nullable Integer getMaxConsecutiveFailures() {
-            return maxConsecutiveFailures;
-        }
-
-        public void setMaxConsecutiveFailures(@Nullable Integer maxConsecutiveFailures) {
-            this.maxConsecutiveFailures = maxConsecutiveFailures;
-        }
-
-        public VardeProperties.RetryOverride getRetry() {
-            return retry;
-        }
-
-        public @Nullable FeedHealthAction getHealthOnPause() {
-            return healthOnPause;
-        }
-
-        public void setHealthOnPause(@Nullable FeedHealthAction healthOnPause) {
-            this.healthOnPause = healthOnPause;
-        }
-
-        public @Nullable Duration getPauseGracePeriod() {
-            return pauseGracePeriod;
-        }
-
-        public void setPauseGracePeriod(@Nullable Duration pauseGracePeriod) {
-            this.pauseGracePeriod = pauseGracePeriod;
-        }
-    }
+    /**
+     * Options that are set, under {@code varde.feed.defaults.*} and {@code varde.feed.feeds.<name>.*}.
+     *
+     * @param pageSize               entries to read at once
+     * @param pollInterval           how long to wait when there is nothing to read
+     * @param concurrency            partitions read at once on each node
+     * @param poisonPolicy           what to do with an entry whose handling keeps failing
+     * @param startPaused            whether the feed is paused when it is new
+     * @param dedupRetention         how long the deduplication keys of a feed are remembered after they were last seen
+     * @param dedupScope             deduplication scope: {@code PERSISTENT} (default) or {@code RUN}
+     * @param healthOnError          how failing partitions affect Actuator health: {@code DOWN} (default), {@code DEGRADED}, or {@code IGNORE}
+     * @param healthGracePeriod      how long a partition may fail before affecting Actuator health
+     * @param maxConsecutiveFailures pauses a partition after this many polls in a row have failed ({@code 0} never does)
+     * @param retry                  the wait after a failed poll
+     * @param healthOnPause          how a paused feed or partition affects Actuator health: {@code IGNORE} (default), {@code DEGRADED}, or {@code DOWN}
+     * @param pauseGracePeriod       how long a pause is tolerated before {@code healthOnPause} takes effect
+     */
+    public record FeedOverride(
+        @Nullable Integer pageSize,
+        @Nullable Duration pollInterval,
+        @Nullable Integer concurrency,
+        @Nullable PoisonPolicy poisonPolicy,
+        @Nullable Boolean startPaused,
+        @Nullable Duration dedupRetention,
+        @Nullable DedupScope dedupScope,
+        @Nullable FeedHealthAction healthOnError,
+        @Nullable Duration healthGracePeriod,
+        @Nullable Integer maxConsecutiveFailures,
+        @DefaultValue @NestedConfigurationProperty VardeProperties.RetryOverride retry,
+        @Nullable FeedHealthAction healthOnPause,
+        @Nullable Duration pauseGracePeriod
+    ) {}
 }

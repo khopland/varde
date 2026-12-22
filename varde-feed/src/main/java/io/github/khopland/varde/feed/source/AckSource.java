@@ -2,6 +2,7 @@ package io.github.khopland.varde.feed.source;
 
 import java.util.List;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * A feed source whose broker tracks delivery position (e.g. RabbitMQ, SQS, Pub/Sub, Service Bus).
@@ -17,6 +18,14 @@ import java.util.function.Function;
  * @param <R> broker acknowledgement receipt type
  */
 public interface AckSource<E, R> extends FeedSource {
+
+    /** The names of this many lanes, for {@link #partitions}. */
+    static List<String> lanes(int lanes) {
+        if (lanes < 1) {
+            throw new IllegalArgumentException("A queue is read on at least one lane, not " + lanes);
+        }
+        return IntStream.range(0, lanes).mapToObj(String::valueOf).toList();
+    }
 
     /** Receives up to {@code max} deliveries from {@code lane}. */
     List<Delivery<E, R>> receive(String lane, int max) throws Exception;
@@ -41,6 +50,6 @@ public interface AckSource<E, R> extends FeedSource {
      * Mapping failures become {@link Delivery#undecodable} so the feed's poison policy handles them.
      */
     default <T> AckSource<T, R> map(Function<? super E, ? extends T> mapper) {
-        return MappedSources.mapAck(this, mapper);
+        return new MappedSources.Acks<>(this, mapper);
     }
 }

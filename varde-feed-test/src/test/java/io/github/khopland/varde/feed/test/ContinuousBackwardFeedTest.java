@@ -5,8 +5,11 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
@@ -17,11 +20,11 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PoisonPolicy;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.sql.JdbcFeedSource;
 import io.github.khopland.varde.feed.sql.JdbcRow;
-import io.github.khopland.varde.feed.sql.SqlFeeds;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.junit.VardeTester;
 
@@ -40,7 +43,7 @@ final class ContinuousBackwardFeedTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing();
 
     private static void drainFeedBurst(VardeTester tester, VardeFeeds feeds, String feedName) {
-        feeds.admin().pollNow(feedName);
+        feeds.feed(feedName).pollNow();
         try (var _ = tester.claimOnly("feed." + feedName)) {
             tester.awaitIdle();
         }
@@ -52,7 +55,8 @@ final class ContinuousBackwardFeedTest {
             .append(List.of("p1:1", "p2:2", "p1:3", "p3:4", "p2:5", "p1:6"));
         List<String> processed = new CopyOnWriteArrayList<>();
 
-        VardeFeeds feeds = VardeFeeds.of(new ContBackFeed(source, processed));
+        ContBackFeed feed = new ContBackFeed(source, processed);
+        VardeFeeds feeds = VardeFeeds.of(feed);
         try (Varde varde = Varde.builder(ext.dataSource())
                 .schema(ext.varde().schema())
                 .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
@@ -65,7 +69,7 @@ final class ContinuousBackwardFeedTest {
             // Burst 1 (3 pages of 2): newest-first 6..1 -> keeps p1:6, p2:5, p3:4
             drainFeedBurst(tester, feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4");
-            PartitionStatus st = feeds.admin().status("cont-back").getFirst();
+            PartitionStatus st = feeds.feed("cont-back").status().partitions().getFirst();
             assertThat(st.completed()).isFalse();
             assertThat(st.initialScanDone()).isTrue();
             assertThat(st.cursor()).isEqualTo("6");
@@ -78,25 +82,26 @@ final class ContinuousBackwardFeedTest {
 
             // Burst 2 (multi-page: 4 entries across 2 pages): previously seen p1 and p2 are allowed again,
             // collapsed within burst 2 to p2:10, p1:9, p4:8 (p1:7 skipped).
+            // Page 1 has committed with its keys when page 2 is handled, and p5:11 arrives.
             source.append(List.of("p1:7", "p4:8", "p1:9", "p2:10"));
-            feeds.admin().pollNow("cont-back");
-            // Process page 1 of burst 2 only; append p5:11 mid-burst!
+            AtomicInteger keysMidBurst = new AtomicInteger();
+            feed.hooks.put("p4:8", () -> {
+                keysMidBurst.set(seenKeyCount(true, "cont-back"));
+                source.append("p5:11");
+            });
+            feeds.feed("cont-back").pollNow();
+            // p4:8 processed, p1:7 collapsed, burst 2 completes at cursor 10
             tester.step("feed.cont-back");
-            assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9");
-            assertThat(seenKeyCount(true, "cont-back")).isEqualTo(2);
-            source.append("p5:11");
-
-            // Finish page 2 of burst 2: p4:8 processed, p1:7 collapsed, burst 2 completes at cursor 10
-            tester.step("feed.cont-back");
+            assertThat(keysMidBurst).hasValue(2);
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8");
-            assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("10");
+            assertThat(feeds.feed("cont-back").status().partitions().getFirst().cursor()).isEqualTo("10");
             assertThat(seenKeyCount(true, "cont-back")).isZero();
 
             // Burst 3 (single-page fast path): picks up p5:11 and p5:12 (collapsed to p5:12)
             source.append("p5:12");
             drainFeedBurst(tester, feeds, "cont-back");
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:4", "p2:10", "p1:9", "p4:8", "p5:12");
-            assertThat(feeds.admin().status("cont-back").getFirst().cursor()).isEqualTo("12");
+            assertThat(feeds.feed("cont-back").status().partitions().getFirst().cursor()).isEqualTo("12");
             assertThat(seenKeyCount(false, "cont-back")).isZero();
             assertThat(seenKeyCount(true, "cont-back")).isZero();
         }
@@ -108,8 +113,12 @@ final class ContinuousBackwardFeedTest {
             .append(List.of("p1:1", "p2:2", "p3:3", "p1:4", "p2:5", "p1:6"));
         List<String> processed = new CopyOnWriteArrayList<>();
 
-        // Pod 1 processes page 1 of a 3-page burst (p1:6, p2:5) and then shuts down (simulated crash/restart)
-        VardeFeeds feeds1 = VardeFeeds.of(new CrashBackFeed(source, processed));
+        // Pod 1 processes page 1 of a 3-page burst (p1:6, p2:5), fails on page 2 and then shuts down
+        CrashBackFeed crashing = new CrashBackFeed(source, processed);
+        crashing.hooks.put("p3:3", () -> {
+            throw new IllegalStateException("crashed");
+        });
+        VardeFeeds feeds1 = VardeFeeds.of(crashing);
         try (Varde v1 = Varde.builder(ext.dataSource())
                 .schema(ext.varde().schema())
                 .defaultTopicOptions(o -> o.concurrency(1).batchSize(1))
@@ -136,7 +145,7 @@ final class ContinuousBackwardFeedTest {
             drainFeedBurst(t2, feeds2, "crash-back");
             // Older p1:4, p2:2, p1:1 are still deduplicated; only unseen p3:3 is emitted!
             assertThat(processed).containsExactly("p1:6", "p2:5", "p3:3");
-            assertThat(feeds2.admin().status("crash-back").getFirst().cursor()).isEqualTo("6");
+            assertThat(feeds2.feed("crash-back").status().partitions().getFirst().cursor()).isEqualTo("6");
             assertThat(seenKeyCount(true, "crash-back")).isZero();
 
             // Next burst after restart allows p1 again
@@ -164,22 +173,22 @@ final class ContinuousBackwardFeedTest {
             // Initial empty scan completes cleanly and transitions to idle
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).isEmpty();
-            assertThat(feeds.admin().status("empty-back").getFirst().initialScanDone()).isTrue();
-            assertThat(feeds.admin().status("empty-back").getFirst().cursor()).isEqualTo("0");
+            assertThat(feeds.feed("empty-back").status().partitions().getFirst().initialScanDone()).isTrue();
+            assertThat(feeds.feed("empty-back").status().partitions().getFirst().cursor()).isEqualTo("0");
 
             // Append entries; next poll runs a burst from 3 down to 0
             source.append(List.of("a:1", "b:2", "a:3"));
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2");
-            assertThat(feeds.admin().status("empty-back").getFirst().cursor()).isEqualTo("3");
+            assertThat(feeds.feed("empty-back").status().partitions().getFirst().cursor()).isEqualTo("3");
 
             // Seek back to cursor "1" -> next burst scans (1, 3] = [a:3, b:2]
-            feeds.admin().seek("empty-back", FeedSource.SINGLE, "1");
+            feeds.feed("empty-back").partition(FeedSource.SINGLE).seek(Position.cursor("1"));
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2");
 
-            // resetAndRestart rescans everything from latest down to beginning
-            feeds.admin().resetAndRestart("empty-back");
+            // reset rescans everything from latest down to beginning
+            feeds.feed("empty-back").reset();
             drainFeedBurst(tester, feeds, "empty-back");
             assertThat(processed).containsExactly("a:3", "b:2", "a:3", "b:2", "a:3", "b:2");
         }
@@ -193,7 +202,7 @@ final class ContinuousBackwardFeedTest {
             st.execute("INSERT INTO cont_jdbc_events VALUES (1, 'a', '1'), (2, 'b', '2'), (3, 'a', '3')");
         }
 
-        JdbcFeedSource<String> jdbcSource = SqlFeeds.table(
+        JdbcFeedSource<String> jdbcSource = JdbcFeedSource.table(
             ext.dataSource(), "cont_jdbc_events", "id", rs -> rs.getString("k") + ":" + rs.getString("v"));
         List<String> jdbcSeen = new CopyOnWriteArrayList<>();
 
@@ -250,7 +259,8 @@ final class ContinuousBackwardFeedTest {
     private int seenKeyCount(boolean runScoped, String feedName) throws Exception {
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + ext.varde().schema()
-                 + ".feed_seen_key WHERE run_scoped = ? AND feed_name = ?")) {
+                 + ".feed_seen_key k JOIN " + ext.varde().schema() + ".feed p ON k.scope = CASE WHEN ? THEN -p.id ELSE p.id END"
+                 + " WHERE p.feed_name = ?")) {
             ps.setBoolean(1, runScoped);
             ps.setString(2, feedName);
             try (ResultSet rs = ps.executeQuery()) {
@@ -260,12 +270,18 @@ final class ContinuousBackwardFeedTest {
         }
     }
 
-    @VardeName("cont-back")
-    private static final class ContBackFeed implements FeedHandler<String> {
+    @FunctionalInterface
+    private interface Hook {
+        void run() throws Exception;
+    }
+
+    private abstract static class BackFeed implements FeedHandler<String> {
         private final MemoryFeed<String> source;
         private final List<String> processed;
+        /** Run before an entry is processed. */
+        final Map<String, Hook> hooks = new HashMap<>();
 
-        ContBackFeed(MemoryFeed<String> source, List<String> processed) {
+        BackFeed(MemoryFeed<String> source, List<String> processed) {
             this.source = source;
             this.processed = processed;
         }
@@ -291,80 +307,30 @@ final class ContinuousBackwardFeedTest {
         }
 
         @Override
-        public void onEntry(String entry, FeedContext ctx) {
+        public void onEntry(String entry, FeedContext ctx) throws Exception {
+            hooks.getOrDefault(entry, () -> {}).run();
             processed.add(entry);
+        }
+    }
+
+    @VardeName("cont-back")
+    private static final class ContBackFeed extends BackFeed {
+        ContBackFeed(MemoryFeed<String> source, List<String> processed) {
+            super(source, processed);
         }
     }
 
     @VardeName("crash-back")
-    private static final class CrashBackFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> source;
-        private final List<String> processed;
-
+    private static final class CrashBackFeed extends BackFeed {
         CrashBackFeed(MemoryFeed<String> source, List<String> processed) {
-            this.source = source;
-            this.processed = processed;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN);
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry.substring(0, entry.indexOf(':'));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            processed.add(entry);
+            super(source, processed);
         }
     }
 
     @VardeName("empty-back")
-    private static final class EmptyBackFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> source;
-        private final List<String> processed;
-
+    private static final class EmptyBackFeed extends BackFeed {
         EmptyBackFeed(MemoryFeed<String> source, List<String> processed) {
-            this.source = source;
-            this.processed = processed;
-        }
-
-        @Override
-        public FeedSource source() {
-            return source;
-        }
-
-        @Override
-        public FeedDirection direction() {
-            return FeedDirection.BACKWARD;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pageSize(2).pollInterval(Duration.ofSeconds(10)).dedupScope(DedupScope.RUN);
-        }
-
-        @Override
-        public String dedupKey(String entry) {
-            return entry.substring(0, entry.indexOf(':'));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            processed.add(entry);
+            super(source, processed);
         }
     }
 

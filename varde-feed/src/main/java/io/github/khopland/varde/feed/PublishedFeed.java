@@ -1,6 +1,8 @@
 package io.github.khopland.varde.feed;
 
 import java.sql.Connection;
+import java.util.Collection;
+import java.util.function.Function;
 
 import io.github.khopland.varde.Task;
 
@@ -58,6 +60,11 @@ public interface PublishedFeed<E> {
      *            key in order.
      */
     void append(@Nullable String key, E event);
+
+    /** Appends events in this order, as {@link #append} does one, but with one statement for all of them. */
+    default void appendAll(Collection<? extends E> events, Function<? super E, ? extends @Nullable String> key) {
+        events.forEach(event -> append(key.apply(event), event));
+    }
 
     /** This feed, appending on {@code connection}, in its transaction, which the caller commits. */
     default PublishedFeed<E> on(Connection connection) {

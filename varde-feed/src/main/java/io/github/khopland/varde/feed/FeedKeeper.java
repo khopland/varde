@@ -1,0 +1,194 @@
+package io.github.khopland.varde.feed;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Gives every partition and replay a task that reads it, looks for new ones now and then, and deletes what is old. */
+final class FeedKeeper {
+
+    private static final int QUEUED_PAGE = 500;
+    private static final int KEY_BATCHES = 20;
+    private static final Logger log = LoggerFactory.getLogger(FeedKeeper.class);
+
+    private final Collection<Feed<?>> feeds;
+    private final Duration interval;
+    private final BooleanSupplier running;
+    private final Varde engine;
+    private final FeedStore store;
+    private final FeedLogs logs;
+    /** How far each partition's deduplication keys have been gone through, by row id. */
+    private final Map<Long, String> pruned = new HashMap<>();
+    private final Thread thread = Thread.ofVirtual().name("varde-feed-keeper").unstarted(this::run);
+
+    FeedKeeper(Collection<Feed<?>> feeds, Duration interval, BooleanSupplier running, Varde engine, FeedStore store, FeedLogs logs) {
+        this.feeds = feeds;
+        this.interval = interval;
+        this.running = running;
+        this.engine = engine;
+        this.store = store;
+        this.logs = logs;
+    }
+
+    void start() {
+        seedAllQuietly(false);
+        thread.start();
+    }
+
+    void stop() {
+        thread.interrupt();
+        try {
+            thread.join(Duration.ofSeconds(5));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void run() {
+        while (running.getAsBoolean()) {
+            try {
+                Thread.sleep(interval);
+            } catch (InterruptedException e) {
+                return; // stopped
+            }
+            seedAllQuietly(true);
+            logs.deleteOldEvents();
+            try {
+                store.pruneReplays();
+                feeds.forEach(this::pruneKeys);
+            } catch (RuntimeException e) {
+                log.warn("Failed to delete old deduplication keys and replays; trying again in {}", interval, e);
+            }
+        }
+    }
+
+    private void seedAllQuietly(boolean onlyMissing) {
+        try {
+            seedAll(onlyMissing);
+        } catch (RuntimeException e) {
+            log.warn("Failed to start reading some partitions; trying again in {}", interval, e);
+        }
+    }
+
+    /** Seeds every feed, and then throws the first failure. */
+    void seedAll(boolean onlyMissing) {
+        eachThenThrow(feeds, feed -> seed(feed, feed.partitions(), onlyMissing));
+    }
+
+    private static <T> void eachThenThrow(Collection<T> items, Consumer<T> action) {
+        RuntimeException failure = null;
+        for (T item : items) {
+            try {
+                action.accept(item);
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /**
+     * Creates the partitions that are new, and pushes a poll for each of {@code partitions} and for the feed's replays,
+     * unless they are paused or completed.
+     *
+     * @param onlyMissing leave those alone that have a task, whether it waits for its time, runs or is being retried
+     */
+    void seed(Feed<?> feed, Collection<String> partitions, boolean onlyMissing) {
+        Map<String, FeedRow> rows = rows(feed);
+        List<FeedStore.Start> starts = new ArrayList<>();
+        try {
+            eachThenThrow(partitions, partition -> {
+                FeedRow row = rows.get(partition);
+                if (row == null || (row.cursor() == null && !feed.acknowledged())) {
+                    starts.add(feed.start(partition));
+                }
+            });
+        } finally {
+            if (!starts.isEmpty()) {
+                store.create(starts);
+                rows.putAll(rows(feed));
+            }
+            Set<String> read = Set.copyOf(partitions);
+            Set<String> due = rows.values().stream().filter(row -> !row.held() && (row.isReplay() || read.contains(row.partition())))
+                .map(FeedRow::partition).collect(Collectors.toCollection(HashSet::new));
+            if (onlyMissing && !due.isEmpty()) {
+                due.removeAll(queued(feed));
+            }
+            if (!due.isEmpty()) {
+                engine.pushAll(due.stream().map(partition -> feed.poll(partition, Duration.ZERO)).toList());
+            }
+        }
+    }
+
+    private Map<String, FeedRow> rows(Feed<?> feed) {
+        return store.rows(List.of(feed.name())).stream().collect(Collectors.toMap(FeedRow::partition, Function.identity()));
+    }
+
+    /** The partitions that have a task in any state. */
+    private Set<String> queued(Feed<?> feed) {
+        Set<String> partitions = new HashSet<>();
+        List<VardeAdmin.QueuedTask> page;
+        long after = 0;
+        do {
+            page = engine.admin().queuedTasks(feed.topicName(), null, after, QUEUED_PAGE);
+            for (VardeAdmin.QueuedTask task : page) {
+                partitions.add(task.identifier());
+                after = task.taskId();
+            }
+        } while (page.size() == QUEUED_PAGE);
+        return partitions;
+    }
+
+    /** Reads a partition, or all if null, now rather than after the poll interval or a retry's backoff. */
+    void pollNow(Feed<?> feed, @Nullable String partition, Collection<String> partitions) {
+        engine.admin().runNow(polls(feed, partition));
+        seed(feed, partitions, true);
+    }
+
+    /** The tasks that read a partition, or any of the feed's if null. */
+    VardeAdmin.Selector polls(Feed<?> feed, @Nullable String partition) {
+        VardeAdmin.Selector.Builder tasks = VardeAdmin.Selector.builder(feed.topicName()).limit(10_000);
+        return (partition != null ? tasks.identifier(partition) : tasks).build();
+    }
+
+    /** Goes through some more of a feed's keys. */
+    private void pruneKeys(Feed<?> feed) {
+        if (!feed.deduplicates() || feed.options().dedupScope() != DedupScope.PERSISTENT) {
+            return;
+        }
+        int batches = 0;
+        for (FeedRow row : store.rows(List.of(feed.name()))) {
+            String after = pruned.getOrDefault(row.id(), "");
+            while (row.isPartition() && after != null && batches++ < KEY_BATCHES && running.getAsBoolean()) {
+                after = store.pruneKeys(row, after, feed.options().dedupRetention());
+                if (after != null) {
+                    pruned.put(row.id(), after);
+                } else {
+                    pruned.remove(row.id());
+                }
+            }
+        }
+    }
+}

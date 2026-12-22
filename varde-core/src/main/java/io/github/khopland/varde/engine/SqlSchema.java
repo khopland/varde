@@ -110,6 +110,11 @@ public final class SqlSchema {
         return SchemaJdbc.wrap(dataSource, this);
     }
 
+    /** {@code connection} with every SQL string rendered for this schema (unchanged for the default schema). */
+    public java.sql.Connection wrap(java.sql.Connection connection) {
+        return SchemaJdbc.wrap(connection, this);
+    }
+
     /** {@code template} (written against {@code varde}) rewritten for this schema. */
     public String render(String template) {
         if (lockSalt == 0) {

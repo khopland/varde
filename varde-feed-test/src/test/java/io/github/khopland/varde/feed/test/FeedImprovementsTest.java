@@ -29,25 +29,28 @@ import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.FeedObserver;
 import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPage;
+import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.FeedResponse;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PeekPage;
 import io.github.khopland.varde.feed.PoisonPolicy;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Bounded;
+import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.feed.source.PartitionedSource;
 import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 import io.github.khopland.varde.feed.sql.JdbcFeedSource;
 import io.github.khopland.varde.feed.sql.JdbcRow;
-import io.github.khopland.varde.feed.sql.SqlFeeds;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -68,7 +71,7 @@ final class FeedImprovementsTest {
             st.execute("INSERT INTO rev_events (id, payload) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e')");
         }
 
-        JdbcFeedSource<String> sqlSource = SqlFeeds.table(
+        JdbcFeedSource<String> sqlSource = JdbcFeedSource.table(
             ext.dataSource(), "rev_events", "id", rs -> rs.getString("payload"));
         List<String> seen = new CopyOnWriteArrayList<>();
 
@@ -79,7 +82,7 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.admin().status("jdbc-rev").stream().anyMatch(PartitionStatus::initialScanDone));
+            waitUntil(() -> feeds.feed("jdbc-rev").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
             // Backward pass includes the newest row (5:e) down to 1:a in reverse order
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a");
 
@@ -88,7 +91,7 @@ final class FeedImprovementsTest {
                  Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO rev_events (id, payload) VALUES (6, 'f'), (7, 'g')");
             }
-            feeds.admin().pollNow("jdbc-rev");
+            feeds.feed("jdbc-rev").pollNow();
             waitUntil(() -> seen.size() == 7);
             assertThat(seen).containsExactly("5:e", "4:d", "3:c", "2:b", "1:a", "6:f", "7:g");
         }
@@ -99,11 +102,8 @@ final class FeedImprovementsTest {
         MemoryFeed<String> rawCursor = MemoryFeed.<String>of().append(List.of("a", "b", "c"));
         CursorSource<String, Long> mapped = rawCursor.map(String::toUpperCase, s -> 0L);
 
-        assertThat(mapped).isInstanceOf(ReverseCursorSource.class);
-        assertThat(mapped).isInstanceOf(SeeksToLatest.class);
-        assertThat(mapped).isInstanceOf(Lag.class);
-        assertThat(mapped).isNotInstanceOf(TimeSeekable.class);
-        assertThat(mapped).isNotInstanceOf(Bounded.class);
+        assertThat(List.of(ReverseCursorSource.class, SeeksToLatest.class, Lag.class)).allMatch(mapped::supports);
+        assertThat(List.of(TimeSeekable.class, Bounded.class)).noneMatch(mapped::supports);
 
         Page<String, Long> fwd = mapped.read(FeedSource.SINGLE, 0L, 10);
         assertThat(fwd.entries()).containsExactly("A", "B", "C");
@@ -124,7 +124,7 @@ final class FeedImprovementsTest {
     }
 
     @Test
-    void filterPageRunsOncePerBatchAndRunScopedDedupResetsWithoutWritingToDatabase() throws Exception {
+    void filterPageRunsOncePerBatchAndRunScopedDedupResetsWithoutLeavingKeys() throws Exception {
         MemoryFeed<String> source = MemoryFeed.<String>of()
             .append(List.of("p1:1", "p2:2", "p1:3", "skip:4", "p2:5", "p1:6"));
         List<String> processed = new CopyOnWriteArrayList<>();
@@ -137,25 +137,40 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.admin().status("run-dedup").stream().anyMatch(PartitionStatus::initialScanDone));
-            // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated in memory
+            waitUntil(() -> feeds.feed("run-dedup").status().partitions().stream().anyMatch(PartitionStatus::initialScanDone));
+            // Backward pass across 3 pages of 2: p1:6 and p2:5 kept, older p1:3, p2:2, p1:1 deduplicated
             assertThat(processed).containsExactly("p1:6", "p2:5");
             assertThat(filterPageCalls.get()).isGreaterThanOrEqualTo(3);
 
-            // Verify zero persistent keys written to varde.feed_seen_key
+            // The pass ended, and its keys with it
             try (Connection conn = ext.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT count(*) FROM " + ext.varde().schema() + ".feed_seen_key WHERE NOT run_scoped AND feed_name = 'run-dedup'");
+                     "SELECT count(*) FROM " + ext.varde().schema() + ".feed_seen_key");
                  ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 assertThat(rs.getInt(1)).isZero();
             }
 
-            // Append a new p1 event; because the backward run ended and cleared memory, p1:7 IS processed
+            // Append a new p1 event; because the backward run ended, p1:7 IS processed
             source.append("p1:7");
-            feeds.admin().pollNow("run-dedup");
+            feeds.feed("run-dedup").pollNow();
             waitUntil(() -> processed.size() == 3);
             assertThat(processed).containsExactly("p1:6", "p2:5", "p1:7");
+        }
+    }
+
+    @Test
+    void aPartitionedSourceCanDoWhatItsPartitionsCan() throws Exception {
+        MemoryFeed<String> entries = MemoryFeed.<String>of().append(List.of("a", "b", "c"));
+        try (PartitionedSource<String, Long> source = PartitionedSource.of(() -> Set.of("eu"), CursorCodec.number(), _ -> entries)) {
+            assertThat(source.supports(TimeSeekable.class)).as("before there are partitions").isTrue();
+            assertThat(source.partitions()).containsExactly("eu");
+            assertThat(List.of(ReverseCursorSource.class, SeeksToLatest.class, Lag.class)).allMatch(source::supports);
+            assertThat(List.of(TimeSeekable.class, Bounded.class)).noneMatch(source::supports);
+            assertThat(source.read("eu", 0L, 2)).isEqualTo(Page.more(List.of("a", "b"), 2L));
+            assertThat(source.readBackward("eu", 3L, 1L, 5)).isEqualTo(Page.last(List.of("c", "b"), 1L));
+            assertThat(source.latest("eu")).isEqualTo(3L);
+            assertThat(source.behind("eu", 1L)).isEqualTo(2L);
         }
     }
 
@@ -185,16 +200,16 @@ final class FeedImprovementsTest {
             waitUntil(() -> handled.size() == 2 && dlqOut.size() == 1);
             assertThat(handled).containsExactlyInAnyOrder("ok1", "ok2");
             assertThat(dlqOut).containsExactly("poison:bad payload");
-            PartitionStatus dlqStatus = feeds.admin().status("cursor-dlq").getFirst();
+            PartitionStatus dlqStatus = feeds.feed("cursor-dlq").status().partitions().getFirst();
             assertThat(dlqStatus.itemsIngested()).isEqualTo(2);
             assertThat(dlqStatus.itemsRejected()).isEqualTo(1);
 
-            waitUntil(() -> feeds.admin().status("cursor-skip").stream().anyMatch(PartitionStatus::failing));
-            feeds.admin().skipFailing("cursor-skip", 1);
+            waitUntil(() -> feeds.feed("cursor-skip").status().partitions().stream().anyMatch(PartitionStatus::failing));
+            feeds.feed("cursor-skip").skipFailing(1);
             waitUntil(() -> skippedHandled.size() == 2 && skippedDlq.size() == 1);
             assertThat(skippedHandled).containsExactlyInAnyOrder("s1", "s2");
             assertThat(skippedDlq).containsExactly("bad");
-            PartitionStatus skipStatus = feeds.admin().status("cursor-skip").getFirst();
+            PartitionStatus skipStatus = feeds.feed("cursor-skip").status().partitions().getFirst();
             assertThat(skipStatus.failing()).isFalse();
             assertThat(skipStatus.itemsRejected()).isEqualTo(1);
         }
@@ -222,19 +237,9 @@ final class FeedImprovementsTest {
             }
 
             @Override
-            public void onPollCompleted(
-                String feed,
-                String partition,
-                boolean replay,
-                PollOutcome outcome,
-                int rawCount,
-                int acceptedCount,
-                int ingestedCount,
-                int rejectedCount,
-                long durationNanos
-            ) {
-                if (feed.equals("auto-stop")) {
-                    outcomes.add(outcome);
+            public void onPollCompleted(Poll poll) {
+                if (poll.feed().equals("auto-stop")) {
+                    outcomes.add(poll.outcome());
                 }
             }
         };
@@ -249,9 +254,9 @@ final class FeedImprovementsTest {
                 .configure(feeds)
                 .build()) {
             varde.start();
-            waitUntil(() -> feeds.admin().status("auto-stop").stream().anyMatch(PartitionStatus::partitionPaused)
+            waitUntil(() -> feeds.feed("auto-stop").status().partitions().stream().anyMatch(PartitionStatus::partitionPaused)
                 && outcomes.contains(FeedObserver.PollOutcome.STOPPED));
-            PartitionStatus st = feeds.admin().status("auto-stop").getFirst();
+            PartitionStatus st = feeds.feed("auto-stop").status().partitions().getFirst();
             assertThat(st.partitionPaused()).isTrue();
             assertThat(st.pausedBy()).isEqualTo("varde-auto-stop");
             assertThat(st.failures()).isEqualTo(2);
@@ -280,7 +285,7 @@ final class FeedImprovementsTest {
         };
 
         VardeFeeds feeds = VardeFeeds.builder()
-            .publish(SeqEvents.class, pub -> pub
+            .publish(FeedPublication.of(SeqEvents.class)
                 .serve("/api/seq", captureFormat)
                 .to("rev-sink", events -> {
                     for (FeedEvent<String> e : events) {
@@ -327,11 +332,10 @@ final class FeedImprovementsTest {
             assertThat(metaPage.atPosition()).isEqualTo(4L);
 
             // Verify FeedLogSource ReverseCursorSource works via peekLatest / peekBackward
-            PeekPage<FeedEvent<String>> latestTwo = feeds.admin().peekLatest("seq-events-to-rev-sink", FeedSource.SINGLE, 2);
+            PeekPage<FeedEvent<String>> latestTwo = feeds.sink(SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peek(Position.LATEST, 2);
             assertThat(latestTwo.entries()).extracting(FeedEvent::position).containsExactly(4L, 3L);
             assertThat(latestTwo.more()).isTrue();
-            PeekPage<FeedEvent<String>> olderTwo = feeds.admin().peekBackward(
-                "seq-events-to-rev-sink", FeedSource.SINGLE, latestTwo.nextCursor(), 2);
+            PeekPage<FeedEvent<String>> olderTwo = feeds.sink(SeqEvents.class, "rev-sink").partition(FeedSource.SINGLE).peekBackward(Position.cursor(latestTwo.nextCursor()), 2);
             assertThat(olderTwo.entries()).extracting(FeedEvent::position).containsExactly(2L, 1L);
             assertThat(olderTwo.more()).isFalse();
 

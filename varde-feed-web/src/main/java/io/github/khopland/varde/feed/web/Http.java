@@ -13,104 +13,197 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
-import java.util.function.Consumer;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * What the web sources share about HTTP. The sources follow redirects themselves rather than leave it
- * to the client, which would send a source's headers, such as {@code Authorization}, to wherever it is
- * redirected: here they only go to the origin they were configured for.
+ * The requests of one source. It follows redirects itself rather than leave it to the client, which would send the
+ * source's headers, such as {@code Authorization}, to wherever it is redirected: here they only go to the source's own origin.
  */
 final class Http {
 
-    /** How large a body may be unless set: 8 MiB. */
-    static final int DEFAULT_MAX_BODY_SIZE = 8 * 1024 * 1024;
     /** How many redirects a request follows. */
     static final int MAX_REDIRECTS = 5;
+    private static final int DOCUMENTS_KEPT = 64;
+    private static final Logger log = LoggerFactory.getLogger(Http.class);
 
-    private Http() {
+    private record Cached(HttpHeaders headers, Object document) {}
+
+    @FunctionalInterface
+    interface Parser<T> {
+        T parse(byte[] body, URI address) throws Exception;
     }
 
-    /** The client a source uses when it isn't given one. It leaves redirects to {@link #get}. */
-    static HttpClient client(Duration connectTimeout) {
-        return HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(connectTimeout).build();
+    final List<Supplier<Map<String, String>>> headers = new ArrayList<>();
+    Duration timeout = Duration.ofSeconds(30);
+    int maxSize = 8 * 1024 * 1024;
+    boolean followOtherOrigins;
+    @Nullable HttpClient given;
+    private @Nullable HttpClient own;
+    private final Map<URI, Cached> documents = new ConcurrentHashMap<>();
+    private final Set<String> warned = ConcurrentHashMap.newKeySet();
+
+    Http(HttpOption... options) {
+        for (HttpOption option : options) {
+            option.change.accept(this);
+        }
+        if (given != null && !headers.isEmpty() && given.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalArgumentException("A client that follows redirects would send the source's headers to wherever it is"
+                + " redirected; give the source one with Redirect.NEVER, the default: the source follows redirects itself, without them");
+        }
+    }
+
+    private synchronized HttpClient client() {
+        if (given != null) {
+            return given;
+        }
+        if (own == null) {
+            own = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(timeout).build();
+        }
+        return own;
+    }
+
+    synchronized void close() {
+        documents.clear();
+        if (own != null) {
+            own.shutdownNow();
+            own = null;
+        }
     }
 
     /**
-     * Sends a GET, following redirects. {@code headers} go with it only while it stays on the origin of
-     * {@code address}; once redirected to another, they are left out for good.
+     * Sends a GET, following redirects. The source's headers go with it only while it stays on the origin of
+     * {@code source}; once it has been elsewhere, they are left out for good.
      *
-     * @param prepare adds the headers that may go anywhere, such as {@code Accept}
+     * @param sent  headers that may go anywhere
+     * @param timed whether the request times out; the body may be cut off by that too
      */
-    static HttpResponse<InputStream> get(
-        HttpClient client, URI address, Duration timeout, Map<String, String> headers, Consumer<HttpRequest.Builder> prepare
-    ) throws IOException, InterruptedException {
-        return get(client, address, timeout, Headers.ofStatic(headers), prepare);
-    }
-
-    /**
-     * Sends a GET, following redirects, resolving any dynamic headers once for the request and sending
-     * them only while staying on the origin of {@code address}.
-     */
-    static HttpResponse<InputStream> get(
-        HttpClient client, URI address, Duration timeout, Headers headers, Consumer<HttpRequest.Builder> prepare
-    ) throws IOException, InterruptedException {
-        Map<String, String> resolved = headers.resolve();
+    HttpResponse<InputStream> get(URI source, URI address, Map<String, String> sent, boolean timed)
+            throws IOException, InterruptedException {
+        Map<String, String> secret = new LinkedHashMap<>();
+        headers.forEach(supplier -> secret.putAll(supplier.get()));
+        secret.forEach(Http::checkHeader);
         URI at = address;
-        boolean trusted = true;
+        boolean trusted = sameOrigin(source, address);
         for (int hops = 0; ; hops++) {
-            HttpRequest.Builder request = HttpRequest.newBuilder(at).timeout(timeout).GET();
-            prepare.accept(request);
+            HttpRequest.Builder request = HttpRequest.newBuilder(at).GET();
+            sent.forEach(request::header);
+            if (timed) {
+                request.timeout(timeout);
+            }
             if (trusted) {
-                resolved.forEach(request::header);
+                secret.forEach(request::header);
             }
-            HttpResponse<InputStream> response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-            URI target;
-            try {
-                target = redirect(at, response.statusCode(), response.headers(), hops);
-            } catch (IOException e) {
-                discard(response);
-                throw e;
-            }
-            if (target == null) {
+            HttpResponse<InputStream> response = client().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            int status = response.statusCode();
+            if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
                 return response;
             }
-            discard(response);
-            trusted = trusted && sameOrigin(address, target);
-            at = target;
+            response.body().close();
+            at = redirect(at, status, response.headers(), hops);
+            trusted = trusted && sameOrigin(source, at);
         }
     }
 
+    HttpResponse<InputStream> get(URI address, Map<String, String> sent) throws IOException, InterruptedException {
+        return get(address, address, sent, true);
+    }
+
     /**
-     * Where a response redirects to, or null if it doesn't.
+     * Where a response redirects to.
      *
      * @param hops how many redirects were followed already
-     * @throws IOException if it redirects to somewhere that isn't followed
+     * @throws IOException if that isn't followed
      */
-    static @Nullable URI redirect(URI from, int status, HttpHeaders headers, int hops) throws IOException {
-        if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
-            return null;
-        }
-        String location = headers.firstValue("Location").orElse("").strip();
-        URI target;
-        try {
-            target = location.isEmpty() ? null : from.resolve(location);
-        } catch (IllegalArgumentException e) {
-            target = null;
-        }
+    static URI redirect(URI from, int status, HttpHeaders headers, int hops) throws IOException {
+        URI target = resolve(from, headers.firstValue("Location").orElse(null));
+        String request = "GET " + safe(from);
         if (target == null || !isHttp(target)) {
-            throw new IOException("GET " + Describe.safe(from) + " answered " + status + " without an HTTP address to go to");
+            throw new IOException(request + " answered " + status + " without an HTTP address to go to");
         }
         if ("https".equalsIgnoreCase(from.getScheme()) && "http".equalsIgnoreCase(target.getScheme())) {
-            throw new IOException("GET " + Describe.safe(from) + " redirects from HTTPS to " + Describe.safe(target) + ", which isn't followed");
+            throw new IOException(request + " redirects from HTTPS to " + safe(target) + ", which isn't followed");
         }
         if (hops >= MAX_REDIRECTS) {
-            throw new IOException("GET " + Describe.safe(from) + " redirects once more after " + hops + " redirects");
+            throw new IOException(request + " redirects once more after " + hops + " redirects");
         }
         return target;
+    }
+
+    /** The body of a response that must have one of these statuses. */
+    byte[] body(HttpResponse<InputStream> response, int limit, int... statuses) throws IOException {
+        try (InputStream in = response.body()) {
+            for (int status : statuses) {
+                if (response.statusCode() == status) {
+                    byte[] bytes = in.readNBytes(limit);
+                    if (bytes.length == limit && in.read() >= 0) {
+                        throw new IOException("GET " + safe(response.uri()) + " answered with more than " + limit + " bytes");
+                    }
+                    return bytes;
+                }
+            }
+            throw new IOException("GET " + safe(response.uri()) + " answered " + response.statusCode());
+        }
+    }
+
+    /** A document of the feed at {@code source}, asked for again only if it has changed. */
+    @SuppressWarnings("unchecked")
+    <T> T document(URI source, URI address, String accept, Parser<T> parser) throws Exception {
+        Cached cached = documents.get(address);
+        Map<String, String> sent = new LinkedHashMap<>(Map.of("Accept", accept));
+        if (cached != null) {
+            cached.headers().firstValue("ETag").ifPresent(etag -> sent.put("If-None-Match", etag));
+            cached.headers().firstValue("Last-Modified").ifPresent(time -> sent.put("If-Modified-Since", time));
+        }
+        HttpResponse<InputStream> response = get(source, address, sent, true);
+        if (cached != null && response.statusCode() == 304) {
+            response.body().close();
+            return (T) cached.document();
+        }
+        T document = parser.parse(body(response, maxSize, 200, 203), response.uri());
+        if (response.headers().firstValue("ETag").or(() -> response.headers().firstValue("Last-Modified")).isPresent()) {
+            if (documents.size() >= DOCUMENTS_KEPT) {
+                documents.clear();
+            }
+            documents.put(address, new Cached(response.headers(), document));
+        } else {
+            documents.remove(address);
+        }
+        return document;
+    }
+
+    /** A link of a document of the feed at {@code source}, or null if it isn't one to follow. */
+    @Nullable URI link(URI source, URI document, @Nullable URI link) {
+        if (link == null || (isHttp(link) && (followOtherOrigins || sameOrigin(link, source) || sameOrigin(link, document)))) {
+            return link;
+        }
+        warnOnce("Feed " + safe(source) + " links to " + (isHttp(link) ? origin(link) + ", another origin; see followOtherOrigins()"
+            : link.getScheme() + ", which isn't HTTP") + ", so older items there aren't read");
+        return null;
+    }
+
+    void warnOnce(String warning) {
+        if (warned.size() < 1_000 && warned.add(warning)) {
+            log.warn(warning);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Addresses and headers
+    // -------------------------------------------------------------------------
+
+    /** A link resolved against the address it was found at, or null if there is none or it isn't an address. */
+    static @Nullable URI resolve(URI address, @Nullable String link) {
+        try {
+            return link == null || link.isBlank() ? null : address.resolve(link.strip());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** Whether it is an {@code http} or {@code https} address with a host. */
@@ -123,187 +216,21 @@ final class Http {
         return isHttp(left) && isHttp(right) && origin(left).equals(origin(right));
     }
 
-    /** {@code https://example.com:443}. */
-    static String origin(URI uri) {
-        String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
+    private static String origin(URI uri) {
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         int port = uri.getPort() >= 0 ? uri.getPort() : scheme.equals("https") ? 443 : 80;
-        return scheme + "://" + String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT) + ":" + port;
+        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
     }
 
-    /** The body, at most {@code limit} bytes. */
-    static byte[] body(HttpResponse<InputStream> response, int limit) throws IOException {
-        try (InputStream in = response.body()) {
-            byte[] bytes = in.readNBytes(limit);
-            if (bytes.length == limit && in.read() >= 0) {
-                throw new IOException("GET " + Describe.safe(response.uri()) + " answered with more than " + limit + " bytes");
-            }
-            return bytes;
-        }
-    }
-
-    /** Closes a body that isn't read. */
-    static void discard(HttpResponse<InputStream> response) {
-        try {
-            response.body().close();
-        } catch (IOException e) {
-            // Nothing more to do with it.
-        }
-    }
-
-    /** What a response that isn't one we can read is thrown as; its body is closed. */
-    static IOException failed(HttpResponse<InputStream> response) {
-        discard(response);
-        return new IOException("GET " + Describe.safe(response.uri()) + " answered " + response.statusCode());
-    }
-
-    /** The client given to a source, or one of its own, made when first needed and shut down when it closes. */
-    static final class Client {
-
-        private final @Nullable HttpClient given;
-        private final Duration connectTimeout;
-        private @Nullable HttpClient own;
-
-        /**
-         * @param headers the headers the source sends
-         * @throws IllegalArgumentException if the given client would send them along when it is redirected
-         */
-        Client(@Nullable HttpClient given, Duration connectTimeout, Map<String, String> headers) {
-            this(given, connectTimeout, Headers.ofStatic(headers));
-        }
-
-        /**
-         * @param headers the static and dynamic headers the source sends
-         * @throws IllegalArgumentException if the given client would send them along when it is redirected
-         */
-        Client(@Nullable HttpClient given, Duration connectTimeout, Headers headers) {
-            if (given != null && !headers.isEmpty() && given.followRedirects() != HttpClient.Redirect.NEVER) {
-                throw new IllegalArgumentException("A client that follows redirects would send the headers " + headers.describe()
-                    + " to wherever it is redirected; give the source one with Redirect.NEVER, the default:"
-                    + " the source follows redirects itself, without them");
-            }
-            this.given = given;
-            this.connectTimeout = connectTimeout;
-        }
-
-        synchronized HttpClient get() {
-            if (given != null) {
-                return given;
-            }
-            HttpClient client = own;
-            if (client == null) {
-                client = client(connectTimeout);
-                own = client;
-            }
-            return client;
-        }
-
-        synchronized void close() {
-            if (own != null) {
-                own.shutdownNow();
-                own = null;
-            }
-        }
-    }
-
-    static void checkHeaders(Map<String, String> headers) {
-        headers.forEach((name, value) -> checkHeader(name, value));
+    /** The address without user info, query or fragment, which may hold credentials. */
+    static String safe(URI uri) {
+        String port = uri.getPort() >= 0 ? ":" + uri.getPort() : "";
+        return uri.getScheme() + "://" + uri.getHost() + port + uri.getRawPath();
     }
 
     static void checkHeader(String name, String value) {
-        Objects.requireNonNull(name, "header name");
-        Objects.requireNonNull(value, "header value");
-        if (name.isBlank() || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0
-            || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+        if (name.isBlank() || (name + value).chars().anyMatch(c -> c == '\n' || c == '\r')) {
             throw new IllegalArgumentException("Not a header: '" + name + "'");
-        }
-    }
-
-    /**
-     * Static and dynamic per-request HTTP headers. Dynamic suppliers are invoked fresh on each
-     * request so short-lived bearer tokens (OAuth2, STS, PSAT) rotate cleanly without rebuilding sources.
-     */
-    static final class Headers {
-
-        static final Headers EMPTY = new Headers(Map.of(), List.of());
-
-        private final Map<String, String> staticHeaders;
-        private final List<Supplier<Map<String, String>>> dynamicSuppliers;
-
-        private Headers(Map<String, String> staticHeaders, List<Supplier<Map<String, String>>> dynamicSuppliers) {
-            this.staticHeaders = staticHeaders;
-            this.dynamicSuppliers = dynamicSuppliers;
-        }
-
-        static Headers ofStatic(Map<String, String> headers) {
-            return headers.isEmpty() ? EMPTY : new Headers(Map.copyOf(headers), List.of());
-        }
-
-        boolean isEmpty() {
-            return staticHeaders.isEmpty() && dynamicSuppliers.isEmpty();
-        }
-
-        String describe() {
-            if (dynamicSuppliers.isEmpty()) {
-                return staticHeaders.keySet().toString();
-            }
-            if (staticHeaders.isEmpty()) {
-                return "<dynamic>";
-            }
-            return staticHeaders.keySet() + " + <dynamic>";
-        }
-
-        Map<String, String> resolve() {
-            if (dynamicSuppliers.isEmpty()) {
-                return staticHeaders;
-            }
-            Map<String, String> merged = new LinkedHashMap<>(staticHeaders);
-            for (Supplier<Map<String, String>> supplier : dynamicSuppliers) {
-                Map<String, String> supplied = supplier.get();
-                if (supplied != null) {
-                    supplied.forEach((name, value) -> {
-                        checkHeader(name, value);
-                        merged.put(name, value);
-                    });
-                }
-            }
-            return merged;
-        }
-
-        static final class Builder {
-            private final Map<String, String> staticHeaders = new LinkedHashMap<>();
-            private final List<Supplier<Map<String, String>>> dynamicSuppliers = new ArrayList<>();
-
-            void put(String name, String value) {
-                checkHeader(name, value);
-                staticHeaders.put(name, value);
-            }
-
-            void put(String name, Supplier<String> valueSupplier) {
-                Objects.requireNonNull(name, "name");
-                Objects.requireNonNull(valueSupplier, "value");
-                if (name.isBlank() || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) {
-                    throw new IllegalArgumentException("Not a header: '" + name + "'");
-                }
-                dynamicSuppliers.add(() -> {
-                    String value = valueSupplier.get();
-                    if (value == null) {
-                        return Map.of();
-                    }
-                    checkHeader(name, value);
-                    return Map.of(name, value);
-                });
-            }
-
-            void addAll(Supplier<Map<String, String>> supplier) {
-                dynamicSuppliers.add(Objects.requireNonNull(supplier, "supplier"));
-            }
-
-            Headers build() {
-                if (staticHeaders.isEmpty() && dynamicSuppliers.isEmpty()) {
-                    return EMPTY;
-                }
-                return new Headers(Map.copyOf(staticHeaders), List.copyOf(dynamicSuppliers));
-            }
         }
     }
 }

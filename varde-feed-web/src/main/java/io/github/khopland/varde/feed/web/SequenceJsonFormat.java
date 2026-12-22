@@ -1,44 +1,27 @@
 package io.github.khopland.varde.feed.web;
 
-import java.util.Objects;
+import java.util.List;
 
-import io.github.khopland.varde.feed.FeedEvent;
 import io.github.khopland.varde.feed.FeedFormat;
 import io.github.khopland.varde.feed.FeedPage;
 
+import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Serves a {@link io.github.khopland.varde.feed.PublishedFeed} as a sequence-paged JSON document
- * supporting {@code ?after=<seq>&limit=<n>} (forward), {@code ?before=<seq>&limit=<n>} (backward),
- * {@code ?limit=0} (bounds/lag), and {@code ?at=<iso-instant>} (time seek).
+ * Serves a {@link io.github.khopland.varde.feed.PublishedFeed} as JSON that a {@link PublishedFeedSource} reads with
+ * everything the feed can do: {@code ?after=<position>&limit=<n>} forward, {@code ?before=<position>&limit=<n>} backward,
+ * {@code ?limit=0} for how far it goes, and {@code ?at=<iso-instant>} for the position at a time.
  *
- * <p>Pair with {@link PublishedFeedSource} on the consumer side for full-capability HTTP feed
- * replication ({@link io.github.khopland.varde.feed.source.ReverseCursorSource},
- * {@link io.github.khopland.varde.feed.source.Bounded},
- * {@link io.github.khopland.varde.feed.source.TimeSeekable}, and
- * {@link io.github.khopland.varde.feed.source.Lag}).
- *
- * @param <E> event payload type
+ * @param mapper writes the events
  */
-public final class SequenceJsonFormat<E> implements FeedFormat<E> {
+public record SequenceJsonFormat<E>(JsonMapper mapper) implements FeedFormat<E> {
 
-    private final JsonMapper mapper;
+    record Document<E>(String feed, long trimmed, long last, boolean more, @Nullable Long atPosition, List<PublishedEntry<E>> events) {}
 
-    private SequenceJsonFormat(JsonMapper mapper) {
-        this.mapper = Objects.requireNonNull(mapper, "mapper");
-    }
-
-    /** Format using Jackson's shared {@link JsonMapper}. */
+    /** Writes events with Jackson's shared mapper. */
     public static <E> SequenceJsonFormat<E> of() {
         return new SequenceJsonFormat<>(JsonMapper.shared());
-    }
-
-    /** Format using a custom {@link JsonMapper} to serialize event payloads. */
-    public static <E> SequenceJsonFormat<E> of(JsonMapper mapper) {
-        return new SequenceJsonFormat<>(mapper);
     }
 
     @Override
@@ -48,26 +31,8 @@ public final class SequenceJsonFormat<E> implements FeedFormat<E> {
 
     @Override
     public byte[] render(FeedPage<E> page) {
-        ObjectNode root = mapper.createObjectNode();
-        root.put("feed", page.feed());
-        root.put("trimmed", page.trimmed());
-        root.put("last", page.last());
-        root.put("more", page.more());
-        if (page.atPosition() != null) {
-            root.put("atPosition", page.atPosition());
-        }
-        ArrayNode events = root.putArray("events");
-        for (FeedEvent<E> event : page.events()) {
-            ObjectNode item = events.addObject();
-            item.put("position", event.position());
-            item.put("id", event.id().toString());
-            if (event.key() != null) {
-                item.put("key", event.key());
-            }
-            item.put("appendedAt", event.appendedAt().toString());
-            item.put("publishedAt", event.publishedAt().toString());
-            item.set("payload", mapper.valueToTree(event.value()));
-        }
-        return mapper.writeValueAsBytes(root);
+        return mapper.writeValueAsBytes(new Document<>(page.feed(), page.trimmed(), page.last(), page.more(), page.atPosition(),
+            page.events().stream().map(event -> new PublishedEntry<>(event.position(), event.id(), event.key(), event.value(),
+                event.appendedAt(), event.publishedAt())).toList()));
     }
 }

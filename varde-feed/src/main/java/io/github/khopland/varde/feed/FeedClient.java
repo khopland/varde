@@ -1,228 +1,250 @@
 package io.github.khopland.varde.feed;
 
-import java.time.Instant;
+import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.feed.source.ReverseCursorSource;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-
+import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Typed operator facade for a registered {@link FeedHandler}, obtained via
- * {@link VardeFeeds#of(Class)}.
+ * Operates one feed: pausing, seeking, replaying, peeking, and reading its status and history. Get it from
+ * {@link VardeFeeds#of(Class)}, or by name from {@link VardeFeeds#feed(String)}. What it does, it does to all partitions
+ * of the feed, unless it is narrowed to one:
+ *
+ * <pre>{@code
+ * feeds.of(OrdersFeed.class).pause("broker maintenance", "kari");
+ * feeds.of(OrdersFeed.class).partition("eu").seek(Position.at(yesterday));
+ * }</pre>
+ *
+ * <p>The methods throw {@link IllegalStateException} before the feeds have started.
  *
  * @param <E> feed entry type
  */
 public final class FeedClient<E> {
 
-    private final FeedAdmin admin;
-    private final String name;
+    private final Feed<E> feed;
+    private final VardeFeeds.Running feeds;
+    private final FeedStore store;
+    private final @Nullable String partition;
 
-    FeedClient(FeedAdmin admin, String name) {
-        this.admin = Objects.requireNonNull(admin, "admin");
-        this.name = Objects.requireNonNull(name, "name");
+    FeedClient(Feed<E> feed, VardeFeeds.Running feeds, FeedStore store, @Nullable String partition) {
+        this.feed = feed;
+        this.feeds = feeds;
+        this.store = store;
+        this.partition = partition;
     }
 
-    /** Returns the persisted feed name. */
     public String name() {
-        return name;
+        return feed.name();
     }
 
-    /** Pauses the entire feed. */
+    /** Operates one partition. Skipping, replays, status and history are still the whole feed's. */
+    public FeedClient<E> partition(String partition) {
+        return new FeedClient<>(feed, feeds, store, Feed.checkPartition(partition));
+    }
+
+    private List<String> partitions() {
+        return partition != null ? List.of(partition) : feed.partitions();
+    }
+
+    /** The partition to read from. */
+    private String one() {
+        List<String> partitions = partitions();
+        if (partitions.size() != 1) {
+            throw new IllegalArgumentException("Feed '" + feed.name() + "' has " + partitions.size() + " partitions; choose one with partition(...)");
+        }
+        return partitions.getFirst();
+    }
+
+    private String locate(String partition, Position position) {
+        FeedRow row = position.equals(Position.CURRENT) ? store.row(feed.name(), partition) : null;
+        return row != null && row.cursor() != null ? row.cursor() : feed.locate(partition, position);
+    }
+
+    // -------------------------------------------------------------------------
+    // Pausing and moving
+    // -------------------------------------------------------------------------
+
+    /** Stops reading until {@link #resume}, replays too. */
     public void pause() {
-        admin.pause(name);
+        pause(null, null);
     }
 
-    /** Pauses the entire feed, recording an optional reason and actor. */
     public void pause(@Nullable String reason, @Nullable String pausedBy) {
-        admin.pause(name, reason, pausedBy);
+        store.pause(feed.name(), partition, true, reason, pausedBy);
     }
 
-    /** Pauses a single partition of this feed. */
-    public void pause(String partition) {
-        admin.pause(name, partition);
-    }
-
-    /** Pauses a single partition of this feed, recording an optional reason and actor. */
-    public void pause(String partition, @Nullable String reason, @Nullable String pausedBy) {
-        admin.pause(name, partition, reason, pausedBy);
-    }
-
-    /** Resumes the entire feed. */
+    /** Reads on. A partition paused on its own stays paused when the feed is resumed. */
     public void resume() {
-        admin.resume(name);
+        store.pause(feed.name(), partition, false, null, null);
+        pollNow();
     }
 
-    /** Resumes a single partition of this feed. */
-    public void resume(String partition) {
-        admin.resume(name, partition);
-    }
-
-    /** Marks all partitions of this feed as completed and stops polling them. */
+    /** Stops reading, for good unless it is sought. */
     public void complete() {
-        admin.complete(name);
+        store.complete(feed.name(), partition, "COMPLETE", null);
+        feeds.engine().admin().cancel(feeds.keeper().polls(feed, partition));
     }
 
-    /** Marks {@code partition} as completed and stops polling it. */
-    public void complete(String partition) {
-        admin.complete(name, partition);
-    }
-
-    /** Triggers an immediate poll across all partitions of this feed. */
+    /** Reads now, new partitions too, rather than after the poll interval or a retry's backoff. */
     public void pollNow() {
-        admin.pollNow(name);
-    }
-
-    /** Triggers an immediate poll of {@code partition}. */
-    public void pollNow(String partition) {
-        admin.pollNow(name, partition);
-    }
-
-    /** Moves {@code partition}'s cursor to {@code cursorText} and wakes it. */
-    public void seek(String partition, String cursorText) {
-        admin.seek(name, partition, cursorText);
-    }
-
-    /** Moves {@code partition}'s cursor to the source's beginning and wakes it. */
-    public void resetToBeginning(String partition) {
-        admin.resetToBeginning(name, partition);
-    }
-
-    /** Moves {@code partition}'s cursor to the source's latest position and wakes it. */
-    public void resetToLatest(String partition) {
-        admin.resetToLatest(name, partition);
-    }
-
-    /** Moves {@code partition}'s cursor to {@code time} and wakes it. */
-    public void seekToTime(String partition, Instant time) {
-        admin.seekToTime(name, partition, time);
-    }
-
-    /** Atomically moves every partition of this feed to {@code time} and wakes them. */
-    public void seekToTime(Instant time) {
-        admin.seekToTime(name, time);
-    }
-
-    /** Allows the next failing delivery of an acknowledged feed to be rejected. */
-    public void skipFailing() {
-        admin.skipFailing(name);
-    }
-
-    /** Allows the next {@code count} failing deliveries of an acknowledged feed to be rejected. */
-    public void skipFailing(int count) {
-        admin.skipFailing(name, count);
-    }
-
-    /** Starts a bounded cursor-range replay on {@code partition}. */
-    public String replay(String partition, String fromCursor, String toCursor) {
-        return admin.replay(name, partition, fromCursor, toCursor);
-    }
-
-    /** Starts a bounded time-range replay on {@code partition}. */
-    public String replay(String partition, Instant fromTime, Instant toTime) {
-        return admin.replay(name, partition, fromTime, toTime);
-    }
-
-    /** Cancels a running replay on this feed. */
-    public boolean cancelReplay(String replayId) {
-        return admin.cancelReplay(name, replayId);
+        feeds.keeper().pollNow(feed, partition, partitions());
     }
 
     /**
-     * Injects synthetic entries into the single partition through this feed's filter,
-     * deduplication, and handler without advancing the stored cursor.
+     * Goes on from {@code to}. {@link Position#BEGINNING} also forgets the deduplication keys, so what is read again is
+     * handled again. A {@link FeedDirection#BACKWARD_THEN_FORWARD} feed reads forward from there, without finishing its
+     * backward scan; {@link FeedDirection#BACKWARD} reads later bursts down to it.
+     */
+    public void seek(Position to) {
+        move(partitions().stream().map(p -> feed.from(p, locate(p, to))).toList(), to.equals(Position.BEGINNING), "SEEK", to.toString());
+    }
+
+    /**
+     * Starts over as if new: forgets the deduplication keys, calls {@link FeedHandler#onReset(String)}, and resumes what is
+     * paused.
+     */
+    public void reset() {
+        List<String> partitions = partitions();
+        move(partitions.stream().map(feed::start).toList(), true, "RESET", feed.direction().startsBackward() ? "latest" : "beginning");
+        partitions.forEach(feed::onReset);
+        FeedRow row = store.row(feed.name(), Objects.requireNonNullElse(partition, ""));
+        if (row != null && row.pausedAt() != null) {
+            resume();
+        }
+    }
+
+    private void move(List<FeedStore.Start> to, boolean forget, String action, String detail) {
+        store.seek(feed.name(), partition, to, forget, action, detail);
+        pollNow();
+    }
+
+    /** Forgets every entry seen, so that those read again are handled again. Returns how many keys there were. */
+    public int clearDeduplicationKeys() {
+        return store.clearKeys(feed.name(), partition, true);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entries
+    // -------------------------------------------------------------------------
+
+    /** Allows the next failing entry to be rejected, and reads on. */
+    public void skipFailing() {
+        skipFailing(1);
+    }
+
+    /** Allows the next {@code count} failing entries of the feed to be rejected, and reads on. */
+    public void skipFailing(int count) {
+        refuseRelay("skip nothing; seek past the failing event instead");
+        if (count < 1) {
+            throw new IllegalArgumentException("count must be >= 1, not " + count);
+        }
+        store.allowSkips(feed.name(), count);
+        pollNow();
+    }
+
+    /**
+     * Runs entries through the feed's filter, deduplication and handler as if its source had returned them, without
+     * moving its position. To publish a feed of your own, see {@link PublishedFeed#append}.
+     *
+     * @return how many were handled
      */
     public int inject(List<E> entries) {
-        return admin.inject(name, entries);
+        refuseRelay("take no entries; append to the published feed instead");
+        try {
+            return entries.isEmpty() ? 0 : feeds.poller().inject(feed, one(), entries);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new VardeException("Failed to inject entries into " + feed.name(), e);
+        }
+    }
+
+    private void refuseRelay(String why) {
+        if (feed.isRelay()) {
+            throw new UnsupportedOperationException("Feed '" + feed.name() + "' sends a published feed to a sink. Such feeds " + why);
+        }
     }
 
     /**
-     * Injects synthetic entries into {@code partition} through this feed's filter,
-     * deduplication, and handler without advancing the stored cursor.
+     * Reads the entries after {@code from} without handling them. A feed that reads backward from
+     * {@link Position#CURRENT} is peeked at backward, and so is {@link Position#LATEST} if the source can.
      */
-    public int inject(String partition, List<E> entries) {
-        return admin.inject(name, partition, entries);
+    public PeekPage<E> peek(Position from, int max) {
+        String at = one();
+        FeedRow row = store.row(feed.name(), at);
+        boolean backward = from.equals(Position.CURRENT) ? feed.readsBackward(row != null && row.scanned())
+            : from.equals(Position.LATEST) && feed.source().supports(ReverseCursorSource.class);
+        return feed.peek(at, locate(at, from), max, backward);
     }
 
-    /** Read-only peek from the beginning cursor of {@code partition}. */
-    public PeekPage<E> peekBeginning(String partition, int max) {
-        return admin.peekBeginning(name, partition, max);
+    /** Reads the entries before {@code from}, newest first, without handling them. */
+    public PeekPage<E> peekBackward(Position from, int max) {
+        String at = one();
+        return feed.peek(at, locate(at, from), max, true);
     }
 
-    /** Read-only peek from the latest cursor of {@code partition}. */
-    public PeekPage<E> peekLatest(String partition, int max) {
-        return admin.peekLatest(name, partition, max);
-    }
-
-    /** Read-only peek from the current stored cursor of {@code partition}. */
-    public PeekPage<E> peekCurrent(String partition, int max) {
-        return admin.peekCurrent(name, partition, max);
-    }
-
-    /** Read-only forward peek at {@code cursor} in {@code partition}. */
-    public PeekPage<E> peekAt(String partition, String cursor, int max) {
-        return admin.peekAt(name, partition, cursor, max);
-    }
-
-    /** Read-only backward peek at {@code cursor} in {@code partition}. */
-    public PeekPage<E> peekBackward(String partition, String cursor, int max) {
-        return admin.peekBackward(name, partition, cursor, max);
-    }
+    // -------------------------------------------------------------------------
+    // Replays
+    // -------------------------------------------------------------------------
 
     /**
-     * Resets all current partitions of this feed to their initial cursors, clears persistent
-     * deduplication keys, invokes {@link FeedHandler#onReset(String)}, unpauses the feed if paused,
-     * and restarts polling.
+     * Reads part of a partition again, beside its own polls, pushing what it gives anew. It waits while the feed or the
+     * partition is paused.
+     *
+     * @return the replay's id
      */
-    public void resetAndRestart() {
-        admin.resetAndRestart(name);
+    public String replay(Position from, Position to) {
+        String id = UUID.randomUUID().toString();
+        String of = one();
+        FeedStore.Start replay = feed.replay(id, of, locate(of, from), locate(of, to));
+        // Together, so that no replay is left without a task
+        try (FeedTx tx = new FeedTx(feeds.dataSource(), feeds.engine(), null, true)) {
+            store.createReplay(tx.connection(), replay);
+            tx.add(feed.poll(replay.partition(), Duration.ZERO));
+            tx.push();
+            tx.commit();
+        } catch (SQLException e) {
+            throw new VardeException("Failed to create a replay of " + feed.name() + "/" + of, e);
+        }
+        return id;
     }
 
-    /**
-     * Resets {@code partition} to its initial cursor, clears persistent deduplication keys for
-     * that partition, invokes {@link FeedHandler#onReset(String)}, unpauses it if paused, and
-     * restarts polling.
-     */
-    public void resetAndRestart(String partition) {
-        admin.resetAndRestart(name, partition);
+    /** Stops a replay. False if there is none of that id, or it has ended. */
+    public boolean cancelReplay(String replayId) {
+        return store.complete(feed.name(), VardeFeeds.REPLAY_LANE_PREFIX + Objects.requireNonNull(replayId, "replayId"),
+            "REPLAY_CANCEL", replayId);
     }
 
-    /** Clears all persisted deduplication keys for this feed. */
-    public int clearDeduplicationKeys() {
-        return admin.clearDeduplicationKeys(name);
-    }
-
-    /** Clears persisted deduplication keys for {@code partition} of this feed. */
-    public int clearDeduplicationKeys(String partition) {
-        return admin.clearDeduplicationKeys(name, partition);
-    }
-
-    /** Returns the current status of every tracked partition of this feed. */
-    public List<PartitionStatus> status() {
-        return admin.status(name);
-    }
-
-    /** Returns the feed-level status snapshot including pause metadata and partitions. */
-    public FeedStatus feedStatus() {
-        return admin.feedStatus(name);
-    }
-
-    /** Lists active replays of this feed. */
+    /** The replays that run and those that ended in the last 30 days, newest first. */
     public List<ReplayStatus> replays() {
-        return admin.replays(name);
+        return store.rows(List.of(feed.name())).stream().filter(FeedRow::isReplay).map(FeedRow::replay)
+            .sorted(Comparator.comparing(ReplayStatus::createdAt).reversed()).toList();
     }
 
-    /** Lists replays of this feed, optionally including finished ones. */
-    public List<ReplayStatus> replays(boolean includeFinished) {
-        return admin.replays(name, includeFinished);
+    // -------------------------------------------------------------------------
+    // Status and history
+    // -------------------------------------------------------------------------
+
+    /** The feed and its partitions as they are now. */
+    public FeedStatus status() {
+        return feed.status(store.rows(List.of(feed.name())));
     }
 
-    /** Returns the most recent operator/audit history entries for this feed. */
+    /** The latest of the last 100 actions on this feed, newest first. */
     public List<FeedHistoryEntry> history(int limit) {
-        return admin.history(name, limit);
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1, not " + limit);
+        }
+        return store.history(feed.name(), limit);
     }
 
     @Override
     public String toString() {
-        return "FeedClient[" + name + "]";
+        return "FeedClient[" + feed.name() + (partition != null ? "/" + partition : "") + "]";
     }
 }

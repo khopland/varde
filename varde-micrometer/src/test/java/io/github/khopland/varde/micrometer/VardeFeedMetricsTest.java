@@ -185,7 +185,7 @@ class VardeFeedMetricsTest {
             .isEqualTo(2.0);
 
         // Next poll returns empty
-        feeds.admin().pollNow("lagging");
+        feeds.feed("lagging").pollNow();
         try (var _ = ext.tester().claimOnly("feed.lagging")) {
             ext.tester().awaitIdle();
         }
@@ -195,7 +195,7 @@ class VardeFeedMetricsTest {
 
         // Next poll throws -> failed outcome + observation error
         laggingFeed.fail.set(true);
-        feeds.admin().pollNow("lagging");
+        feeds.feed("lagging").pollNow();
         try (var _ = ext.tester().claimOnly("feed.lagging")) {
             ext.tester().awaitIdle();
         }
@@ -219,10 +219,10 @@ class VardeFeedMetricsTest {
     void observerDirectPollResultRecordsRejectedAndReplayTags() {
         SimpleMeterRegistry reg = new SimpleMeterRegistry();
         MicrometerFeedObserver observer = new MicrometerFeedObserver(reg);
-        observer.onPollCompleted(
+        observer.onPollCompleted(new FeedObserver.Poll(
             "orders", "p0", true, FeedObserver.PollOutcome.PROCESSED,
             5, 4, 3, 1, Duration.ofMillis(12).toNanos()
-        );
+        ));
 
         assertThat(reg.get("varde.feed.entries.raw").tag("feed", "orders").tag("replay", "true").counter().count())
             .isEqualTo(5.0);

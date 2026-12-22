@@ -4,67 +4,64 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * One document of a web feed: its items as written, the items it had to leave out for want of a
- * date, its own address, and the address it gives for the document with older items, if there is one:
- * anything the feed cares to write, so check it before fetching it.
+ * One document of a web feed.
+ *
+ * @param items   its items as written
+ * @param undated the ids of those without a date, which got the feed's own instead
+ * @param address where it was read
+ * @param self    what it says its own address is
+ * @param older   the document with older items, if there is one: anything the feed cares to write, so check it before
+ *                fetching it, as {@link Http#link} does
+ * @param newer   the document with newer items
  */
-record FeedDocument(List<FeedItem> items, List<String> undated, URI address, @Nullable URI older) {
-
-    FeedDocument {
-        items = List.copyOf(items);
-        undated = List.copyOf(undated);
-    }
+record FeedDocument(List<FeedItem> items, List<String> undated, URI address, URI self, @Nullable URI older, @Nullable URI newer) {
 
     /** An Atom, RSS 1.0 or 2.0, or JSON Feed document, told apart by what it starts with. */
     static FeedDocument parse(byte[] body, URI address) throws Exception {
-        int first = firstSignificant(body);
-        if (first < body.length && (body[first] == '{' || body[first] == '[')) {
-            return JsonFeeds.parse(body, address);
-        }
-        return XmlFeeds.parse(body, address);
+        String start = new String(body, 0, Math.min(body.length, 100), StandardCharsets.UTF_8).replace("\uFEFF", "").stripLeading();
+        return start.startsWith("{") || start.startsWith("[") ? JsonFeeds.parse(body, address) : XmlFeeds.parse(body, address);
     }
 
-    private static int firstSignificant(byte[] body) {
-        int i = body.length >= 3 && (body[0] & 0xFF) == 0xEF && (body[1] & 0xFF) == 0xBB && (body[2] & 0xFF) == 0xBF ? 3 : 0;
-        while (i < body.length && Character.isWhitespace(body[i])) {
-            i++;
-        }
-        return i;
-    }
+    /** The items of a document, collected. */
+    static final class Items {
+        private final URI address;
+        private final Instant fallback;
+        private final List<FeedItem> items = new ArrayList<>();
+        private final List<String> undated = new ArrayList<>();
 
-    /** A link resolved against the document's address, or as written if it can't be. */
-    static @Nullable String resolve(URI address, @Nullable String link) {
-        if (link == null || link.isBlank()) {
-            return null;
+        /** @param feedTime the time of the feed itself, for items without one */
+        Items(URI address, @Nullable Instant feedTime) {
+            this.address = address;
+            this.fallback = Objects.requireNonNullElse(feedTime, Instant.EPOCH);
         }
-        try {
-            return address.resolve(link.strip()).toString();
-        } catch (IllegalArgumentException e) {
-            return link.strip();
-        }
-    }
 
-    /** The address of an older document, resolved; null if there is none or it isn't an address. */
-    static @Nullable URI older(URI address, @Nullable String link) {
-        String resolved = resolve(address, link);
-        if (resolved == null) {
-            return null;
+        void add(@Nullable String id, @Nullable Instant time, @Nullable Instant published, @Nullable String title,
+                 @Nullable String href, @Nullable String summary, @Nullable String content, String raw) {
+            URI resolved = Http.resolve(address, href);
+            String link = resolved != null ? resolved.toString() : href;
+            String known = id != null ? id : link != null ? link : hash(title, summary, content);
+            if (time == null) {
+                undated.add(known);
+            }
+            items.add(new FeedItem(known, time != null ? time : fallback, published, title, link, summary, content, raw));
         }
-        try {
-            return URI.create(resolved);
-        } catch (IllegalArgumentException e) {
-            return null;
+
+        FeedDocument document(@Nullable URI self, @Nullable URI older, @Nullable URI newer) {
+            return new FeedDocument(List.copyOf(items), List.copyOf(undated), address, self != null ? self : address, older, newer);
         }
     }
 
     /** An id for an item that has none: a hash of what it says. */
-    static String hashId(@Nullable String... parts) {
+    private static String hash(@Nullable String... parts) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             for (String part : parts) {

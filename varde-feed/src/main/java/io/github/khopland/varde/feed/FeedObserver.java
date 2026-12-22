@@ -1,165 +1,102 @@
 package io.github.khopland.varde.feed;
 
-import java.util.List;
-import java.util.Objects;
-
 /**
- * Lifecycle hook for observing feed polls and replays without coupling {@code varde-feed} to any
- * metrics or tracing library. Register on {@link VardeFeeds.Builder#observer(FeedObserver)}.
+ * Told of every page a feed reads, for metrics and tracing. Register it on
+ * {@link VardeFeeds.Builder#observer(FeedObserver)}.
  */
 public interface FeedObserver {
 
-    /** No-op observer used when none is configured. */
+    /** Does nothing. */
     FeedObserver NOOP = new FeedObserver() {};
 
-    /** No-op scope returned by default from {@link #openPollScope}. */
-    Scope NOOP_SCOPE = () -> {};
-
-    /** Outcome of a single feed poll or replay poll. */
+    /** What became of a page. */
     enum PollOutcome {
-        /** At least one entry was read and the poll committed. */
+        /** Entries were read and committed. */
         PROCESSED,
-        /** The source returned no new entries. */
+        /** The source had nothing new. */
         EMPTY,
-        /** The poll failed and will be retried according to the feed's retry policy. */
+        /** It failed and is retried. */
         FAILED,
-        /** The partition or feed was paused or already completed; no source read occurred. */
+        /** Nothing was read, because the partition or feed is paused or completed. */
         SKIPPED,
-        /** The feed auto-paused the partition because {@link FeedHandler#stopOnError} or max consecutive failures triggered. */
+        /** It failed and paused the partition, see {@link FeedHandler#stopOnError} and {@link FeedOptions#maxConsecutiveFailures}. */
         STOPPED
     }
 
-    /** Active observation scope around one poll execution. */
+    /**
+     * A page that was read.
+     *
+     * @param partition the partition, also for a replay of it
+     * @param raw       entries the source returned
+     * @param accepted  entries left after {@link FeedHandler#filterPage}
+     * @param ingested  entries handled, so without those seen before
+     * @param rejected  entries that failed and were skipped
+     */
+    record Poll(
+        String feed,
+        String partition,
+        boolean replay,
+        PollOutcome outcome,
+        int raw,
+        int accepted,
+        int ingested,
+        int rejected,
+        long durationNanos
+    ) {}
+
+    /** Open while a page is read and handled. */
     interface Scope extends AutoCloseable {
 
-        /** Called before {@link #close()} if the poll throws an exception. */
+        /** Called before {@link #close()} if it fails. */
         default void onError(Throwable error) {}
 
         @Override
         void close();
     }
 
-    /**
-     * Opens a scope wrapping a poll or replay step. Implementations may start a tracing span or
-     * bind thread-local context, and must restore it in {@link Scope#close()}.
-     */
+    /** Opens a scope around a page, such as a tracing span. The scope's {@link Scope#close()} must restore the thread. */
     default Scope openPollScope(String feed, String partition, boolean replay) {
-        return NOOP_SCOPE;
+        return () -> {};
     }
 
-    /**
-     * Called when a poll or replay step finishes (after committing or after catching an error).
-     *
-     * @param feed              feed name
-     * @param partition         partition (or replay lane) name
-     * @param replay            {@code true} for a bounded range replay step
-     * @param outcome           poll outcome
-     * @param rawCount          entries returned by the source (before filtering)
-     * @param acceptedCount     entries remaining after {@link FeedHandler#filterPage}
-     * @param ingestedCount     entries processed after deduplication (excluding rejected poison entries)
-     * @param rejectedCount     entries rejected/dead-lettered during this poll
-     * @param durationNanos     wall-clock duration of the poll in nanoseconds
-     */
-    default void onPollCompleted(
-        String feed,
-        String partition,
-        boolean replay,
-        PollOutcome outcome,
-        int rawCount,
-        int acceptedCount,
-        int ingestedCount,
-        int rejectedCount,
-        long durationNanos
-    ) {}
+    /** Called after a page has committed or failed. */
+    default void onPollCompleted(Poll poll) {}
 
-    /** Combines several observers into one; scopes open in order and close in reverse order. */
-    static FeedObserver composite(List<FeedObserver> observers) {
-        Objects.requireNonNull(observers, "observers");
-        List<FeedObserver> copy = observers.stream().filter(o -> o != NOOP).toList();
-        if (copy.isEmpty()) {
-            return NOOP;
-        }
-        if (copy.size() == 1) {
-            return copy.getFirst();
-        }
-        return new CompositeFeedObserver(copy);
-    }
-}
-
-final class CompositeFeedObserver implements FeedObserver {
-
-    private final List<FeedObserver> observers;
-
-    CompositeFeedObserver(List<FeedObserver> observers) {
-        this.observers = List.copyOf(observers);
-    }
-
-    @Override
-    public Scope openPollScope(String feed, String partition, boolean replay) {
-        Scope[] scopes = new Scope[observers.size()];
-        int opened = 0;
-        try {
-            for (int i = 0; i < observers.size(); i++) {
-                scopes[i] = observers.get(i).openPollScope(feed, partition, replay);
-                opened++;
-            }
-        } catch (Throwable t) {
-            for (int i = opened - 1; i >= 0; i--) {
+    /** This observer and then {@code next}, whose scopes are inside this one's. */
+    default FeedObserver and(FeedObserver next) {
+        FeedObserver first = this;
+        return new FeedObserver() {
+            @Override
+            public Scope openPollScope(String feed, String partition, boolean replay) {
+                Scope outer = first.openPollScope(feed, partition, replay);
+                Scope inner;
                 try {
-                    scopes[i].close();
-                } catch (Throwable suppressed) {
-                    t.addSuppressed(suppressed);
+                    inner = next.openPollScope(feed, partition, replay);
+                } catch (Throwable t) {
+                    outer.close();
+                    throw t;
                 }
-            }
-            throw t;
-        }
-        return new Scope() {
-            @Override
-            public void onError(Throwable error) {
-                for (int i = scopes.length - 1; i >= 0; i--) {
-                    scopes[i].onError(error);
-                }
-            }
+                return new Scope() {
+                    @Override
+                    public void onError(Throwable error) {
+                        inner.onError(error);
+                        outer.onError(error);
+                    }
 
-            @Override
-            public void close() {
-                Throwable first = null;
-                for (int i = scopes.length - 1; i >= 0; i--) {
-                    try {
-                        scopes[i].close();
-                    } catch (Throwable t) {
-                        if (first == null) {
-                            first = t;
-                        } else {
-                            first.addSuppressed(t);
+                    @Override
+                    public void close() {
+                        try (outer) {
+                            inner.close();
                         }
                     }
-                }
-                if (first instanceof RuntimeException re) {
-                    throw re;
-                }
-                if (first instanceof Error err) {
-                    throw err;
-                }
+                };
+            }
+
+            @Override
+            public void onPollCompleted(Poll poll) {
+                first.onPollCompleted(poll);
+                next.onPollCompleted(poll);
             }
         };
-    }
-
-    @Override
-    public void onPollCompleted(
-        String feed,
-        String partition,
-        boolean replay,
-        PollOutcome outcome,
-        int rawCount,
-        int acceptedCount,
-        int ingestedCount,
-        int rejectedCount,
-        long durationNanos
-    ) {
-        for (FeedObserver observer : observers) {
-            observer.onPollCompleted(
-                feed, partition, replay, outcome, rawCount, acceptedCount, ingestedCount, rejectedCount, durationNanos);
-        }
     }
 }

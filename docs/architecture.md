@@ -20,8 +20,8 @@ the class path. A new script takes the next free number across all modules.
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
 Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`),
-`schedule` (`varde-recurring`), `workflow_run` and `workflow_event` (`varde-workflow`), and `feed`, `feed_seen_key` and
-`feed_event` ([`varde-feed`](#feeds)).
+`schedule` (`varde-recurring`), [`workflow_run`](#workflows) (`varde-workflow`), and `feed`, `feed_seen_key`
+and `feed_event` ([`varde-feed`](#feeds)).
 
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
@@ -119,6 +119,43 @@ are both gone, and the page is read again.
 **A page that fails** is run again in halves, each under a savepoint, until the failing entries are alone.
 
 `FeedStatementPlanTest` checks what the hot statements read.
+
+## Workflows
+
+A run is one row in `workflow_run`. Its journal holds what it has done and received: the results of steps, signals, timers,
+children and published state. No index holds a column that changes while a run is open, so recording a step is a HOT update
+that writes no index.
+
+Each workflow has a `SINGULAR` topic `workflow.<name>` whose tasks are messages to runs, with the run's id as the key. The
+queue gives a run one message at a time, wakes it when a timer is due, and hands it over when a node dies. A message can
+carry a part of the journal, such as a signal or a child's result, so sending one is a plain push that never waits for the
+run's row.
+
+| Class | Job |
+|---|---|
+| `Workflow` | The builder; compiles steps into `Node`s |
+| `WorkflowDriver` | Handles a batch of messages: loads the runs together, with everything else that waits for them |
+| `Activation` | Takes one run from where it was to where it waits, fails or finishes |
+| `Batch` | Lets runs meet at batch steps |
+| `Journal`, `RunRow` | A run in memory, and the format it is stored in |
+| `Flusher`, `RunStore` | Write everything that waits to be written, of all runs, in one round trip |
+| `RunWatcher` | Tells `await` callers that runs have finished |
+
+**Execute.** An activation goes through the steps from the first one. A step that the journal has only gives its value
+back; any other is executed and added. Before a step's code runs, all the run has done is saved, and with it go the
+children it starts, the messages and tasks it sends, and the messages it has taken. A run that does not wait therefore
+writes its last step and its end together, and branches that wait for their turn to save share one update.
+
+**Fence.** Every update of a run names the `revision` it read and adds one. An update that finds another revision fails the
+whole write, so what a node writes after it has lost a run changes nothing.
+
+**Journal format.** New entries go in front of the others in the column `journal` as a chunk, so an update logs only the
+bytes that are new. When they take more than 1,200 bytes, they move to the first free one of the columns `part1` to `part6`.
+Postgres rewrites a value as a whole, but only when it changes, so the other parts cost nothing. When all six are in use, the
+last few are merged into one. Chunks from 256 bytes on are compressed. `JournalTest` covers the format.
+
+`WorkflowPlanTest` checks what these statements read among 80,000 runs, and `WorkflowStressTest` runs two nodes whose steps
+fail at random while their runs get signals.
 
 ## Correctness
 

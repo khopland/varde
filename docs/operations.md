@@ -88,7 +88,7 @@ An action that timed out may still have taken effect, so look before you repeat 
 outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
 request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
-Without Spring, build a `VardeUiServer` with your own `authorizer`. Actions on workflow runs need `.flows(flows)` and
+Without Spring, build a `VardeUiServer` with your own `authorizer`. Workflow runs need `.workflows(workflows)` and
 live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
 need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` when those modules are on the classpath.
 

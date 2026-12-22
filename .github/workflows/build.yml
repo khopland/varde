@@ -200,10 +200,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-maven
-      - name: Compile and test core and junit on Postgres 15
+      - name: Compile and test core, junit and workflow on Postgres 15
         run: |
-          mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
-          mvn -B -ntp -pl varde-core,varde-junit surefire:test \
+          mvn -B -ntp -T 1C -Pfast-compile -pl varde-workflow -am test-compile install -DskipTests
+          mvn -B -ntp -pl varde-core,varde-junit,varde-workflow surefire:test \
             -Dembedded-postgres-binaries.version=15.20.0 -Dvarde.test.forks=2
       - name: Upload test reports on failure
         if: failure()
@@ -213,6 +213,7 @@ jobs:
           path: |
             varde-core/target/surefire-reports/
             varde-junit/target/surefire-reports/
+            varde-workflow/target/surefire-reports/
           retention-days: 7
 
   # Required status check aggregator for branch protection on main.

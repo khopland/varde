@@ -48,6 +48,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.workflow.WorkflowAdmin$RunQuery",
         "io.github.khopland.varde.workflow.WorkflowError",
         "io.github.khopland.varde.workflow.RunStatus",
+        "io.github.khopland.varde.workflow.StepStatus",
         "io.github.khopland.varde.workflow.EventKind"
     };
 
@@ -56,6 +57,12 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
      * Its UI is not a Spring MVC app, but it runs in the same native image when the starter serves it.
      */
     static final String[] UI_DTO_TYPES = {
+        "io.github.khopland.varde.ui.FlowsUiHandler$CountsDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$RunDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$JournalDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$StateDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$SignalDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto",
         "io.github.khopland.varde.ui.UiJson$TopicRow",
         "io.github.khopland.varde.ui.UiJson$DeadLetterRow",
         "io.github.khopland.varde.ui.UiJson$HealthDto",
@@ -65,22 +72,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.UiJson$TaskDetailDto",
         "io.github.khopland.varde.ui.UiJson$RateLimitDto",
         "io.github.khopland.varde.ui.UiJson$PreviewDto",
-        "io.github.khopland.varde.ui.UiJson$FlowRunDto",
-        "io.github.khopland.varde.ui.UiJson$FlowEventDto",
-        "io.github.khopland.varde.ui.UiJson$FlowRunDetailDto",
         "io.github.khopland.varde.ui.UiQueries$Capabilities",
-        "io.github.khopland.varde.ui.UiQueries$FlowWorkflowCountsRow",
         "io.github.khopland.varde.ui.UiQueries$TaskPayload",
-        "io.github.khopland.varde.ui.UiQueries$FlowRunRow",
-        "io.github.khopland.varde.ui.UiQueries$FlowEventRow",
-        "io.github.khopland.varde.ui.UiQueries$FlowStateRow",
-        "io.github.khopland.varde.ui.UiQueries$FlowSignalRow",
-        "io.github.khopland.varde.ui.UiQueries$FlowRunDetail",
         "io.github.khopland.varde.ui.UiQueries$ScheduleRow",
-        "io.github.khopland.varde.ui.FlowsUiHandler$RunDto",
-        "io.github.khopland.varde.ui.FlowsUiHandler$ErrorDto",
-        "io.github.khopland.varde.ui.FlowsUiHandler$JournalDto",
-        "io.github.khopland.varde.ui.FlowsUiHandler$SignalDto",
         "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto"
     };
 

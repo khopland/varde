@@ -119,7 +119,7 @@ class UiServerLimitsTest {
         try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), counting).port(0).build()) {
             ui.start();
             try (UiClient client = new UiClient(ui)) {
-                for (String path : new String[] {"/api/capabilities", "/api/capabilities", "/api/flows", "/api/feeds"}) {
+                for (String path : new String[] {"/api/capabilities", "/api/capabilities", "/api/schedules", "/api/feeds"}) {
                     assertThat(client.get(path).statusCode()).isEqualTo(200);
                 }
             }

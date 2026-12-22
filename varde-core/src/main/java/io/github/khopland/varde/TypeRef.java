@@ -2,6 +2,7 @@ package io.github.khopland.varde;
 
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -32,6 +33,11 @@ public abstract class TypeRef<T> {
 
     public static TypeRef<?> ofType(Type type) {
         return new ConcreteTypeRef<>(type);
+    }
+
+    /** The type of a list with elements of a type. */
+    public static TypeRef<?> listOf(Type element) {
+        return ofType(new SpecResolver.Generic(List.class, null, List.of(element)));
     }
 
     public Type type() {

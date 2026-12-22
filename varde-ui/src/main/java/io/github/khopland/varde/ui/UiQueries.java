@@ -8,11 +8,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
-import java.util.UUID;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Ordering;
@@ -22,7 +18,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads)
- * and optional modules ({@code varde-flow}, {@code varde-feed}, {@code varde-recurring}) without requiring
+ * and optional modules ({@code varde-feed}, {@code varde-recurring}) without requiring
  * compile-time dependencies on those modules.
  */
 final class UiQueries {
@@ -32,9 +28,7 @@ final class UiQueries {
 
     private UiQueries() {}
 
-    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean flowAdmin, boolean feedAdmin) {}
-
-    record FlowWorkflowCountsRow(String workflow, Map<String, Long> counts) {}
+    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean feedAdmin) {}
 
     record TaskPayload(
         String contentType,
@@ -45,60 +39,6 @@ final class UiQueries {
         @Nullable Integer priority,
         @Nullable Instant runAt,
         @Nullable String lockedBy
-    ) {}
-
-    record FlowRunRow(
-        String id,
-        String workflowName,
-        String businessKey,
-        String status,
-        int workflowVersion,
-        int generation,
-        int failedActivations,
-        @Nullable String parentRunId,
-        boolean cancelRequested,
-        @Nullable String errorJson,
-        Instant createdAt,
-        Instant updatedAt,
-        @Nullable Instant finishedAt
-    ) {}
-
-    record FlowEventRow(
-        int generation,
-        String branchPath,
-        int seq,
-        String kind,
-        String name,
-        String status,
-        int attempt,
-        @Nullable String valueType,
-        @Nullable String payloadText,
-        @Nullable String errorJson,
-        @Nullable Integer durationMs,
-        Instant createdAt
-    ) {}
-
-    record FlowStateRow(String stateKey, String contentType, @Nullable String payloadText, Instant updatedAt) {}
-
-    record FlowSignalRow(
-        long id,
-        String signalName,
-        @Nullable String dedupKey,
-        String contentType,
-        @Nullable String payloadText,
-        Instant receivedAt,
-        @Nullable Instant consumedAt,
-        @Nullable Integer consumedSeq
-    ) {}
-
-    record FlowRunDetail(
-        FlowRunRow run,
-        @Nullable String inputText,
-        @Nullable String outputText,
-        List<FlowEventRow> events,
-        List<FlowStateRow> state,
-        List<FlowSignalRow> signals,
-        List<FlowRunRow> children
     ) {}
 
     record ScheduleRow(
@@ -114,10 +54,9 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
-    static Capabilities detectCapabilities(DataSource ds, String schema, boolean writable, boolean flowAdmin, boolean feedAdmin) {
+    static Capabilities detectCapabilities(DataSource ds, String schema, boolean flow, boolean writable, boolean feedAdmin) {
         String sql = """
             SELECT
-              to_regclass(? || '.workflow_run') IS NOT NULL AS has_flow,
               to_regclass(? || '.feed') IS NOT NULL AS has_feed,
               to_regclass(? || '.schedule') IS NOT NULL AS has_recurring
             """;
@@ -126,13 +65,12 @@ final class UiQueries {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setString(1, schema);
             ps.setString(2, schema);
-            ps.setString(3, schema);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return new Capabilities(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), writable, flowAdmin, feedAdmin);
+                    return new Capabilities(flow, rs.getBoolean(1), rs.getBoolean(2), writable, feedAdmin);
                 }
             }
-            return new Capabilities(false, false, false, writable, flowAdmin, feedAdmin);
+            return new Capabilities(flow, false, false, writable, feedAdmin);
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);
         }
@@ -188,231 +126,6 @@ final class UiQueries {
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to load task payload", e);
-        }
-    }
-
-    /** Runs by status of every workflow with runs, and of the {@code registered} ones without. */
-    static List<FlowWorkflowCountsRow> listFlowCounts(DataSource ds, List<String> registered) {
-        String sql = """
-            SELECT workflow_name, status, COUNT(*)
-              FROM varde.workflow_run
-             GROUP BY workflow_name, status
-             ORDER BY workflow_name ASC, status ASC
-            """;
-        Map<String, Map<String, Long>> byWorkflow = new TreeMap<>();
-        for (String workflow : registered) {
-            byWorkflow.put(workflow, new LinkedHashMap<>());
-        }
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String wf = rs.getString(1);
-                    String status = flowStatusName(rs.getShort(2));
-                    long count = rs.getLong(3);
-                    byWorkflow.computeIfAbsent(wf, k -> new LinkedHashMap<>()).put(status, count);
-                }
-            }
-            List<FlowWorkflowCountsRow> rows = new ArrayList<>(byWorkflow.size());
-            for (Map.Entry<String, Map<String, Long>> e : byWorkflow.entrySet()) {
-                rows.add(new FlowWorkflowCountsRow(e.getKey(), e.getValue()));
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to count workflow runs", e);
-        }
-    }
-
-    static List<FlowRunRow> listFlowRuns(
-        DataSource ds, @Nullable String workflow, @Nullable Integer statusCode, @Nullable String businessKey, int limit
-    ) {
-        StringBuilder sql = new StringBuilder("""
-            SELECT id, workflow_name, business_key, status, workflow_version, generation,
-                   failed_activations, parent_run_id, cancel_requested, error_json::text,
-                   created_at, updated_at, finished_at
-              FROM varde.workflow_run
-             WHERE 1 = 1
-            """);
-        List<Object> params = new ArrayList<>();
-        if (workflow != null && !workflow.isBlank()) {
-            sql.append(" AND workflow_name = ?");
-            params.add(workflow);
-        }
-        if (statusCode != null) {
-            sql.append(" AND status = ?");
-            params.add(statusCode.shortValue());
-        }
-        if (businessKey != null && !businessKey.isBlank()) {
-            sql.append(" AND business_key = ?");
-            params.add(businessKey);
-        }
-        sql.append(" ORDER BY updated_at DESC LIMIT ?");
-        params.add(limit);
-
-        List<FlowRunRow> rows = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            for (int i = 0; i < params.size(); i++) {
-                ps.setObject(i + 1, params.get(i));
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(readFlowRun(rs));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list workflow runs", e);
-        }
-    }
-
-    static @Nullable FlowRunDetail loadFlowRunDetail(DataSource ds, UUID runId) {
-        String runSql = """
-            SELECT id, workflow_name, business_key, status, workflow_version, generation,
-                   failed_activations, parent_run_id, cancel_requested, error_json::text,
-                   created_at, updated_at, finished_at,
-                   input_content_type, substring(input_payload FROM 1 FOR ?),
-                   output_content_type, substring(output_payload FROM 1 FOR ?)
-              FROM varde.workflow_run
-             WHERE id = ?
-            """;
-        try (Connection conn = ds.getConnection()) {
-            FlowRunRow run;
-            String inputText;
-            String outputText;
-            try (PreparedStatement ps = conn.prepareStatement(runSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setInt(1, MAX_PAYLOAD_PREVIEW_BYTES);
-                ps.setInt(2, MAX_PAYLOAD_PREVIEW_BYTES);
-                ps.setObject(3, runId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    run = readFlowRun(rs);
-                    inputText = decodeTextPreview(rs.getBytes(15), rs.getString(14));
-                    outputText = decodeTextPreview(rs.getBytes(17), rs.getString(16));
-                }
-            }
-
-            List<FlowEventRow> events = new ArrayList<>();
-            String evSql = """
-                SELECT generation, step_path, ordinal, kind, name, status, attempt, value_type,
-                       content_type, substring(payload FROM 1 FOR ?), error_json::text, duration_ms, created_at
-                  FROM varde.workflow_event
-                 WHERE run_id = ? AND generation >= 0
-                 ORDER BY generation ASC, ordinal ASC
-                 LIMIT 1000
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(evSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setInt(1, 8192);
-                ps.setObject(2, runId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        int rawDur = rs.getInt(12);
-                        Integer dur = rs.wasNull() ? null : rawDur;
-                        events.add(new FlowEventRow(
-                            rs.getInt(1),
-                            rs.getString(2),
-                            rs.getInt(3),
-                            flowEventKindName(rs.getShort(4)),
-                            rs.getString(5),
-                            flowEventStatusName(rs.getShort(6)),
-                            rs.getInt(7),
-                            rs.getString(8),
-                            decodeTextPreview(rs.getBytes(10), rs.getString(9)),
-                            rs.getString(11),
-                            dur,
-                            rs.getTimestamp(13).toInstant()
-                        ));
-                    }
-                }
-            }
-
-            List<FlowStateRow> states = new ArrayList<>();
-            String stSql = """
-                SELECT e.key AS state_key,
-                       e.value->>'content_type' AS content_type,
-                       substring(decode(e.value->>'payload_b64', 'base64') FROM 1 FOR ?),
-                       (e.value->>'updated_at')::timestamptz AS updated_at
-                  FROM varde.workflow_run r,
-                       LATERAL jsonb_each(COALESCE(r.state_json, '{}'::jsonb)) AS e(key, value)
-                 WHERE r.id = ?
-                 ORDER BY e.key ASC
-                 LIMIT 200
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(stSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setInt(1, 16384);
-                ps.setObject(2, runId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        states.add(new FlowStateRow(
-                            rs.getString(1),
-                            rs.getString(2),
-                            decodeTextPreview(rs.getBytes(3), rs.getString(2)),
-                            rs.getTimestamp(4).toInstant()
-                        ));
-                    }
-                }
-            }
-
-            List<FlowSignalRow> signals = new ArrayList<>();
-            String sigSql = """
-                SELECT signal_id, name, dedup_key, content_type, substring(payload FROM 1 FOR ?),
-                       created_at, consumed_at, consumed_step_path
-                  FROM varde.workflow_event
-                 WHERE run_id = ? AND kind = 12
-                 ORDER BY signal_id DESC
-                 LIMIT 200
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(sigSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setInt(1, 8192);
-                ps.setObject(2, runId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Timestamp consumed = rs.getTimestamp(7);
-                        signals.add(new FlowSignalRow(
-                            rs.getLong(1),
-                            rs.getString(2),
-                            rs.getString(3),
-                            rs.getString(4),
-                            decodeTextPreview(rs.getBytes(5), rs.getString(4)),
-                            rs.getTimestamp(6).toInstant(),
-                            consumed != null ? consumed.toInstant() : null,
-                            null
-                        ));
-                    }
-                }
-            }
-
-            List<FlowRunRow> children = new ArrayList<>();
-            String childSql = """
-                SELECT id, workflow_name, business_key, status, workflow_version, generation,
-                       failed_activations, parent_run_id, cancel_requested, error_json::text,
-                       created_at, updated_at, finished_at
-                  FROM varde.workflow_run
-                 WHERE parent_run_id = ?
-                 ORDER BY created_at ASC
-                 LIMIT 200
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(childSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setObject(1, runId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        children.add(readFlowRun(rs));
-                    }
-                }
-            }
-
-            return new FlowRunDetail(run, inputText, outputText, events, states, signals, children);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to load workflow run detail", e);
         }
     }
 
@@ -483,27 +196,7 @@ final class UiQueries {
         }
     }
 
-    private static FlowRunRow readFlowRun(ResultSet rs) throws SQLException {
-        Object parentObj = rs.getObject(8);
-        Timestamp fin = rs.getTimestamp(13);
-        return new FlowRunRow(
-            rs.getObject(1).toString(),
-            rs.getString(2),
-            rs.getString(3),
-            flowStatusName(rs.getShort(4)),
-            rs.getInt(5),
-            rs.getInt(6),
-            rs.getInt(7),
-            parentObj != null ? parentObj.toString() : null,
-            rs.getBoolean(9),
-            rs.getString(10),
-            rs.getTimestamp(11).toInstant(),
-            rs.getTimestamp(12).toInstant(),
-            fin != null ? fin.toInstant() : null
-        );
-    }
-
-    private static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {
+    static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {
         if (bytes == null) {
             return null;
         }
@@ -521,69 +214,6 @@ final class UiQueries {
             }
         }
         return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    static @Nullable Integer parseFlowStatusCode(@Nullable String status) {
-        if (status == null || status.isBlank()) {
-            return null;
-        }
-        return switch (status.toUpperCase(java.util.Locale.ROOT)) {
-            case "RUNNING" -> 0;
-            case "WAITING" -> 1;
-            case "COMPENSATING" -> 2;
-            case "COMPLETED" -> 3;
-            case "FAILED" -> 4;
-            case "CANCELLED" -> 5;
-            case "TERMINATED" -> 6;
-            case "STUCK" -> 7;
-            case "COMPENSATION_FAILED" -> 8;
-            default -> throw new IllegalArgumentException("Unknown flow status: " + status);
-        };
-    }
-
-    private static String flowStatusName(short code) {
-        return switch (code) {
-            case 0 -> "RUNNING";
-            case 1 -> "WAITING";
-            case 2 -> "COMPENSATING";
-            case 3 -> "COMPLETED";
-            case 4 -> "FAILED";
-            case 5 -> "CANCELLED";
-            case 6 -> "TERMINATED";
-            case 7 -> "STUCK";
-            case 8 -> "COMPENSATION_FAILED";
-            default -> "UNKNOWN_" + code;
-        };
-    }
-
-    private static String flowEventKindName(short code) {
-        return switch (code) {
-            case 0 -> "STEP";
-            case 1 -> "TRANSACT";
-            case 2 -> "TIMER";
-            case 3 -> "SIGNAL";
-            case 4 -> "NOW";
-            case 5 -> "UUID";
-            case 6 -> "RANDOM";
-            case 7 -> "CHILD_START";
-            case 8 -> "CHILD_DONE";
-            case 9 -> "PARALLEL";
-            case 10 -> "VERSION";
-            case 11 -> "COMPENSATION";
-            case 12 -> "WAIT_ANY";
-            case 13 -> "STATE";
-            default -> "KIND_" + code;
-        };
-    }
-
-    private static String flowEventStatusName(short code) {
-        return switch (code) {
-            case 0 -> "OK";
-            case 1 -> "FAILED";
-            case 2 -> "SKIPPED";
-            case 3 -> "TIMED_OUT";
-            default -> "STATUS_" + code;
-        };
     }
 
     /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */

@@ -2,7 +2,7 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.util.Collection;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -113,21 +113,19 @@ public final class VardeWorkflowMetrics implements MeterBinder, AutoCloseable {
         @Override
         public @Nullable Snapshot load(Snapshot previous) {
             WorkflowAdmin admin = queryTimeout.isZero() ? flows.admin() : flows.admin().withQueryTimeout(queryTimeout);
-            Map<Key, Long> counts = new LinkedHashMap<>();
+            Map<String, Map<RunStatus, Long>> all;
+            try {
+                all = admin.statusCounts();
+            } catch (IllegalStateException notBoundYet) {
+                return null;
+            }
+            Map<Key, Long> counts = new HashMap<>();
             long attention = 0L;
             for (String wf : admin.registeredWorkflows()) {
-                Map<RunStatus, Long> byStatus;
-                try {
-                    byStatus = admin.statusCounts(wf);
-                } catch (IllegalStateException notBoundYet) {
-                    return null;
-                }
-                for (Map.Entry<RunStatus, Long> e : byStatus.entrySet()) {
-                    counts.put(new Key(wf, e.getKey()), e.getValue());
-                    if (e.getKey() == RunStatus.STUCK || e.getKey() == RunStatus.COMPENSATION_FAILED) {
-                        attention += e.getValue();
-                    }
-                }
+                Map<RunStatus, Long> byStatus = all.getOrDefault(wf, Map.of());
+                byStatus.forEach((status, runs) -> counts.put(new Key(wf, status), runs));
+                attention += byStatus.getOrDefault(RunStatus.STUCK, 0L)
+                    + byStatus.getOrDefault(RunStatus.COMPENSATION_FAILED, 0L);
             }
             return new Snapshot(Map.copyOf(counts), attention);
         }

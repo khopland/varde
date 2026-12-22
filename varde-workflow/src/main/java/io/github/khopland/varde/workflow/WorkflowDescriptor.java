@@ -1,66 +1,43 @@
 package io.github.khopland.varde.workflow;
 
-import java.util.Objects;
-import java.util.Set;
-
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TypeRef;
+import java.util.Set;
 
-/** Resolved persisted workflow name and generic input/output types for a {@link WorkflowSpec}. */
+/** The name and types that a {@link WorkflowSpec} declares. */
 record WorkflowDescriptor<I, O>(String name, TypeRef<I> inputType, TypeRef<O> outputType) {
 
-    private static final Set<Class<?>> WORKFLOW_SPI_BASES = Set.of(
-        WorkflowSpec.class,
-        WorkflowHandler.class,
-        VoidWorkflowHandler.class
-    );
+    private static final Set<Class<?>> BASES = Set.of(WorkflowSpec.class, WorkflowHandler.class, VoidWorkflowHandler.class);
 
     private static final ClassValue<WorkflowDescriptor<?, ?>> CACHE = new ClassValue<>() {
         @Override
         protected WorkflowDescriptor<?, ?> computeValue(Class<?> type) {
-            return compute(type);
+            Class<?> spec = SpecResolver.unwrapProxy(type);
+            Checks.that(WorkflowSpec.class.isAssignableFrom(spec) && !BASES.contains(spec),
+                spec.getName() + " is not an interface or class of yours that extends WorkflowSpec");
+            return new WorkflowDescriptor<>(SpecResolver.resolveName(spec, WorkflowSpec.class, BASES),
+                SpecResolver.resolveTypeRef(spec, WorkflowSpec.class, 0), SpecResolver.resolveTypeRef(spec, WorkflowSpec.class, 1));
         }
     };
 
-    WorkflowDescriptor {
-        Objects.requireNonNull(name, "name");
-        Objects.requireNonNull(inputType, "inputType");
-        Objects.requireNonNull(outputType, "outputType");
+    @SuppressWarnings("unchecked")
+    static <I, O> WorkflowDescriptor<I, O> resolve(Class<? extends WorkflowSpec<I, O>> spec) {
+        return (WorkflowDescriptor<I, O>) CACHE.get(spec);
+    }
+
+    static String nameOf(Class<? extends WorkflowSpec<?, ?>> spec) {
+        return CACHE.get(spec).name();
     }
 
     @SuppressWarnings("unchecked")
-    static <I, O> WorkflowDescriptor<I, O> resolve(Class<? extends WorkflowSpec<I, O>> specClass) {
-        Objects.requireNonNull(specClass, "specClass");
-        return (WorkflowDescriptor<I, O>) CACHE.get(specClass);
+    static <O> TypeRef<O> outputOf(Class<? extends WorkflowSpec<?, O>> spec) {
+        return (TypeRef<O>) CACHE.get(spec).outputType();
     }
 
+    /** A handler may be an implementation of a spec, or carry one that its class does not say. */
     @SuppressWarnings("unchecked")
-    static <O> WorkflowDescriptor<?, O> resolveOutput(Class<? extends WorkflowSpec<?, O>> specClass) {
-        Objects.requireNonNull(specClass, "specClass");
-        return (WorkflowDescriptor<?, O>) CACHE.get(specClass);
-    }
-
-    static WorkflowDescriptor<?, ?> resolveRaw(Class<?> specClass) {
-        Objects.requireNonNull(specClass, "specClass");
-        if (!WorkflowSpec.class.isAssignableFrom(specClass)) {
-            throw new IllegalArgumentException(specClass.getName() + " does not implement WorkflowSpec");
-        }
-        return CACHE.get(specClass);
-    }
-
-    static String resolveName(Class<? extends WorkflowSpec<?, ?>> specClass) {
-        return resolveRaw(specClass).name();
-    }
-
-    private static WorkflowDescriptor<?, ?> compute(Class<?> specClass) {
-        Class<?> unwrapped = SpecResolver.unwrapProxy(specClass);
-        if (WORKFLOW_SPI_BASES.contains(unwrapped)) {
-            throw new IllegalArgumentException(
-                "Cannot use SPI base interface " + unwrapped.getSimpleName() + " directly as a workflow spec");
-        }
-        String name = SpecResolver.resolveName(unwrapped, WorkflowSpec.class, WORKFLOW_SPI_BASES);
-        TypeRef<?> inputType = SpecResolver.resolveTypeRef(unwrapped, WorkflowSpec.class, 0);
-        TypeRef<?> outputType = SpecResolver.resolveTypeRef(unwrapped, WorkflowSpec.class, 1);
-        return new WorkflowDescriptor<>(name, inputType, outputType);
+    static <I, O> WorkflowDescriptor<I, O> of(WorkflowHandler<I, O> handler) {
+        Class<?> spec = handler.workflowSpec();
+        return (WorkflowDescriptor<I, O>) CACHE.get(spec != null ? spec : handler.getClass());
     }
 }

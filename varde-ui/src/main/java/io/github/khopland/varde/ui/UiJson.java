@@ -78,47 +78,6 @@ final class UiJson {
 
     record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
 
-    record FlowRunDto(
-        String id,
-        String workflowName,
-        String businessKey,
-        String status,
-        int workflowVersion,
-        int generation,
-        int failedActivations,
-        @Nullable String parentRunId,
-        boolean cancelRequested,
-        @Nullable JsonNode errorJson,
-        Instant createdAt,
-        Instant updatedAt,
-        @Nullable Instant finishedAt
-    ) {}
-
-    record FlowEventDto(
-        int generation,
-        String branchPath,
-        int seq,
-        String kind,
-        String name,
-        String status,
-        int attempt,
-        @Nullable String valueType,
-        @Nullable String payloadText,
-        @Nullable JsonNode errorJson,
-        @Nullable Integer durationMs,
-        Instant createdAt
-    ) {}
-
-    record FlowRunDetailDto(
-        FlowRunDto run,
-        @Nullable String inputText,
-        @Nullable String outputText,
-        List<FlowEventDto> events,
-        List<UiQueries.FlowStateRow> state,
-        List<UiQueries.FlowSignalRow> signals,
-        List<FlowRunDto> children
-    ) {}
-
     static String health(VardeHealth h) {
         return write(new HealthDto(
             h.status().name(),
@@ -222,26 +181,6 @@ final class UiJson {
         return write(new PreviewDto(count, samples));
     }
 
-    static String flowCounts(List<UiQueries.FlowWorkflowCountsRow> list) {
-        return write(list);
-    }
-
-    static String flowRuns(List<UiQueries.FlowRunRow> list) {
-        return write(list.stream().map(UiJson::toFlowRun).toList());
-    }
-
-    static String flowRunDetail(UiQueries.FlowRunDetail d) {
-        return write(new FlowRunDetailDto(
-            toFlowRun(d.run()),
-            d.inputText(),
-            d.outputText(),
-            d.events().stream().map(UiJson::toFlowEvent).toList(),
-            d.state(),
-            d.signals(),
-            d.children().stream().map(UiJson::toFlowRun).toList()
-        ));
-    }
-
     static String schedules(List<UiQueries.ScheduleRow> list) {
         return write(list);
     }
@@ -252,45 +191,6 @@ final class UiJson {
 
     private static RateLimitDto toRateLimit(VardeAdmin.RateLimitOverride r) {
         return new RateLimitDto(r.topic(), r.permits(), r.per().toMillis(), r.burst(), r.updatedAt());
-    }
-
-    private static FlowRunDto toFlowRun(UiQueries.FlowRunRow r) {
-        return new FlowRunDto(
-            r.id(),
-            r.workflowName(),
-            r.businessKey(),
-            r.status(),
-            r.workflowVersion(),
-            r.generation(),
-            r.failedActivations(),
-            r.parentRunId(),
-            r.cancelRequested(),
-            parseOptRawJson(r.errorJson()),
-            r.createdAt(),
-            r.updatedAt(),
-            r.finishedAt()
-        );
-    }
-
-    private static FlowEventDto toFlowEvent(UiQueries.FlowEventRow e) {
-        return new FlowEventDto(
-            e.generation(),
-            e.branchPath(),
-            e.seq(),
-            e.kind(),
-            e.name(),
-            e.status(),
-            e.attempt(),
-            e.valueType(),
-            e.payloadText(),
-            parseOptRawJson(e.errorJson()),
-            e.durationMs(),
-            e.createdAt()
-        );
-    }
-
-    private static @Nullable JsonNode parseOptRawJson(@Nullable String rawJson) {
-        return rawJson == null ? null : parseRawJson(rawJson);
     }
 
     private static JsonNode parseRawJson(String rawJson) {

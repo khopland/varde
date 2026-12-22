@@ -46,7 +46,7 @@ class VardeWorkflowAdminControllerTest {
 
     private final VardeWorkflows flows = VardeWorkflows.builder()
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
-        .handler((AdminOrdersWorkflow) steps -> steps
+        .handlers((AdminOrdersWorkflow) steps -> steps
             .step("check", String.class, (run, _) -> run.input().toUpperCase(java.util.Locale.ROOT))
             .doStep("gate", (_, _) -> {
                 if (fail.get()) {
@@ -77,9 +77,9 @@ class VardeWorkflowAdminControllerTest {
         mvc.perform(get("/varde/admin/flows/workflows"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0]").value("admin-orders"));
-        mvc.perform(get("/varde/admin/flows/counts").param("workflow", "admin-orders"))
+        mvc.perform(get("/varde/admin/flows/counts"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.FAILED").value(1));
+            .andExpect(jsonPath("$['admin-orders'].FAILED").value(1));
         mvc.perform(get("/varde/admin/flows/runs").param("status", "FAILED", "STUCK").param("businessKeyPrefix", "order-"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.total").value(1))
@@ -121,11 +121,11 @@ class VardeWorkflowAdminControllerTest {
     }
 
     @Test
-    void resetRejectsABodyWithoutUpToSeqAndKeepsTheJournal() throws Exception {
+    void resetRejectsABodyWithoutAStepAndKeepsTheJournal() throws Exception {
         RunHandle<String> run = tester.start(AdminOrdersWorkflow.class, "order-4", "d");
         assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
         String id = run.id().toString();
-        int journalSize = flows.admin().journal(run.id()).size();
+        int journalSize = flows.admin().details(run.id()).orElseThrow().journal().size();
         assertThat(journalSize).isPositive();
 
         for (String body : List.of("{}", "{\"stepPathh\":\"check\"}", "{\"stepPath\":null}")) {
@@ -134,7 +134,7 @@ class VardeWorkflowAdminControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("stepPath is required"));
         }
-        assertThat(flows.admin().journal(run.id())).hasSize(journalSize);
+        assertThat(flows.admin().details(run.id()).orElseThrow().journal()).hasSize(journalSize);
         assertThat(flows.admin().run(run.id()).orElseThrow().status()).isEqualTo(RunStatus.FAILED);
 
         mvc.perform(post("/varde/admin/flows/runs/" + id + "/reset")
@@ -166,9 +166,9 @@ class VardeWorkflowAdminControllerTest {
         assertThat(healthy.getDetails()).containsEntry("running", true);
         assertThat(healthy.getDetails().get("runs").toString()).contains("COMPLETED=1");
 
-        // As replay leaves a run whose code no longer matches its journal
+        // As an activation leaves a run whose code no longer matches its journal
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.executeUpdate("UPDATE varde.workflow_run SET status = 7 WHERE id = '" + run.id() + "'");
+            st.executeUpdate("UPDATE varde.workflow_run SET status = 7, outcome = NULL WHERE id = '" + run.id() + "'");
         }
         Health stuck = indicator.health();
         assertThat(stuck.getStatus()).isEqualTo(Status.DOWN);

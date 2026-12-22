@@ -61,7 +61,7 @@ class VardeWorkflowAutoConfigurationTest {
 
     @Test
     void flowConfigurersAdjustTheBuilder() {
-        runner.withBean(VardeWorkflowConfigurer.class, () -> builder -> builder.handler(new FarewellWorkflow()))
+        runner.withBean(VardeWorkflowConfigurer.class, () -> builder -> builder.handlers(new FarewellWorkflow()))
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 assertThatThrownBy(() -> ctx.getBean(VardeWorkflows.class).register(new FarewellWorkflow()))

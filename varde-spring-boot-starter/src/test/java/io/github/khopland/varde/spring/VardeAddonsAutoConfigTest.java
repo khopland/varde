@@ -145,7 +145,7 @@ class VardeAddonsAutoConfigTest {
             HttpResponse.BodyHandlers.ofString()
         );
         assertThat(caps.statusCode()).isEqualTo(200);
-        assertThat(caps.body()).contains("\"flow\":true").contains("\"flowAdmin\":true");
+        assertThat(caps.body()).contains("\"flow\":true");
 
         // An admin action on an unknown run reaches VardeWorkflows instead of answering 404 for a missing route
         HttpResponse<String> cancel = client.send(

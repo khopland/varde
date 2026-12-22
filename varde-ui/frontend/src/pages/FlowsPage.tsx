@@ -90,7 +90,7 @@ export function FlowsPage() {
     },
   });
 
-  const canRunFlowActions = Boolean(capabilities?.canMutate && capabilities?.flowAdmin);
+  const canRunFlowActions = Boolean(capabilities?.canMutate);
   const runActions = detail ? availableActions(detail.run.state) : [];
   const hasFilters = Boolean(workflowFilter || stateFilter || businessKeyInput.trim());
 

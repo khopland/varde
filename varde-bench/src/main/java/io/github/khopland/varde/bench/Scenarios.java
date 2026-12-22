@@ -20,7 +20,9 @@ final class Scenarios {
         /** {@link SustainedBenchmark}: a fixed-rate or drain-only load run with a time series. */
         LOAD,
         /** {@link SweepScenario}: SINGULAR claim cost against running-task and key counts. */
-        SWEEP
+        SWEEP,
+        /** {@link WorkflowScenario}: per-run database cost and throughput of typical workflows. */
+        WORKFLOW
     }
 
     record Preset(Kind kind, List<String> args, String description) {}
@@ -37,6 +39,8 @@ final class Scenarios {
             "Per-task WAL, round trips, statements and buffers for a fixed 20k-task mix (A/B gate)"));
         p.put("singular-sweep", new Preset(Kind.SWEEP, List.of("--tasks=20000"),
             "SINGULAR claim cost with 64 to 10k tasks running, over 100 to 100k keys (--sweep-active, --sweep-keys)"));
+        p.put("workflow", new Preset(Kind.WORKFLOW, List.of("--tasks=4000"),
+            "Per-run WAL, round trips and statements plus runs/s for typical workflows (A/B gate for varde-workflow)"));
         p.put("smoke", new Preset(Kind.LOAD, List.of("--duration=30s", "--rate=200", "--nodes=1"),
             "30 s at 200/s: checks the load path end to end"));
         p.put("sustained", new Preset(Kind.LOAD, List.of("--duration=10m", "--rate=1000", "--nodes=2"),

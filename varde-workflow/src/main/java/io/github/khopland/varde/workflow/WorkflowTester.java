@@ -1,20 +1,16 @@
 package io.github.khopland.varde.workflow;
 
-import java.sql.SQLException;
+import io.github.khopland.varde.junit.VardeTester;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
-
-import io.github.khopland.varde.junit.VardeTester;
-
+import java.util.function.BooleanSupplier;
 import org.jspecify.annotations.Nullable;
 
-/**
- * Drives workflow runs in tests on {@code varde-junit}'s {@link VardeTester} and its movable clock.
- */
+/** Drives runs by hand, on an engine with a {@link VardeTester} and manual processing. */
 public final class WorkflowTester {
 
-    private static final int MAX_ACTIVATIONS = 10_000;
+    private static final int MOST = 10_000;
 
     private final VardeWorkflows workflows;
     private final VardeTester tester;
@@ -25,133 +21,85 @@ public final class WorkflowTester {
     }
 
     public static WorkflowTester of(VardeWorkflows workflows, VardeTester tester) {
-        return new WorkflowTester(Objects.requireNonNull(workflows, "workflows"), Objects.requireNonNull(tester, "tester"));
+        return new WorkflowTester(workflows, tester);
     }
 
     public <I, O> RunHandle<O> start(Class<? extends WorkflowSpec<I, O>> workflow, String businessKey, @Nullable I input) {
         return workflows.start(workflow, businessKey, input);
     }
 
-    public <I, O> RunHandle<O> start(WorkflowClient<I, O> workflow, String businessKey, @Nullable I input) {
-        Objects.requireNonNull(workflow, "workflow");
-        return workflows.start(workflow.descriptor(), businessKey, input, StartOptions.defaults());
-    }
-
+    /** Executes this run and all others until it has finished or nothing more happens without a signal or a later time. */
     public RunStatus drive(RunHandle<?> run) {
-        Objects.requireNonNull(run, "run");
-        WorkflowDefinition<?, ?> def = workflows.requireDefinitionByName(run.workflowName());
-        for (int i = 0; i < MAX_ACTIVATIONS; i++) {
-            if (run.status().isTerminal()) {
-                return run.status();
-            }
-            int stepped = tester.step(def.topicName());
-            for (String wfName : workflows.registeredWorkflowNames()) {
-                WorkflowDefinition<?, ?> other = workflows.definitionByName(wfName);
-                if (other != null && !other.topicName().equals(def.topicName())) {
-                    stepped += tester.step(other.topicName());
-                }
-            }
-            if (stepped == 0) {
-                return run.status();
-            }
-        }
-        throw new AssertionError(run + " did not settle after " + MAX_ACTIVATIONS + " activations");
+        settle(run, () -> run.status().isTerminal() || step() == 0);
+        return run.status();
     }
 
-    /** Steps all registered workflows until idle (useful when driving a batch of runs together). */
+    /** Executes all runs until nothing more happens without a signal or a later time. */
     public void driveAll() {
-        for (int i = 0; i < MAX_ACTIVATIONS; i++) {
-            int stepped = 0;
-            for (String wfName : workflows.registeredWorkflowNames()) {
-                WorkflowDefinition<?, ?> def = workflows.definitionByName(wfName);
-                if (def != null) {
-                    stepped += tester.step(def.topicName());
-                }
-            }
-            if (stepped == 0) {
-                return;
-            }
-        }
-        throw new AssertionError("Workflows did not settle after " + MAX_ACTIVATIONS + " steps");
+        settle("The workflows", () -> step() == 0);
     }
 
+    private static void settle(Object what, BooleanSupplier isSettled) {
+        for (int i = 0; !isSettled.getAsBoolean(); i++) {
+            if (i == MOST) {
+                throw new AssertionError(what + " did not settle after " + MOST + " steps");
+            }
+        }
+    }
+
+    private int step() {
+        return workflows.definitions().keySet().stream().mapToInt(name -> tester.step(WorkflowDefinition.topic(name))).sum();
+    }
+
+    /** Executes a run until it has finished, and moves the clock forward when the run waits for a time. */
     public <O> RunOutcome<O> runToEnd(RunHandle<O> run) {
-        Objects.requireNonNull(run, "run");
-        for (int i = 0; i < MAX_ACTIVATIONS; i++) {
+        for (int i = 0; i < MOST; i++) {
             RunStatus status = drive(run);
             if (status.isTerminal()) {
                 return run.outcome().orElseThrow();
             }
-            if (status == RunStatus.STUCK) {
-                throw new AssertionError(run + " is stuck: " + error(run));
+            if (status == RunStatus.STUCK || status == RunStatus.COMPENSATION_FAILED) {
+                throw new AssertionError(run + " is " + status + ": "
+                    + workflows.admin().run(run.id()).map(WorkflowAdmin.RunInfo::error).orElse(null));
             }
-            if (status == RunStatus.COMPENSATION_FAILED) {
-                throw new AssertionError(run + " failed to compensate: " + error(run));
-            }
-            Instant due = nextActivation(run);
-            if (due == null) {
-                throw new AssertionError(run + " is " + status + " with no activation scheduled"
+            Instant due = workflows.engine().store.nextActivation(run.id());
+            if (due == null || due.equals(Instant.MAX)) {
+                if (run.status() != status) {
+                    continue; // a worker has just handled the last message
+                }
+                throw new AssertionError(run + " is " + status + " with nothing scheduled"
                     + (status == RunStatus.WAITING ? " (it waits for a signal; send it first)" : ""));
             }
-            Duration wait = Duration.between(workflows.runtime().now(), due);
+            Duration wait = Duration.between(workflows.engine().now(), due);
             if (!wait.isNegative()) {
                 tester.advanceClock(wait.plusMillis(1));
             }
         }
-        throw new AssertionError(run + " did not finish after " + MAX_ACTIVATIONS + " clock moves");
+        throw new AssertionError(run + " did not finish after " + MOST + " clock moves");
     }
 
+    /**
+     * Executes a run as if the node crashed after each step it recorded, and returns its output. A step that a crash would
+     * repeat then runs twice, which shows whether it is safe to do so.
+     */
     public <I, O> @Nullable O crashAfterEachStep(
-        Class<? extends WorkflowSpec<I, O>> workflow,
-        String businessKey,
-        @Nullable I input
+        Class<? extends WorkflowSpec<I, O>> workflow, String businessKey, @Nullable I input
     ) {
-        return crashAfterEachStep(WorkflowDescriptor.resolve(workflow), businessKey, input);
-    }
-
-    public <I, O> @Nullable O crashAfterEachStep(WorkflowClient<I, O> workflow, String businessKey, @Nullable I input) {
-        Objects.requireNonNull(workflow, "workflow");
-        return crashAfterEachStep(workflow.descriptor(), businessKey, input);
-    }
-
-    private <I, O> @Nullable O crashAfterEachStep(
-        WorkflowDescriptor<I, O> desc,
-        String businessKey,
-        @Nullable I input
-    ) {
-        Objects.requireNonNull(businessKey, "businessKey");
-        WorkflowTestHooks hooks = workflows.testHooks();
-        hooks.armCrashes(desc.name(), businessKey);
+        String run = WorkflowDescriptor.resolve(workflow).name() + "/" + Objects.requireNonNull(businessKey, "businessKey");
+        workflows.engine().crashing.add(run);
         try {
-            RunHandle<O> run = workflows.start(desc, businessKey, input, StartOptions.defaults());
-            RunOutcome<O> outcome = runToEnd(run);
+            RunHandle<O> handle = workflows.start(workflow, businessKey, input);
+            RunOutcome<O> outcome = runToEnd(handle);
             if (outcome instanceof RunOutcome.Completed<O>(O output)) {
                 return output;
             }
-            throw new AssertionError(run + " did not complete: " + outcome);
+            throw new AssertionError(handle + " did not complete: " + outcome);
         } finally {
-            hooks.disarmCrashes(desc.name(), businessKey);
+            workflows.engine().crashing.remove(run);
         }
     }
 
     public void advance(Duration duration) {
         tester.advanceClock(duration);
-    }
-
-    private @Nullable Instant nextActivation(RunHandle<?> run) {
-        try {
-            return workflows.runtime().store().nextTreeRunAt(run.id());
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to read the next activation of " + run, e);
-        }
-    }
-
-    private @Nullable WorkflowError error(RunHandle<?> run) {
-        try {
-            WorkflowStore.Result result = workflows.runtime().store().readResult(run.id());
-            return result != null ? result.error() : null;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to read " + run, e);
-        }
     }
 }

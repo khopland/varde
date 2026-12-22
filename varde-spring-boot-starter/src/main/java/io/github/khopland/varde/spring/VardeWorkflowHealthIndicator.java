@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,9 +37,9 @@ public final class VardeWorkflowHealthIndicator extends AbstractHealthIndicator 
     @Override
     protected void doHealthCheck(Health.Builder builder) {
         WorkflowAdmin admin = flows.admin().withQueryTimeout(QUERY_TIMEOUT);
-        Map<RunStatus, Long> counts;
+        Map<RunStatus, Long> counts = new EnumMap<>(RunStatus.class);
         try {
-            counts = admin.statusCounts(null);
+            admin.statusCounts().values().forEach(workflow -> workflow.forEach((status, n) -> counts.merge(status, n, Long::sum)));
         } catch (IllegalStateException notStarted) {
             // The engine has not started the flows yet (or has stopped them)
             builder.unknown().withDetail("running", false);
@@ -62,10 +63,7 @@ public final class VardeWorkflowHealthIndicator extends AbstractHealthIndicator 
             builder.up();
             return;
         }
-        List<Map<String, Object>> sample = admin.runs(WorkflowAdmin.RunQuery.builder()
-                .statuses(NEEDS_OPERATOR)
-                .limit(SAMPLE_RUNS)
-                .build())
+        List<Map<String, Object>> sample = admin.runs(WorkflowAdmin.RunQuery.all().statuses(NEEDS_OPERATOR).page(SAMPLE_RUNS, 0))
             .stream()
             .map(VardeWorkflowHealthIndicator::describe)
             .toList();

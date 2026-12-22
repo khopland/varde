@@ -267,7 +267,7 @@ An event is stored in Postgres with the work it belongs to, and disappears if th
 |---|---|---|
 | Task handler | `orderEvents.append(...)` | The task's success; a failed attempt appends nothing |
 | Batch handler, or a thread the handler started | `orderEvents.from(task).append(...)` | That task |
-| Workflow | `flow.transactVoid("paid", conn -> orderEvents.on(conn).append(...))` | The step, exactly once |
+| Workflow | `flow.transactVoid("paid", (conn, run, ctx) -> orderEvents.on(conn).append(...))` | The step, exactly once |
 | `FeedHandler` | `orderEvents.on(ctx.connection()).append(...)` | The page and its cursor |
 | `@Transactional` method | `orderEvents.append(...)` | The Spring transaction |
 | `task.onCommit`, or your own JDBC transaction | `orderEvents.on(conn).append(...)` | That transaction |

@@ -1,59 +1,42 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.SpecResolver;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Objects;
 import java.util.function.Predicate;
-
-import io.github.khopland.varde.SpecResolver;
-
+import java.util.function.UnaryOperator;
 import org.jspecify.annotations.Nullable;
 
-/** A single condition in a composite {@code awaitAny} workflow step. */
+/** One of the things that an {@code awaitAny} step waits for. */
 public sealed interface Wait {
 
     static <S> Wait signal(Class<S> signalType) {
-        return new Signal<>(Objects.requireNonNull(signalType, "signalType"), null);
+        return new Signal<>(signalType, null);
     }
 
     static <S> Wait signalWhere(Class<S> signalType, Predicate<? super S> filter) {
-        return new Signal<>(
-            Objects.requireNonNull(signalType, "signalType"),
-            Objects.requireNonNull(filter, "filter")
-        );
+        return new Signal<>(signalType, filter);
     }
 
     static Wait timer(Duration duration) {
-        Objects.requireNonNull(duration, "duration");
-        if (duration.isNegative()) {
-            throw new IllegalArgumentException("duration must not be negative");
-        }
-        return new Timer(duration);
+        Checks.notNegative(duration, "duration");
+        return new Timer(now -> now.plus(duration));
     }
 
     static Wait until(Instant deadline) {
-        return new Until(Objects.requireNonNull(deadline, "deadline"));
+        return new Timer(_ -> deadline);
     }
 
     record Signal<S>(Class<S> signalType, @Nullable Predicate<? super S> filter) implements Wait {
-        public Signal {
-            Objects.requireNonNull(signalType, "signalType");
-        }
-
-        public String signalName() {
+        String signalName() {
             return SpecResolver.resolveName(signalType);
         }
-    }
 
-    record Timer(Duration duration) implements Wait {
-        public Timer {
-            Objects.requireNonNull(duration, "duration");
+        boolean accepts(@Nullable Object payload) {
+            return filter == null || filter.test(signalType.cast(payload));
         }
     }
 
-    record Until(Instant deadline) implements Wait {
-        public Until {
-            Objects.requireNonNull(deadline, "deadline");
-        }
-    }
+    /** {@code end} says when a wait that starts at a time is over. */
+    record Timer(UnaryOperator<Instant> end) implements Wait {}
 }

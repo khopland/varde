@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -319,13 +318,13 @@ public final class VardeUiServer implements AutoCloseable {
         CachedCapabilities cached = cachedCapabilities;
         if (cached != null) {
             UiQueries.Capabilities found = cached.value();
-            if ((found.flow() && found.feed() && found.recurring())
+            if ((found.feed() && found.recurring())
                 || System.nanoTime() - cached.readAtNanos() < CAPABILITIES_TTL.toNanos()) {
                 return found;
             }
         }
         UiQueries.Capabilities read = UiQueries.detectCapabilities(
-            dataSource, varde.schema(), authorizer != null, flowsEndpoint != null, feedsEndpoint != null);
+            dataSource, varde.schema(), flowsEndpoint != null, authorizer != null, feedsEndpoint != null);
         cachedCapabilities = new CachedCapabilities(read, System.nanoTime());
         return read;
     }
@@ -424,45 +423,6 @@ public final class VardeUiServer implements AutoCloseable {
                 return true;
             }
             UiHttp.sendJson(ex, 200, UiJson.batch(batch.get()));
-            return true;
-        }
-        if ("/api/flows/counts".equals(path)) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.flow()) {
-                UiHttp.sendJson(ex, 200, "[]");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.flowCounts(UiQueries.listFlowCounts(dataSource,
-                flowsEndpoint != null ? flowsEndpoint.registeredWorkflows() : List.of())));
-            return true;
-        }
-        if ("/api/flows".equals(path)) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.flow()) {
-                UiHttp.sendJson(ex, 200, "[]");
-                return true;
-            }
-            String query = ex.getRequestURI().getRawQuery();
-            String workflow = UiHttp.parseQueryParam(query, "workflow");
-            Integer statusCode = UiQueries.parseFlowStatusCode(UiHttp.parseQueryParam(query, "status"));
-            String key = UiHttp.parseQueryParam(query, "key");
-            int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.flowRuns(UiQueries.listFlowRuns(dataSource, workflow, statusCode, key, limit)));
-            return true;
-        }
-        if (path.startsWith("/api/flows/") && path.indexOf('/', "/api/flows/".length()) < 0) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.flow()) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"flow_not_enabled\"}");
-                return true;
-            }
-            UUID runId = UUID.fromString(path.substring("/api/flows/".length()));
-            UiQueries.FlowRunDetail detail = UiQueries.loadFlowRunDetail(dataSource, runId);
-            if (detail == null) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.flowRunDetail(detail));
             return true;
         }
         if ("/api/feeds".equals(path)) {
@@ -890,7 +850,7 @@ public final class VardeUiServer implements AutoCloseable {
             return this;
         }
 
-        /** Mounts {@code /api/flows/*} workflow inspection and admin endpoints backed by {@code workflows}. */
+        /** Shows the runs of {@code workflows} and lets operators change them. Without this the dashboard has no workflows. */
         public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
             Objects.requireNonNull(workflows, "workflows");
             this.flowsEndpoint = new FlowsUiHandler(workflows);

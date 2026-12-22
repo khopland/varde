@@ -139,6 +139,8 @@ class ExtensionJdbcTest {
     void encodesHeadersLikeTheEngine() {
         assertThat(ExtensionJdbc.headersJson(Map.of())).isEqualTo("{}");
         assertThat(ExtensionJdbc.headersJson(Map.of("k", "a\"b\n"))).isEqualTo("{\"k\":\"a\\\"b\\u000a\"}");
+        assertThat(ExtensionJdbc.headers("{\"k\": \"a\\\"b\\u000a\"}")).isEqualTo(Map.of("k", "a\"b\n"));
+        assertThat(ExtensionJdbc.headers(null)).isEmpty();
     }
 
     @Test

@@ -1,9 +1,12 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -12,8 +15,10 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,7 +29,7 @@ import org.postgresql.PGNotification;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What {@link WakeUpBus} sends to other nodes: everything announced in a window goes out once, together. */
+/** What {@link WakeUpBus} sends to other nodes, everything announced in a window once and together, and how it listens. */
 class WakeUpBusThrottleTest {
 
     private static HikariDataSource ds;
@@ -106,6 +111,58 @@ class WakeUpBusThrottleTest {
         scheduler.shutdown();
         assertThat(woken).containsExactly("1");
         assertThat(topics()).isEmpty();
+    }
+
+    @Test
+    void aListenerHearsAtOnceAndStopsWithoutWaiting() throws Exception {
+        try (WakeUpBus other = listening(ds, "own")) {
+            assertThat(other.usesDirectListenConnection()).isTrue();
+            long start = System.nanoTime();
+            TestDb.query(ds, "SELECT 1 FROM pg_notify('own', '42:5')");
+            TestDb.await(() -> woken.contains("5"));
+            other.close();
+            TestDb.await(() -> !other.isListening());
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(WakeUpBus.LISTEN_WAIT);
+        }
+        TestDb.await(() -> sessions("LISTEN own") == 0);
+    }
+
+    @Test
+    void aListenerOnAPooledConnectionGivesItBackIntact() throws Exception {
+        AtomicReference<Connection> physical = new AtomicReference<>();
+        DataSource unknownPool = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class},
+            (_, method, args) -> {
+                if (method.getName().equals("isWrapperFor")) {
+                    return false;
+                }
+                Connection conn = (Connection) method.invoke(ds, args);
+                physical.set((Connection) conn.unwrap(PGConnection.class));
+                return conn;
+            });
+        WakeUpBus other = listening(unknownPool, "pooled");
+        assertThat(other.usesDirectListenConnection()).isFalse();
+        other.close();
+        TestDb.await(() -> !other.isListening() && ds.getHikariPoolMXBean().getActiveConnections() == 1); // that of this test
+
+        try (Statement st = physical.get().createStatement(); ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_listening_channels()")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isZero();
+        }
+    }
+
+    private WakeUpBus listening(DataSource dataSource, String channel) throws InterruptedException {
+        WakeUpBus other = new WakeUpBus(dataSource, channel, 43, false, true, scheduler, (_, topic) -> woken.add("" + topic), () -> { });
+        TestDb.await(other::isListening);
+        return other;
+    }
+
+    private static long sessions(String lastStatement) {
+        try {
+            return TestDb.query(ds, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query = '"
+                + lastStatement + "'");
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private List<String> topics() {

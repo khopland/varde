@@ -30,6 +30,10 @@ final class WakeUpBus implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(WakeUpBus.class);
     static final Duration COALESCE_WINDOW = Duration.ofMillis(10);
     private static final int MAX_PAYLOAD = 7_500;
+    /** How long the listener waits at a time. A notification ends the wait, and so does {@link #close} by an interrupt. */
+    static final Duration LISTEN_WAIT = Duration.ofSeconds(5);
+    /** The same on a connection from the pool, which an interrupt would break for whoever gets it next. */
+    private static final Duration POOLED_LISTEN_WAIT = Duration.ofMillis(100);
 
     private final DataSource dataSource;
     private final String channel;
@@ -147,6 +151,7 @@ final class WakeUpBus implements AutoCloseable {
     private void listenLoop() {
         while (!closed) {
             try (Connection conn = connect()) {
+                int waitMs = Math.toIntExact((listenFromPool ? POOLED_LISTEN_WAIT : LISTEN_WAIT).toMillis());
                 boolean before = conn.getAutoCommit();
                 conn.setAutoCommit(true);
                 try (Statement st = conn.createStatement()) {
@@ -156,7 +161,7 @@ final class WakeUpBus implements AutoCloseable {
                         listening = true;
                         onListening.run();
                         while (!closed) {
-                            for (PGNotification note : pg.getNotifications(100)) {
+                            for (PGNotification note : pg.getNotifications(waitMs)) {
                                 receive(note.getParameter());
                             }
                         }
@@ -199,6 +204,9 @@ final class WakeUpBus implements AutoCloseable {
         closed = true;
         Thread thread = listener;
         if (thread != null) {
+            if (!listenFromPool) {
+                thread.interrupt();
+            }
             try {
                 thread.join(500);
             } catch (InterruptedException e) {

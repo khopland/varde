@@ -69,6 +69,7 @@ tasks first, then drop the schema or give this version another schema name. See
 - A commit hook, a push or a `BatchContext` whose task lost its claim fails that task alone; the rest of its batch commits.
   `BatchContext.afterCommit` no longer lists such a task.
 - Finished tasks past their retention are deleted about every 30 seconds.
+- An idle node uses less CPU: the connection that listens for work of other nodes no longer wakes up ten times a second.
 - **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
   service pushes them.
 - **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations

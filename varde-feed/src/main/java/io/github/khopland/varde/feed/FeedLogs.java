@@ -111,7 +111,7 @@ final class FeedLogs {
     private final Set<Class<?>> publishers = ConcurrentHashMap.newKeySet();
     /** The published feeds appended to since their sinks were last woken. */
     private final Set<Log<?>> appendedTo = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean wakeScheduled = new AtomicBoolean();
+    private final AtomicBoolean waking = new AtomicBoolean();
     private volatile @Nullable ExtensionContext context;
     private volatile @Nullable Started started;
 
@@ -200,11 +200,11 @@ final class FeedLogs {
         if (task != null) {
             task.onCommit(conn -> {
                 append.accept(conn);
-                wakeSoon(to);
+                wake(to, false);
             });
         } else if (active == null) {
             append.accept(connection);
-            wakeSoon(to);
+            wake(to, connection == null);
         } else {
             Connection conn = active.connection().orElseThrow(
                 () -> new VardeException("Active transaction is not bound to Varde's DataSource"));
@@ -213,7 +213,7 @@ final class FeedLogs {
             } finally {
                 active.release(conn);
             }
-            active.afterCommit(() -> wakeSoon(to));
+            active.afterCommit(() -> wake(to, true));
         }
     }
 
@@ -226,30 +226,36 @@ final class FeedLogs {
     }
 
     /**
-     * Polls the feed's sinks shortly, when the append has most likely committed, once for all appends
-     * until then. Best effort: a sink that isn't woken, or is woken too early, polls on its interval.
+     * Polls the feed's sinks: at once if the append has committed, or else shortly, when it most likely has. After that, all
+     * appends of the next moments get one poll. Best effort: a sink that isn't woken, or is too early, polls on its interval.
      */
-    private void wakeSoon(Log<?> appended) {
+    private void wake(Log<?> appended, boolean committed) {
         if (appended.publication.sinks().isEmpty()) {
             return;
         }
         appendedTo.add(appended);
-        if (wakeScheduled.compareAndSet(false, true)) {
+        if (waking.compareAndSet(false, true)) {
             Thread.ofVirtual().name("varde-feed-wake").start(() -> {
                 try {
-                    Thread.sleep(WAKE_DELAY);
-                    wakeScheduled.set(false);
-                    for (Log<?> woken : List.copyOf(appendedTo)) {
-                        appendedTo.remove(woken);
-                        for (String sink : woken.publication.sinks().keySet()) {
-                            started().engine().push(TaskDraft.builderInternal(Feed.topicName(FeedPublication.relayName(
-                                woken.publication.name(), sink)), Feed.POLL_PAYLOAD, FeedSource.SINGLE).coalesce().build());
+                    if (!committed) {
+                        Thread.sleep(WAKE_DELAY);
+                    }
+                    while (!appendedTo.isEmpty()) {
+                        for (Log<?> woken : List.copyOf(appendedTo)) {
+                            appendedTo.remove(woken);
+                            for (String sink : woken.publication.sinks().keySet()) {
+                                started().engine().push(TaskDraft.builderInternal(Feed.topicName(FeedPublication.relayName(
+                                    woken.publication.name(), sink)), Feed.POLL_PAYLOAD, FeedSource.SINGLE).coalesce().build());
+                            }
                         }
+                        Thread.sleep(WAKE_DELAY);
                     }
                 } catch (InterruptedException | RuntimeException e) {
-                    wakeScheduled.set(false);
+                    appendedTo.clear();
                     logger.debug("Failed to wake the sinks of published feeds; they poll on their interval", e);
                 }
+                waking.set(false);
+                appendedTo.stream().findAny().ifPresent(late -> wake(late, false)); // appended to since the loop ended
             });
         }
     }

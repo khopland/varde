@@ -132,7 +132,7 @@ public record TopicOptions(
     public static final class Builder {
         private Ordering ordering = Ordering.FIFO;
         private RetryPolicy retryPolicy = RetryPolicy.standard();
-        private int concurrency = 4;
+        private int concurrency = 16;
         private int batchSize = 10;
         private Duration pollInterval = Duration.ofMillis(250);
         private Retention retention = Retention.defaults();

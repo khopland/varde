@@ -177,7 +177,7 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 | `ordering` | `FIFO` | `SINGULAR` runs one task per identifier at a time, in order; `FAIR` shares workers fairly between keys |
 | `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
 | `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
-| `concurrency` | 4 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
+| `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `retryPolicy` | `standard()` | See above |
@@ -191,6 +191,13 @@ Delivery is at least once. Send `task.idempotencyKey()` to external systems: it 
 
 Tasks claimed together run in parallel, and a slow one does not hold back the others or the next claim. Topics with a
 [`BatchContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
+
+**Choosing `concurrency`.** It applies to each topic on each node, so two nodes make up to 32 calls at once by default.
+A handler that waits on another service gets through about as many more tasks as you raise it by. One that uses the
+database is limited by the connection pool: past about 16 on a pool of 10, throughput grows little while waits for a
+connection get longer, also for the rest of the application. Lower it for a service that can't take the calls, or for
+topics that share a small pool with web requests. A larger `batchSize` hardly helps a `TopicHandler`. For a batch handler
+or pipeline it is the setting to raise, but a batch handler that throws has its whole batch retried.
 
 **Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, and a delayed task that
 never ran does not block others. By default (`LaneBlocking.NONE`), a dead letter or suspended task leaves the line so

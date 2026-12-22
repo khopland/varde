@@ -42,7 +42,6 @@ class SlowTaskTest {
 
     private static final Duration WAIT = Duration.ofSeconds(10);
 
-    /** The default options: concurrency 4, batch size 10. */
     @VardeName("slow-fifo")
     interface FifoTopic extends TopicHandler<String> {}
 
@@ -94,6 +93,7 @@ class SlowTaskTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
+        .defaultTopicOptions(o -> o.concurrency(4).batchSize(10))
         .extension(counting)
         .batchContext(BatchContextRegistration.builder("recorder", (_, _) -> new Recorder(contextBatches))
             .bind(Recorder.class).topicNames("slow-context").build())
@@ -164,7 +164,7 @@ class SlowTaskTest {
             ext.varde().push(FifoTopic.class, "k-" + i, "brief-" + i);
         }
         await(() -> finished.size() == 30);
-        assertThat(maxRunning).as("default concurrency").hasValue(4);
+        assertThat(maxRunning).as("concurrency").hasValue(4);
 
         // The fourth place taken as well: nothing else may start
         ext.varde().push(FifoTopic.class, "s-3", "slow-3");

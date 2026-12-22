@@ -18,8 +18,7 @@ import io.github.khopland.varde.feed.source.LiveSource;
  *
  * <pre>{@code
  * MemoryPubSub<String> prices = MemoryPubSub.of("eu", "us");
- * Feeds feeds = Feeds.of(Feed.builder("prices", LiveBridge.builder(prices).build())
- *     .into(PRICES, price -> Creation.of("prices", price)).build());
+ * VardeFeeds feeds = VardeFeeds.of(new PricesFeed(prices)); // whose source() returns prices
  * prices.publish("eu", "42");
  * }</pre>
  *
@@ -31,9 +30,6 @@ public final class MemoryPubSub<E> implements LiveSource<E> {
     private final Map<String, List<Consumer<? super E>>> subscribers = new ConcurrentHashMap<>();
 
     private MemoryPubSub(List<String> partitions) {
-        if (partitions.isEmpty()) {
-            throw new IllegalArgumentException("Messages are published to at least one partition");
-        }
         this.partitions = List.copyOf(partitions);
     }
 

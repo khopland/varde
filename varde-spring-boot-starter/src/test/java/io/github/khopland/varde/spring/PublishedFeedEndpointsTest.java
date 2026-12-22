@@ -201,9 +201,9 @@ class PublishedFeedEndpointsTest {
 
         @Bean
         FeedPublication<OrderPaid> orders() {
-            return FeedPublication.of(OrderEvents.class, out -> out
+            return FeedPublication.of(OrderEvents.class)
                 .to("list", events -> events.forEach(e -> sent.add(new String(e.encoded(), StandardCharsets.UTF_8))))
-                .serve("/feeds/orders", new Lines()));
+                .serve("/feeds/orders", new Lines());
         }
     }
 

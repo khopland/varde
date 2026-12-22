@@ -10,6 +10,8 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * JDBC helpers for Varde's own extension modules ({@code varde-feed}, {@code varde-workflow}, {@code varde-recurring},
  * {@code varde-resilience}). Internal: not part of the public API.
@@ -25,13 +27,13 @@ public final class ExtensionJdbc {
 
     /** Work on a connection that returns a result. */
     @FunctionalInterface
-    public interface SqlWork<R> {
+    public interface SqlWork<R extends @Nullable Object> {
         R run(Connection conn) throws SQLException;
     }
 
     /** Work on a connection that may also throw a checked exception of its own, such as a feed handler's. */
     @FunctionalInterface
-    public interface CheckedWork<R, X extends Exception> {
+    public interface CheckedWork<R extends @Nullable Object, X extends Exception> {
         R run(Connection conn) throws X;
     }
 
@@ -42,7 +44,7 @@ public final class ExtensionJdbc {
     }
 
     /** Runs {@code work} in one transaction on a connection of its own. */
-    public static <R> R inTransaction(DataSource dataSource, String failure, SqlWork<R> work) {
+    public static <R extends @Nullable Object> R inTransaction(DataSource dataSource, String failure, SqlWork<R> work) {
         try (Connection conn = dataSource.getConnection()) {
             return inTransaction(conn, work);
         } catch (SQLException e) {
@@ -66,7 +68,7 @@ public final class ExtensionJdbc {
      * Runs {@code work} in one transaction on {@code conn}, then gives the connection back the auto-commit mode it
      * had.
      */
-    public static <R> R inTransaction(Connection conn, SqlWork<R> work) throws SQLException {
+    public static <R extends @Nullable Object> R inTransaction(Connection conn, SqlWork<R> work) throws SQLException {
         return inTransactionChecked(conn, work::run);
     }
 
@@ -74,7 +76,7 @@ public final class ExtensionJdbc {
      * Runs {@code work} in one transaction on {@code conn}, as {@link #inTransaction(Connection, SqlWork)} does, for
      * work that may also throw a checked exception of its own; whatever it throws is rethrown as it is.
      */
-    public static <R, X extends Exception> R inTransactionChecked(Connection conn, CheckedWork<R, X> work)
+    public static <R extends @Nullable Object, X extends Exception> R inTransactionChecked(Connection conn, CheckedWork<R, X> work)
         throws X, SQLException {
         boolean autoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
@@ -91,7 +93,7 @@ public final class ExtensionJdbc {
     }
 
     /** Runs {@code work} with auto-commit on, so each statement commits on its own. */
-    public static <R> R inAutoCommit(DataSource dataSource, String failure, SqlWork<R> work) {
+    public static <R extends @Nullable Object> R inAutoCommit(DataSource dataSource, String failure, SqlWork<R> work) {
         try {
             return inAutoCommit(dataSource, work);
         } catch (SQLException e) {
@@ -100,7 +102,7 @@ public final class ExtensionJdbc {
     }
 
     /** Runs {@code work} with auto-commit on, so each statement commits on its own, and lets SQL failures through. */
-    public static <R> R inAutoCommit(DataSource dataSource, SqlWork<R> work) throws SQLException {
+    public static <R extends @Nullable Object> R inAutoCommit(DataSource dataSource, SqlWork<R> work) throws SQLException {
         try (Connection conn = dataSource.getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             if (!autoCommit) {

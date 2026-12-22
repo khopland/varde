@@ -50,9 +50,8 @@ class KafkaSinkTest {
     @Test
     void valueCanBeWrittenDifferently() throws Exception {
         MockProducer<String, byte[]> producer = producer(true);
-        KafkaSink.<String>builder("orders", producer)
+        KafkaSink.<String>topic("orders", producer)
             .value(event -> event.value().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8))
-            .build()
             .send(List.of(event(1, "k", "paid")));
         assertThat(text(producer.history().getFirst())).isEqualTo("PAID");
     }
@@ -91,7 +90,7 @@ class KafkaSinkTest {
     @Test
     void afterAFailureItsOwnProducerIsReplacedSoThatNothingQueuedOvertakesTheFailedEvent() throws Exception {
         List<MockProducer<String, byte[]>> made = new ArrayList<>();
-        KafkaSink<String> sink = new KafkaSink.Builder<String>("orders", () -> {
+        KafkaSink<String> sink = new KafkaSink<>("orders", () -> {
             boolean first = made.isEmpty();
             MockProducer<String, byte[]> producer = new MockProducer<>(
                     !first, null, new StringSerializer(), new ByteArraySerializer()) {
@@ -106,7 +105,7 @@ class KafkaSinkTest {
             };
             made.add(producer);
             return producer;
-        }, true).build();
+        }, true, FeedEvent::encoded);
         List<FeedEvent<String>> events = List.of(event(1, "k", "a"), event(2, "k", "b"));
         assertThatThrownBy(() -> sink.send(events))
             .hasMessageContaining("did not take event 1").hasCauseInstanceOf(TimeoutException.class);

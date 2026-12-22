@@ -7,9 +7,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 import io.github.khopland.varde.Task;
 
@@ -60,12 +64,15 @@ record FeedPublisher<E>(
 
     @Override
     public void append(@Nullable String key, E event) {
-        if (connection != null) {
-            logs.appendOn(connection, feed, key, event);
-        } else if (task != null) {
-            logs.stage(task, feed, key, event);
-        } else {
-            logs.append(feed, key, event);
+        logs.append(connection, task, feed, Collections.singletonList(key), List.of(event));
+    }
+
+    @Override
+    public void appendAll(Collection<? extends E> events, Function<? super E, ? extends @Nullable String> key) {
+        if (!events.isEmpty()) {
+            List<@Nullable String> keys = new ArrayList<>(events.size());
+            events.forEach(event -> keys.add(key.apply(event)));
+            logs.append(connection, task, feed, keys, List.copyOf(events));
         }
     }
 

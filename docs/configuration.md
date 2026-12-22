@@ -68,8 +68,7 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.feed.enabled` | `true` | Configure `VardeFeeds` |
 | `varde.feed.auto-start` | `true` | Start polling with the engine |
-| `varde.feed.start-new-feeds-paused` | `false` | Create new feeds paused |
-| `varde.feed.keeper-interval` | `1m` | How often to look for new partitions and delete published events past their retention |
+| `varde.feed.keeper-interval` | `1m` | How often to look for new partitions, and to delete old deduplication keys, replays and published events |
 | `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
 | `varde.workflow.enabled` | `true` | Configure `VardeWorkflows` |
 | `varde.workflow.run-prune-interval` | `1h` | How often expired runs are deleted |

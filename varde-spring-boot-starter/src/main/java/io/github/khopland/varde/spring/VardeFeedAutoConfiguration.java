@@ -1,6 +1,8 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
+import java.util.Objects;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.RetryPolicy;
@@ -10,6 +12,7 @@ import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.VardeFeeds;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -49,12 +52,11 @@ public class VardeFeedAutoConfiguration {
         ObjectProvider<VardeFeedConfigurer> configurers
     ) {
         VardeFeeds.Builder builder = VardeFeeds.builder()
-            .autoStart(cfg.isAutoStart())
-            .keeperInterval(cfg.getKeeperInterval())
-            .startNewFeedsPaused(cfg.isStartNewFeedsPaused());
+            .autoStart(cfg.autoStart())
+            .keeperInterval(cfg.keeperInterval());
         observers.orderedStream().forEach(builder::observer);
-        builder.defaultFeedOptions(opts -> applyOverride(cfg.getDefaults(), opts));
-        cfg.getFeeds().forEach((name, override) ->
+        builder.defaultFeedOptions(opts -> applyOverride(cfg.defaults(), opts));
+        cfg.feeds().forEach((name, override) ->
             builder.overrideFeedOptions(name, opts -> applyOverride(override, opts)));
         configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         return builder.build();
@@ -74,49 +76,30 @@ public class VardeFeedAutoConfiguration {
 
     @Bean
     public VardeConfigurer vardeFeedsConfigurer(VardeFeeds feeds) {
-        return feeds::configure;
+        return feeds::accept;
     }
 
-    private static void applyOverride(VardeFeedProperties.FeedOverride override, FeedOptions.Builder b) {
-        if (override.getPageSize() != null) {
-            b.pageSize(override.getPageSize());
+    private static void applyOverride(VardeFeedProperties.FeedOverride from, FeedOptions.Builder to) {
+        ifSet(from.pageSize(), to::pageSize);
+        ifSet(from.pollInterval(), to::pollInterval);
+        ifSet(from.concurrency(), to::concurrency);
+        ifSet(from.poisonPolicy(), to::poisonPolicy);
+        ifSet(from.startPaused(), to::startPaused);
+        ifSet(from.dedupRetention(), to::dedupRetention);
+        ifSet(from.dedupScope(), to::dedupScope);
+        ifSet(from.healthOnError(), to::healthOnError);
+        ifSet(from.healthGracePeriod(), to::healthGracePeriod);
+        ifSet(from.maxConsecutiveFailures(), to::maxConsecutiveFailures);
+        ifSet(from.healthOnPause(), to::healthOnPause);
+        ifSet(from.pauseGracePeriod(), to::pauseGracePeriod);
+        if (from.retry().hasAnyOverride()) {
+            to.retryPolicy(from.retry().applyTo(Objects.requireNonNullElse(to.build().retryPolicy(), DEFAULT_FEED_RETRY)));
         }
-        if (override.getPollInterval() != null) {
-            b.pollInterval(override.getPollInterval());
-        }
-        if (override.getConcurrency() != null) {
-            b.concurrency(override.getConcurrency());
-        }
-        if (override.getPoisonPolicy() != null) {
-            b.poisonPolicy(override.getPoisonPolicy());
-        }
-        if (override.getStartPaused() != null) {
-            b.startPaused(override.getStartPaused());
-        }
-        if (override.getDedupRetention() != null) {
-            b.dedupRetention(override.getDedupRetention());
-        }
-        if (override.getDedupScope() != null) {
-            b.dedupScope(override.getDedupScope());
-        }
-        if (override.getHealthOnError() != null) {
-            b.healthOnError(override.getHealthOnError());
-        }
-        if (override.getHealthGracePeriod() != null) {
-            b.healthGracePeriod(override.getHealthGracePeriod());
-        }
-        if (override.getMaxConsecutiveFailures() != null) {
-            b.maxConsecutiveFailures(override.getMaxConsecutiveFailures());
-        }
-        if (override.getRetry().hasAnyOverride()) {
-            RetryPolicy existing = b.build().retryPolicy();
-            b.retryPolicy(override.getRetry().applyTo(existing != null ? existing : DEFAULT_FEED_RETRY));
-        }
-        if (override.getHealthOnPause() != null) {
-            b.healthOnPause(override.getHealthOnPause());
-        }
-        if (override.getPauseGracePeriod() != null) {
-            b.pauseGracePeriod(override.getPauseGracePeriod());
+    }
+
+    private static <T> void ifSet(@Nullable T value, Consumer<? super T> option) {
+        if (value != null) {
+            option.accept(value);
         }
     }
 }

@@ -14,7 +14,7 @@ A feed's position is stored in Postgres and moves in the same transaction as you
 public class ReleasesFeed implements FeedHandler<FeedItem> {
     @Override
     public FeedSource source() {
-        return WebFeeds.atom("https://example.com/releases.atom");
+        return WebFeedSource.of("https://example.com/releases.atom");
     }
 
     @Override
@@ -24,7 +24,7 @@ public class ReleasesFeed implements FeedHandler<FeedItem> {
 
     @Override
     public void onEntry(FeedItem item, FeedContext ctx) {
-        ctx.draft(ReleasesHandler.class, item.id(), item.title()).dedupKey(item.id()).push();
+        ctx.push(ReleasesHandler.class, item.id(), item.title());
     }
 }
 ```
@@ -41,7 +41,7 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | Method | Purpose |
 |---|---|
 | `source()` | What to read; call `.map(...)` on a `CursorSource` or `AckSource` to transform entries without losing source capabilities |
-| `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` for tasks |
+| `onEntry`, `onPage` | Handle one entry or a whole page, with `ctx.connection()` for SQL and `ctx.push(...)` or `ctx.add(draft)` for tasks |
 | `accept`, `filterPage` | Drop entries in memory before database work; override `filterPage` when filtering needs the whole page at once |
 | `dedupKey` | Skip entries already seen, either permanently across pages (`DedupScope.PERSISTENT`, default, kept for `dedupRetention`) or per backward pass (`DedupScope.RUN`, crash-safe in Postgres and cleared when the pass completes) |
 | `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource` |
@@ -50,6 +50,12 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |
 | `configure` | `pageSize` (100), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
 
+A page is one transaction. The tasks it pushes go to Postgres together when the handler is done with it, and a partition
+reads on, page after page, until it has caught up. If the handler fails and the feed can reject entries
+(`PoisonPolicy.DEAD_LETTER`, an `AckSource`, or after `skipFailing`), Varde runs the page again in halves until the failing
+entries are alone. The handler then sees good entries more than once, but what it wrote for them is committed once, so keep
+anything else it does repeatable.
+
 While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `varde.feed` and `varde.partition`, plus
 `varde.replay` with the replay id during a replay poll, and restores the previous values afterward.
 
@@ -57,27 +63,40 @@ While `onEntry`, `onPage`, or `onDeadLetter` runs, Varde sets SLF4J MDC keys `va
 
 | Module | Sources |
 |---|---|
-| `varde-feed` | `SqlFeeds` (a database table; implements `ReverseCursorSource`) |
-| `varde-feed-web` | `WebFeeds`: Atom, RFC 5005 archive Atom (`atomArchive`), sequence-paged published feeds (`publishedFeed`), RSS, JSON Feed, JSON text sequences, NDJSON, server-sent events and HTTP APIs |
-| `varde-feed-kafka` | `KafkaFeeds` (implements `ReverseCursorSource`) |
-| `varde-feed-rabbitmq` | `RabbitFeeds` |
-| `varde-feed-sqs` | `SqsFeeds` |
+| `varde-feed` | `JdbcFeedSource` (a database table), `PartitionedSource` (partitions that come and go, each with a source of its own) |
+| `varde-feed-web` | `WebFeedSource` (Atom, RSS and JSON Feed), `AtomArchiveSource` (RFC 5005 archives), `PublishedFeedSource` (another Varde's published feed), `LogSource` (NDJSON and JSON text sequences, in a file or over HTTP), `SseSource` (server-sent events) and `HttpApiSource` (any HTTP API) |
+| `varde-feed-kafka` | `KafkaSource` |
+| `varde-feed-rabbitmq` | `RabbitMqSource` |
+| `varde-feed-sqs` | `SqsSource` |
 | `varde-feed-test` | `MemoryFeed`, `MemoryQueue`, `MemoryPubSub` and test kits for your own sources |
 
 Write your own by implementing one of these:
 
 - **`CursorSource`** can seek and replay. The cursor is stored with your writes. Under `PoisonPolicy.DEAD_LETTER`, or
-  when an operator calls `skipFailing`, a failing page falls back to per-entry savepoints so poison entries roll back,
-  invoke `onDeadLetter`, and let the rest of the page commit.
+  when an operator calls `skipFailing`, poison entries roll back, invoke `onDeadLetter`, and let the rest of the page
+  commit.
 - **`AckSource`** is for brokers. Messages are acknowledged after Postgres commits, so they can arrive twice but are never
   lost. A message that keeps failing stops its partition by default until you deploy a fix or call `skipFailing`.
   `PoisonPolicy.DEAD_LETTER` rejects it and moves on; use that only if you can do without the message or the broker keeps
-  rejected ones. SQS doesn't: a rejected message is deleted, unless you build the source with `leaveRejectedToRedrive()` and
-  the queue has a redrive policy.
+  rejected ones. SQS doesn't: a rejected message is deleted, unless the source has `leaveRejectedToRedrive(true)` and the
+  queue has a redrive policy.
 - **`LiveSource`** pushes entries as they happen.
 
+A source is made with `of(...)` and changed with methods that return a new one:
+
+```java
+KafkaSource.strings("orders", "kafka:9092").maxIdleConsumers(16);
+RabbitMqSource.of(connection, "orders").lanes(4).map(message -> json.readValue(message.getBody(), Order.class));
+SqsSource.of(sqs, queueUrl).lanes(2).map(message -> json.readValue(message.body(), Order.class));
+JdbcFeedSource.table(dataSource, "shop.orders o", "o.id", rs -> rs.getString("payload")).where("o.paid");
+```
+
 To reshape entries before they reach a handler, call `source.map(mapper)` on any `CursorSource` or `AckSource` (pass a
-second `cursorOf` function on a `Bounded` cursor source to keep replay support).
+second `cursorOf` function on a `Bounded` cursor source to keep replay support). An entry of an `AckSource` that the mapper
+can't decode is handled by the feed's `PoisonPolicy`.
+
+To read several addresses, or tables, as one feed, give each a partition with
+`PartitionedSource.of(partitions, codec, sourceOf)`. It asks for the partitions every `keeperInterval`.
 
 ### Web feeds
 
@@ -86,41 +105,60 @@ leaves out the headers you configured, such as `Authorization`, once a redirect 
 refuses an `HttpClient` of yours that follows redirects if you also configure headers. Links to older entries are followed
 only on the feed's own origin; `followOtherOrigins()` allows others, without your headers.
 
-For rotating tokens, pass a supplier instead of a static string: `header("Authorization", () -> "Bearer " + tokens.get())`
-or `headers(supplier)`. The supplier runs once per HTTP request and still follows the same-origin redirect rule.
+Give `HttpOption`s to a source to set headers, timeouts and limits:
 
-For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `WebFeeds.atomArchive(headUri)`. It walks
+```java
+WebFeedSource.of("https://example.com/feed.atom",
+    HttpOption.header("Authorization", () -> "Bearer " + tokens.get()), // asked for each request
+    HttpOption.timeout(Duration.ofSeconds(10)));
+```
+
+For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `AtomArchiveSource.of(headUri)`. It walks
 both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
 
 For Varde-to-Varde replication over HTTP, serve a published feed with `SequenceJsonFormat.of()` and read it with
-`WebFeeds.publishedFeed(endpoint, Payload.class)`. That pair supports forward and backward paging, bounds, time seek and
+`PublishedFeedSource.of(endpoint, Payload.class)`. That pair supports forward and backward paging, bounds, time seek and
 lag reporting.
 
+`LogSource.of(ByteLog.file(path), Framing.LINES, EntryDecoder.json(Order.class))` reads an NDJSON file;
+`ByteLog.http(address)` reads one over HTTP, by range.
+
 Documents, API responses and server-sent events may each be 8 MiB, and records of a log 16 MiB. Raise it with
-`maxDocumentSize`, `maxResponseSize`, `maxEventSize` or `maxRecordSize`.
+`HttpOption.maxSize` or `LogSource.withSizes`.
 
 ### Kafka
 
-Consumers are pooled and not shared between threads. Give your own deserializers as suppliers, so that each consumer gets its
-own. Instances you pass are used by all of them at the same time, and closed with the source.
+A node keeps a consumer for each partition it reads, up to `maxIdleConsumers` (8), so that the next read goes on with what
+Kafka has sent already. Raise it if a node reads more partitions than that. Consumers are not shared between threads, and
+each gets deserializers of its own from the suppliers you pass.
 
 ### Database tables
 
-`SqlFeeds.table` takes a table with its schema and an alias, such as `shop.orders o`. Counting how far a feed is behind gives
+`JdbcFeedSource.table` takes a table with its schema and an alias, such as `shop.orders o`. Counting how far a feed is behind gives
 up after `lagTimeout` (5 seconds).
 
 ## Operating feeds
 
-`feeds.admin()` is the operator API for every feed, by name, and `feeds.of(ReleasesFeed.class)` returns the same actions
-bound to one feed:
+`feeds.of(ReleasesFeed.class)`, or `feeds.feed("releases")` by name, returns a `FeedClient` for one feed. What it does, it
+does to every partition, unless you narrow it with `partition(name)`:
 
-- **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `resetAndRestart`
-- **Position:** `seek`, `seekToTime`, `resetToBeginning`, `resetToLatest`
-- **Look without moving:** `peekBeginning`, `peekCurrent`, `peekLatest`, `peekAt`, `peekBackward`, `status`, `history`
-- **Run again:** `replay` over a range of cursors or times, and `inject` to run entries of your own through the handler
+```java
+feeds.of(ReleasesFeed.class).pause("broker maintenance", "kari");
+feeds.of(ReleasesFeed.class).partition("eu").seek(Position.at(yesterday));
+```
 
-After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the new position; only `resetAndRestart` makes it
-scan backward again. A replay waits while its feed or partition is paused.
+- **Control:** `pause` (with a reason), `resume`, `pollNow`, `complete`, `reset`, `clearDeduplicationKeys`, `skipFailing`
+- **Position:** `seek(Position)`, where a position is `Position.BEGINNING`, `CURRENT`, `LATEST`, `Position.at(time)` or
+  `Position.cursor(text)`
+- **Look without moving:** `peek`, `peekBackward`, `status`, `history` (the latest 100 actions)
+- **Run again:** `replay` from one position to another, `cancelReplay` and `replays`, and `inject` to run entries of your
+  own through the handler
+
+`feeds.admin().statuses()` reads the status of every feed.
+
+After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the new position; only `reset` makes it
+scan backward again. A replay waits while its feed or partition is paused, and
+is listed for 30 days after it ended.
 
 `feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as
 a dashboard that shouldn't wait on a slow database. The feed metrics and the dashboard use it.
@@ -152,14 +190,14 @@ public class PayOrderHandler implements TopicHandler<PayOrder> {
 // Where the events go, in one place
 @Bean
 FeedPublication<OrderEvent> orderEventsPublication() {
-    return FeedPublication.of(OrderEvents.class, out -> out
+    return FeedPublication.of(OrderEvents.class)
         .to("kafka", KafkaSink.topic("orders", "kafka:9092"))               // varde-feed-kafka
         .serve("/feeds/orders.atom", AtomFormat.of("Orders", this::toItem)) // varde-feed-web
-        .retention(Duration.ofDays(30)));                                   // default 7 days
+        .retention(Duration.ofDays(30));                                    // default 7 days
 }
 
-private void toItem(FeedEvent<OrderEvent> event, FeedItem.Builder item) {
-    item.title("Order " + event.key() + " is " + event.value().status());
+private FeedItem toItem(FeedEvent<OrderEvent> event, FeedItem item) {
+    return item.title("Order " + event.key() + " is " + event.value().status());
 }
 ```
 
@@ -168,7 +206,7 @@ interface in another package, get it from `VardeFeeds`:
 
 ```java
 VardeFeeds feeds = VardeFeeds.builder()
-    .publish(OrderEvents.class, out -> out.to("kafka", KafkaSink.topic("orders", "kafka:9092")))
+    .publish(FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic("orders", "kafka:9092")))
     .build();
 Varde varde = Varde.builder(dataSource)
     .configure(feeds)
@@ -192,6 +230,9 @@ An event is stored in Postgres with the work it belongs to, and disappears if th
 | `@Transactional` method | `orderEvents.append(...)` | The Spring transaction |
 | `task.onCommit`, or your own JDBC transaction | `orderEvents.on(conn).append(...)` | That transaction |
 | Anywhere else | `orderEvents.append(...)` | Nothing: it is stored at once |
+
+To append many events, use `orderEvents.appendAll(events, OrderEvent::id)`, with a function that gives each its key. It
+stores them with one statement, which is many times faster than one at a time.
 
 A bare `append(...)` throws in workflow code, in a `FeedHandler` and in `task.onCommit`, where the event would be repeated or
 lost. On a thread the handler started, Varde can't tell which task it belongs to and stores the event at once, so use
@@ -239,7 +280,7 @@ Links in the document are made from the request's address, so behind a proxy set
 another web framework, call `feeds.serve(path, address, ifNoneMatch)` and write out the response. For another format,
 implement `FeedFormat`; `varde-feed-web` has `AtomFormat`, `JsonFeedFormat`, and `SequenceJsonFormat`.
 `SequenceJsonFormat` serves sequence-paged JSON (`?after=`, `?before=`, `?at=`, `?limit=0`) for consumers using
-`WebFeeds.publishedFeed(...)`.
+`PublishedFeedSource`.
 
 ### Order and retention
 
@@ -247,4 +288,4 @@ Every sink and document sees the events in the order they were committed. An eve
 is never missed.
 
 Events are deleted when their retention is over, even if a sink has not sent them. That sink then stops with an error
-instead of skipping them; `resetToBeginning` lets it go on with the oldest event left.
+instead of skipping them; `seek(Position.BEGINNING)` lets it go on with the oldest event left.

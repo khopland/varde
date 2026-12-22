@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.feed.FeedResponse;
+import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.FeedSink;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.VardeFeeds;
@@ -39,7 +40,7 @@ final class ServedFeedTest {
     private final FeedSink<String> sink = events -> events.forEach(e -> sunk.add(e.value()));
 
     private final VardeFeeds feeds = VardeFeeds.builder()
-        .publish(Releases.class, out -> out
+        .publish(FeedPublication.of(Releases.class)
             .to("list", sink)
             .serve("/releases.atom", AtomFormat.of("Releases & more", (event, item) -> item
                 .title(event.value())
@@ -48,7 +49,7 @@ final class ServedFeedTest {
             .serve("/releases.json", JsonFeedFormat.of("Releases", (event, item) -> item
                 .title(event.value())
                 .content("<b>" + event.value() + "</b>")))
-            .serve("/bare.atom", AtomFormat.of("Bare", (_event, _item) -> {}))
+            .serve("/bare.atom", AtomFormat.of("Bare", (_, item) -> item))
             .serve("/html.atom", AtomFormat.<String>of("Html", (event, item) -> item.content("<b>" + event.value() + "</b>"))
                 .withHtmlContent().withAuthor("Ann").withId("tag:example.com,2026:releases"))
             .eventsPerDocument(3))
@@ -92,7 +93,7 @@ final class ServedFeedTest {
             releases.append(null, titles.getLast());
         }
         for (String path : List.of("/releases.atom", "/releases.json?token=a%20b")) {
-            try (WebFeedSource reader = WebFeedSource.builder(URI.create(base + path)).build()) {
+            try (WebFeedSource reader = WebFeedSource.of(base + path)) {
                 Page<FeedItem, ItemCursor> page = reader.read("0", ItemCursor.BEGINNING, 100);
                 assertThat(page.entries()).as(path).extracting(FeedItem::title).containsExactlyElementsOf(titles);
                 assertThat(page.entries()).allSatisfy(item -> assertThat(item.id()).startsWith("urn:uuid:"));
@@ -102,12 +103,12 @@ final class ServedFeedTest {
                 titles.add("next");
             }
         }
-        try (WebFeedSource reader = WebFeedSource.builder(URI.create(base + "/releases.atom")).build()) {
+        try (WebFeedSource reader = WebFeedSource.of(base + "/releases.atom")) {
             FeedItem first = reader.read("0", ItemCursor.BEGINNING, 1).entries().getFirst();
             assertThat(first.link()).isEqualTo("https://example.com/r?a=1&b=1");
             assertThat(first.summary()).startsWith("summary of v1");
         }
-        try (WebFeedSource reader = WebFeedSource.builder(URI.create(base + "/releases.json")).build()) {
+        try (WebFeedSource reader = WebFeedSource.of(base + "/releases.json")) {
             assertThat(reader.read("0", ItemCursor.BEGINNING, 1).entries().getFirst().content()).startsWith("<b>v1");
         }
         assertThat(get("/releases.json?token=a%20b", null).body()).contains("token=a%20b&before=");
@@ -135,12 +136,12 @@ final class ServedFeedTest {
     void itemsStayReadableWithAwkwardTextAndLittleMapping() throws Exception {
         releases.append("key \u0001 1", "a \u0000 bell");
         String bare = get("/bare.atom", null).body();
-        assertThat(bare).contains("<title>key \uFFFD 1</title>").contains("<content>key \uFFFD 1</content>");
+        assertThat(bare).contains("<title>key \uFFFD 1</title>").contains("<content type=\"text\">key \uFFFD 1</content>");
         assertThat(get("/html.atom", null).body())
             .contains("<content type=\"html\">&lt;b&gt;a \uFFFD bell&lt;/b&gt;</content>")
             .contains("<name>Ann</name>").contains("<id>tag:example.com,2026:releases</id>");
         assertThat(get("/releases.json", null).body()).contains("\"content_text\"").doesNotContain("content_html");
-        try (WebFeedSource reader = WebFeedSource.builder(URI.create(base + "/bare.atom")).build()) {
+        try (WebFeedSource reader = WebFeedSource.of(base + "/bare.atom")) {
             assertThat(reader.read("0", ItemCursor.BEGINNING, 10).entries()).hasSize(1);
         }
     }

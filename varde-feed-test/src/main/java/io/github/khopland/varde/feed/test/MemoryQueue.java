@@ -6,7 +6,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.IntStream;
 
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
@@ -18,7 +17,7 @@ import io.github.khopland.varde.feed.source.Delivery;
  *
  * <pre>{@code
  * MemoryQueue<Order> orders = MemoryQueue.of(Duration.ofSeconds(30));
- * Feeds feeds = Feeds.of(Feed.builder("orders", orders).into(ORDERS, order -> Creation.of(order.id(), order)).build());
+ * VardeFeeds feeds = VardeFeeds.of(new OrdersFeed(orders)); // a FeedHandler whose source() returns orders
  * orders.send(new Order("o-1"));
  * }</pre>
  *
@@ -26,34 +25,30 @@ import io.github.khopland.varde.feed.source.Delivery;
  */
 public final class MemoryQueue<E> implements AckSource<E, Long> {
 
-    private record Message<E>(E entry, long visibleAt) {
-    }
+    private record Message<E>(E entry, long visibleAt) {}
 
-    private final int lanes;
+    private final List<String> lanes;
     private final Duration visibility;
     private final Map<Long, Message<E>> messages = new LinkedHashMap<>();
     private final List<E> deadLetters = new ArrayList<>();
     private long sequence;
 
     private MemoryQueue(int lanes, Duration visibility) {
-        if (lanes < 1) {
-            throw new IllegalArgumentException("A queue is read on at least one lane, not " + lanes);
-        }
         if (!visibility.isPositive()) {
             throw new IllegalArgumentException("The visibility timeout must be positive, not " + visibility);
         }
-        this.lanes = lanes;
+        this.lanes = AckSource.lanes(lanes);
         this.visibility = visibility;
     }
 
     /** A queue read on one lane, hiding what is received for {@code visibility}. */
     public static <E> MemoryQueue<E> of(Duration visibility) {
-        return new MemoryQueue<>(1, Objects.requireNonNull(visibility, "visibility"));
+        return withLanes(1, visibility);
     }
 
     /** A queue read on this many lanes at once across the cluster. */
     public static <E> MemoryQueue<E> withLanes(int lanes, Duration visibility) {
-        return new MemoryQueue<>(lanes, Objects.requireNonNull(visibility, "visibility"));
+        return new MemoryQueue<>(lanes, visibility);
     }
 
     /** Sends a message. */
@@ -80,7 +75,7 @@ public final class MemoryQueue<E> implements AckSource<E, Long> {
 
     @Override
     public List<String> partitions() {
-        return IntStream.range(0, lanes).mapToObj(String::valueOf).toList();
+        return lanes;
     }
 
     @Override

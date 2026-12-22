@@ -25,135 +25,111 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public abstract class CursorSourceTck<E, C> {
 
+    private interface Check<E, C> {
+        void run(CursorSource<E, C> source, String partition, List<String> appended) throws Exception;
+    }
+
     protected abstract CursorSource<E, C> newSource() throws Exception;
 
     protected abstract List<String> append(CursorSource<E, C> source, String partition, int count) throws Exception;
 
     protected abstract String id(E entry);
 
+    /** How long after an append its entries can be read. */
     protected Duration patience() {
         return Duration.ZERO;
     }
 
+    /** Runs {@code test} on a new source with these entries, if the source has the capability. */
+    private void with(Class<?> capability, int entries, Check<E, C> test) throws Exception {
+        try (CursorSource<E, C> source = newSource()) {
+            if (source.supports(capability)) {
+                source.open();
+                String partition = source.partitions().getFirst();
+                List<String> appended = entries == 0 ? List.of() : append(source, partition, entries);
+                Thread.sleep(patience());
+                test.run(source, partition, appended);
+            }
+        }
+    }
+
     @Test
     void emptyFeedKeepsCursor() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            source.open();
-            String partition = source.partitions().getFirst();
+        with(CursorSource.class, 0, (source, partition, _) -> {
             C begin = source.beginning(partition);
             Page<E, C> page = source.read(partition, begin, 10);
             assertThat(page.entries()).isEmpty();
             assertThat(page.next()).isEqualTo(begin);
-        }
+        });
     }
 
     @Test
     void readsEntriesInOrderAndRespectsPageSize() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            source.open();
-            String partition = source.partitions().getFirst();
-            List<String> expected = append(source, partition, 7);
-            waitIfNeeded();
-
+        with(CursorSource.class, 7, (source, partition, appended) -> {
             C cursor = source.beginning(partition);
             List<String> seen = new ArrayList<>();
-            int guard = 0;
-            while (seen.size() < expected.size() && guard++ < 20) {
+            for (int reads = 0; seen.size() < appended.size() && reads < 20; reads++) {
                 Page<E, C> page = source.read(partition, cursor, 3);
                 assertThat(page.entries()).hasSizeLessThanOrEqualTo(3);
-                for (E e : page.entries()) {
-                    seen.add(id(e));
-                }
+                seen.addAll(ids(page));
                 cursor = roundTrip(source.cursors(), page.next());
             }
-            assertThat(seen).containsExactlyElementsOf(expected);
-        }
+            assertThat(seen).containsExactlyElementsOf(appended);
+        });
     }
 
     @Test
     void readIsRepeatableFromSameCursor() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            source.open();
-            String partition = source.partitions().getFirst();
-            append(source, partition, 5);
-            waitIfNeeded();
-
+        with(CursorSource.class, 5, (source, partition, _) -> {
             C begin = source.beginning(partition);
             Page<E, C> first = source.read(partition, begin, 3);
             Page<E, C> second = source.read(partition, begin, 3);
-            assertThat(first.entries().stream().map(this::id).toList())
-                .containsExactlyElementsOf(second.entries().stream().map(this::id).toList());
+            assertThat(ids(first)).containsExactlyElementsOf(ids(second));
             assertThat(first.next()).isEqualTo(second.next());
-        }
+        });
     }
 
     @Test
     @SuppressWarnings("unchecked")
     void boundedCapabilityOrdersEntriesAndMatchesPageNext() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            if (!(source instanceof Bounded<?, ?> raw)) {
-                return;
-            }
-            Bounded<E, C> bounded = (Bounded<E, C>) raw;
-            source.open();
-            String partition = source.partitions().getFirst();
-            append(source, partition, 4);
-            waitIfNeeded();
-
-            C begin = source.beginning(partition);
-            Page<E, C> page = source.read(partition, begin, 4);
+        with(Bounded.class, 4, (source, partition, _) -> {
+            Bounded<E, C> bounded = (Bounded<E, C>) source;
+            C last = source.beginning(partition);
+            Page<E, C> page = source.read(partition, last, 4);
             assertThat(page.entries()).isNotEmpty();
-            C prev = begin;
-            for (E e : page.entries()) {
-                C after = bounded.after(partition, e);
-                assertThat(bounded.compare(partition, prev, after)).isLessThanOrEqualTo(0);
-                prev = after;
+            for (E entry : page.entries()) {
+                C after = bounded.after(partition, entry);
+                assertThat(bounded.compare(partition, last, after)).isLessThanOrEqualTo(0);
+                last = after;
             }
-            assertThat(bounded.compare(partition, prev, page.next())).isZero();
-        }
+            assertThat(bounded.compare(partition, last, page.next())).isZero();
+        });
     }
 
     @Test
     @SuppressWarnings("unchecked")
     void seeksToLatestSkipsExistingEntries() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            if (!(source instanceof SeeksToLatest<?> raw)) {
-                return;
-            }
-            SeeksToLatest<C> seeks = (SeeksToLatest<C>) raw;
-            source.open();
-            String partition = source.partitions().getFirst();
-            append(source, partition, 3);
-            waitIfNeeded();
-
-            C latest = roundTrip(source.cursors(), seeks.latest(partition));
-            Page<E, C> page = source.read(partition, latest, 10);
-            assertThat(page.entries()).isEmpty();
-        }
+        with(SeeksToLatest.class, 3, (source, partition, _) -> {
+            C latest = roundTrip(source.cursors(), ((SeeksToLatest<C>) source).latest(partition));
+            assertThat(source.read(partition, latest, 10).entries()).isEmpty();
+        });
     }
 
     @Test
     @SuppressWarnings("unchecked")
     void timeSeekableResolvesPastAndFuture() throws Exception {
-        try (CursorSource<E, C> source = newSource()) {
-            if (!(source instanceof TimeSeekable<?> raw)) {
-                return;
-            }
-            TimeSeekable<C> seekable = (TimeSeekable<C>) raw;
-            source.open();
-            String partition = source.partitions().getFirst();
-            Instant before = Instant.now().minusSeconds(60);
-            List<String> expected = append(source, partition, 3);
-            waitIfNeeded();
+        Instant before = Instant.now().minusSeconds(60);
+        with(TimeSeekable.class, 3, (source, partition, appended) -> {
+            TimeSeekable<C> seekable = (TimeSeekable<C>) source;
+            C past = roundTrip(source.cursors(), seekable.at(partition, before));
+            assertThat(ids(source.read(partition, past, 10))).containsExactlyElementsOf(appended);
+            C future = roundTrip(source.cursors(), seekable.at(partition, Instant.now().plusSeconds(3600)));
+            assertThat(source.read(partition, future, 10).entries()).isEmpty();
+        });
+    }
 
-            C fromPast = roundTrip(source.cursors(), seekable.at(partition, before));
-            Page<E, C> page = source.read(partition, fromPast, 10);
-            assertThat(page.entries().stream().map(this::id).toList()).containsExactlyElementsOf(expected);
-
-            C fromFuture = roundTrip(source.cursors(), seekable.at(partition, Instant.now().plusSeconds(3600)));
-            Page<E, C> empty = source.read(partition, fromFuture, 10);
-            assertThat(empty.entries()).isEmpty();
-        }
+    private List<String> ids(Page<E, C> page) {
+        return page.entries().stream().map(this::id).toList();
     }
 
     private C roundTrip(CursorCodec<C> codec, C cursor) {
@@ -162,12 +138,5 @@ public abstract class CursorSourceTck<E, C> {
         C decoded = codec.decode(encoded);
         assertThat(decoded).isEqualTo(cursor);
         return decoded;
-    }
-
-    private void waitIfNeeded() throws InterruptedException {
-        Duration d = patience();
-        if (!d.isZero() && !d.isNegative()) {
-            Thread.sleep(d.toMillis());
-        }
     }
 }

@@ -3,19 +3,21 @@ package io.github.khopland.varde.feed;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
-import java.time.Instant;
-import java.time.InstantSource;
+import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
@@ -48,12 +50,11 @@ final class FeedPollerAckTest {
     @BeforeEach
     void setUp() {
         DataSource ds = ext.dataSource();
-        SqlSchema schema = SqlSchema.of(ext.varde().schema());
-        store = new FeedStore(schema.wrap(ds), schema);
-        store.ensureFeeds(Map.of("acked", false), Instant.now());
-        feed = Feed.compile("acked", new AckedFeed(), FeedOptions.defaults());
+        store = new FeedStore(ds, SqlSchema.of(ext.varde().schema()), new Db(() -> Duration.ZERO));
+        store.create(List.of(FeedStore.Start.feed("acked", false)));
+        feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().build());
         Varde watched = watching(ext.varde());
-        poller = new FeedPoller(() -> true, () -> watched, () -> ds, () -> store, InstantSource::system, FeedObserver.NOOP);
+        poller = new FeedPoller(() -> true, watched, ds, store, FeedObserver.NOOP);
     }
 
     /** The engine, noting which pushers announce their tasks. */
@@ -65,8 +66,8 @@ final class FeedPollerAckTest {
             }
             List<String> pushed = new ArrayList<>();
             return Proxy.newProxyInstance(Varde.class.getClassLoader(), new Class<?>[] { Varde.Pusher.class }, (_, call, callArgs) -> {
-                if (call.getName().equals("push")) {
-                    pushed.add(((io.github.khopland.varde.TaskDraft<?>) callArgs[0]).identifier());
+                if (call.getName().equals("pushAll")) {
+                    ((List<?>) callArgs[0]).forEach(draft -> pushed.add(((TaskDraft<?>) draft).identifier()));
                 } else if (call.getName().equals("afterCommit")) {
                     announced.addAll(pushed);
                 }
@@ -88,16 +89,16 @@ final class FeedPollerAckTest {
         Task<String> task = (Task<String>) Proxy.newProxyInstance(Task.class.getClassLoader(), new Class<?>[] { Task.class },
             (_, method, _) -> switch (method.getName()) {
                 case "identifier" -> LANE;
-                case "failures" -> 0;
+                case "isCancelRequested" -> false;
                 case "push" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             });
-        return poller.handlePoll(feed, task);
+        return poller.handle(feed, task);
     }
 
     private int skipsLeft() throws Exception {
         try (Connection conn = ext.dataSource().getConnection(); var st = conn.createStatement();
-             var rs = st.executeQuery("SELECT skip_failing FROM " + ext.varde().schema() + ".feed WHERE feed_name = 'acked'")) {
+             var rs = st.executeQuery("SELECT skip_failing FROM " + ext.varde().schema() + ".feed WHERE feed_name = 'acked' AND partition_name = ''")) {
             assertThat(rs.next()).isTrue();
             return rs.getInt(1);
         }
@@ -113,7 +114,7 @@ final class FeedPollerAckTest {
     @Test
     void announcesOnlyWhatCommitted() throws Exception {
         onEntry = FeedPollerAckTest::push;
-        store.addSkipFailing("acked", 1, Instant.now());
+        store.allowSkips("acked", 1);
         queue.waiting.addAll(List.of("a", "poison", "b"));
         poll();
         assertThat(announced).containsExactly("a", "b");
@@ -124,12 +125,12 @@ final class FeedPollerAckTest {
 
     @Test
     void aSkipIsNotSpentByAPollThatRollsBack() throws Exception {
-        store.addSkipFailing("acked", 1, Instant.now());
+        store.allowSkips("acked", 1);
         onEntry = (entry, ctx) -> {
             push(entry, ctx);
             if (entry.equals("b")) {
                 // Fences the poll, so it can't commit.
-                store.setPaused("acked", LANE, true, null, null, Instant.now());
+                store.pause("acked", LANE, true, null, null);
             }
         };
         queue.waiting.addAll(List.of("poison", "b"));
@@ -140,7 +141,7 @@ final class FeedPollerAckTest {
         assertThat(announced).isEmpty();
         assertThat(store.history("acked", 10)).extracting(FeedHistoryEntry::action).doesNotContain("SKIPPED_FAILING");
 
-        store.setPaused("acked", LANE, false, null, null, Instant.now());
+        store.pause("acked", LANE, false, null, null);
         onEntry = FeedPollerAckTest::push;
         queue.waiting.addAll(List.of("poison", "b"));
         queue.settled.clear();
@@ -148,6 +149,33 @@ final class FeedPollerAckTest {
         assertThat(queue.settled).containsExactly("reject poison", "ack b");
         assertThat(skipsLeft()).isZero();
         assertThat(store.history("acked", 10)).extracting(FeedHistoryEntry::action).contains("SKIPPED_FAILING");
+    }
+
+    @Test
+    void aCommitThatFailsIsNotBlamedOnTheEntry() throws Exception {
+        feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build());
+        poller = new FeedPoller(() -> true, watching(ext.varde()), failingFirstCommit(ext.dataSource()), store, FeedObserver.NOOP);
+        onEntry = FeedPollerAckTest::push;
+        queue.waiting.add("a");
+        poll();
+        assertThat(queue.settled).containsExactly("ack a");
+        assertThat(store.row("acked", LANE)).extracting(FeedRow::ingested).isEqualTo(1L);
+        assertThat(announced).containsExactly("a");
+        assertThat(ext.varde().admin().stats("poller-out").ready()).isEqualTo(1);
+    }
+
+    private static DataSource failingFirstCommit(DataSource dataSource) {
+        AtomicBoolean failed = new AtomicBoolean();
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] { DataSource.class }, (_, method, args) -> {
+            Object result = invoke(method, dataSource, args);
+            return !(result instanceof Connection conn) ? result
+                : Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (_, call, callArgs) -> {
+                    if (call.getName().equals("commit") && failed.compareAndSet(false, true)) {
+                        throw new SQLException("the connection is gone");
+                    }
+                    return invoke(call, conn, callArgs);
+                });
+        });
     }
 
     private final class FakeQueue implements AckSource<String, String> {

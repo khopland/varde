@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.feed.FeedPublication;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
@@ -51,7 +52,7 @@ final class WorkflowEdgeCasesTest {
     private final List<String> feedRefusals = new CopyOnWriteArrayList<>();
 
     private final VardeFeeds feeds = VardeFeeds.builder()
-        .publish(OrderEvents.class, out -> out.to("mem", events -> events.forEach(e -> feedSent.add(e.value()))))
+        .publish(FeedPublication.of(OrderEvents.class).to("mem", events -> events.forEach(e -> feedSent.add(e.value()))))
         .build();
     private final OrderEvents orderEvents = feeds.publisher(OrderEvents.class);
 

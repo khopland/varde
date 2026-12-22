@@ -95,11 +95,6 @@ class FeedsUiTest {
             int idx = all.indexOf(entry);
             return idx >= 0 ? (long) (idx + 1) : 0L;
         }
-
-        @Override
-        public int compare(String partition, Long left, Long right) {
-            return Long.compare(left, right);
-        }
     }
 
     private final OutHandler out = new OutHandler();
@@ -123,13 +118,13 @@ class FeedsUiTest {
     }
 
     private PartitionStatus partition(String name) {
-        return feeds.admin().status("numbers").stream().filter(p -> p.partition().equals(name)).findFirst().orElseThrow();
+        return feeds.feed("numbers").status().partitions().stream().filter(p -> p.partition().equals(name)).findFirst().orElseThrow();
     }
 
     private long version(String partition) throws Exception {
         try (var conn = ext.dataSource().getConnection();
              var ps = conn.prepareStatement("SELECT version FROM " + ext.varde().schema()
-                 + ".feed_partition WHERE feed_name = 'numbers' AND partition_name = ?")) {
+                 + ".feed WHERE feed_name = 'numbers' AND partition_name = ?")) {
             ps.setString(1, partition);
             try (var rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
@@ -166,7 +161,7 @@ class FeedsUiTest {
 
             numbers.source.appendTo("a", List.of("a1"));
             numbers.source.appendTo("b", List.of("b1"));
-            feeds.admin().pollNow("numbers");
+            feeds.feed("numbers").pollNow();
             assertThat(received()).containsExactly("b1");
 
             assertThat(client.post("/api/feeds/numbers/partitions/a/resume").body()).isEqualTo("{\"resumed\":true}");
@@ -177,7 +172,7 @@ class FeedsUiTest {
             assertThat(resumed.pausedBy()).isNull();
             assertThat(received()).containsExactly("a1");
         });
-        assertThat(feeds.admin().history("numbers", 2)).extracting(h -> h.action(), h -> h.partition(), h -> h.detail())
+        assertThat(feeds.feed("numbers").history(2)).extracting(h -> h.action(), h -> h.partition(), h -> h.detail())
             .containsExactly(
                 tuple("RESUME", "a", "dashboard"),
                 tuple("PAUSE", "a", "dashboard: bad data"));
@@ -191,11 +186,11 @@ class FeedsUiTest {
             withServer(elsewhere, client -> {
                 client.post("/api/feeds/numbers/pause");
                 client.post("/api/feeds/numbers/partitions/b/pause");
-                assertThat(feeds.admin().feedStatus("numbers").paused()).isTrue();
-                assertThat(feeds.admin().feedStatus("numbers").pausedBy()).isEqualTo("dashboard");
+                assertThat(feeds.feed("numbers").status().paused()).isTrue();
+                assertThat(feeds.feed("numbers").status().pausedBy()).isEqualTo("dashboard");
                 numbers.source.appendTo("a", List.of("a1"));
                 numbers.source.appendTo("b", List.of("b1"));
-                feeds.admin().pollNow("numbers");
+                feeds.feed("numbers").pollNow();
                 assertThat(received()).isEmpty();
 
                 // Its feed is still paused, so there is nothing to run yet
@@ -204,7 +199,7 @@ class FeedsUiTest {
                 assertThat(received()).isEmpty();
 
                 assertThat(client.post("/api/feeds/numbers/resume").body()).isEqualTo("{\"resumed\":true}");
-                assertThat(feeds.admin().feedStatus("numbers").pausedAt()).isNull();
+                assertThat(feeds.feed("numbers").status().pausedAt()).isNull();
                 assertThat(received()).containsExactly("a1");
 
                 client.post("/api/feeds/numbers/partitions/b/resume");
@@ -215,19 +210,19 @@ class FeedsUiTest {
 
     @Test
     void unknownFeedsAndPartitionsAreLeftAlone() throws Exception {
-        int before = feeds.admin().history("numbers", 100).size();
+        int before = feeds.feed("numbers").history(100).size();
         withServer(ext.varde(), client -> {
             assertThat(client.post("/api/feeds/nope/pause").body()).isEqualTo("{\"paused\":false}");
             assertThat(client.post("/api/feeds/numbers/partitions/nope/pause").body()).isEqualTo("{\"paused\":false}");
             assertThat(client.post("/api/feeds/numbers/partitions/a/b/pause").statusCode()).isEqualTo(404);
         });
-        assertThat(feeds.admin().history("numbers", 100)).hasSize(before);
+        assertThat(feeds.feed("numbers").history(100)).hasSize(before);
     }
 
     @Test
     void aResumeThatCannotPushItsPollsChangesNothing() throws Exception {
         received();
-        feeds.admin().pause("numbers", "a", "maintenance", "ops");
+        feeds.feed("numbers").partition("a").pause("maintenance", "ops");
         long version = version("a");
         String queue = ext.varde().schema() + ".run_queue";
         withServer(ext.varde(), client -> {
@@ -242,7 +237,7 @@ class FeedsUiTest {
         assertThat(partition("a").partitionPaused()).isTrue();
         assertThat(partition("a").pausedReason()).isEqualTo("maintenance");
         assertThat(version("a")).isEqualTo(version);
-        assertThat(feeds.admin().history("numbers", 1).getFirst().action()).isEqualTo("PAUSE");
+        assertThat(feeds.feed("numbers").history(1).getFirst().action()).isEqualTo("PAUSE");
     }
 
     @Test

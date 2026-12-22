@@ -16,6 +16,7 @@ import io.github.khopland.varde.feed.FeedOptions;
 import io.github.khopland.varde.feed.FeedStatus;
 import io.github.khopland.varde.feed.PartitionStatus;
 import io.github.khopland.varde.feed.PeekPage;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
@@ -76,7 +77,7 @@ final class FeedAdvancedFeaturesTest {
         );
 
     private void pollFeedOnce(String feedName) {
-        feeds.admin().pollNow(feedName);
+        feeds.feed(feedName).pollNow();
         try (var _ = ext.tester().claimOnly("feed." + feedName)) {
             ext.tester().awaitIdle();
         }
@@ -101,7 +102,7 @@ final class FeedAdvancedFeaturesTest {
         assertThat(dedupOut).containsExactly("a#1", "b#3", "c#5");
 
         // Clear dedup keys and append "a#6": now accepted
-        int cleared = feeds.admin().clearDeduplicationKeys("dedup");
+        int cleared = feeds.feed("dedup").clearDeduplicationKeys();
         assertThat(cleared).isEqualTo(3);
 
         dedupSource.append(new Entry("a", 6));
@@ -109,9 +110,9 @@ final class FeedAdvancedFeaturesTest {
         ext.tester().drainOnly(DedupOutHandler.class);
         assertThat(dedupOut).containsExactly("a#1", "b#3", "c#5", "a#6");
 
-        // resetAndRestart clears dedup keys and replays from beginning
+        // reset clears dedup keys and replays from beginning
         dedupOut.clear();
-        feeds.admin().resetAndRestart("dedup");
+        feeds.feed("dedup").reset();
         pollFeedOnce("dedup");
         pollFeedOnce("dedup");
         pollFeedOnce("dedup");
@@ -128,7 +129,7 @@ final class FeedAdvancedFeaturesTest {
         ext.tester().drainOnly(OnceOutHandler.class);
         assertThat(onceOut).containsExactly("o1#1", "o2#2", "o3#3");
 
-        PartitionStatus onceStatus = feeds.admin().status("once").getFirst();
+        PartitionStatus onceStatus = feeds.feed("once").status().partitions().getFirst();
         assertThat(onceStatus.completed()).isTrue();
         assertThat(onceStatus.completedAt()).isNotNull();
 
@@ -143,18 +144,18 @@ final class FeedAdvancedFeaturesTest {
         pollFeedOnce("stop");
         ext.tester().drainOnly(StopOutHandler.class);
         assertThat(stopOut).containsExactly("s1#1", "s2#2");
-        assertThat(feeds.admin().status("stop").getFirst().completed()).isTrue();
+        assertThat(feeds.feed("stop").status().partitions().getFirst().completed()).isTrue();
 
-        // 3) Manual complete stops a running feed, and resetAndRestart re-enables it
-        feeds.admin().complete("dedup");
-        assertThat(feeds.admin().status("dedup").getFirst().completed()).isTrue();
+        // 3) Manual complete stops a running feed, and reset re-enables it
+        feeds.feed("dedup").complete();
+        assertThat(feeds.feed("dedup").status().partitions().getFirst().completed()).isTrue();
         dedupSource.append(new Entry("after-complete", 99));
         pollFeedOnce("dedup");
         ext.tester().drainOnly(DedupOutHandler.class);
         assertThat(dedupOut).isEmpty();
 
-        feeds.admin().resetAndRestart("dedup");
-        assertThat(feeds.admin().status("dedup").getFirst().completed()).isFalse();
+        feeds.feed("dedup").reset();
+        assertThat(feeds.feed("dedup").status().partitions().getFirst().completed()).isFalse();
         pollFeedOnce("dedup");
         ext.tester().drainOnly(DedupOutHandler.class);
         assertThat(dedupOut).containsExactly("after-complete#99");
@@ -168,8 +169,8 @@ final class FeedAdvancedFeaturesTest {
             btfSource.append(new Entry("f" + i, i));
         }
         // Reset both feeds now that entries exist so initial cursor = latest (5)
-        feeds.admin().resetAndRestart("back");
-        feeds.admin().resetAndRestart("btf");
+        feeds.feed("back").reset();
+        feeds.feed("btf").reset();
 
         // BACKWARD_ONCE: reads 5,4 then 3,2 then 1, then marks completed
         pollFeedOnce("back");
@@ -177,7 +178,7 @@ final class FeedAdvancedFeaturesTest {
         pollFeedOnce("back");
         ext.tester().drainOnly(BackOutHandler.class);
         assertThat(backOut).containsExactly("b5#5", "b4#4", "b3#3", "b2#2", "b1#1");
-        assertThat(feeds.admin().status("back").getFirst().completed()).isTrue();
+        assertThat(feeds.feed("back").status().partitions().getFirst().completed()).isTrue();
 
         // BACKWARD_THEN_FORWARD: scans 5..1 backward, switches to forward cursor 5 (initialScanDone=true)
         pollFeedOnce("btf");
@@ -186,7 +187,7 @@ final class FeedAdvancedFeaturesTest {
         ext.tester().drainOnly(BtfOutHandler.class);
         assertThat(btfOut).containsExactly("f5#5", "f4#4", "f3#3", "f2#2", "f1#1");
 
-        PartitionStatus btfStatus = feeds.admin().status("btf").getFirst();
+        PartitionStatus btfStatus = feeds.feed("btf").status().partitions().getFirst();
         assertThat(btfStatus.completed()).isFalse();
         assertThat(btfStatus.initialScanDone()).isTrue();
         assertThat(btfStatus.cursor()).isEqualTo("5");
@@ -201,16 +202,16 @@ final class FeedAdvancedFeaturesTest {
     @Test
     void injectAppliesFilterAndMutualDeduplicationWithoutMovingCursor() {
         pubSource.append(List.of(new Entry("k1", 1), new Entry("k2", 2)));
-        String cursorBefore = feeds.admin().status("pub").getFirst().cursor();
+        String cursorBefore = feeds.feed("pub").status().partitions().getFirst().cursor();
 
         // Inject: k1 emitted, skip-1 filtered, k1 dup skipped
-        int emitted = feeds.admin().inject("pub", List.of(
+        int emitted = feeds.of(PubFeed.class).inject(List.of(
             new Entry("k1", 100),
             new Entry("skip-1", 101),
             new Entry("k1", 102)
         ));
         assertThat(emitted).isEqualTo(1);
-        assertThat(feeds.admin().status("pub").getFirst().cursor()).isEqualTo(cursorBefore);
+        assertThat(feeds.feed("pub").status().partitions().getFirst().cursor()).isEqualTo(cursorBefore);
 
         ext.tester().drainOnly(PubOutHandler.class);
         assertThat(pubOut).containsExactly("k1#100");
@@ -224,59 +225,59 @@ final class FeedAdvancedFeaturesTest {
     @Test
     void startPausedPauseMetadataFeedStatusAndReadOnlyPeek() {
         // Per-feed startPaused(true) started paused
-        FeedStatus status = feeds.admin().feedStatus("paused-feed");
+        FeedStatus status = feeds.feed("paused-feed").status();
         assertThat(status.paused()).isTrue();
         assertThat(status.direction()).isEqualTo(FeedDirection.FORWARD);
         assertThat(status.deduplicated()).isFalse();
 
         // Pause with metadata updates FeedStatus and PartitionStatus
-        feeds.admin().pause("dedup", "upstream outage", "oncall");
-        FeedStatus dedupStatus = feeds.admin().feedStatus("dedup");
+        feeds.feed("dedup").pause("upstream outage", "oncall");
+        FeedStatus dedupStatus = feeds.feed("dedup").status();
         assertThat(dedupStatus.paused()).isTrue();
         assertThat(dedupStatus.pausedAt()).isNotNull();
         assertThat(dedupStatus.pausedReason()).isEqualTo("upstream outage");
         assertThat(dedupStatus.pausedBy()).isEqualTo("oncall");
         assertThat(dedupStatus.deduplicated()).isTrue();
 
-        feeds.admin().pause("dedup", FeedSource.SINGLE, "partition hold", "alice");
-        PartitionStatus part = feeds.admin().status("dedup").getFirst();
+        feeds.feed("dedup").partition(FeedSource.SINGLE).pause("partition hold", "alice");
+        PartitionStatus part = feeds.feed("dedup").status().partitions().getFirst();
         assertThat(part.paused()).isTrue();
         assertThat(part.pausedReason()).isEqualTo("partition hold");
         assertThat(part.pausedBy()).isEqualTo("alice");
 
-        feeds.admin().resume("dedup");
-        feeds.admin().resume("dedup", FeedSource.SINGLE);
-        assertThat(feeds.admin().feedStatus("dedup").paused()).isFalse();
-        assertThat(feeds.admin().feedStatus("dedup").pausedReason()).isNull();
+        feeds.feed("dedup").resume();
+        feeds.feed("dedup").partition(FeedSource.SINGLE).resume();
+        assertThat(feeds.feed("dedup").status().paused()).isFalse();
+        assertThat(feeds.feed("dedup").status().pausedReason()).isNull();
 
         // Read-only peek operations never move cursor or emit tasks
         pausedSource.append(List.of(new Entry("p1", 1), new Entry("p2", 2), new Entry("p3", 3), new Entry("p4", 4)));
-        String cursorBefore = feeds.admin().status("paused-feed").getFirst().cursor();
+        String cursorBefore = feeds.feed("paused-feed").status().partitions().getFirst().cursor();
 
-        PeekPage<?> beginning = feeds.admin().peekBeginning("paused-feed", FeedSource.SINGLE, 2);
+        PeekPage<?> beginning = feeds.feed("paused-feed").partition(FeedSource.SINGLE).peek(Position.BEGINNING, 2);
         assertThat(beginning.entries()).hasSize(2);
         assertThat(beginning.nextCursor()).isEqualTo("2");
         assertThat(beginning.more()).isTrue();
 
-        PeekPage<?> at2 = feeds.admin().peekAt("paused-feed", FeedSource.SINGLE, "2", 2);
+        PeekPage<?> at2 = feeds.feed("paused-feed").partition(FeedSource.SINGLE).peek(Position.cursor("2"), 2);
         assertThat(at2.entries()).hasSize(2);
         assertThat(at2.nextCursor()).isEqualTo("4");
 
-        PeekPage<?> back = feeds.admin().peekBackward("paused-feed", FeedSource.SINGLE, "4", 2);
+        PeekPage<?> back = feeds.feed("paused-feed").partition(FeedSource.SINGLE).peekBackward(Position.cursor("4"), 2);
         assertThat(back.entries()).hasSize(2);
         assertThat(back.nextCursor()).isEqualTo("2");
 
-        PeekPage<?> current = feeds.admin().peekCurrent("paused-feed", FeedSource.SINGLE, 3);
+        PeekPage<?> current = feeds.feed("paused-feed").partition(FeedSource.SINGLE).peek(Position.CURRENT, 3);
         assertThat(current.entries()).hasSize(3);
 
-        assertThat(feeds.admin().status("paused-feed").getFirst().cursor()).isEqualTo(cursorBefore);
+        assertThat(feeds.feed("paused-feed").status().partitions().getFirst().cursor()).isEqualTo(cursorBefore);
         assertThat(pausedOut).isEmpty();
 
-        // Global startNewFeedsPaused(true) starts new feeds paused, unless overridden with startPaused(false)
+        // Global defaultFeedOptions(options -> options.startPaused(true)) starts new feeds paused, unless overridden with startPaused(false)
         MemoryFeed<Entry> globalSrc = MemoryFeed.of();
         MemoryFeed<Entry> optOutSrc = MemoryFeed.of();
         VardeFeeds f1 = VardeFeeds.builder()
-            .startNewFeedsPaused(true)
+            .defaultFeedOptions(options -> options.startPaused(true))
             .handler(new GlobalPausedFeed(globalSrc))
             .handler(new GlobalOptOutFeed(optOutSrc))
             .build();
@@ -287,13 +288,13 @@ final class FeedAdvancedFeaturesTest {
                 .handler(new GlobalPausedOutHandler())
                 .build()) {
             v1.start();
-            assertThat(f1.admin().feedStatus("global-paused-feed").paused()).isTrue();
-            assertThat(f1.admin().feedStatus("global-optout-feed").paused()).isFalse();
-            f1.admin().resume("global-paused-feed");
+            assertThat(f1.feed("global-paused-feed").status().paused()).isTrue();
+            assertThat(f1.feed("global-optout-feed").status().paused()).isFalse();
+            f1.feed("global-paused-feed").resume();
         }
 
         VardeFeeds f2 = VardeFeeds.builder()
-            .startNewFeedsPaused(true)
+            .defaultFeedOptions(options -> options.startPaused(true))
             .handler(new GlobalPausedFeed(globalSrc))
             .build();
         try (Varde v2 = Varde.builder(ext.dataSource())
@@ -303,7 +304,7 @@ final class FeedAdvancedFeaturesTest {
                 .handler(new GlobalPausedOutHandler())
                 .build()) {
             v2.start();
-            assertThat(f2.admin().feedStatus("global-paused-feed").paused()).isFalse();
+            assertThat(f2.feed("global-paused-feed").status().paused()).isFalse();
         }
     }
 

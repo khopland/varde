@@ -16,15 +16,9 @@ import java.util.UUID;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Ordering;
-import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads)
@@ -33,13 +27,7 @@ import org.slf4j.LoggerFactory;
  */
 final class UiQueries {
 
-    private static final Logger log = LoggerFactory.getLogger(UiQueries.class);
     private static final int QUERY_TIMEOUT_SECONDS = 5;
-    /** Who the pause of a feed is by, next to the reason the operator gave. */
-    static final String PAUSED_BY = "dashboard";
-    /** A feed's polls are tasks of this topic, with the partition as identifier and payload. */
-    private static final String FEED_TOPIC_PREFIX = "feed.";
-    private static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
     private static final int MAX_PAYLOAD_PREVIEW_BYTES = 64 * 1024;
 
     private UiQueries() {}
@@ -111,61 +99,6 @@ final class UiQueries {
         List<FlowStateRow> state,
         List<FlowSignalRow> signals,
         List<FlowRunRow> children
-    ) {}
-
-    record FeedSummaryRow(
-        String feedName,
-        boolean paused,
-        int skipFailing,
-        int partitionCount,
-        int pausedPartitions,
-        int failingPartitions,
-        long itemsIngested,
-        long itemsRejected,
-        @Nullable Instant lastPolledAt,
-        @Nullable Instant lastMovedAt,
-        Instant updatedAt
-    ) {}
-
-    record FeedPartitionRow(
-        String partitionName,
-        @Nullable String cursorValue,
-        long version,
-        boolean paused,
-        long itemsIngested,
-        long itemsRejected,
-        int failures,
-        @Nullable Instant failingSince,
-        @Nullable String lastError,
-        @Nullable Instant lastPolledAt,
-        @Nullable Instant lastMovedAt
-    ) {}
-
-    record FeedReplayRow(
-        String id,
-        String partitionName,
-        String fromCursor,
-        String toCursor,
-        String currentCursor,
-        String status,
-        long itemsReplayed,
-        Instant createdAt,
-        @Nullable Instant finishedAt
-    ) {}
-
-    record FeedHistoryRow(
-        long id,
-        @Nullable String partitionName,
-        String action,
-        @Nullable String detail,
-        Instant occurredAt
-    ) {}
-
-    record FeedDetail(
-        FeedSummaryRow summary,
-        List<FeedPartitionRow> partitions,
-        List<FeedReplayRow> replays,
-        List<FeedHistoryRow> history
     ) {}
 
     record ScheduleRow(
@@ -483,299 +416,6 @@ final class UiQueries {
         }
     }
 
-    /**
-     * Each feed with totals over its partitions. {@code partitionFilter} goes into the partition aggregate and
-     * {@code tail} after the join, so a single feed's summary only reads that feed's partitions.
-     */
-    private static String feedSummarySql(String partitionFilter, String tail) {
-        return """
-            SELECT f.feed_name,
-                   f.paused,
-                   f.skip_failing,
-                   COALESCE(p.partition_count, 0),
-                   COALESCE(p.paused_partitions, 0),
-                   COALESCE(p.failing_partitions, 0),
-                   COALESCE(p.items_ingested, 0),
-                   COALESCE(p.items_rejected, 0),
-                   p.last_polled_at,
-                   p.last_moved_at,
-                   f.updated_at
-              FROM varde.feed f
-              LEFT JOIN (
-                  SELECT feed_name,
-                         count(*)::int AS partition_count,
-                         count(*) FILTER (WHERE paused)::int AS paused_partitions,
-                         count(*) FILTER (WHERE failures > 0)::int AS failing_partitions,
-                         COALESCE(sum(items_ingested), 0)::bigint AS items_ingested,
-                         COALESCE(sum(items_rejected), 0)::bigint AS items_rejected,
-                         max(last_polled_at) AS last_polled_at,
-                         max(last_moved_at) AS last_moved_at
-                    FROM varde.feed_partition
-                   WHERE replay_id = ''%s
-                   GROUP BY feed_name
-              ) p ON p.feed_name = f.feed_name
-             %s
-            """.formatted(partitionFilter, tail);
-    }
-
-    static List<FeedSummaryRow> listFeeds(DataSource ds) {
-        String sql = feedSummarySql("", "ORDER BY f.feed_name ASC\n LIMIT 500");
-        List<FeedSummaryRow> rows = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    rows.add(readFeedSummary(rs));
-                }
-            }
-            return rows;
-        } catch (SQLException e) {
-            throw new VardeException("Failed to list feeds", e);
-        }
-    }
-
-    static @Nullable FeedDetail loadFeedDetail(DataSource ds, String feedName) {
-        String summarySql = feedSummarySql(" AND feed_name = ?", "WHERE f.feed_name = ?");
-        try (Connection conn = ds.getConnection()) {
-            FeedSummaryRow summary;
-            try (PreparedStatement ps = conn.prepareStatement(summarySql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setString(1, feedName);
-                ps.setString(2, feedName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    summary = readFeedSummary(rs);
-                }
-            }
-
-            List<FeedPartitionRow> partitions = new ArrayList<>();
-            String partSql = """
-                SELECT partition_name, cursor_value, version, paused, items_ingested, items_rejected,
-                       failures, failing_since, last_error, last_polled_at, last_moved_at
-                  FROM varde.feed_partition
-                 WHERE feed_name = ? AND replay_id = ''
-                 ORDER BY partition_name ASC
-                 LIMIT 1000
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(partSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setString(1, feedName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Timestamp failingSince = rs.getTimestamp(8);
-                        Timestamp polled = rs.getTimestamp(10);
-                        Timestamp moved = rs.getTimestamp(11);
-                        partitions.add(new FeedPartitionRow(
-                            rs.getString(1),
-                            rs.getString(2),
-                            rs.getLong(3),
-                            rs.getBoolean(4),
-                            rs.getLong(5),
-                            rs.getLong(6),
-                            rs.getInt(7),
-                            failingSince != null ? failingSince.toInstant() : null,
-                            rs.getString(9),
-                            polled != null ? polled.toInstant() : null,
-                            moved != null ? moved.toInstant() : null
-                        ));
-                    }
-                }
-            }
-
-            List<FeedReplayRow> replays = new ArrayList<>();
-            String repSql = """
-                SELECT replay_id, partition_name, lower_cursor_value, upper_cursor_value, cursor_value,
-                       replay_status, items_ingested, created_at, completed_at
-                  FROM varde.feed_partition
-                 WHERE feed_name = ? AND replay_id <> ''
-                 ORDER BY created_at DESC
-                 LIMIT 50
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(repSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setString(1, feedName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        Timestamp fin = rs.getTimestamp(9);
-                        replays.add(new FeedReplayRow(
-                            rs.getString(1),
-                            rs.getString(2),
-                            rs.getString(3),
-                            rs.getString(4),
-                            rs.getString(5),
-                            feedReplayStatusName(rs.getShort(6)),
-                            rs.getLong(7),
-                            rs.getTimestamp(8).toInstant(),
-                            fin != null ? fin.toInstant() : null
-                        ));
-                    }
-                }
-            }
-
-            List<FeedHistoryRow> history = new ArrayList<>();
-            String histSql = """
-                SELECT id, partition_name, action, detail, occurred_at
-                  FROM varde.feed_history
-                 WHERE feed_name = ?
-                 ORDER BY occurred_at DESC, id DESC
-                 LIMIT 100
-                """;
-            try (PreparedStatement ps = conn.prepareStatement(histSql)) {
-                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                ps.setString(1, feedName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        history.add(new FeedHistoryRow(
-                            rs.getLong(1),
-                            rs.getString(2),
-                            rs.getString(3),
-                            rs.getString(4),
-                            rs.getTimestamp(5).toInstant()
-                        ));
-                    }
-                }
-            }
-
-            return new FeedDetail(summary, partitions, replays, history);
-        } catch (SQLException e) {
-            throw new VardeException("Failed to load feed detail", e);
-        }
-    }
-
-    /**
-     * Pauses or resumes a feed, or one partition of it, as {@code VardeFeeds} does: the flags, the history
-     * and, on resume, the polls of what may run again are one transaction. A partition's version goes up,
-     * so a poll that is under way can't commit over the change.
-     *
-     * @return false if there is no such feed or partition
-     */
-    static boolean setFeedPaused(
-        DataSource ds, Varde varde, String feedName, @Nullable String partitionName, boolean paused, @Nullable String reason
-    ) {
-        boolean known;
-        boolean woken = false;
-        try (Connection conn = ds.getConnection()) {
-            boolean autoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                known = updateFeedPaused(conn, feedName, partitionName, paused, reason);
-                Varde.Pusher pusher = varde.on(conn);
-                if (known) {
-                    String detail = reason == null ? PAUSED_BY : PAUSED_BY + ": " + reason;
-                    insertFeedHistory(conn, feedName, partitionName, paused ? "PAUSE" : "RESUME", detail);
-                    if (!paused) {
-                        woken = pushFeedPolls(conn, pusher, feedName, partitionName);
-                    }
-                }
-                conn.commit();
-                pusher.afterCommit();
-            } catch (Throwable t) {
-                try {
-                    conn.rollback();
-                } catch (SQLException e) {
-                    t.addSuppressed(e);
-                }
-                throw t;
-            } finally {
-                conn.setAutoCommit(autoCommit);
-            }
-        } catch (SQLException e) {
-            throw new VardeException("Failed to " + (paused ? "pause" : "resume") + " feed " + feedName, e);
-        }
-        if (woken) {
-            runPollsNow(varde, feedName, partitionName);
-        }
-        return known;
-    }
-
-    private static boolean updateFeedPaused(
-        Connection conn, String feedName, @Nullable String partitionName, boolean paused, @Nullable String reason
-    ) throws SQLException {
-        String sql = partitionName == null
-            ? """
-                UPDATE varde.feed
-                   SET paused = ?, paused_at = CASE WHEN ? THEN now() END, paused_reason = ?, paused_by = ?,
-                       updated_at = now()
-                 WHERE feed_name = ?
-                """
-            : """
-                UPDATE varde.feed_partition
-                   SET paused = ?, paused_at = CASE WHEN ? THEN now() END, paused_reason = ?, paused_by = ?,
-                       version = version + 1, updated_at = now()
-                 WHERE feed_name = ? AND partition_name = ? AND replay_id = ''
-                """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setBoolean(1, paused);
-            ps.setBoolean(2, paused);
-            ps.setString(3, paused ? reason : null);
-            ps.setString(4, paused ? PAUSED_BY : null);
-            ps.setString(5, feedName);
-            if (partitionName != null) {
-                ps.setString(6, partitionName);
-            }
-            return ps.executeUpdate() > 0;
-        }
-    }
-
-    /** Pushes a poll for each partition that may run; one that has a poll waiting keeps just that. */
-    private static boolean pushFeedPolls(
-        Connection conn, Varde.Pusher pusher, String feedName, @Nullable String partitionName
-    ) throws SQLException {
-        String sql = """
-            SELECT p.partition_name
-              FROM varde.feed_partition p
-              JOIN varde.feed f ON f.feed_name = p.feed_name
-             WHERE p.feed_name = ? AND p.replay_id = '' AND (?::text IS NULL OR p.partition_name = ?)
-               AND NOT f.paused AND NOT p.paused AND NOT p.completed
-               AND EXISTS (SELECT 1 FROM varde.topic t WHERE t.name = ?)
-            """;
-        List<TaskDraft<String>> polls = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setString(1, feedName);
-            ps.setString(2, partitionName);
-            ps.setString(3, partitionName);
-            ps.setString(4, FEED_TOPIC_PREFIX + feedName);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    polls.add(TaskDraft.builderInternal(FEED_TOPIC_PREFIX + feedName, STRING_TYPE, rs.getString(1))
-                        .coalesce().build());
-                }
-            }
-        }
-        pusher.pushAll(polls);
-        return !polls.isEmpty();
-    }
-
-    /** Pulls forward polls that were scheduled for later, as a paused partition's is. */
-    private static void runPollsNow(Varde varde, String feedName, @Nullable String partitionName) {
-        try {
-            varde.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT).runNow(
-                VardeAdmin.Selector.builder(FEED_TOPIC_PREFIX + feedName).identifier(partitionName).limit(10_000).build());
-        } catch (RuntimeException e) {
-            // The feed is resumed all the same, and is polled when its polls are due
-            log.warn("Resumed feed '{}', but could not run its polls at once", feedName, e);
-        }
-    }
-
-    private static void insertFeedHistory(
-        Connection conn, String feedName, @Nullable String partitionName, String action, String detail
-    ) throws SQLException {
-        String sql = "INSERT INTO varde.feed_history (feed_name, partition_name, action, detail) VALUES (?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            ps.setString(1, feedName);
-            ps.setString(2, partitionName);
-            ps.setString(3, action);
-            ps.setString(4, detail);
-            ps.executeUpdate();
-        }
-    }
-
     static List<ScheduleRow> listSchedules(DataSource ds) {
         String sql = """
             SELECT name, topic_name, identifier, cron_expr, interval_ms, zone_id,
@@ -863,24 +503,6 @@ final class UiQueries {
         );
     }
 
-    private static FeedSummaryRow readFeedSummary(ResultSet rs) throws SQLException {
-        Timestamp polled = rs.getTimestamp(9);
-        Timestamp moved = rs.getTimestamp(10);
-        return new FeedSummaryRow(
-            rs.getString(1),
-            rs.getBoolean(2),
-            rs.getInt(3),
-            rs.getInt(4),
-            rs.getInt(5),
-            rs.getInt(6),
-            rs.getLong(7),
-            rs.getLong(8),
-            polled != null ? polled.toInstant() : null,
-            moved != null ? moved.toInstant() : null,
-            rs.getTimestamp(11).toInstant()
-        );
-    }
-
     private static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {
         if (bytes == null) {
             return null;
@@ -960,15 +582,6 @@ final class UiQueries {
             case 1 -> "FAILED";
             case 2 -> "SKIPPED";
             case 3 -> "TIMED_OUT";
-            default -> "STATUS_" + code;
-        };
-    }
-
-    private static String feedReplayStatusName(short code) {
-        return switch (code) {
-            case 0 -> "RUNNING";
-            case 1 -> "COMPLETED";
-            case 2 -> "CANCELLED";
             default -> "STATUS_" + code;
         };
     }

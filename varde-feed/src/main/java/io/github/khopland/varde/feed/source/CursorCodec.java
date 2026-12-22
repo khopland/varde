@@ -18,35 +18,17 @@ public interface CursorCodec<C> {
     C decode(String text);
 
     static CursorCodec<String> text() {
-        return new CursorCodec<>() {
-            @Override
-            public String encode(String cursor) {
-                return Objects.requireNonNull(cursor, "cursor");
-            }
-
-            @Override
-            public String decode(String text) {
-                return Objects.requireNonNull(text, "text");
-            }
-        };
+        return of(cursor -> cursor, text -> text);
     }
 
     static CursorCodec<Long> number() {
-        return new CursorCodec<>() {
-            @Override
-            public String encode(Long cursor) {
-                return Long.toString(Objects.requireNonNull(cursor, "cursor"));
+        return of(cursor -> Long.toString(cursor), text -> {
+            try {
+                return Long.valueOf(text);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Invalid numeric cursor: '" + text + "'", e);
             }
-
-            @Override
-            public Long decode(String text) {
-                try {
-                    return Long.parseLong(Objects.requireNonNull(text, "text"));
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException("Invalid numeric cursor: '" + text + "'", e);
-                }
-            }
-        };
+        });
     }
 
     static <C> CursorCodec<C> of(Function<C, String> encode, Function<String, C> decode) {

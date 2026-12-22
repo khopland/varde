@@ -73,7 +73,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
             "io/github/khopland/varde/db/V002__varde_recurring.sql",
             "io/github/khopland/varde/db/V003__varde_feed.sql",
-            "io/github/khopland/varde/feed/sql/advance_partition.sql",
+            "io/github/khopland/varde/feed/sql/advance.sql",
             "io/github/khopland/varde/db/V004__varde_workflow.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
@@ -146,7 +146,7 @@ class VardeRuntimeHintsTest {
         }
         assertThat(records).contains(
             VardeAdminController.DiscardDeadLettersRequest.class.getName(),
-            VardeFeedAdminController.SeekTimeRequest.class.getName(),
+            VardeFeedAdminController.SeekRequest.class.getName(),
             VardeFeedAdminController.ReplayRequest.class.getName(),
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities",

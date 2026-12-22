@@ -27,12 +27,12 @@ import org.jspecify.annotations.Nullable;
  * Sends the events of a published feed to a Kafka topic:
  *
  * <pre>{@code
- * FeedPublication.of(OrderEvents.class, out -> out.to("kafka", KafkaSink.topic("orders", "kafka:9092")));
+ * FeedPublication.of(OrderEvents.class).to("kafka", KafkaSink.topic("orders", "kafka:9092"));
  * }</pre>
  *
  * <p>A record's key is the event's key, so Kafka keeps one key's events in one partition, in order. Its
  * value is the event as the engine's payload codec wrote it (JSON with the Spring Boot starter) unless
- * {@link Builder#value} says otherwise, and its timestamp is when the event was appended. The headers
+ * {@link #value} says otherwise, and its timestamp is when the event was appended. The headers
  * {@value #EVENT_ID_HEADER} and {@value #POSITION_HEADER} hold {@link FeedEvent#id()} and
  * {@link FeedEvent#position()} as text.
  *
@@ -50,58 +50,53 @@ public final class KafkaSink<E> implements FeedSink<E> {
     /** Header with the event's position in the published feed. */
     public static final String POSITION_HEADER = "varde-event-position";
 
-    private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
-
     private final String topic;
     private final Supplier<? extends Producer<String, byte[]>> producers;
     private final boolean ownsProducer;
     private final Function<FeedEvent<E>, byte[]> value;
     private @Nullable Producer<String, byte[]> producer;
 
-    private KafkaSink(Builder<E> builder) {
-        this.topic = builder.topic;
-        this.producers = builder.producers;
-        this.ownsProducer = builder.ownsProducer;
-        this.value = builder.value;
+    KafkaSink(String topic, Supplier<? extends Producer<String, byte[]>> producers, boolean ownsProducer, Function<FeedEvent<E>, byte[]> value) {
+        this.topic = Objects.requireNonNull(topic, "topic");
+        this.producers = producers;
+        this.ownsProducer = ownsProducer;
+        this.value = Objects.requireNonNull(value, "value");
     }
 
     /** Sends to {@code topic} with a producer of its own. */
     public static <E> KafkaSink<E> topic(String topic, String bootstrapServers) {
-        return topic(topic, Map.of(
-            ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, Objects.requireNonNull(bootstrapServers, "bootstrapServers")));
+        return topic(topic, Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers));
     }
 
-    /** Sends to {@code topic} with a producer of its own, made from {@code config}. */
+    /** Sends to {@code topic} with a producer of its own, made from {@code config} on the first send and closed with the feeds. */
     public static <E> KafkaSink<E> topic(String topic, Map<String, ?> config) {
-        return KafkaSink.<E>builder(topic, config).build();
+        Map<String, Object> copy = Map.copyOf(config);
+        return new KafkaSink<>(topic, () -> new KafkaProducer<>(copy, new StringSerializer(), new ByteArraySerializer()), true, FeedEvent::encoded);
     }
 
     /** Sends to {@code topic} with the application's {@code producer}, which the sink never closes. */
     public static <E> KafkaSink<E> topic(String topic, Producer<String, byte[]> producer) {
-        return KafkaSink.<E>builder(topic, producer).build();
-    }
-
-    /** Starts a sink with a producer of its own, made from {@code config} on the first send and closed with the feeds. */
-    public static <E> Builder<E> builder(String topic, Map<String, ?> config) {
-        Map<String, Object> copy = Map.copyOf(Objects.requireNonNull(config, "config"));
-        return new Builder<>(topic, () -> new KafkaProducer<>(copy, new StringSerializer(), new ByteArraySerializer()), true);
-    }
-
-    /** Starts a sink with the application's {@code producer}, which the sink never closes. */
-    public static <E> Builder<E> builder(String topic, Producer<String, byte[]> producer) {
         Objects.requireNonNull(producer, "producer");
-        return new Builder<>(topic, () -> producer, false);
+        return new KafkaSink<>(topic, () -> producer, false, FeedEvent::encoded);
+    }
+
+    /**
+     * This sink writing record values this way, for consumers that expect something else than the engine's payload
+     * codec writes: another format, or plain JSON when the codec compresses or encrypts.
+     */
+    public KafkaSink<E> value(Function<FeedEvent<E>, byte[]> value) {
+        return new KafkaSink<>(topic, producers, ownsProducer, value);
     }
 
     /** Sends every event, then waits until Kafka has acknowledged them all. */
     @Override
     public void send(List<FeedEvent<E>> events) throws Exception {
         Producer<String, byte[]> to = producer();
-        AtomicReference<@Nullable Failure> first = new AtomicReference<>();
+        AtomicReference<@Nullable IllegalStateException> refused = new AtomicReference<>();
         List<Future<RecordMetadata>> sent = new ArrayList<>(events.size());
         try {
             for (FeedEvent<E> event : events) {
-                if (first.get() != null) {
+                if (refused.get() != null) {
                     break;
                 }
                 ProducerRecord<String, byte[]> record = new ProducerRecord<>(
@@ -110,7 +105,8 @@ public final class KafkaSink<E> implements FeedSink<E> {
                     .add(EVENT_ID_HEADER, event.id().toString().getBytes(StandardCharsets.UTF_8))
                     .add(POSITION_HEADER, Long.toString(event.position()).getBytes(StandardCharsets.UTF_8));
                 sent.add(to.send(record, (_, error) -> {
-                    if (error != null && first.compareAndSet(null, new Failure(event.position(), error))) {
+                    if (error != null && refused.compareAndSet(null, new IllegalStateException("Kafka topic " + topic
+                        + " did not take event " + event.position() + ": " + error, error))) {
                         abandon(to); // from this callback, so that nothing queued behind the event is sent before it
                     }
                 }));
@@ -121,18 +117,9 @@ public final class KafkaSink<E> implements FeedSink<E> {
             }
         } catch (Exception e) {
             abandon(to);
-            if (first.get() == null) {
-                throw e;
-            }
-        }
-        Failure failure = first.get();
-        if (failure != null) {
-            throw new IllegalStateException("Kafka topic " + topic + " did not take event "
-                + failure.position() + ": " + failure.error(), failure.error());
+            throw Objects.requireNonNullElse(refused.get(), e);
         }
     }
-
-    private record Failure(long position, Exception error) {}
 
     /** Closes the sink's own producer without sending what it has queued. The next send makes a new one. */
     @SuppressWarnings("ReferenceEquality")
@@ -165,35 +152,7 @@ public final class KafkaSink<E> implements FeedSink<E> {
             producer = null;
         }
         if (ownsProducer && closing != null) {
-            closing.close(CLOSE_TIMEOUT);
-        }
-    }
-
-    /** Configures a {@link KafkaSink}. */
-    public static final class Builder<E> {
-
-        private final String topic;
-        private final Supplier<? extends Producer<String, byte[]>> producers;
-        private final boolean ownsProducer;
-        private Function<FeedEvent<E>, byte[]> value = FeedEvent::encoded;
-
-        Builder(String topic, Supplier<? extends Producer<String, byte[]>> producers, boolean ownsProducer) {
-            this.topic = Objects.requireNonNull(topic, "topic");
-            this.producers = producers;
-            this.ownsProducer = ownsProducer;
-        }
-
-        /**
-         * Writes record values, for consumers that expect something else than the engine's payload
-         * codec writes: another format, or plain JSON when the codec compresses or encrypts.
-         */
-        public Builder<E> value(Function<FeedEvent<E>, byte[]> value) {
-            this.value = Objects.requireNonNull(value, "value");
-            return this;
-        }
-
-        public KafkaSink<E> build() {
-            return new KafkaSink<>(this);
+            closing.close(Duration.ofSeconds(10));
         }
     }
 }

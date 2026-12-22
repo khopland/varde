@@ -30,4 +30,13 @@ public interface FeedSource extends AutoCloseable {
     default String description() {
         return getClass().getSimpleName();
     }
+
+    /**
+     * Whether this source has a capability, which is an interface it implements: {@link ReverseCursorSource},
+     * {@link SeeksToLatest}, {@link TimeSeekable}, {@link Bounded} or {@link Lag}. For a wrapper that declares more than
+     * what it wraps has.
+     */
+    default boolean supports(Class<?> capability) {
+        return capability.isInstance(this);
+    }
 }

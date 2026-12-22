@@ -1,12 +1,10 @@
 package io.github.khopland.varde.feed.web;
 
 import java.io.StringWriter;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 
 import javax.xml.stream.XMLOutputFactory;
 import javax.xml.stream.XMLStreamException;
@@ -28,37 +26,26 @@ import org.jspecify.annotations.Nullable;
  * }</pre>
  *
  * <p>The mapper gets each event with an item that has its id and time, and its key (or else its id) as
- * the title. Text is written as text, so readers show markup in it literally; see {@link #withHtmlContent}.
+ * the title, and returns the item to write. Text is written as text, so readers show markup in it literally; see {@link #withHtmlContent}.
  *
  * @param <E> event type
  */
-public final class AtomFormat<E> implements FeedFormat<E> {
+public record AtomFormat<E>(
+    String title,
+    BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper,
+    String author,
+    @Nullable String id,
+    boolean htmlContent
+) implements FeedFormat<E> {
 
-    private final String title;
-    private final BiConsumer<? super FeedEvent<E>, ? super FeedItem.Builder> mapper;
-    private final String author;
-    private final @Nullable String id;
-    private final boolean htmlContent;
-
-    private AtomFormat(
-        String title,
-        BiConsumer<? super FeedEvent<E>, ? super FeedItem.Builder> mapper,
-        String author,
-        @Nullable String id,
-        boolean htmlContent
-    ) {
-        this.title = Objects.requireNonNull(title, "title");
-        this.mapper = Objects.requireNonNull(mapper, "mapper");
-        this.author = Objects.requireNonNull(author, "author");
-        this.id = id;
-        this.htmlContent = htmlContent;
+    public AtomFormat {
+        Objects.requireNonNull(title, "title");
+        Objects.requireNonNull(mapper, "mapper");
+        Objects.requireNonNull(author, "author");
     }
 
     /** A feed called {@code title}, which also stands as its author unless {@link #withAuthor} names one. */
-    public static <E> AtomFormat<E> of(
-        String title,
-        BiConsumer<? super FeedEvent<E>, ? super FeedItem.Builder> mapper
-    ) {
+    public static <E> AtomFormat<E> of(String title, BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper) {
         return new AtomFormat<>(title, mapper, title, null, false);
     }
 
@@ -93,17 +80,14 @@ public final class AtomFormat<E> implements FeedFormat<E> {
         xml.writeDefaultNamespace(XmlFeeds.ATOM);
         element(xml, "id", id != null ? id : derivedId(page.feed()));
         element(xml, "title", title);
-        element(xml, "updated", page.updated().toString());
+        element(xml, "updated", page.updated());
         xml.writeStartElement("author");
         element(xml, "name", author);
         xml.writeEndElement();
-        link(xml, "self", page.address().toString());
-        URI older = page.older();
-        if (older != null) {
-            link(xml, "next", older.toString());
-        }
+        link(xml, "self", page.address());
+        link(xml, "next", page.older());
         for (FeedEvent<E> event : page.events()) {
-            entry(xml, Items.of(event, mapper));
+            entry(xml, item(event, mapper));
         }
         xml.writeEndElement();
         xml.writeEndDocument();
@@ -111,32 +95,24 @@ public final class AtomFormat<E> implements FeedFormat<E> {
         return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** What a format writes for an event. */
+    static <E> FeedItem item(FeedEvent<E> event, BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper) {
+        String id = "urn:uuid:" + event.id();
+        return mapper.apply(event, new FeedItem(id, event.publishedAt(), event.publishedAt(),
+            Objects.requireNonNullElse(event.key(), id), null, null, null, ""));
+    }
+
     private void entry(XMLStreamWriter xml, FeedItem item) throws XMLStreamException {
         String itemTitle = Objects.requireNonNullElse(item.title(), item.id());
+        boolean bare = item.content() == null && item.link() == null; // an entry needs a link or content
         xml.writeStartElement("entry");
         element(xml, "id", item.id());
         element(xml, "title", itemTitle);
-        element(xml, "updated", item.time().toString());
-        Instant published = item.published();
-        if (published != null) {
-            element(xml, "published", published.toString());
-        }
-        String link = item.link();
-        if (link != null) {
-            link(xml, "alternate", link);
-        }
-        if (item.summary() != null) {
-            element(xml, "summary", item.summary());
-        }
-        String content = item.content();
-        if (content != null) {
-            xml.writeStartElement("content");
-            xml.writeAttribute("type", htmlContent ? "html" : "text");
-            xml.writeCharacters(valid(content));
-            xml.writeEndElement();
-        } else if (link == null) {
-            element(xml, "content", itemTitle); // an entry needs a link or content
-        }
+        element(xml, "updated", item.time());
+        element(xml, "published", item.published());
+        link(xml, "alternate", item.link());
+        element(xml, "summary", item.summary());
+        element(xml, "content", bare ? itemTitle : item.content(), "type", htmlContent && !bare ? "html" : "text");
         xml.writeEndElement();
     }
 
@@ -144,16 +120,22 @@ public final class AtomFormat<E> implements FeedFormat<E> {
         return "urn:uuid:" + UUID.nameUUIDFromBytes(("varde-feed:" + feed).getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void link(XMLStreamWriter xml, String rel, String href) throws XMLStreamException {
-        xml.writeEmptyElement("link");
-        xml.writeAttribute("rel", rel);
-        xml.writeAttribute("href", valid(href));
+    private static void link(XMLStreamWriter xml, String rel, @Nullable Object href) throws XMLStreamException {
+        if (href != null) {
+            element(xml, "link", "", "rel", rel, "href", href.toString());
+        }
     }
 
-    private static void element(XMLStreamWriter xml, String name, String text) throws XMLStreamException {
-        xml.writeStartElement(name);
-        xml.writeCharacters(valid(text));
-        xml.writeEndElement();
+    /** An element with these attributes, names and values in turn, unless there is nothing to say. */
+    private static void element(XMLStreamWriter xml, String name, @Nullable Object text, String... attributes) throws XMLStreamException {
+        if (text != null) {
+            xml.writeStartElement(name);
+            for (int i = 0; i < attributes.length; i += 2) {
+                xml.writeAttribute(attributes[i], valid(attributes[i + 1]));
+            }
+            xml.writeCharacters(valid(text.toString()));
+            xml.writeEndElement();
+        }
     }
 
     /** Replaces characters XML has no way to write, one of which would make the whole document unreadable. */

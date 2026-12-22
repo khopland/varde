@@ -2,6 +2,8 @@ package io.github.khopland.varde.feed.web;
 
 import java.nio.charset.StandardCharsets;
 
+import tools.jackson.databind.json.JsonMapper;
+
 /**
  * What a framed record of a {@link LogSource} becomes: text, a parsed JSON value, a protobuf
  * message. A record that can't be decoded fails its read, which is retried with backoff, so the
@@ -20,8 +22,8 @@ public interface EntryDecoder<E> {
         return record -> new String(record, StandardCharsets.UTF_8);
     }
 
-    /** Records as they are. */
-    static EntryDecoder<byte[]> bytes() {
-        return record -> record;
+    /** Records as JSON values, read with Jackson's shared mapper. */
+    static <E> EntryDecoder<E> json(Class<E> type) {
+        return record -> JsonMapper.shared().readValue(record, type);
     }
 }

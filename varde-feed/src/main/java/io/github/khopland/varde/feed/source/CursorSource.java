@@ -22,23 +22,20 @@ public interface CursorSource<E, C> extends FeedSource {
     Page<E, C> read(String partition, C cursor, int max) throws Exception;
 
     /**
-     * Returns a view of this source whose entries are transformed by {@code mapper}, preserving
-     * {@link ReverseCursorSource}, {@link SeeksToLatest}, {@link TimeSeekable}, and {@link Lag}
-     * capabilities if this source implements them.
+     * This source with its entries transformed by {@code mapper}. It {@linkplain #supports supports} what this source
+     * does, except {@link Bounded}: for that, use {@link #map(Function, Function)}.
      */
     default <T> CursorSource<T, C> map(Function<? super E, ? extends T> mapper) {
-        return MappedSources.mapCursor(this, mapper, null);
+        return new MappedSources.Cursors<>(this, mapper, null);
     }
 
     /**
-     * Returns a view of this source whose entries are transformed by {@code mapper}, also preserving
-     * {@link Bounded} when this source is bounded by deriving each mapped entry's cursor with
-     * {@code cursorOf}.
+     * This source with its entries transformed by {@code mapper}, whose cursors {@code cursorOf} tells.
      */
     default <T> CursorSource<T, C> map(
         Function<? super E, ? extends T> mapper,
         Function<? super T, ? extends C> cursorOf
     ) {
-        return MappedSources.mapCursor(this, mapper, cursorOf);
+        return new MappedSources.Cursors<>(this, mapper, cursorOf);
     }
 }

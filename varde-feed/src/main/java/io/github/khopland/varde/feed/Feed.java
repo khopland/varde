@@ -2,24 +2,36 @@ package io.github.khopland.varde.feed;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.feed.source.AckSource;
+import io.github.khopland.varde.feed.source.Bounded;
+import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.LiveBridge;
 import io.github.khopland.varde.feed.source.LiveSource;
+import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.ReverseCursorSource;
+import io.github.khopland.varde.feed.source.SeeksToLatest;
+import io.github.khopland.varde.feed.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Immutable compiled descriptor of a {@link FeedHandler} registered on {@link VardeFeeds}.
+ * A {@link FeedHandler} registered on {@link VardeFeeds}, with its options resolved.
  *
  * @param <E> feed entry type
  */
@@ -27,133 +39,97 @@ public final class Feed<E> {
 
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_PARTITION_LENGTH = 120;
-    public static final int DEFAULT_PAGE_SIZE = FeedOptions.DEFAULT_PAGE_SIZE;
-    public static final Duration DEFAULT_POLL_INTERVAL = FeedOptions.DEFAULT_POLL_INTERVAL;
-    public static final int DEFAULT_CONCURRENCY = FeedOptions.DEFAULT_CONCURRENCY;
 
-    static final String TOPIC_PREFIX = "feed.";
+    static final TypeRef<String> POLL_PAYLOAD = TypeRef.of(String.class);
     private static final String NO_STAGING = "in a FeedHandler, whose entries commit before the poll task does: "
         + "write on ctx.connection()";
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
-    private static final Set<Class<?>> FEED_SPI_BASES = Set.of(FeedHandler.class);
-
     private static final Duration DEDUP_REFRESH = Duration.ofDays(1);
+    private static final Logger log = LoggerFactory.getLogger(Feed.class);
 
     private final String name;
-    private final String topicName;
     private final FeedHandler<E> handler;
     private final FeedSource source;
     private final FeedOptions options;
     private final FeedDirection direction;
-    private final boolean hasDeduplication;
-    private final boolean hasStopWhen;
+    private final boolean deduplicates;
+    private final boolean stops;
 
-    private Feed(
-        String name,
-        FeedHandler<E> handler,
-        FeedSource source,
-        FeedOptions options,
-        FeedDirection direction,
-        boolean hasDeduplication,
-        boolean hasStopWhen
-    ) {
+    @SuppressWarnings("unchecked")
+    Feed(String name, FeedHandler<E> handler, FeedOptions options) {
         this.name = name;
-        this.topicName = TOPIC_PREFIX + name;
         this.handler = handler;
-        this.source = source;
         this.options = options;
-        this.direction = direction;
-        this.hasDeduplication = hasDeduplication;
-        this.hasStopWhen = hasStopWhen;
+        FeedSource declared = Objects.requireNonNull(handler.source(), "FeedHandler '" + name + "' returned null from source()");
+        this.source = declared instanceof LiveSource<?> live ? LiveBridge.of((LiveSource<E>) live) : declared;
+        this.direction = Objects.requireNonNull(handler.direction(), "FeedHandler '" + name + "' returned null from direction()");
+        Class<?> type = SpecResolver.unwrapProxy(handler.getClass());
+        this.deduplicates = overrides(type, "dedupKey", Object.class);
+        this.stops = overrides(type, "stopWhen", Object.class);
+        if (!acknowledged() && !(source instanceof CursorSource<?, ?>)) {
+            throw new IllegalArgumentException("Feed '" + name + "' source must implement CursorSource, AckSource, or LiveSource: "
+                + source.getClass().getName());
+        }
+        check(direction == FeedDirection.FORWARD || !acknowledged(), "reads an AckSource and only supports FeedDirection.FORWARD");
+        check(!direction.startsBackward() || source.supports(ReverseCursorSource.class),
+            "requires a ReverseCursorSource for direction " + direction);
+        check(options.poisonPolicy() != PoisonPolicy.DEAD_LETTER || !isRelay(), "is a sink relay, which can't dead-letter an entry");
+        check(!stops || !acknowledged(), "reads an AckSource and does not support stopWhen");
+        check(Proxy.isProxyClass(type) || overrides(type, "onEntry", Object.class, FeedContext.class)
+                || overrides(type, "onPage", List.class, FeedContext.class),
+            "must override onEntry(entry, ctx) or onPage(entries, ctx) in " + type.getName());
+    }
+
+    private void check(boolean ok, String problem) {
+        if (!ok) {
+            throw new IllegalStateException("Feed '" + name + "' " + problem);
+        }
+    }
+
+    private static boolean overrides(Class<?> type, String method, Class<?>... parameters) {
+        try {
+            return !Proxy.isProxyClass(type) && type.getMethod(method, parameters).getDeclaringClass() != FeedHandler.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
     }
 
     /** Resolves the persisted feed name for a {@link FeedHandler} class. */
     static String resolveName(Class<?> handlerClass) {
-        String name = SpecResolver.resolveName(
-            Objects.requireNonNull(handlerClass, "handlerClass"),
-            FeedHandler.class,
-            FEED_SPI_BASES
-        );
-        return checkName(name, handlerClass.getName());
+        return checkName(SpecResolver.resolveName(Objects.requireNonNull(handlerClass, "handlerClass"), FeedHandler.class,
+            Set.of(FeedHandler.class)), handlerClass.getName());
     }
 
     static String checkName(String name, Object from) {
         if (!NAME_PATTERN.matcher(name).matches()) {
-            throw new IllegalArgumentException(
-                "Feed name must match [a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}, not '" + name
-                    + "' (from " + from + ")");
+            throw new IllegalArgumentException("Feed name must match " + NAME_PATTERN + ", not '" + name + "' (from " + from + ")");
         }
         return name;
     }
 
-    /** Compiles and validates a {@link FeedHandler} with resolved {@link FeedOptions}. */
-    @SuppressWarnings("unchecked")
-    static <E> Feed<E> compile(String name, FeedHandler<E> handler, FeedOptions options) {
-        Objects.requireNonNull(handler, "handler");
-        Objects.requireNonNull(options, "options");
-
-        FeedSource rawSource = Objects.requireNonNull(handler.source(),
-            "FeedHandler '" + name + "' returned null from source()");
-        FeedSource effectiveSource;
-        if (rawSource instanceof CursorSource<?, ?> || rawSource instanceof AckSource<?, ?>) {
-            effectiveSource = rawSource;
-        } else if (rawSource instanceof LiveSource<?> live) {
-            effectiveSource = LiveBridge.builder((LiveSource<E>) live).build();
-        } else {
+    static String checkPartition(String partition) {
+        if (Objects.requireNonNull(partition, "partition").isBlank() || partition.length() > MAX_PARTITION_LENGTH) {
             throw new IllegalArgumentException(
-                "Feed '" + name + "' source must implement CursorSource, AckSource, or LiveSource: "
-                    + rawSource.getClass().getName());
+                "Partition name must be 1.." + MAX_PARTITION_LENGTH + " non-blank characters, not '" + partition + "'");
         }
-
-        boolean ack = effectiveSource instanceof AckSource<?, ?>;
-        FeedDirection direction = Objects.requireNonNull(handler.direction(),
-            "FeedHandler '" + name + "' returned null from direction()");
-        if (direction != FeedDirection.FORWARD && ack) {
-            throw new IllegalStateException(
-                "Feed '" + name + "' reads an AckSource and only supports FeedDirection.FORWARD");
+        if (partition.startsWith(VardeFeeds.REPLAY_LANE_PREFIX)) {
+            throw new IllegalArgumentException("Partition name cannot start with '" + VardeFeeds.REPLAY_LANE_PREFIX
+                + "' (reserved for replays): '" + partition + "'");
         }
-        if (direction.startsBackward() && !(effectiveSource instanceof ReverseCursorSource<?, ?>)) {
-            throw new IllegalStateException(
-                "Feed '" + name + "' requires a ReverseCursorSource for direction " + direction);
-        }
-        if (options.poisonPolicy() == PoisonPolicy.DEAD_LETTER && handler instanceof RelayHandler<?>) {
-            throw new IllegalStateException(
-                "Feed '" + name + "' is a sink relay, which can't dead-letter an entry");
-        }
-
-        Class<?> unwrapped = SpecResolver.unwrapProxy(handler.getClass());
-        boolean isJdkProxy = Proxy.isProxyClass(unwrapped);
-        boolean overridesEntry = isJdkProxy || overridesMethod(unwrapped, "onEntry", Object.class, FeedContext.class);
-        boolean overridesPage = isJdkProxy || overridesMethod(unwrapped, "onPage", List.class, FeedContext.class);
-        if (!overridesEntry && !overridesPage) {
-            throw new IllegalStateException(
-                "FeedHandler '" + name + "' (" + unwrapped.getName()
-                    + ") must override onEntry(entry, ctx) or onPage(entries, ctx)");
-        }
-        boolean hasDedup = !isJdkProxy && overridesMethod(unwrapped, "dedupKey", Object.class);
-        boolean hasStop = !isJdkProxy && overridesMethod(unwrapped, "stopWhen", Object.class);
-        if (hasStop && ack) {
-            throw new IllegalStateException(
-                "Feed '" + name + "' reads an AckSource and does not support stopWhen");
-        }
-
-        return new Feed<>(name, handler, effectiveSource, options, direction, hasDedup, hasStop);
-    }
-
-    private static boolean overridesMethod(Class<?> type, String methodName, Class<?>... paramTypes) {
-        try {
-            return type.getMethod(methodName, paramTypes).getDeclaringClass() != FeedHandler.class;
-        } catch (NoSuchMethodException e) {
-            return false;
-        }
+        return partition;
     }
 
     public String name() {
         return name;
     }
 
+    /** The topic whose tasks poll this feed; a task's identifier is the partition. */
     public String topicName() {
-        return topicName;
+        return topicName(name);
+    }
+
+    static String topicName(String feed) {
+        return "feed." + feed;
     }
 
     public FeedSource source() {
@@ -164,129 +140,79 @@ public final class Feed<E> {
         return options;
     }
 
-    public boolean acknowledged() {
-        return source instanceof AckSource<?, ?>;
-    }
-
-    public int pageSize() {
-        return options.pageSize();
-    }
-
-    public Duration pollInterval() {
-        return options.pollInterval();
-    }
-
-    public int concurrency() {
-        return options.concurrency();
-    }
-
-    public PoisonPolicy poisonPolicy() {
-        return options.poisonPolicy();
-    }
-
-    /** How long after an entry was last seen its deduplication key is kept. */
-    public Duration dedupRetention() {
-        return options.dedupRetention();
-    }
-
-    public DedupScope dedupScope() {
-        return options.dedupScope();
-    }
-
-    public FeedHealthAction healthOnError() {
-        return options.healthOnError();
-    }
-
-    public Duration healthGracePeriod() {
-        return options.healthGracePeriod();
-    }
-
-    public int maxConsecutiveFailures() {
-        return options.maxConsecutiveFailures();
-    }
-
-    /** How long a key goes unrefreshed while its entry is still seen, so that seeing it isn't a write each time. */
-    Duration dedupRefresh() {
-        Duration half = dedupRetention().dividedBy(2);
-        return half.compareTo(DEDUP_REFRESH) < 0 ? half : DEDUP_REFRESH;
-    }
-
-    public @Nullable Boolean startPaused() {
-        return options.startPaused();
-    }
-
-    public FeedHealthAction healthOnPause() {
-        return options.healthOnPause();
-    }
-
-    public Duration pauseGracePeriod() {
-        return options.pauseGracePeriod();
-    }
-
     public FeedDirection direction() {
         return direction;
     }
 
-    public boolean hasDeduplication() {
-        return hasDeduplication;
+    /** Whether a partition is read backward, given whether its first backward scan is done. */
+    boolean readsBackward(boolean scanned) {
+        return direction.startsBackward() && (direction != FeedDirection.BACKWARD_THEN_FORWARD || !scanned);
     }
 
-    FeedHandler<E> handler() {
-        return handler;
+    /** True for a feed from an {@link AckSource}, whose broker keeps the position. */
+    public boolean acknowledged() {
+        return source instanceof AckSource<?, ?>;
     }
+
+    /** True if the handler gives entries a {@link FeedHandler#dedupKey}. */
+    public boolean deduplicates() {
+        return deduplicates;
+    }
+
+    // -------------------------------------------------------------------------
+    // Handling entries
+    // -------------------------------------------------------------------------
 
     @Nullable String dedupKey(E entry) {
-        return hasDeduplication ? handler.dedupKey(entry) : null;
+        return handler.dedupKey(entry);
     }
 
-    boolean hasStopWhen() {
-        return hasStopWhen;
+    /** How long a key goes unrefreshed while its entry is still seen, or null if keys last for a run only. */
+    @Nullable Duration dedupRefresh() {
+        Duration half = options.dedupRetention().dividedBy(2);
+        return options.dedupScope() == DedupScope.RUN ? null : half.compareTo(DEDUP_REFRESH) < 0 ? half : DEDUP_REFRESH;
     }
 
-    boolean shouldStop(E entry) {
-        return hasStopWhen && handler.stopWhen(entry);
+    /** The entries before the first that ends the pass. */
+    List<E> untilStop(List<E> entries) {
+        for (int i = 0; stops && i < entries.size(); i++) {
+            if (handler.stopWhen(entries.get(i))) {
+                return entries.subList(0, i);
+            }
+        }
+        return entries;
     }
 
     boolean shouldStopOnError(Exception error, int consecutiveFailures) {
-        if (options.maxConsecutiveFailures() > 0 && consecutiveFailures >= options.maxConsecutiveFailures()) {
-            return true;
-        }
-        return handler.stopOnError(error, consecutiveFailures);
+        return (options.maxConsecutiveFailures() > 0 && consecutiveFailures >= options.maxConsecutiveFailures())
+            || handler.stopOnError(error, consecutiveFailures);
     }
 
-    List<E> applyFilter(List<E> entries) throws Exception {
-        if (entries.isEmpty()) {
-            return entries;
-        }
-        List<E> kept = handler.filterPage(List.copyOf(entries));
-        return kept == null ? List.of() : kept;
+    List<E> filter(List<E> entries) throws Exception {
+        return entries.isEmpty() ? entries : Objects.requireNonNullElse(handler.filterPage(List.copyOf(entries)), List.of());
     }
 
-    void processPage(List<E> entries, FeedContext ctx) throws Exception {
-        if (entries.isEmpty()) {
-            return;
-        }
+    void handle(List<E> entries, FeedContext ctx) throws Exception {
         TopicScope.callWithoutStaging(NO_STAGING, () -> {
             handler.onPage(entries, ctx);
             return null;
         });
     }
 
-    void handleDeadLetter(E entry, Exception error, FeedContext ctx) throws Exception {
+    void deadLetter(E entry, Exception error, FeedContext ctx) throws Exception {
         TopicScope.callWithoutStaging(NO_STAGING, () -> {
             handler.onDeadLetter(entry, error, ctx);
             return null;
         });
     }
 
+    void onReset(String partition) {
+        handler.onReset(partition);
+    }
+
     /** True for the feed of a {@link FeedSink}, which sends events instead of handling entries. */
     boolean isRelay() {
         return handler instanceof RelayHandler<?>;
-    }
-
-    /** Where a new partition starts: at the latest cursor rather than the beginning. */
-    boolean startsAtLatest() {
-        return direction.startsBackward() || (handler instanceof RelayHandler<?> relay && relay.startsAtLatest());
     }
 
     /** Sends a relay's events. Runs before the transaction that moves the cursor; does nothing for other feeds. */
@@ -297,44 +223,141 @@ public final class Feed<E> {
         }
     }
 
-    void runResetHooks(List<String> resetPartitions) {
-        for (String partition : resetPartitions) {
-            handler.onReset(partition);
-        }
+    /** The task that polls {@code partition}, or merges into the one waiting to. */
+    TaskDraft<String> poll(String partition, Duration delay) {
+        TaskDraft.Builder<String> poll = TaskDraft.builderInternal(topicName(), POLL_PAYLOAD, partition).coalesce();
+        return (delay.isZero() ? poll : poll.delay(delay)).build();
     }
 
+    // -------------------------------------------------------------------------
+    // The source and its positions
+    // -------------------------------------------------------------------------
+
     @SuppressWarnings("unchecked")
+    <T> T source(Class<? super T> capability) {
+        if (!source.supports(capability)) {
+            throw new UnsupportedOperationException("Feed '" + name + "' " + (acknowledged()
+                ? "uses an AckSource whose position is owned by the broker; it cannot be sought or replayed"
+                : "does not implement " + capability.getSimpleName()));
+        }
+        return (T) source;
+    }
+
     <C> CursorSource<E, C> cursorSource() {
-        if (source instanceof CursorSource<?, ?> cursors) {
-            return (CursorSource<E, C>) cursors;
+        return source(CursorSource.class);
+    }
+
+    List<String> partitions() {
+        try {
+            return source.partitions().stream().map(Feed::checkPartition).toList();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new VardeException("Failed to list partitions for feed '" + name + "'", e);
         }
-        throw new UnsupportedOperationException(
-            "Feed '" + name + "' uses an AckSource whose position is owned by the broker; it cannot be sought or replayed");
     }
 
-    @SuppressWarnings("unchecked")
-    <C> ReverseCursorSource<E, C> reverseCursorSource() {
-        if (source instanceof ReverseCursorSource<?, ?> reverse) {
-            return (ReverseCursorSource<E, C>) reverse;
+    /** The cursor of a position; {@link Position#CURRENT} is where a partition that isn't there yet will start. */
+    <C> String locate(String partition, Position position) {
+        CursorSource<E, C> cursors = cursorSource();
+        CursorCodec<C> codec = cursors.cursors();
+        if (position instanceof Position.Cursor at) {
+            codec.decode(checkLength(at.cursor()));
+            return at.cursor();
         }
-        throw new UnsupportedOperationException(
-            "Feed '" + name + "' does not implement ReverseCursorSource");
+        try {
+            return position instanceof Position.Time at ? encode(codec, this.<TimeSeekable<C>>source(TimeSeekable.class).at(partition, at.time()))
+                : position.equals(Position.BEGINNING) ? encode(codec, cursors.beginning(partition))
+                : position.equals(Position.LATEST) ? encode(codec, this.<SeeksToLatest<C>>source(SeeksToLatest.class).latest(partition))
+                : Objects.requireNonNull(start(partition).cursor());
+        } catch (UnsupportedOperationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new VardeException("Failed to find the " + position + " position of " + name + "/" + partition, e);
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    <R> AckSource<E, R> ackSource() {
-        return (AckSource<E, R>) source;
+    static <C> String encode(CursorCodec<C> codec, C cursor) {
+        return checkLength(codec.encode(cursor));
     }
 
-    static void checkPartition(String partition) {
-        Objects.requireNonNull(partition, "partition");
-        if (partition.isBlank() || partition.length() > MAX_PARTITION_LENGTH) {
+    private static String checkLength(String cursor) {
+        if (cursor.length() > CursorCodec.MAX_LENGTH) {
             throw new IllegalArgumentException(
-                "Partition name must be 1.." + MAX_PARTITION_LENGTH + " non-blank characters, not '" + partition + "'");
+                "Cursor exceeds max length " + CursorCodec.MAX_LENGTH + " (" + cursor.length() + ")");
         }
-        if (partition.startsWith(VardeFeeds.REPLAY_LANE_PREFIX)) {
-            throw new IllegalArgumentException(
-                "Partition name cannot start with '" + VardeFeeds.REPLAY_LANE_PREFIX + "' (reserved for replays): '" + partition + "'");
+        return cursor;
+    }
+
+    /** Where a new or reset partition starts. */
+    FeedStore.Start start(String partition) {
+        if (acknowledged()) {
+            return new FeedStore.Start(name, partition, null, null, null, false, null, null);
+        }
+        boolean backward = direction.startsBackward();
+        String at = locate(partition,
+            backward || (handler instanceof RelayHandler<?> relay && relay.startAt() == StartAt.LATEST) ? Position.LATEST : Position.BEGINNING);
+        return new FeedStore.Start(name, partition, at, null, backward ? at : null, false, null, null);
+    }
+
+    /**
+     * Where a sought partition goes on. {@link FeedDirection#BACKWARD_THEN_FORWARD} reads forward from there, without its
+     * backward scan, and for {@link FeedDirection#BACKWARD} it is how far down the next burst reads.
+     */
+    FeedStore.Start from(String partition, String cursor) {
+        boolean bursts = direction == FeedDirection.BACKWARD;
+        return new FeedStore.Start(name, partition, cursor, bursts ? cursor : null, null,
+            bursts || direction == FeedDirection.BACKWARD_THEN_FORWARD, null, null);
+    }
+
+    /** A replay from one cursor to another. */
+    <C> FeedStore.Start replay(String id, String partition, String from, String to) {
+        Bounded<E, C> order = source(Bounded.class);
+        CursorCodec<C> codec = this.<C>cursorSource().cursors();
+        if (order.compare(partition, codec.decode(from), codec.decode(to)) > 0) {
+            throw new IllegalArgumentException("A replay can't go from " + from + " back to " + to);
+        }
+        if (isRelay() && order.compare(partition, codec.decode(from), codec.decode(locate(partition, Position.BEGINNING))) < 0) {
+            throw new IllegalArgumentException("Events after " + from + " were deleted by the published feed's retention; the oldest cursor left is "
+                + locate(partition, Position.BEGINNING));
+        }
+        return new FeedStore.Start(name, VardeFeeds.REPLAY_LANE_PREFIX + id, from, from, to, false, partition, null);
+    }
+
+    <C> PeekPage<E> peek(String partition, String cursor, int max, boolean backward) {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be >= 1, not " + max);
+        }
+        CursorSource<E, C> cursors = cursorSource();
+        @Nullable ReverseCursorSource<E, C> reverse = backward ? source(ReverseCursorSource.class) : null;
+        C from = cursors.cursors().decode(checkLength(cursor));
+        try {
+            Page<E, C> page = reverse != null ? reverse.readBackward(partition, from, max) : cursors.read(partition, from, max);
+            return new PeekPage<>(name, partition, cursor, page.entries(), encode(cursors.cursors(), page.next()), page.more());
+        } catch (Exception e) {
+            throw new VardeException("Failed to peek at " + name + "/" + partition, e);
+        }
+    }
+
+    /** The status in these rows of the feed, of which the first is its own. */
+    FeedStatus status(List<FeedRow> rows) {
+        FeedRow self = rows.isEmpty() ? null : rows.getFirst();
+        Instant pausedAt = self != null ? self.pausedAt() : null;
+        return new FeedStatus(name, pausedAt != null, pausedAt, self != null ? self.pausedReason() : null,
+            self != null ? self.pausedBy() : null, direction, deduplicates(),
+            rows.stream().filter(FeedRow::isPartition).map(row -> row.status(lag(row.partition(), row.cursor()))).toList());
+    }
+
+    /** How many entries come after {@code cursor}, or null if the source doesn't tell. */
+    <C> @Nullable Long lag(String partition, @Nullable String cursor) {
+        if (cursor == null || !source.supports(Lag.class)) {
+            return null;
+        }
+        try {
+            return this.<Lag<C>>source(Lag.class).behind(partition, this.<C>cursorSource().cursors().decode(cursor));
+        } catch (Exception e) {
+            log.debug("Failed to read the lag of {}/{}", name, partition, e);
+            return null;
         }
     }
 

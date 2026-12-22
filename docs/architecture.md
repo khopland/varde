@@ -20,9 +20,8 @@ the class path. A new script takes the next free number across all modules.
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
 Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`),
-`schedule` (`varde-recurring`), `workflow_run` and `workflow_event` (`varde-workflow`), and `feed`, `feed_partition`
-(live partitions and range replays), `feed_seen_key`, `feed_history`, `feed_log`, `feed_log_event` (`varde-feed`,
-where `feed_log` and `feed_log_event` back `PublishedFeed` event logs).
+`schedule` (`varde-recurring`), `workflow_run` and `workflow_event` (`varde-workflow`), and `feed`, `feed_seen_key` and
+`feed_event` ([`varde-feed`](#feeds)).
 
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
@@ -98,6 +97,28 @@ Polling is only a safety net. The housekeeper sleeps until the next delayed task
 
 **Plans.** Hot statements run on generic plans, with bitmap scans and JIT turned off for that transaction only, because
 statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` checks the plans on a million rows.
+
+## Feeds
+
+[`varde-feed`](feeds.md) runs on the public extension points: each feed is a `SINGULAR` topic named `feed.<name>`, and the
+key of its tasks is the partition to read. A task reads page after page until there is nothing left or its second is up, and
+then pushes the next poll. The rest is in three tables:
+
+- **`feed`** has a row for each feed (its pause flag and history), each partition and each replay (cursor, counters and
+  failures), and each published feed (how far its events are numbered and deleted).
+- **`feed_seen_key`** has the deduplication keys. Its primary key is its only index. The keeper walks that index to find
+  keys that are too old.
+- **`feed_event`** has the events of published feeds. An event commits without a position, and the first reader after that
+  gives it the next one, so a reader that has passed a position can't miss an event that commits later.
+
+**A page** opens a connection only when something needs one. Moving the cursor is one `UPDATE` that matches the row's
+`version`, so a poll can't overwrite a seek, and what the page pushed and wrote commits with it. For a `CursorSource`
+whose handler writes nothing itself, the commit isn't flushed to disk: after a crash of Postgres the cursor and the tasks
+are both gone, and the page is read again.
+
+**A page that fails** is run again in halves, each under a savepoint, until the failing entries are alone.
+
+`FeedStatementPlanTest` checks what the hot statements read.
 
 ## Correctness
 

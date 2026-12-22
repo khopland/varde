@@ -11,6 +11,7 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
+import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -94,11 +95,6 @@ class VardeFeedAdminAndMdcTest {
             int idx = entries.indexOf(entry);
             return idx >= 0 ? (long) (idx + 1) : 0L;
         }
-
-        @Override
-        public int compare(String partition, Long left, Long right) {
-            return Long.compare(left, right);
-        }
     }
 
     private final OrdersFeed orders = new OrdersFeed();
@@ -126,7 +122,7 @@ class VardeFeedAdminAndMdcTest {
             assertThat(MDC.get("caller")).isEqualTo("req-1");
 
             orders.observedMdc.clear();
-            String replayId = feeds.admin().replay("orders", FeedSource.SINGLE, "0", "2");
+            String replayId = feeds.feed("orders").partition(FeedSource.SINGLE).replay(Position.cursor("0"), Position.cursor("2"));
             try (var _ = ext.tester().claimOnly("feed.orders")) {
                 ext.tester().awaitIdle();
             }
@@ -145,10 +141,10 @@ class VardeFeedAdminAndMdcTest {
         VardeFeedAdminController controller = new VardeFeedAdminController(feeds);
 
         // Seek all partitions by time
-        assertThat(controller.seekFeedTime("orders", new VardeFeedAdminController.SeekTimeRequest(
-            Instant.parse("2026-04-20T00:00:00Z"))))
+        assertThat(controller.seek("orders", null, new VardeFeedAdminController.SeekRequest(
+            null, Instant.parse("2026-04-20T00:00:00Z"), null)))
             .containsEntry("sought", true);
-        assertThat(feeds.admin().status("orders").getFirst().cursor()).isEqualTo("1");
+        assertThat(feeds.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("1");
 
         // Skip failing
         assertThat(controller.skipFailing("orders", 2)).containsEntry("skipped", 2);

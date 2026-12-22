@@ -1,13 +1,16 @@
 package io.github.khopland.varde.feed.sqs;
 
 import java.lang.reflect.Proxy;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
+import java.util.Collections;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
 import org.junit.jupiter.api.Test;
@@ -74,10 +77,7 @@ class SqsSourceTest {
             }
         );
 
-        try (SqsSource<String> source = SqsSource.builder(fakeSqs, "https://sqs.eu-north-1.amazonaws.com/123/orders")
-            .decode(Message::body)
-            .lanes(2)
-            .build()) {
+        try (AckSource<String, String> source = SqsSource.of(fakeSqs, "https://sqs.eu-north-1.amazonaws.com/123/orders").lanes(2).map(Message::body)) {
             source.open();
             assertThat(source.partitions()).containsExactly("0", "1");
 
@@ -94,11 +94,11 @@ class SqsSourceTest {
 
     @Test
     void receiveGathersAPageFromSeveralCallsAndSkipsUndecodableMessages() throws Exception {
-        Deque<Message> queue = new ArrayDeque<>();
+        Queue<Message> queue = new ConcurrentLinkedQueue<>();
         IntStream.range(0, 25).forEach(i -> queue.add(Message.builder()
             .messageId("m" + i).receiptHandle("r" + i).body(i == 3 ? "bad" : "ok-" + i).build()));
-        List<Integer> waits = new ArrayList<>();
-        List<Integer> asked = new ArrayList<>();
+        List<Integer> waits = Collections.synchronizedList(new ArrayList<>());
+        List<Integer> asked = Collections.synchronizedList(new ArrayList<>());
 
         SqsClient fakeSqs = (SqsClient) Proxy.newProxyInstance(
             SqsClient.class.getClassLoader(),
@@ -109,8 +109,8 @@ class SqsSourceTest {
                     waits.add(req.waitTimeSeconds());
                     asked.add(req.maxNumberOfMessages());
                     List<Message> out = new ArrayList<>();
-                    while (out.size() < req.maxNumberOfMessages() && !queue.isEmpty()) {
-                        out.add(queue.poll());
+                    for (Message message; out.size() < req.maxNumberOfMessages() && (message = queue.poll()) != null; ) {
+                        out.add(message);
                     }
                     yield ReceiveMessageResponse.builder().messages(out).build();
                 }
@@ -119,17 +119,15 @@ class SqsSourceTest {
             }
         );
 
-        try (SqsSource<String> source = SqsSource.builder(fakeSqs, "https://sqs.eu-north-1.amazonaws.com/123/orders")
-            .decode(m -> {
+        try (AckSource<String, String> source = SqsSource.of(fakeSqs, "https://sqs.eu-north-1.amazonaws.com/123/orders").map(m -> {
                 if (m.body().equals("bad")) {
                     throw new IllegalArgumentException("not json");
                 }
                 return m.body();
-            })
-            .build()) {
+            })) {
             source.open();
             List<Delivery<String, String>> page = source.receive("0", 100);
-            // 25 messages in calls of 10, 10, 10 (the last gives 5, so receiving stops)
+            // One call for 10, then two at once, which give 15, so receiving stops.
             assertThat(page).hasSize(25);
             assertThat(page.stream().filter(d -> !d.decoded()).map(Delivery::receipt)).containsExactly("r3");
             assertThat(asked).containsExactly(10, 10, 10);
@@ -142,13 +140,13 @@ class SqsSourceTest {
 
     /** Gives out 35 messages; remembers what is deleted and released, and fails the calls it is told to. */
     private static final class FakeQueue {
-        private final Deque<Message> queue = new ArrayDeque<>();
-        private final List<String> deleted = new ArrayList<>();
-        private final List<String> released = new ArrayList<>();
+        private final Queue<Message> queue = new ConcurrentLinkedQueue<>();
+        private final List<String> deleted = Collections.synchronizedList(new ArrayList<>());
+        private final List<String> released = Collections.synchronizedList(new ArrayList<>());
         private int failReceive = -1;
         private int failBatch = -1;
-        private int receives;
-        private int batches;
+        private final AtomicInteger receives = new AtomicInteger();
+        private final AtomicInteger batches = new AtomicInteger();
 
         FakeQueue() {
             IntStream.range(0, 35).forEach(i -> queue.add(Message.builder().messageId("m" + i).receiptHandle("r" + i).body("b" + i).build()));
@@ -159,12 +157,13 @@ class SqsSourceTest {
             return (SqsClient) Proxy.newProxyInstance(SqsClient.class.getClassLoader(), new Class<?>[] { SqsClient.class },
                 (_, method, args) -> switch (method.getName()) {
                     case "receiveMessage" -> {
-                        if (receives++ == failReceive) {
+                        if (receives.getAndIncrement() == failReceive) {
                             throw new IllegalArgumentException("throttled");
                         }
                         List<Message> out = new ArrayList<>();
-                        while (out.size() < ((ReceiveMessageRequest) args[0]).maxNumberOfMessages() && !queue.isEmpty()) {
-                            out.add(queue.poll());
+                        int max = ((ReceiveMessageRequest) args[0]).maxNumberOfMessages();
+                        for (Message message; out.size() < max && (message = queue.poll()) != null; ) {
+                            out.add(message);
                         }
                         yield ReceiveMessageResponse.builder().messages(out).build();
                     }
@@ -187,7 +186,7 @@ class SqsSourceTest {
         }
 
         private void failIfToldTo() {
-            if (batches++ == failBatch) {
+            if (batches.getAndIncrement() == failBatch) {
                 throw new IllegalArgumentException("throttled");
             }
         }
@@ -198,12 +197,12 @@ class SqsSourceTest {
     }
 
     @Test
-    void rejectDeletesUnlessLeftToTheRedrivePolicy() {
+    void rejectDeletesUnlessLeftToTheRedrivePolicy() throws Exception {
         FakeQueue fake = new FakeQueue();
-        SqsSource.builder(fake.client(), "https://queue").leaveRejectedToRedrive().decode(Message::body).build().reject("0", List.of("r1"));
+        SqsSource.of(fake.client(), "https://queue").leaveRejectedToRedrive(true).reject("0", List.of("r1"));
         assertThat(fake.deleted).isEmpty();
         assertThat(fake.released).isEmpty();
-        SqsSource.builder(fake.client(), "https://queue").build().reject("0", List.of("r1"));
+        SqsSource.of(fake.client(), "https://queue").reject("0", List.of("r1"));
         assertThat(fake.deleted).containsExactly("r1");
     }
 
@@ -211,23 +210,23 @@ class SqsSourceTest {
     void aReceiveThatFailsHalfwayGivesBackWhatItGot() {
         FakeQueue fake = new FakeQueue();
         fake.failReceive = 2;
-        SqsSource<Message> source = SqsSource.builder(fake.client(), "https://queue").build();
-        assertThatThrownBy(() -> source.receive("0", 35)).isInstanceOf(IllegalArgumentException.class).hasMessage("throttled");
-        assertThat(fake.released).isEqualTo(receipts(0, 20));
+        SqsSource source = SqsSource.of(fake.client(), "https://queue");
+        assertThatThrownBy(() -> source.receive("0", 35)).hasMessageContaining("throttled").hasRootCauseInstanceOf(IllegalArgumentException.class);
+        assertThat(fake.released).containsExactlyInAnyOrderElementsOf(receipts(0, 20));
     }
 
     @Test
     void aBatchThatFailsDoesNotKeepTheOthersFromBeingSettled() {
         FakeQueue acking = new FakeQueue();
         acking.failBatch = 1;
-        assertThatThrownBy(() -> SqsSource.builder(acking.client(), "https://queue").build().ack("0", receipts(0, 35)))
-            .isInstanceOf(IllegalStateException.class).hasMessageContaining("10 message(s)").hasRootCauseMessage("throttled");
-        assertThat(acking.deleted).hasSize(25).doesNotContain("r10", "r19").contains("r9", "r20", "r34");
+        assertThatThrownBy(() -> SqsSource.of(acking.client(), "https://queue").ack("0", receipts(0, 40)))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("10 message(s)").hasMessageContaining("throttled");
+        assertThat(acking.deleted).hasSize(30).isSubsetOf(receipts(0, 40)).doesNotHaveDuplicates();
 
         FakeQueue nacking = new FakeQueue();
         nacking.failBatch = 0;
-        assertThatThrownBy(() -> SqsSource.builder(nacking.client(), "https://queue").build().nack("0", receipts(0, 35)))
+        assertThatThrownBy(() -> SqsSource.of(nacking.client(), "https://queue").nack("0", receipts(0, 40)))
             .isInstanceOf(IllegalStateException.class).hasMessageContaining("10 message(s)");
-        assertThat(nacking.released).isEqualTo(receipts(10, 35));
+        assertThat(nacking.released).hasSize(30).isSubsetOf(receipts(0, 40)).doesNotHaveDuplicates();
     }
 }

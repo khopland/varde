@@ -212,7 +212,7 @@ class VardeExtendedSpringFeaturesTest {
             .withUserConfiguration(AdminWithFeedConfig.class)
             .withPropertyValues(
                 "varde.admin.enabled=true",
-                "varde.feed.start-new-feeds-paused=true",
+                "varde.feed.defaults.start-paused=true",
                 "varde.processing.enabled=false"
             )
             .run(ctx -> {

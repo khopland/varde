@@ -7,7 +7,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -64,14 +63,14 @@ final class PartitionedSourceTest {
     private final Map<String, Child> children = new LinkedHashMap<>();
     private Set<String> keys = Set.of("a");
 
-    private PartitionedSource<String, String, Long> source() {
-        return PartitionedSource.dynamic(() -> keys, key -> children.computeIfAbsent(key, _ -> new Child()));
+    private PartitionedSource<String, Long> source() {
+        return PartitionedSource.of(() -> keys, CursorCodec.number(), key -> children.computeIfAbsent(key, _ -> new Child()));
     }
 
     @Test
     void aChildWithPartitionsItCannotHaveIsClosedAndNothingChanges() throws Exception {
-        PartitionedSource<String, String, Long> source = source();
-        source.open();
+        PartitionedSource<String, Long> source = source();
+        source.partitions();
         Child good = new Child();
         Child bad = new Child();
         bad.partitions = List.of("x", "y");
@@ -80,45 +79,39 @@ final class PartitionedSourceTest {
 
         // a is gone, b could be opened, c can't be used.
         keys = new java.util.LinkedHashSet<>(List.of("b", "c"));
-        AtomicBoolean notified = new AtomicBoolean();
-        source.onPartitionsChanged(_ -> notified.set(true));
-        assertThatThrownBy(source::reconcile).isInstanceOf(IllegalStateException.class).hasMessageContaining("2 partitions");
+        assertThatThrownBy(source::partitions).isInstanceOf(IllegalStateException.class).hasMessageContaining("2 partitions");
 
         assertThat(bad.closes).hasValue(1);
         assertThat(good.closes).hasValue(1);
         assertThat(children.get("a").closes).hasValue(0);
-        assertThat(source.isPartitionActive("a")).isTrue();
-        assertThat(source.isPartitionActive("b")).isFalse();
-        assertThat(source.findKey("b")).isEmpty();
-        assertThat(notified).isFalse();
+        assertThat(source.isActive("a")).isTrue();
+        assertThat(source.isActive("b")).isFalse();
 
         bad.partitions = List.of("x");
-        PartitionedSource.PartitionChange change = source.reconcile();
-        assertThat(change.added()).containsExactlyInAnyOrder("b", "c");
-        assertThat(change.removed()).containsExactly("a");
+        assertThat(source.partitions()).containsExactly("b", "c");
         assertThat(children.get("a").closes).hasValue(1);
         source.close();
     }
 
     @Test
     void aChildThatCannotBeOpenedIsClosedAndLeavesTheOthers() throws Exception {
-        PartitionedSource<String, String, Long> source = source();
-        source.open();
+        PartitionedSource<String, Long> source = source();
+        source.partitions();
         Child bad = new Child();
         bad.failOpen = true;
         children.put("b", bad);
         keys = Set.of("b");
-        assertThatThrownBy(source::reconcile).hasMessageContaining("'b'").hasRootCauseMessage("can't open");
+        assertThatThrownBy(source::partitions).hasMessage("can't open");
         assertThat(bad.closes).hasValue(1);
-        assertThat(source.isPartitionActive("a")).isTrue();
+        assertThat(source.isActive("a")).isTrue();
         assertThat(children.get("a").closes).hasValue(0);
         source.close();
     }
 
     @Test
     void aChildIsClosedOnlyAfterTheReadThatUsesIt() throws Exception {
-        PartitionedSource<String, String, Long> source = source();
-        source.open();
+        PartitionedSource<String, Long> source = source();
+        source.partitions();
         Child a = children.get("a");
         CompletableFuture<Page<String, Long>> read = new CompletableFuture<>();
         Thread.ofVirtual().start(() -> {
@@ -131,7 +124,7 @@ final class PartitionedSourceTest {
         assertThat(a.reading.await(30, TimeUnit.SECONDS)).isTrue();
 
         keys = Set.of();
-        assertThat(source.reconcile().removed()).containsExactly("a");
+        assertThat(source.partitions()).isEmpty();
         assertThat(a.closes).hasValue(0);
         assertThatThrownBy(() -> source.read("a", 0L, 10)).isInstanceOf(IllegalStateException.class).hasMessageContaining("not active");
 

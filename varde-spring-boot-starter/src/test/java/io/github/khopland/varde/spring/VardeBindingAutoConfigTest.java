@@ -117,7 +117,7 @@ class VardeBindingAutoConfigTest {
 
         assertThat(feeds.isRegistered("spring-items")).isTrue();
         // The feed already polled at startup, and the per-test reset may have removed what it pushed: start over
-        feeds.of(SpringItemsFeed.class).resetAndRestart();
+        feeds.of(SpringItemsFeed.class).reset();
         tester.awaitIdle();
         tester.drain(OrderHandler.class);
         tester.drain(AuditLogHandler.class);
@@ -146,8 +146,8 @@ class VardeBindingAutoConfigTest {
             .filter(f -> f.name().equals("spring-items"))
             .findFirst()
             .orElseThrow();
-        assertThat(itemsFeed.pollInterval()).isEqualTo(Duration.ofSeconds(30));
-        assertThat(itemsFeed.pageSize()).isEqualTo(15);
+        assertThat(itemsFeed.options().pollInterval()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(itemsFeed.options().pageSize()).isEqualTo(15);
 
         // Workflow driver topic reflects varde.workflow.workflows.spring-greet.concurrency=2
         TopicOptions greetDriverOpts = engine.registeredTopicOptions("workflow.spring-greet");

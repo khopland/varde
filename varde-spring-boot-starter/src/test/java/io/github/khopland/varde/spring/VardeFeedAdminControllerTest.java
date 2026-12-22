@@ -88,7 +88,7 @@ class VardeFeedAdminControllerTest {
             .andExpect(jsonPath("$.error").value("Unknown feed: 'nope'"));
         mvc.perform(post("/varde/admin/feeds/nope/pause")).andExpect(status().isNotFound());
         mvc.perform(get("/varde/admin/feeds/orders/history").param("limit", "0")).andExpect(status().isBadRequest());
-        assertThatThrownBy(() -> feeds.admin().feedStatus("nope"))
+        assertThatThrownBy(() -> feeds.feed("nope").status())
             .isInstanceOf(UnknownFeedException.class)
             .isInstanceOf(IllegalArgumentException.class)
             .satisfies(e -> assertThat(((UnknownFeedException) e).feedName()).isEqualTo("nope"));
@@ -98,7 +98,7 @@ class VardeFeedAdminControllerTest {
     void feedsThatAreNotRunningAreAConflict() throws Exception {
         VardeFeeds stopped = VardeFeeds.of(new OrdersFeed());
 
-        mvc(stopped, Duration.ZERO).perform(get("/varde/admin/feeds/orders/partitions"))
+        mvc(stopped, Duration.ZERO).perform(get("/varde/admin/feeds/orders"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.error").exists());
     }

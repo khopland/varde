@@ -1,55 +1,39 @@
 package io.github.khopland.varde.feed.web;
 
+import java.net.URI;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
-import io.github.khopland.varde.feed.source.FeedSource;
 
 /**
- * Bytes appended to, one run of them per partition, that a {@link LogSource} reads its records
- * from: a file ({@link #file}), an object read by HTTP range ({@link HttpByteLog}), or whatever
- * else can be read from an offset, such as an object store.
+ * Bytes appended to, that a {@link LogSource} reads its records from: a {@linkplain #file file}, an {@linkplain #http address}
+ * read by range, or whatever else can be read from an offset, such as an object store. Its {@code toString()}
+ * describes it to operators, so leave out secrets.
  */
-public interface ByteLog {
-
-    /** The partitions, one log each; asked as a source's are. One, {@value FeedSource#SINGLE}, unless overridden. */
-    default List<String> partitions() throws Exception {
-        return List.of(FeedSource.SINGLE);
-    }
+public interface ByteLog extends AutoCloseable {
 
     /**
-     * At most {@code max} bytes of a partition's log from {@code offset}: fewer only where the log
-     * ends now, and none at its end.
+     * At most {@code max} bytes from {@code offset}: fewer only where the log ends now, and none at its end.
      *
      * @throws IllegalStateException if the offset is past the log's end, as after it was cut or replaced
      */
-    byte[] read(String partition, long offset, int max) throws Exception;
+    byte[] read(long offset, int max) throws Exception;
 
-    /** How long a partition's log is now, in bytes. */
-    long length(String partition) throws Exception;
+    /** How long the log is now, in bytes. */
+    long length() throws Exception;
 
-    /** What it is, for operators, as a source's {@link FeedSource#description()}: its class's simple name unless overridden. */
-    default String description() {
-        return getClass().getSimpleName();
-    }
+    @Override
+    default void close() {}
 
-    /** Opens what reading needs on a node; see {@link FeedSource#open()}. */
-    default void open() throws Exception {
-    }
-
-    /** Closes what {@link #open} opened. */
-    default void close() throws Exception {
-    }
-
-    /** One file, the partition {@value FeedSource#SINGLE}. A file that doesn't exist yet is an empty log. */
+    /** A file. One that doesn't exist yet is an empty log. */
     static ByteLog file(Path file) {
-        return files(Map.of(FeedSource.SINGLE, Objects.requireNonNull(file, "file")));
+        return new FileLog(file);
     }
 
-    /** Files, each the partition it is named by here. A file that doesn't exist yet is an empty log. */
-    static ByteLog files(Map<String, Path> files) {
-        return new FileLog(files);
+    /**
+     * An address read by range ({@code Range: bytes=<offset>-<end>}), as any static file server, CDN or object store serves
+     * a file. A server that ignores the range and sends the whole file is read too, but each read then downloads all before
+     * the offset.
+     */
+    static ByteLog http(String address, HttpOption... http) {
+        return new HttpByteLog(URI.create(address), new Http(http));
     }
 }

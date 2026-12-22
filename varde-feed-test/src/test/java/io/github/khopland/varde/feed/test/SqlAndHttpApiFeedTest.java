@@ -26,9 +26,7 @@ import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.sql.JdbcFeedSource;
 import io.github.khopland.varde.feed.sql.JdbcRow;
-import io.github.khopland.varde.feed.sql.SqlFeeds;
 import io.github.khopland.varde.feed.web.HttpApiSource;
-import io.github.khopland.varde.feed.web.WebFeeds;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.AfterEach;
@@ -80,14 +78,14 @@ final class SqlAndHttpApiFeedTest {
             st.execute("INSERT INTO legacy_outbox (id, payload) VALUES (1, 'row-1'), (2, 'row-2'), (3, 'row-3')");
         }
 
-        JdbcFeedSource<String> sqlSource = SqlFeeds.table(
+        JdbcFeedSource<String> sqlSource = JdbcFeedSource.table(
             ext.dataSource(), "legacy_outbox", "id", rs -> rs.getString("payload")
         );
         assertThat(sqlSource.latest("0")).isEqualTo(3L);
         assertThat(sqlSource.behind("0", 0L)).isEqualTo(3L);
         assertThat(sqlSource.behind("0", 2L)).isEqualTo(1L);
 
-        HttpApiSource<String, Long> apiSource = WebFeeds.api(
+        HttpApiSource<String, Long> apiSource = HttpApiSource.of(
             (after, max) -> baseUri.resolve("/events?after=" + after + "&limit=" + max),
             CursorCodec.number(),
             0L,
@@ -125,7 +123,7 @@ final class SqlAndHttpApiFeedTest {
 
             assertThat(sqlSeen).containsExactly("row-1", "row-2", "row-3");
             assertThat(apiSeen).containsExactly("1:alpha", "2:beta");
-            assertThat(feeds.admin().status("legacy-sql").getFirst().lag()).isZero();
+            assertThat(feeds.feed("legacy-sql").status().partitions().getFirst().lag()).isZero();
         }
     }
 

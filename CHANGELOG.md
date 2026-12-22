@@ -7,7 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
-The core's schema and engine are rewritten: 6 tables instead of 11, about half the code, and much less work per task.
+The core's schema and engine are rewritten: 6 tables instead of 11, about half the code, and much less work per task. So
+are the feed modules: 3 tables instead of 6, a bit over half the code, and pages that are read many times faster.
 **Varde 0.3 cannot read the tables of an older version** and refuses to start on them. Let the old version finish its
 tasks first, then drop the schema or give this version another schema name. See
 [configuration](docs/configuration.md#schema-migration).
@@ -42,6 +43,10 @@ tasks first, then drop the schema or give this version another schema name. See
   `TaskDraft.Builder.fairnessKey(key)`. `TopicOptions.Builder.maxConcurrencyPerKey(n)`
   (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of one key run at once across all nodes. It is a
   stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
+- `PublishedFeed.appendAll(events, key)` stores many events with one statement.
+- `varde-feed-web`: `EntryDecoder.json(type)` reads the records of a log as JSON, and `HttpOption.header(name, supplier)`
+  works for every web source.
+- `FeedClient.partition(name)` narrows every action to one partition, and `peek` takes any `Position`.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
 
@@ -74,6 +79,62 @@ tasks first, then drop the schema or give this version another schema name. See
   `varde.defaults.concurrency: 4`, or `defaultTopicOptions(o -> o.concurrency(4))`, to keep the old limit. See
   [tasks](docs/tasks.md#options).
 - An idle node uses less CPU: the connection that listens for work of other nodes no longer wakes up ten times a second.
+- A feed reads a partition page after page until it has caught up, for up to a second at a time, instead of one page per
+  poll task, and the tasks a page pushes go to Postgres together.
+- A page with an entry that fails, on a feed that can reject it, is run again in halves until the failing entries are alone.
+  The handler may therefore be called more than once for good entries of that page. What it writes on `ctx.connection()`
+  and what it pushes still commit once.
+- A feed that reads a `CursorSource` no longer waits for its commits to reach the disk, unless the handler asks for
+  `ctx.connection()`. After a Postgres crash, a page that was just read may be read again, and what it pushed is pushed
+  again; before, both were kept.
+- `skipFailing` and `PoisonPolicy.DEAD_LETTER` also work in replays.
+- The admin API and the dashboard show the latest 100 actions of a feed's history, and replays for 30 days after they
+  ended. `last polled` is updated at most once a minute while a partition has nothing new.
+- `varde-feed-kafka`: a node keeps a consumer for each partition it reads, up to `maxIdleConsumers` (8), and records that
+  Kafka has sent beyond a page are kept for the next one. A read of a partition that is caught up takes one fetch.
+- `varde-feed-rabbitmq`: when many messages wait, a consumer takes them, instead of one request for each message.
+- `varde-feed-web`: `HttpApiSource` and the other web sources give up on an answer after 30 seconds unless told otherwise.
+  `AtomArchiveSource` follows a document's `prev-archive` link before its `next` link.
+- **Breaking:** a source is made with `of(...)` on its class and changed with methods that return a new one, instead of
+  builders and facades. Web sources take `HttpOption`s:
+
+  | Before | Now |
+  |---|---|
+  | `SqlFeeds.table(...)`, `JdbcFeedSource.builder(...)` | `JdbcFeedSource.table(...)` |
+  | `WebFeeds.atom`, `rss`, `jsonFeed`, `feed`, `WebFeedSource.builder` | `WebFeedSource.of(address, options...)` |
+  | `WebFeeds.atomArchive(address)` | `AtomArchiveSource.of(address, options...)` |
+  | `WebFeeds.publishedFeed(address, type)` | `PublishedFeedSource.of(address, type, options...)` |
+  | `WebFeeds.ndjson(path, type)` and the other logs | `LogSource.of(ByteLog.file(path), Framing.LINES, EntryDecoder.json(type))` |
+  | `HttpByteLog.builder(address)` | `ByteLog.http(address, options...)` |
+  | `SseSource.builder`, `HttpApiSource.builder` | `SseSource.of`, `HttpApiSource.of` |
+  | `.header(...)`, `.maxDocumentSize(n)`, `.maxResponseSize(n)`, `.maxEventSize(n)` on a builder | `HttpOption.header(...)`, `HttpOption.maxSize(n)` |
+  | `KafkaFeeds`, `RabbitFeeds`, `SqsFeeds` | `KafkaSource.strings` or `of`, `RabbitMqSource.of`, `SqsSource.of`; decode with `.map(...)` |
+- **Breaking:** `varde-feed-rabbitmq` and `varde-feed-sqs` no longer depend on Jackson. Entries are the client's own
+  `GetResponse` and `Message`; `RabbitMessage` is gone.
+- **Breaking:** `FeedPublication` is a record that is built up without a callback:
+  `FeedPublication.of(OrderEvents.class).to("kafka", sink).serve(path, format)`. Give it to
+  `VardeFeeds.Builder.publish(publication)`; `publish(type, configure)` is gone.
+- **Breaking:** the mapper of `AtomFormat` and `JsonFeedFormat` returns the item to write, such as
+  `(event, item) -> item.title(event.value().title())`, and `FeedItem.Builder` is gone.
+- **Breaking:** feeds are operated through `FeedClient` alone, from `feeds.of(type)`, `feeds.sink(type, sink)` or
+  `feeds.feed(name)`. `FeedAdmin` keeps `feed(name)`, `statuses()`, `databaseNow()` and `withQueryTimeout(timeout)`.
+  `seekToTime`, `resetToBeginning`, `resetToLatest`, `peekBeginning`, `peekCurrent`, `peekLatest` and `peekAt` are
+  `seek(Position)` and `peek(Position, max)`, with `Position.BEGINNING`, `LATEST`, `CURRENT`, `at(time)` or
+  `cursor(text)`. `resetAndRestart` is `reset`.
+- **Breaking:** `FeedObserver.onPollCompleted` takes one `Poll` instead of separate arguments.
+- **Breaking:** `ctx.draft(...)` in a feed handler is gone, and so are the methods that took a `Topic`. Push what needs more
+  options with `ctx.add(TaskDraft.builder(Handler.class, id).payload(p).dedupKey(key).build())`.
+- **Breaking:** `PartitionedSource.of(partitions, codec, sourceOf)` replaces `dynamic` and `dynamicKeys`. It has no listeners;
+  override `FeedHandler.onReset(partition)` to hear of resets. Several addresses in one web, log or HTTP source are now
+  partitions of a `PartitionedSource`.
+- **Breaking:** `varde-feed-web`: `Framing` is an enum of `LINES` and `JSON_SEQ`; length-prefixed records are gone. So is
+  `failOnGap()` of `WebFeedSource`: throw from the `onGap` handler instead.
+- **Breaking:** `LiveBridge.of(source, buffer, waitTime, takeoverAfter)` replaces its builder, and `FeedOptions` has no
+  `with...` methods or `DEFAULT_` constants: use `FeedOptions.builder()`.
+- **Breaking:** in `/varde/admin/feeds`, each action is at `/{feed}/{action}` and `/{feed}/partitions/{partition}/{action}`.
+  `POST .../seek` takes a time as well as a cursor, so `/seek-time` is gone, and so are `GET /{feed}/partitions` (the
+  feed's own status has them) and `includeFinished`.
+- **Breaking:** `varde.feed.start-new-feeds-paused` is gone. Use `varde.feed.defaults.start-paused`.
 - **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
   service pushes them.
 - **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
@@ -123,8 +184,9 @@ tasks first, then drop the schema or give this version another schema name. See
   `varde.workflow_run.state_json` (`jsonb`, preserving `PayloadCodec` bytes) and `varde.workflow_signal` into
   `varde.workflow_event` (`generation = -1`, `kind = 12`, with partial indexes matching prior plans), reducing
   `varde-workflow` from 4 tables to 2.
-- `V011__varde_feed_consolidation.sql` (`varde-feed`) folds `varde.feed_replay` into `varde.feed_partition` (keyed by
-  `(feed_name, partition_name, replay_id)` with partial indexes on `replay_id <> ''`).
+- **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
+  `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in
+  `feed_history`. `feed_partition`, `feed_replay`, `feed_log` and `feed_log_event` are gone.
 
 ## [0.2.0] - 2026-12-20
 

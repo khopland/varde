@@ -72,6 +72,7 @@ public final class VardeUiServer implements AutoCloseable {
 
     private final Varde varde;
     private final DataSource dataSource;
+    private final UiFeeds uiFeeds;
     private final @Nullable FlowsUiEndpoint flowsEndpoint;
     private final @Nullable FeedsUiEndpoint feedsEndpoint;
     private final String host;
@@ -122,6 +123,7 @@ public final class VardeUiServer implements AutoCloseable {
     private VardeUiServer(Builder b) {
         this.varde = b.varde;
         this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
+        this.uiFeeds = new UiFeeds(dataSource, varde);
         this.flowsEndpoint = b.flowsEndpoint;
         this.feedsEndpoint = b.feedsEndpoint;
         this.host = b.host;
@@ -285,6 +287,7 @@ public final class VardeUiServer implements AutoCloseable {
             return;
         }
 
+        FeedPath feed = FeedPath.of(path);
         // Bound concurrent API requests so dashboard refreshes can never starve the DB pool
         if (!inFlightRequests.tryAcquire(2, TimeUnit.SECONDS)) {
             UiHttp.sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
@@ -292,13 +295,13 @@ public final class VardeUiServer implements AutoCloseable {
         }
         try {
             if ("GET".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handleGet(ex, path))
-                    || (feedsEndpoint != null && feedsEndpoint.handleGet(ex, path))
-                    || handleGet(ex, path))) {
+                    || (feed != null && feedsEndpoint != null && feedsEndpoint.handleGet(ex, feed))
+                    || handleGet(ex, path, feed))) {
                 return;
             }
             if ("POST".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handlePost(ex, path))
-                    || (feedsEndpoint != null && feedsEndpoint.handlePost(ex, path))
-                    || handlePost(ex, path))) {
+                    || (feed != null && feedsEndpoint != null && feedsEndpoint.handlePost(ex, feed))
+                    || handlePost(ex, path, feed))) {
                 return;
             }
             UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
@@ -375,7 +378,7 @@ public final class VardeUiServer implements AutoCloseable {
         return loaded;
     }
 
-    private boolean handleGet(HttpExchange ex, String path) throws IOException {
+    private boolean handleGet(HttpExchange ex, String path, @Nullable FeedPath feed) throws IOException {
         if ("/api/capabilities".equals(path)) {
             UiHttp.sendJson(ex, 200, UiJson.capabilities(capabilities()));
             return true;
@@ -463,27 +466,12 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         if ("/api/feeds".equals(path)) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.feed()) {
-                UiHttp.sendJson(ex, 200, "[]");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.feeds(UiQueries.listFeeds(dataSource)));
+            UiHttp.sendJson(ex, 200, capabilities().feed() ? uiFeeds.list() : "[]");
             return true;
         }
-        if (path.startsWith("/api/feeds/") && path.indexOf('/', "/api/feeds/".length()) < 0) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.feed()) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"feed_not_enabled\"}");
-                return true;
-            }
-            String feedName = UiHttp.decodePathSegment(path.substring("/api/feeds/".length()));
-            UiQueries.FeedDetail detail = UiQueries.loadFeedDetail(dataSource, feedName);
-            if (detail == null) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.feedDetail(detail));
+        if (feed != null && feed.partition() == null && feed.action().isEmpty()) {
+            String detail = capabilities().feed() ? uiFeeds.detail(feed.feed()) : null;
+            UiHttp.sendJson(ex, detail != null ? 200 : 404, detail != null ? detail : "{\"error\":\"not_found\"}");
             return true;
         }
         if ("/api/schedules".equals(path)) {
@@ -597,7 +585,7 @@ public final class VardeUiServer implements AutoCloseable {
         return false;
     }
 
-    private boolean handlePost(HttpExchange ex, String path) throws IOException {
+    private boolean handlePost(HttpExchange ex, String path, @Nullable FeedPath feed) throws IOException {
         VardeAdmin admin = admin();
         // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
         // the request until it returns 0
@@ -645,7 +633,7 @@ public final class VardeUiServer implements AutoCloseable {
         }
         String suspendIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/suspend");
         if (suspendIdStr != null) {
-            int suspended = admin.suspend(reasonParam(ex), parseId(suspendIdStr));
+            int suspended = admin.suspend(UiHttp.reason(ex.getRequestURI().getRawQuery()), parseId(suspendIdStr));
             UiHttp.sendJson(ex, 200, "{\"suspended\":" + suspended + "}");
             return true;
         }
@@ -720,7 +708,7 @@ public final class VardeUiServer implements AutoCloseable {
         if (bulkSuspendTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
                 UiHttp.decodePathSegment(bulkSuspendTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.suspend(sel, reasonParam(ex)) + "}");
+            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.suspend(sel, UiHttp.reason(ex.getRequestURI().getRawQuery())) + "}");
             return true;
         }
         String bulkResumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/resume");
@@ -730,28 +718,11 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.resumeSuspended(sel) + "}");
             return true;
         }
-        if (path.startsWith("/api/feeds/") && (path.endsWith("/pause") || path.endsWith("/resume"))) {
-            boolean pause = path.endsWith("/pause");
-            String inner = path.substring("/api/feeds/".length(), path.length() - (pause ? "/pause" : "/resume").length());
-            int marker = inner.indexOf("/partitions/");
-            String feed = marker < 0 ? inner : inner.substring(0, marker);
-            String partition = marker < 0 ? null : inner.substring(marker + "/partitions/".length());
-            if (!feed.isEmpty() && feed.indexOf('/') < 0
-                && (partition == null || (!partition.isEmpty() && partition.indexOf('/') < 0))) {
-                String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
-                String feedName = UiHttp.decodePathSegment(feed);
-                String partitionName = partition == null ? null : UiHttp.decodePathSegment(partition);
-                String why = reason == null || reason.isBlank() ? null : reason.strip();
-                boolean ok;
-                if (feedsEndpoint != null && feedsEndpoint.manages(feedName)) {
-                    feedsEndpoint.setPaused(feedName, partitionName, pause, why, UiQueries.PAUSED_BY);
-                    ok = true;
-                } else {
-                    ok = UiQueries.setFeedPaused(dataSource, varde, feedName, partitionName, pause, why);
-                }
-                UiHttp.sendJson(ex, 200, "{\"" + (pause ? "paused" : "resumed") + "\":" + ok + "}");
-                return true;
-            }
+        if (feed != null && (feed.action().equals("pause") || feed.action().equals("resume"))) {
+            boolean pause = feed.action().equals("pause");
+            boolean ok = uiFeeds.pause(feed, pause, UiHttp.reason(ex.getRequestURI().getRawQuery()));
+            UiHttp.sendJson(ex, 200, "{\"" + feed.action() + "d\":" + ok + "}");
+            return true;
         }
         String pauseSchedule = UiHttp.extractMiddle(path, "/api/schedules/", "/pause");
         if (pauseSchedule != null) {
@@ -766,12 +737,6 @@ public final class VardeUiServer implements AutoCloseable {
             return true;
         }
         return false;
-    }
-
-    /** The optional {@code reason} query parameter, trimmed; null when absent or blank. */
-    private static @Nullable String reasonParam(HttpExchange ex) {
-        String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
-        return reason == null || reason.isBlank() ? null : reason.strip();
     }
 
     private static long parseId(String raw) {

@@ -20,12 +20,10 @@ import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 
 import org.jspecify.annotations.Nullable;
-import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
-import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
-import org.xml.sax.SAXParseException;
+import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * Atom (RFC 4287), RSS 2.0 and RSS 1.0 documents. Parsed with external entities and DTDs off, so
@@ -41,189 +39,65 @@ final class XmlFeeds {
     private static final ThreadLocal<DocumentBuilder> BUILDER = ThreadLocal.withInitial(XmlFeeds::newBuilder);
     private static final ThreadLocal<Transformer> WRITER = ThreadLocal.withInitial(XmlFeeds::newWriter);
 
-    private XmlFeeds() {
-    }
+    private XmlFeeds() {}
 
     static FeedDocument parse(byte[] body, URI address) throws Exception {
         DocumentBuilder builder = BUILDER.get();
         builder.reset();
-        Document document = builder.parse(new InputSource(new ByteArrayInputStream(body)));
-        Element root = document.getDocumentElement();
+        Element root = builder.parse(new InputSource(new ByteArrayInputStream(body))).getDocumentElement();
         String name = root.getLocalName();
         if (ATOM.equals(root.getNamespaceURI()) && "feed".equals(name)) {
             return atom(root, address);
         }
-        if ("rss".equals(name)) {
-            Element channel = child(root, null, "channel");
-            if (channel == null) {
-                throw new IllegalStateException(address + " is an RSS document without a channel");
-            }
+        Element channel = child(root, null, "channel");
+        if ("rss".equals(name) && channel != null) {
             return rss(channel, channel, address);
         }
         if (RDF.equals(root.getNamespaceURI()) && "RDF".equals(name)) {
-            return rss(root, child(root, null, "channel"), address);
+            return rss(root, channel != null ? channel : root, address);
         }
-        throw new IllegalStateException(address + " isn't an Atom, RSS or JSON Feed document: its root element is " + root.getTagName());
-    }
-
-    static ArchiveDocument parseArchiveAtom(byte[] body, URI address) throws Exception {
-        DocumentBuilder builder = BUILDER.get();
-        builder.reset();
-        Document document = builder.parse(new InputSource(new ByteArrayInputStream(body)));
-        Element root = document.getDocumentElement();
-        if (!ATOM.equals(root.getNamespaceURI()) || !"feed".equals(root.getLocalName())) {
-            throw new IllegalStateException(address + " isn't an Atom document: its root element is " + root.getTagName());
-        }
-        Instant feedUpdated = FeedDates.parse(text(root, ATOM, "updated"));
-        Instant fallbackTime = feedUpdated != null ? feedUpdated : Instant.EPOCH;
-        List<FeedItem> items = new ArrayList<>();
-        for (Element entry : children(root, ATOM, "entry")) {
-            Instant updated = FeedDates.parse(text(entry, ATOM, "updated"));
-            Instant published = FeedDates.parse(text(entry, ATOM, "published"));
-            String link = FeedDocument.resolve(address, alternate(entry));
-            String id = FeedDocument.blankToNull(text(entry, ATOM, "id"));
-            String title = text(entry, ATOM, "title");
-            String summary = text(entry, ATOM, "summary");
-            String content = text(entry, ATOM, "content");
-            if (id == null) {
-                id = link != null ? link : FeedDocument.hashId(title, summary, content);
-            }
-            Instant time = updated != null ? updated : (published != null ? published : fallbackTime);
-            items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
-                .raw(write(entry)).build());
-        }
-        URI self = null;
-        URI prevArchive = null;
-        URI nextArchive = null;
-        URI current = null;
-        URI first = null;
-        URI last = null;
-        URI next = null;
-        URI previous = null;
-        for (Element linkEl : children(root, ATOM, "link")) {
-            String rel = linkEl.getAttribute("rel");
-            URI href = FeedDocument.older(address, linkEl.getAttribute("href"));
-            if (href == null) {
-                continue;
-            }
-            switch (rel) {
-                case "self" -> { if (self == null) self = href; }
-                case "prev-archive" -> { if (prevArchive == null) prevArchive = href; }
-                case "next-archive" -> { if (nextArchive == null) nextArchive = href; }
-                case "current" -> { if (current == null) current = href; }
-                case "first" -> { if (first == null) first = href; }
-                case "last" -> { if (last == null) last = href; }
-                case "next" -> { if (next == null) next = href; }
-                case "previous", "prev" -> { if (previous == null) previous = href; }
-                default -> {}
-            }
-        }
-        return new ArchiveDocument(
-            items,
-            address,
-            self != null ? self : address,
-            prevArchive != null ? prevArchive : next,
-            nextArchive != null ? nextArchive : previous,
-            current,
-            first,
-            last
-        );
-    }
-
-    record ArchiveDocument(
-        List<FeedItem> items,
-        URI address,
-        URI self,
-        @Nullable URI prevArchive,
-        @Nullable URI nextArchive,
-        @Nullable URI current,
-        @Nullable URI first,
-        @Nullable URI last
-    ) {
-        ArchiveDocument {
-            items = List.copyOf(items);
-        }
+        throw new IllegalStateException(Http.safe(address) + " isn't an Atom, RSS or JSON Feed document: its root element is "
+            + root.getTagName());
     }
 
     private static FeedDocument atom(Element feed, URI address) throws TransformerException {
-        List<FeedItem> items = new ArrayList<>();
-        List<String> undated = new ArrayList<>();
+        FeedDocument.Items out = new FeedDocument.Items(address, FeedDates.parse(text(feed, ATOM, "updated")));
         for (Element entry : children(feed, ATOM, "entry")) {
             Instant updated = FeedDates.parse(text(entry, ATOM, "updated"));
             Instant published = FeedDates.parse(text(entry, ATOM, "published"));
-            String link = FeedDocument.resolve(address, alternate(entry));
-            String id = FeedDocument.blankToNull(text(entry, ATOM, "id"));
-            String title = text(entry, ATOM, "title");
-            String summary = text(entry, ATOM, "summary");
-            String content = text(entry, ATOM, "content");
-            if (id == null) {
-                id = link != null ? link : FeedDocument.hashId(title, summary, content);
-            }
-            Instant time = updated != null ? updated : published;
-            if (time == null) {
-                undated.add(id);
-                continue;
-            }
-            items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
-                .raw(write(entry)).build());
+            String link = link(entry, "");
+            out.add(text(entry, ATOM, "id"), updated != null ? updated : published, published, text(entry, ATOM, "title"),
+                link != null ? link : link(entry, "alternate"), text(entry, ATOM, "summary"), text(entry, ATOM, "content"), write(entry));
         }
-        return new FeedDocument(items, undated, address, older(feed, address));
+        return document(out, feed, address);
     }
 
-    private static FeedDocument rss(Element itemsParent, @Nullable Element channel, URI address) throws TransformerException {
-        List<FeedItem> items = new ArrayList<>();
-        List<String> undated = new ArrayList<>();
-        for (Element item : children(itemsParent, null, "item")) {
-            String link = FeedDocument.resolve(address, text(item, null, "link"));
-            String title = text(item, null, "title");
-            String summary = text(item, null, "description");
-            String content = text(item, CONTENT, "encoded");
-            String id = FeedDocument.blankToNull(text(item, null, "guid"));
-            if (id == null) {
-                id = FeedDocument.blankToNull(item.getAttributeNS(RDF, "about"));
-            }
-            if (id == null) {
-                id = link != null ? link : FeedDocument.hashId(title, summary, content);
-            }
+    private static FeedDocument rss(Element parent, Element channel, URI address) throws TransformerException {
+        FeedDocument.Items out = new FeedDocument.Items(address, null);
+        for (Element item : children(parent, null, "item")) {
+            String guid = text(item, null, "guid");
             Instant published = FeedDates.parse(text(item, null, "pubDate"));
             Instant time = published != null ? published : FeedDates.parse(text(item, DUBLIN_CORE, "date"));
             Instant updated = FeedDates.parse(text(item, ATOM, "updated"));
-            if (updated != null && (time == null || updated.isAfter(time))) {
-                time = updated;
-            }
-            if (time == null) {
-                undated.add(id);
-                continue;
-            }
-            items.add(FeedItem.builder(id, time).published(published).title(title).link(link).summary(summary).content(content)
-                .raw(write(item)).build());
+            out.add(guid != null ? guid : FeedDocument.blankToNull(item.getAttributeNS(RDF, "about")),
+                updated != null && (time == null || updated.isAfter(time)) ? updated : time, published, text(item, null, "title"),
+                text(item, null, "link"), text(item, null, "description"), text(item, CONTENT, "encoded"), write(item));
         }
-        return new FeedDocument(items, undated, address, channel == null ? null : older(channel, address));
+        return document(out, channel, address);
     }
 
-    /** RFC 5005: a paged feed's {@code next} page, or an archived feed's {@code prev-archive}. */
-    private static @Nullable URI older(Element parent, URI address) {
-        String next = null;
-        String archive = null;
-        for (Element link : children(parent, ATOM, "link")) {
-            String rel = link.getAttribute("rel");
-            if ("next".equals(rel) && next == null) {
-                next = link.getAttribute("href");
-            } else if ("prev-archive".equals(rel) && archive == null) {
-                archive = link.getAttribute("href");
-            }
-        }
-        return FeedDocument.older(address, next != null ? next : archive);
+    /** With the links of RFC 5005: an archived feed's {@code prev-archive}, or a paged feed's {@code next} page, is older. */
+    private static FeedDocument document(FeedDocument.Items items, Element feed, URI address) {
+        String older = link(feed, "prev-archive");
+        String newer = link(feed, "next-archive");
+        return items.document(Http.resolve(address, link(feed, "self")),
+            Http.resolve(address, older != null ? older : link(feed, "next")),
+            Http.resolve(address, newer != null ? newer : link(feed, "previous")));
     }
 
-    private static @Nullable String alternate(Element entry) {
-        for (Element link : children(entry, ATOM, "link")) {
-            String rel = link.getAttribute("rel");
-            if (rel.isEmpty() || "alternate".equals(rel)) {
-                return link.getAttribute("href");
-            }
-        }
-        return null;
+    private static @Nullable String link(Element parent, String rel) {
+        return children(parent, ATOM, "link").stream().filter(link -> rel.equals(link.getAttribute("rel")))
+            .map(link -> link.getAttribute("href")).findFirst().orElse(null);
     }
 
     /** The child elements with this name; any namespace's, or none's, if {@code namespace} is null. */
@@ -274,22 +148,7 @@ final class XmlFeeds {
             factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
             factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
             DocumentBuilder builder = factory.newDocumentBuilder();
-            // Errors are thrown, not printed to stderr as well.
-            builder.setErrorHandler(new ErrorHandler() {
-                @Override
-                public void warning(SAXParseException exception) {
-                }
-
-                @Override
-                public void error(SAXParseException exception) throws SAXParseException {
-                    throw exception;
-                }
-
-                @Override
-                public void fatalError(SAXParseException exception) throws SAXParseException {
-                    throw exception;
-                }
-            });
+            builder.setErrorHandler(new DefaultHandler()); // fatal errors are thrown, not printed to stderr as well
             return builder;
         } catch (ParserConfigurationException e) {
             throw new IllegalStateException("The JDK's XML parser can't be made safe for feeds", e);

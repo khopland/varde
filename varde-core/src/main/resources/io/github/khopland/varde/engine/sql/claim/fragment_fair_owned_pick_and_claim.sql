@@ -97,11 +97,14 @@ fair_candidates AS MATERIALIZED (
             COALESCE((SELECT cx.max_per_key FROM ctx cx) - fl.active, (SELECT fc.max_rows FROM fair_claimer fc))))
     ) c
 ),
+-- The ANY (ARRAY(...)) here and in picked_moved repeats the join, to keep the planner off a scan of run_queue: with
+-- few fairness keys it expects each to yield a large share of the table, and hashes all of it to join a few rows.
 picked AS MATERIALIZED (
     SELECT q.ctid AS tid, q.task_id
     FROM fair_candidates fcd
     JOIN varde.run_queue q ON q.ctid = fcd.tid
-    WHERE q.state = 0
+    WHERE q.ctid = ANY (ARRAY(SELECT x.tid FROM fair_candidates x))
+      AND q.state = 0
       AND q.lane_shard = fcd.lane_shard
       AND q.fairness_key = fcd.fairness_key
     ORDER BY fcd.load ASC, fcd.priority DESC, fcd.task_id ASC
@@ -112,7 +115,8 @@ picked_moved AS MATERIALIZED (
     SELECT q.task_id
     FROM fair_candidates fcd
     JOIN varde.run_queue q ON q.task_id = fcd.task_id
-    WHERE q.state = 0
+    WHERE q.task_id = ANY (ARRAY(SELECT x.task_id FROM fair_candidates x))
+      AND q.state = 0
       AND q.lane_shard = fcd.lane_shard
       AND q.fairness_key = fcd.fairness_key
       AND fcd.task_id <> ALL (ARRAY(SELECT p.task_id FROM picked p))

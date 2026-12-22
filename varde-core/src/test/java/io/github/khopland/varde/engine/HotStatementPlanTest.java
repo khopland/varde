@@ -415,7 +415,14 @@ class HotStatementPlanTest {
     }
 
     private static JsonNode explainGeneric(String sql, boolean pinned) throws SQLException {
-        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+        try (Connection conn = ds.getConnection()) {
+            return explainGeneric(conn, sql, pinned);
+        }
+    }
+
+    /** The generic plan of {@code sql}, with {@link HotPlan#SETTINGS} when {@code pinned}. */
+    static JsonNode explainGeneric(Connection conn, String sql, boolean pinned) throws SQLException {
+        try (Statement st = conn.createStatement()) {
             for (var setting : HotPlan.SETTINGS.entrySet()) {
                 st.execute("SET " + setting.getKey() + " = " + (pinned ? setting.getValue() : "DEFAULT"));
             }
@@ -459,7 +466,7 @@ class HotStatementPlanTest {
         return n;
     }
 
-    private static void walk(
+    static void walk(
         JsonNode node, List<String> seqScans, List<String> bitmapScans, TreeSet<String> indexes, boolean skipNotReplaceable
     ) {
         if (skipNotReplaceable && node.path("One-Time Filter").asString("").startsWith("(NOT ")) {

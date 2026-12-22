@@ -54,33 +54,6 @@ final class Compare {
         "buffersPerClaim", 5.0);
 
     /**
-     * Higher limits, by full metric name, for what the rewrite of the core made worse in exchange for much less WAL, CPU
-     * and index work: plan settings, commits and claims are separate statements of one round trip, keyed claims read more
-     * pages, and each new topic costs a fixed statement or two. Remove these once the rewrite is on main: the base has
-     * the same costs then.
-     */
-    static final Map<String, Double> REWRITE_THRESHOLDS = Map.ofEntries(
-        Map.entry("all.drain.sharedBuffers", 15.0),
-        Map.entry("all.drain.statements", 25.0),
-        Map.entry("all.push.roundTrips", 5.0),
-        Map.entry("all.push.statements", 10.0),
-        Map.entry("coalesce.drain.buffersPerClaim", 150.0),
-        Map.entry("coalesce.drain.sharedBuffers", 100.0),
-        Map.entry("fifo.drain.statements", 60.0),
-        Map.entry("fifo.push.roundTrips", 6.0),
-        Map.entry("fifo.push.statements", 20.0),
-        Map.entry("retry.push.roundTrips", 25.0),
-        Map.entry("retry.push.statements", 35.0),
-        Map.entry("singular.drain.buffersPerClaim", 25.0),
-        Map.entry("singular.drain.commits", 30.0),
-        Map.entry("singular.drain.roundTrips", 30.0),
-        Map.entry("singular.drain.sharedBuffers", 55.0),
-        Map.entry("singular.drain.statements", 85.0),
-        Map.entry("singular.push.statements", 15.0),
-        Map.entry("singular-kept.drain.buffersPerClaim", 60.0),
-        Map.entry("singular-kept.drain.sharedBuffers", 70.0));
-
-    /**
      * One metric's comparison.
      *
      * @param metric the flattened name, for example {@code all.drain.roundTrips}
@@ -110,7 +83,6 @@ final class Compare {
         Path markdown = null;
         boolean fail = false;
         Map<String, Double> thresholds = new LinkedHashMap<>(DEFAULT_THRESHOLDS);
-        thresholds.putAll(REWRITE_THRESHOLDS);
         for (String arg : args) {
             if (arg.startsWith("--a=")) {
                 a.addAll(paths(arg.substring(4)));

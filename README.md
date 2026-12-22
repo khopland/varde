@@ -113,13 +113,19 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | `varde-spring-boot-starter` | Auto-configuration, `@Transactional` pushes, health and `@VardeTest` |
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
-| `varde-workflow` | Durable workflows |
-| `varde-feed` | Durable feed reading and publishing, with SQL sources built in |
-| `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits |
+| `varde-workflow` | Durable workflows ([experimental](#experimental-modules)) |
+| `varde-feed` | Durable feed reading and publishing, with SQL sources built in ([experimental](#experimental-modules)) |
+| `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-resilience` | `RateLimit` and `CircuitBreaker` |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
+
+### Experimental modules
+
+`varde-workflow` and the `varde-feed` modules are experimental. They are tested like the rest and fine to try, but their
+API and behaviour may change in any release, also after 1.0, until they lose this label. The [changelog](CHANGELOG.md)
+says what changed. The task queue itself does not depend on them.
 
 ## Contributing
 

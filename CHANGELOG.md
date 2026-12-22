@@ -55,6 +55,8 @@ schema; the release's section says what changed and what to do about it.
   `supersedeAll` and `supersedeKeys` methods are gone. Replace `varde.supersede(Topic.class, id, payload)` with
   `varde.topic(Topic.class).draft(id, payload).insertion(Insertion.REPLACE_WAITING).push()`, and
   `TaskDraft.Builder.supersede()` with `.insertion(Insertion.REPLACE_WAITING)`. What it does is unchanged.
+- `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
+  release, also after 1.0. See the [README](README.md#experimental-modules).
 - `VardeAdmin.reprioritize` now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,

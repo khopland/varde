@@ -12,7 +12,7 @@
 
   <artifactId>varde-feed</artifactId>
   <name>Varde Feed</name>
-  <description>Durable feed reading for Varde across cursor, broker-ack, and live sources.</description>
+  <description>Experimental. Durable feed reading for Varde across cursor, broker-ack, and live sources.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.feed</varde.module.name>

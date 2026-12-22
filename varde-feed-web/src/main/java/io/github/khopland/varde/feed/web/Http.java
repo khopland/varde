@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -14,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -33,7 +33,23 @@ final class Http {
     private static final int DOCUMENTS_KEPT = 64;
     private static final Logger log = LoggerFactory.getLogger(Http.class);
 
-    private record Cached(HttpHeaders headers, Object document) {}
+    private record Cached(@Nullable String etag, @Nullable String lastModified, Object document) {}
+
+    /** What the last request answered, and its address, after redirects. */
+    record Answer(URI uri, HttpTransport.Response response) {
+
+        int status() {
+            return response.status();
+        }
+
+        @Nullable String header(String name) {
+            return response.header(name);
+        }
+
+        InputStream body() {
+            return response.body();
+        }
+    }
 
     @FunctionalInterface
     interface Parser<T> {
@@ -42,7 +58,7 @@ final class Http {
 
     @FunctionalInterface
     interface Reader<T> {
-        T read(HttpResponse<InputStream> response) throws Exception;
+        T read(Answer answer) throws Exception;
     }
 
     /** An answer larger than its limit. */
@@ -57,6 +73,7 @@ final class Http {
     int maxSize = 8 * 1024 * 1024;
     boolean followOtherOrigins;
     @Nullable HttpClient given;
+    @Nullable HttpTransport transport;
     private @Nullable HttpClient own;
     private final Map<URI, Cached> documents = new ConcurrentHashMap<>();
     private final Set<String> warned = ConcurrentHashMap.newKeySet();
@@ -90,41 +107,44 @@ final class Http {
     }
 
     /**
-     * Sends a GET, following redirects. The source's headers go with it only while it stays on the origin of
-     * {@code source}; once it has been elsewhere, they are left out for good.
+     * Sends a GET, following redirects. The source's headers go with it, and its {@link HttpTransport} sends it, only while
+     * it stays on the origin of {@code source}; once it has been elsewhere, they are left out for good.
      *
      * @param sent  headers that may go anywhere
      * @param timed whether the request times out; the body may be cut off by that too
      */
-    HttpResponse<InputStream> get(URI source, URI address, Map<String, String> sent, boolean timed)
-            throws IOException, InterruptedException {
-        Map<String, String> secret = new LinkedHashMap<>();
-        headers.forEach(supplier -> secret.putAll(supplier.get()));
-        secret.forEach(Http::checkHeader);
+    Answer get(URI source, URI address, Map<String, String> sent, boolean timed) throws IOException, InterruptedException {
+        Map<String, String> all = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        all.putAll(sent);
+        headers.forEach(supplier -> all.putAll(supplier.get()));
+        all.forEach(Http::checkHeader);
         URI at = address;
         boolean trusted = sameOrigin(source, address);
         for (int hops = 0; ; hops++) {
-            HttpRequest.Builder request = HttpRequest.newBuilder(at).GET();
-            sent.forEach(request::header);
-            if (timed) {
-                request.timeout(timeout);
-            }
-            if (trusted) {
-                secret.forEach(request::header);
-            }
-            HttpResponse<InputStream> response = client().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-            int status = response.statusCode();
+            HttpTransport by = trusted && transport != null ? transport : this::send;
+            HttpTransport.Response response = by.send(new HttpTransport.Request(at, trusted ? all : sent, timed ? timeout : null));
+            int status = response.status();
             if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
-                return response;
+                return new Answer(at, response);
             }
             response.body().close();
-            at = redirect(at, status, response.headers(), hops);
+            at = redirect(at, status, response.header("Location"), hops);
             trusted = trusted && sameOrigin(source, at);
         }
     }
 
-    HttpResponse<InputStream> get(URI address, Map<String, String> sent) throws IOException, InterruptedException {
+    Answer get(URI address, Map<String, String> sent) throws IOException, InterruptedException {
         return get(address, address, sent, true);
+    }
+
+    private HttpTransport.Response send(HttpTransport.Request request) throws IOException, InterruptedException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(request.uri()).GET();
+        request.headers().forEach(builder::header);
+        if (request.timeout() != null) {
+            builder.timeout(request.timeout());
+        }
+        HttpResponse<InputStream> response = client().send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+        return new HttpTransport.Response(response.statusCode(), response.headers().map(), response.body());
     }
 
     /**
@@ -133,8 +153,8 @@ final class Http {
      * @param hops how many redirects were followed already
      * @throws IOException if that isn't followed
      */
-    static URI redirect(URI from, int status, HttpHeaders headers, int hops) throws IOException {
-        URI target = resolve(from, headers.firstValue("Location").orElse(null));
+    static URI redirect(URI from, int status, @Nullable String location, int hops) throws IOException {
+        URI target = resolve(from, location);
         String request = "GET " + safe(from);
         if (target == null || !isHttp(target)) {
             throw new IOException(request + " answered " + status + " without an HTTP address to go to");
@@ -149,18 +169,18 @@ final class Http {
     }
 
     /** The body of a response that must have one of these statuses. */
-    byte[] body(HttpResponse<InputStream> response, int limit, int... statuses) throws IOException {
-        try (InputStream in = response.body()) {
+    byte[] body(Answer answer, int limit, int... statuses) throws IOException {
+        try (InputStream in = answer.body()) {
             for (int status : statuses) {
-                if (response.statusCode() == status) {
+                if (answer.status() == status) {
                     byte[] bytes = in.readNBytes(limit);
                     if (bytes.length == limit && in.read() >= 0) {
-                        throw new TooLargeException("GET " + safe(response.uri()) + " answered with more than " + limit + " bytes");
+                        throw new TooLargeException("GET " + safe(answer.uri()) + " answered with more than " + limit + " bytes");
                     }
                     return bytes;
                 }
             }
-            throw new IOException("GET " + safe(response.uri()) + " answered " + response.statusCode());
+            throw new IOException("GET " + safe(answer.uri()) + " answered " + answer.status());
         }
     }
 
@@ -183,21 +203,24 @@ final class Http {
     <T> T document(URI source, URI address, String accept, Parser<T> parser) throws Exception {
         Cached cached = documents.get(address);
         Map<String, String> sent = new LinkedHashMap<>(Map.of("Accept", accept));
-        if (cached != null) {
-            cached.headers().firstValue("ETag").ifPresent(etag -> sent.put("If-None-Match", etag));
-            cached.headers().firstValue("Last-Modified").ifPresent(time -> sent.put("If-Modified-Since", time));
+        if (cached != null && cached.etag() != null) {
+            sent.put("If-None-Match", cached.etag());
         }
-        HttpResponse<InputStream> response = get(source, address, sent, true);
-        if (cached != null && response.statusCode() == 304) {
-            response.body().close();
+        if (cached != null && cached.lastModified() != null) {
+            sent.put("If-Modified-Since", cached.lastModified());
+        }
+        Answer answer = get(source, address, sent, true);
+        if (cached != null && answer.status() == 304) {
+            answer.body().close();
             return (T) cached.document();
         }
-        T document = parser.parse(body(response, maxSize, 200, 203), response.uri());
-        if (response.headers().firstValue("ETag").or(() -> response.headers().firstValue("Last-Modified")).isPresent()) {
+        T document = parser.parse(body(answer, maxSize, 200, 203), answer.uri());
+        Cached latest = new Cached(answer.header("ETag"), answer.header("Last-Modified"), document);
+        if (latest.etag() != null || latest.lastModified() != null) {
             if (documents.size() >= DOCUMENTS_KEPT) {
                 documents.clear();
             }
-            documents.put(address, new Cached(response.headers(), document));
+            documents.put(address, latest);
         } else {
             documents.remove(address);
         }

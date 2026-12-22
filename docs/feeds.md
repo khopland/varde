@@ -114,6 +114,46 @@ WebFeedSource.of("https://example.com/feed.atom",
     HttpOption.timeout(Duration.ofSeconds(10)));
 ```
 
+#### Using your own HTTP client
+
+The sources use the JDK's HTTP client. To send their requests with another, such as one that signs them, renews tokens or
+is traced, give them an `HttpTransport`, which takes a request and returns the status, headers and body. The starter has one
+for Spring's `RestClient`:
+
+```java
+RestClient partner = builder.requestInterceptor(oauth2Interceptor).build();
+WebFeedSource.of("https://partner.example.com/feed.atom", HttpOption.transport(new RestClientTransport(partner)));
+```
+
+For any other client it is a few lines, here for OkHttp:
+
+```java
+OkHttpClient client = new OkHttpClient.Builder().followRedirects(false).addInterceptor(signer).build();
+HttpTransport transport = request -> {
+    Response response = client.newCall(new Request.Builder()
+        .url(request.uri().toString())
+        .headers(Headers.of(request.headers()))
+        .build()).execute();
+    return new HttpTransport.Response(response.code(), response.headers().toMultimap(), response.body().byteStream());
+};
+```
+
+and for a JAX-RS `Client`, as in Quarkus:
+
+```java
+HttpTransport transport = request -> {
+    Response response = client.target(request.uri()).request().headers(new MultivaluedHashMap<>(request.headers())).get();
+    return new HttpTransport.Response(response.getStatus(), response.getStringHeaders(),
+        response.getEntity() instanceof InputStream body ? body : InputStream.nullInputStream());
+};
+```
+
+- **Turn off redirects in the client.** The source follows them itself, and uses your client only on its own origin, so that
+  the credentials it adds stay there. A client that follows redirects may take them along. With Spring Boot, set
+  `spring.http.clients.redirects: dont-follow`; OkHttp follows them too unless told otherwise.
+- **Return the body as a stream**, without reading it first. An `SseSource` may read one that never ends.
+- `HttpOption.timeout`, `maxSize` and `header` work with any client.
+
 For RFC 5005 sequential archives (`prev-archive` / `next-archive` links), use `AtomArchiveSource.of(headUri)`. It walks
 both forward and backward (`ReverseCursorSource`) and supports `SeeksToLatest` and `Bounded` replay.
 

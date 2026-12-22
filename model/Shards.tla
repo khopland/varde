@@ -12,7 +12,7 @@
 (*  - shard leases (varde.singular_shard): 64 rows per topic carrying       *)
 (*    (node_id, lease_until, epoch). Every unleased/expired acquire,        *)
 (*    cross-node steal, re-acquire of an evicted lease                      *)
-(*    (acquire_singular_shards.sql), and node release                       *)
+(*    (acquire_shards.sql), and node release                                *)
 (*    (unregister_node.sql) increments epoch under FOR UPDATE. Renewing a   *)
 (*    live lease the node still trusts only moves lease_until: with time    *)
 (*    abstract that is a stuttering step, so it has no action here.         *)
@@ -304,7 +304,7 @@ PushCommit(p) ==
 -----------------------------------------------------------------------------
 (* Shard lease acquisition, renewal, steal, and expiry (varde.singular_shard) *)
 
-\* acquire_singular_shards.sql, except for renewing a trusted lease (a stuttering step): locks singular_shard FOR UPDATE (must wait for any FOR SHARE
+\* acquire_shards.sql, except for renewing a trusted lease (a stuttering step): locks singular_shard FOR UPDATE (must wait for any FOR SHARE
 \* holder), updates (node_id, lease_until, epoch = epoch + 1), and caches
 \* (ownedMask, epochs[s]) on the node. Recovery after unleased/expired/crashed owner is always
 \* enabled so liveness never stalls at MaxEpoch.

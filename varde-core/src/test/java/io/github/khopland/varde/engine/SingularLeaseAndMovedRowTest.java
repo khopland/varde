@@ -297,6 +297,28 @@ class SingularLeaseAndMovedRowTest {
         }
     }
 
+    @Test
+    void claimsOnLeasedShardsRefuseToRunInATransaction() throws Exception {
+        TaskCompleter completer = new TaskCompleter(clock, claimer);
+        try (Connection conn = ds.getConnection()) {
+            int topic = topic(conn, "lease-tx", Ordering.SINGULAR, 0);
+            long node = node(conn, "lease-tx");
+            push(conn, topic, "k", "v", false);
+            ClaimedRow active = protocol.claim(conn, topic, node, 1, 0).getFirst();
+            conn.setAutoCommit(false);
+            try {
+                assertThatThrownBy(() -> claimer.claimSingularSingleStatement(conn, topic, node, 1, 0, true))
+                    .isInstanceOf(IllegalStateException.class);
+                assertThatThrownBy(() -> completer.completeAndClaimSingularSingleStatement(
+                    conn, node, new long[] { active.taskId() }, new int[] { active.claimToken() }, topic, 1, 0, true))
+                    .isInstanceOf(IllegalStateException.class);
+            } finally {
+                conn.rollback();
+                conn.setAutoCommit(true);
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Rows moved by a concurrent COALESCE push after the claim took its snapshot
     // -----------------------------------------------------------------------
@@ -311,36 +333,6 @@ class SingularLeaseAndMovedRowTest {
             ps.setInt(5, topic);
             ps.setInt(6, 1);
             ps.setLong(7, node);
-        });
-    }
-
-    @Test
-    void fifoClaimBodyTakesAMovedRow() throws Exception {
-        assertClaimsMovedRow("moved-fifo-body", Ordering.FIFO, TaskClaimer.SQL_CLAIM_FIFO_BODY, (ps, topic, node) -> {
-            ps.setInt(1, topic);
-            ps.setInt(2, topic);
-            ps.setInt(3, 1);
-            ps.setLong(4, node);
-        });
-    }
-
-    @Test
-    void singularBatchClaimTakesAMovedRow() throws Exception {
-        assertClaimsMovedRow("moved-singular", Ordering.SINGULAR, TaskClaimer.SQL_CLAIM_SINGULAR_BATCH, (ps, topic, node) -> {
-            Short[] shards = new Short[64];
-            for (short i = 0; i < 64; i++) {
-                shards[i] = i;
-            }
-            ps.setInt(1, topic);
-            ps.setArray(2, ps.getConnection().createArrayOf("smallint", shards));
-            ps.setInt(3, topic);
-            ps.setArray(4, ps.getConnection().createArrayOf("smallint", shards));
-            ps.setInt(5, topic);
-            ps.setInt(6, topic);
-            ps.setInt(7, 4);
-            ps.setInt(8, topic);
-            ps.setInt(9, 1);
-            ps.setLong(10, node);
         });
     }
 

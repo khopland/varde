@@ -6,8 +6,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * Tracks leased shards, their epochs, and currently in-flight shards for one {@code (topicId, nodeId)} pair.
  * {@code busyMask} guarantees at most one 1-RTT statement on this node operates on a given shard at a time,
  * while {@code varde.singular_shard} row locks ({@code FOR SHARE} vs {@code FOR UPDATE}) plus monotonic
- * {@code epoch} fencing serialize against cross-node steals and explicit-tx claims under
- * {@code READ COMMITTED}.
+ * {@code epoch} fencing serialize against cross-node steals under {@code READ COMMITTED}.
  *
  * <p>An epoch in {@code ownedMask} is trusted: no statement of this node can still be running on the shard
  * except the one that has it checked out. Renewing a trusted lease keeps its epoch. A lease is evicted when

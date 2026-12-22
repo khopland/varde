@@ -376,7 +376,7 @@ final class DecisionCommitter<T> {
                     Optional.ofNullable(engine.protocol.completeAndClaimFifoSingleStatement(
                         conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, worker.synchronousCommit)));
                 if (next.isEmpty()) {
-                    // Completed, but the topic is SINGULAR: the worker loop claims next
+                    // Completed, but the topic is no longer FIFO: the worker loop claims next
                     return CommitResult.committed(NextBatch.NONE, Outcomes.NONE);
                 }
                 return prefetched(next.get(), Outcomes.NONE);
@@ -395,9 +395,10 @@ final class DecisionCommitter<T> {
                         : prefetched(claimed, Outcomes.NONE);
                 }
             }
+            // The topic keeps succeeded outcomes: complete here, and the worker loop claims next
             List<PostgresProtocol.ClaimedRow> prefetchedRows = engine.tx.inTransactionRetrying(
                 engine.dataSource, false, worker.synchronousCommit, conn ->
-                    engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit, nextShard));
+                    engine.protocol.completeAndClaim(conn, engine.nodeId.get(), ids, claims, worker.topicId, claimLimit));
             return prefetched(prefetchedRows, Outcomes.NONE);
         } catch (VardeException e) {
             if (EngineSupport.isFencedSqlError(e)) {
@@ -410,8 +411,9 @@ final class DecisionCommitter<T> {
     private CommitResult prefetched(List<PostgresProtocol.ClaimedRow> rows, Outcomes outcomes) {
         worker.trackClaimed(rows);
         worker.prefetchedClaims.addAndGet(rows.size());
-        // A transaction never claims FAIR tasks (see TaskClaimer#claim), so there empty says nothing about the queue
-        boolean drained = rows.isEmpty() && !engine.protocol.isFairHint(worker.topicId);
+        // A transaction only claims FIFO tasks (see TaskCompleter#completeAndClaim): for the other orderings empty
+        // says nothing about the queue
+        boolean drained = rows.isEmpty() && engine.protocol.isFifoHint(worker.topicId);
         return CommitResult.committed(new NextBatch(rows, drained), outcomes);
     }
 
@@ -469,9 +471,8 @@ final class DecisionCommitter<T> {
                     }
                     if (prefetchLimit > 0) {
                         // Throws SQLSTATE_FENCED (with zero changes) unless every task is still ours
-                        int nextShard = worker.shardCursor.getAndIncrement() & 63;
                         prefetchHolder.set(engine.protocol.completeAndClaim(
-                            conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit, nextShard));
+                            conn, engine.nodeId.get(), ids, claims, worker.topicId, prefetchLimit));
                     } else if (hasSucceededDetail) {
                         @Nullable String[] details = succeededDetails.toArray(new @Nullable String[0]);
                         int completed = engine.protocol.completeBatchWithDetail(

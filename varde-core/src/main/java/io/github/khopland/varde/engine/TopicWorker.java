@@ -457,31 +457,11 @@ final class TopicWorker<T> {
         }
     }
 
-    /**
-     * Claims up to {@code limit} tasks. Both FIFO and SINGULAR claims run as a single
-     * auto-committed statement (no separate COMMIT round trip); only ordering-switch fallbacks
-     * open an explicit transaction.
-     */
+    /** Claims up to {@code limit} tasks in auto-commit mode, so without a COMMIT round trip. */
     List<PostgresProtocol.ClaimedRow> claimBatch(int limit) {
-        if (engine.protocol.isFifoHint(topicId)) {
-            Optional<List<PostgresProtocol.ClaimedRow>> fifo = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
-                Optional.ofNullable(engine.protocol.claimFifoSingleStatement(conn, topicId, engine.nodeId.get(), limit, synchronousCommit)));
-            if (fifo.isPresent()) {
-                return fifo.get();
-            }
-        }
         int shard = shardCursor.getAndIncrement() & 63;
-        Optional<List<PostgresProtocol.ClaimedRow>> singular = engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
-            Optional.ofNullable(engine.protocol.claimSingularSingleStatement(conn, topicId, engine.nodeId.get(), limit, shard, synchronousCommit)));
-        if (singular.isPresent()) {
-            return singular.get();
-        }
-        return engine.tx.inTransactionRetrying(
-            engine.dataSource,
-            false,
-            synchronousCommit,
-            conn -> engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard)
-        );
+        return engine.tx.inAutoCommitRetrying(engine.dataSource, false, conn ->
+            engine.protocol.claim(conn, topicId, engine.nodeId.get(), limit, shard, synchronousCommit));
     }
 
     /**

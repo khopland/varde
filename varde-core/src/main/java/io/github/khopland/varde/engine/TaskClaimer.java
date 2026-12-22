@@ -5,7 +5,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -37,19 +36,6 @@ final class TaskClaimer {
      */
     static final String SQL_CLAIM_FIFO_WITH_CONTEXT = Sql.load("claim/claim_fifo_with_context");
 
-    /** Fallback FIFO claim body used when another hint observes an ordering switch to FIFO. */
-    static final String SQL_CLAIM_FIFO_BODY = Sql.load("claim/claim_fifo_body");
-
-    /**
-     * Statement 1 for explicit-tx SINGULAR claim: verifies node liveness + topic state, finds ready
-     * shards in wrap-around order from {@code startShard}, and locks up to {@code shardBudget} rows
-     * in {@code varde.singular_shard} with {@code FOR UPDATE SKIP LOCKED}.
-     */
-    static final String SQL_LOCK_SHARDS_WITH_CONTEXT = Sql.load("claim/lock_shards_with_context");
-
-    /** Locks up to {@code shardBudget} ready shards in {@code varde.singular_shard} starting at {@code fromOffset}. */
-    static final String SQL_LOCK_SHARDS_RANGE = Sql.load("claim/lock_shards_range");
-
     /** Leases/renews (and optionally steals ready) SINGULAR shards in {@code varde.singular_shard}. */
     static final String SQL_ACQUIRE_SINGULAR_SHARDS = Sql.load("claim/acquire_singular_shards");
 
@@ -59,12 +45,6 @@ final class TaskClaimer {
     static final String SQL_CLAIM_SINGULAR_OWNED_LEAN_ON_DEAD_LETTER_AND_SUSPENDED =
         singularOwnedClaimSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
-    static final String SQL_CLAIM_SINGULAR_BATCH = singularBatchSql(LaneBlocking.NONE);
-    static final String SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER =
-        singularBatchSql(LaneBlocking.ON_DEAD_LETTER);
-    static final String SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED =
-        singularBatchSql(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
-
     /** Leases/renews (and optionally steals ready) shards of a FAIR topic; binds like the SINGULAR one. */
     static final String SQL_ACQUIRE_FAIR_SHARDS = Sql.load("claim/acquire_fair_shards");
     /** 1-RTT auto-commit FAIR claim on the shards this node has leased. */
@@ -73,9 +53,6 @@ final class TaskClaimer {
 
     // The statements as sent: each pinned to its generic plan (see HotPlan).
     private static final HotPlan.Pinned CLAIM_FIFO_WITH_CONTEXT = HotPlan.pin(SQL_CLAIM_FIFO_WITH_CONTEXT);
-    private static final HotPlan.Pinned CLAIM_FIFO_BODY = HotPlan.pin(SQL_CLAIM_FIFO_BODY);
-    private static final HotPlan.Pinned LOCK_SHARDS_WITH_CONTEXT = HotPlan.pin(SQL_LOCK_SHARDS_WITH_CONTEXT);
-    private static final HotPlan.Pinned LOCK_SHARDS_RANGE = HotPlan.pin(SQL_LOCK_SHARDS_RANGE);
     private static final HotPlan.Pinned ACQUIRE_SINGULAR_SHARDS = HotPlan.pin(SQL_ACQUIRE_SINGULAR_SHARDS);
     private static final HotPlan.Pinned[] CLAIM_SINGULAR_OWNED_LEAN = new HotPlan.Pinned[] {
         HotPlan.pin(SQL_CLAIM_SINGULAR_OWNED_LEAN),
@@ -84,26 +61,22 @@ final class TaskClaimer {
     };
     private static final HotPlan.Pinned ACQUIRE_FAIR_SHARDS = HotPlan.pin(SQL_ACQUIRE_FAIR_SHARDS);
     private static final HotPlan.Pinned CLAIM_FAIR_OWNED_LEAN = HotPlan.pin(SQL_CLAIM_FAIR_OWNED_LEAN);
-    private static final HotPlan.Pinned[] CLAIM_SINGULAR_BATCH = new HotPlan.Pinned[] {
-        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH),
-        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER),
-        HotPlan.pin(SQL_CLAIM_SINGULAR_BATCH_ON_DEAD_LETTER_AND_SUSPENDED)
-    };
 
     static final int SHARD_LEASE_SECONDS = 15;
     private static final int MAX_STEAL_ATTEMPTS = 3;
+    /** Runs out only if the ordering is switched during every attempt; the worker then claims again. */
+    private static final int MAX_CLAIM_ATTEMPTS = 3;
 
     /** Optional candidate predicates implementing {@link LaneBlocking} with zero overhead when {@code NONE}. */
-    static String laneBlockingPredicates(LaneBlocking laneBlocking, String shardExpr) {
+    static String laneBlockingPredicates(LaneBlocking laneBlocking) {
         return switch (laneBlocking) {
             case NONE -> "";
             case ON_DEAD_LETTER -> Sql.load("claim/fragment_lane_blocking_on_dead_letter");
-            case ON_DEAD_LETTER_AND_SUSPENDED -> Sql.expand(
-                Sql.load("claim/fragment_lane_blocking_on_dead_letter_and_suspended"), Map.of("shard", shardExpr));
+            case ON_DEAD_LETTER_AND_SUSPENDED -> Sql.load("claim/fragment_lane_blocking_on_dead_letter_and_suspended");
         };
     }
 
-    /** Binds the {@code topic_id} parameters required by {@link #laneBlockingPredicates(LaneBlocking, String)}. */
+    /** Binds the {@code topic_id} parameters required by {@link #laneBlockingPredicates(LaneBlocking)}. */
     static int bindLaneBlockingPredicateParams(PreparedStatement ps, int idx, int topicId, LaneBlocking laneBlocking)
             throws SQLException {
         return switch (laneBlocking) {
@@ -131,7 +104,7 @@ final class TaskClaimer {
      */
     static String singularOwnedPickAndClaim(LaneBlocking laneBlocking) {
         return Sql.expand(Sql.load("claim/fragment_singular_owned_pick_and_claim"),
-            Map.of("lane_blocking_predicates", laneBlockingPredicates(laneBlocking, "o.lane_shard")));
+            Map.of("lane_blocking_predicates", laneBlockingPredicates(laneBlocking)));
     }
 
     /**
@@ -149,13 +122,6 @@ final class TaskClaimer {
         return Sql.expand(Sql.load("claim/claim_singular_owned_lean"), Map.of(
             "lane_blocking", String.valueOf(laneBlocking.code()),
             "pick_and_claim", singularOwnedPickAndClaim(laneBlocking)));
-    }
-
-    /** Explicit-transaction SINGULAR claim on shards locked by a previous statement. */
-    private static String singularBatchSql(LaneBlocking laneBlocking) {
-        return Sql.expand(Sql.load("claim/claim_singular_batch"), Map.of(
-            "lane_blocking", String.valueOf(laneBlocking.code()),
-            "lane_blocking_predicates", laneBlockingPredicates(laneBlocking, "ls.shard")));
     }
 
     private final DbClock clock;
@@ -265,26 +231,23 @@ final class TaskClaimer {
         return Math.max(4, Math.min(limit, (limit * 2 + shardCount - 1) / shardCount));
     }
 
-    static int shardBudget(int remaining) {
-        return Math.min(64, Math.max(2, remaining));
-    }
-
-    List<ClaimedRow> claim(Connection conn, int topicId, long nodeId, int limit, int startShard)
-            throws SQLException {
-        if (limit <= 0) {
-            return List.of();
+    /**
+     * Claims up to {@code limit} tasks of a topic of any ordering. Each attempt is a claim of its own that commits
+     * by itself, so {@code conn} must be in auto-commit mode. An attempt that finds the topic switched between FIFO
+     * and a sharded ordering changes nothing and corrects the hint for the next one.
+     */
+    List<ClaimedRow> claim(
+        Connection conn, int topicId, long nodeId, int limit, int startShard, boolean synchronousCommit
+    ) throws SQLException {
+        for (int attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt++) {
+            List<ClaimedRow> rows = isFifoHint(topicId)
+                ? claimFifoSingleStatement(conn, topicId, nodeId, limit, synchronousCommit)
+                : claimSingularSingleStatement(conn, topicId, nodeId, limit, startShard, synchronousCommit);
+            if (rows != null) {
+                return rows;
+            }
         }
-        long offsetMicros = clock.offsetMicros();
-        short hint = orderingHint(topicId);
-        if (hint == 1) {
-            return claimSingularWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
-        }
-        if (hint == 2) {
-            // FAIR claims only run as one auto-committed statement (claimSingularSingleStatement): leased shards
-            // stay checked out for exactly that statement, which an explicit transaction would outlive
-            return List.of();
-        }
-        return claimFifoWithContext(conn, topicId, nodeId, limit, startShard, offsetMicros);
+        return List.of();
     }
 
     /** True when the (non-authoritative) ordering hint says the topic is FIFO. */
@@ -317,30 +280,6 @@ final class TaskClaimer {
         return res.rows();
     }
 
-    private List<ClaimedRow> claimFifoWithContext(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int limit,
-        int startShard,
-        long offsetMicros
-    ) throws SQLException {
-        FifoClaim res = runFifoWithContext(conn, topicId, nodeId, limit, offsetMicros, true);
-        if (res.recordSucceeded() != null) {
-            recordSucceededHint(topicId, res.recordSucceeded());
-        }
-        Instant redirectTxNow = res.redirectTxNow();
-        Short redirectOrdering = res.redirectOrdering();
-        if (redirectOrdering != null && redirectTxNow != null) {
-            recordOrderingHint(topicId, redirectOrdering);
-            if (redirectOrdering == 2) {
-                return List.of();
-            }
-            return claimSingular(conn, topicId, nodeId, limit, startShard);
-        }
-        return res.rows();
-    }
-
     private static FifoClaim runFifoWithContext(
         Connection conn,
         int topicId,
@@ -350,7 +289,6 @@ final class TaskClaimer {
         boolean synchronousCommit
     ) throws SQLException {
         List<ClaimedRow> rows = new ArrayList<>();
-        Instant redirectTxNow = null;
         Short redirectOrdering = null;
         Boolean recordSucceeded = null;
 
@@ -366,7 +304,6 @@ final class TaskClaimer {
                 while (rs.next()) {
                     rs.getLong(1);
                     if (rs.wasNull()) {
-                        redirectTxNow = rs.getTimestamp(12).toInstant();
                         short actualOrd = rs.getShort(13);
                         if (actualOrd != 0) {
                             redirectOrdering = actualOrd;
@@ -379,32 +316,14 @@ final class TaskClaimer {
             }
         }
         rows.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return new FifoClaim(rows, redirectTxNow, redirectOrdering, recordSucceeded);
+        return new FifoClaim(rows, redirectOrdering, recordSucceeded);
     }
 
     private record FifoClaim(
         List<ClaimedRow> rows,
-        @Nullable Instant redirectTxNow,
         @Nullable Short redirectOrdering,
         @Nullable Boolean recordSucceeded
     ) {}
-
-    List<ClaimedRow> claimFifoBody(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int limit
-    ) throws SQLException {
-        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_FIFO_BODY)) {
-            ps.setInt(1, topicId);
-            ps.setInt(2, topicId);
-            ps.setInt(3, limit);
-            ps.setLong(4, nodeId);
-            try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                return PostgresProtocol.readClaimedRows(rs);
-            }
-        }
-    }
 
     /**
      * Renews this node's leased shards and acquires unleased/expired shards (or steals ready shards
@@ -485,9 +404,11 @@ final class TaskClaimer {
      * Single-statement SINGULAR claim for {@code autoCommit = true} connections using leased rows in
      * {@code varde.singular_shard} ({@code FOR SHARE} + epoch check + same-node {@code busyMask}).
      *
-     * @return the claimed rows (possibly empty), or {@code null} when the caller must fall back to
-     *     the transactional path (ordering switched to FIFO, or a candidate has {@code cancel_requested_at}
-     *     and needs cancel-on-claim drain)
+     * <p>It must not run in a transaction: the shards are free for this node's other claims as soon as the
+     * statement returns, and an uncommitted claim is invisible to them, so two tasks of one key could run at once.
+     *
+     * @return the claimed rows (possibly empty), or {@code null} when the topic turned out to be FIFO; nothing
+     *     changed then, the ordering hint is updated, and the caller must claim again
      */
     @Nullable List<ClaimedRow> claimSingularSingleStatement(
         Connection conn,
@@ -500,6 +421,7 @@ final class TaskClaimer {
         if (limit <= 0) {
             return List.of();
         }
+        requireAutoCommit(conn);
         SingularShardLeases l = leases(topicId, nodeId);
         ensureLeases(conn, topicId, nodeId, startShard, l);
         int initialPick = Math.min(8, Math.max(1, limit));
@@ -563,6 +485,13 @@ final class TaskClaimer {
             }
         }
         return List.of();
+    }
+
+    /** Leased shards are only checked out for one statement, so that statement has to be the whole transaction. */
+    static void requireAutoCommit(Connection conn) throws SQLException {
+        if (!conn.getAutoCommit()) {
+            throw new IllegalStateException("claims on leased shards must run in auto-commit mode");
+        }
     }
 
     private record OwnedClaimRes(List<ClaimedRow> rows, boolean canClaim, boolean fallback, long confirmedMask) {}
@@ -689,199 +618,6 @@ final class TaskClaimer {
         }
     }
 
-    private List<ClaimedRow> claimSingularWithContext(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int limit,
-        int startShard,
-        long offsetMicros
-    ) throws SQLException {
-        int start = startShard & 63;
-        int budget = shardBudget(limit);
-
-        short ordering;
-        boolean canClaim;
-        Short[] lockedShards;
-        int lastOff;
-        LaneBlocking laneBlocking;
-
-        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_WITH_CONTEXT)) {
-            ps.setLong(1, offsetMicros);
-            ps.setLong(2, offsetMicros);
-            ps.setLong(3, nodeId);
-            ps.setInt(4, topicId);
-            ps.setInt(5, start);
-            ps.setInt(6, topicId);
-            ps.setInt(7, topicId);
-            ps.setInt(8, budget);
-            ps.setLong(9, nodeId);
-            try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                if (!rs.next()) {
-                    return List.of();
-                }
-                ordering = rs.getShort(1);
-                canClaim = rs.getBoolean(2);
-                lockedShards = readShortArray(rs, 4);
-                lastOff = rs.getInt(5);
-                laneBlocking = LaneBlocking.fromCode(rs.getShort(6));
-            }
-        }
-
-        if (!canClaim) {
-            return List.of();
-        }
-        if (ordering == 0) {
-            recordOrderingHint(topicId, (short) 0);
-            return claimFifoBody(conn, topicId, nodeId, limit);
-        }
-        if (ordering == 2) {
-            recordOrderingHint(topicId, (short) 2);
-            return List.of();
-        }
-        recordLaneBlockingHint(topicId, laneBlocking);
-        return claimSingularFromLockedShards(
-            conn, topicId, nodeId, limit, start, lockedShards, lastOff, budget, laneBlocking
-        );
-    }
-
-    List<ClaimedRow> claimSingular(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int limit,
-        int startShard
-    ) throws SQLException {
-        LaneBlocking laneBlocking = readLaneBlocking(conn, topicId);
-        recordLaneBlockingHint(topicId, laneBlocking);
-        int start = startShard & 63;
-        int budget = shardBudget(limit);
-        ShardLockResult first = lockReadyShardsRange(conn, topicId, nodeId, start, 0, budget);
-        return claimSingularFromLockedShards(
-            conn, topicId, nodeId, limit, start, first.shards(), first.lastOff(), budget, laneBlocking
-        );
-    }
-
-    private static LaneBlocking readLaneBlocking(Connection conn, int topicId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT lane_blocking FROM varde.topic WHERE id = ?")) {
-            ps.setInt(1, topicId);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? LaneBlocking.fromCode(rs.getShort(1)) : LaneBlocking.NONE;
-            }
-        }
-    }
-
-    List<ClaimedRow> claimSingularFromLockedShards(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int limit,
-        int start,
-        Short[] initialLockedShards,
-        int initialLastOff,
-        int initialBudget,
-        LaneBlocking laneBlocking
-    ) throws SQLException {
-        if (initialLockedShards.length == 0) {
-            return List.of();
-        }
-
-        Short[] lockedShards = initialLockedShards;
-        int lastOff = initialLastOff;
-        int budget = initialBudget;
-        List<ClaimedRow> result = null;
-
-        while (true) {
-            int remaining = result == null ? limit : limit - result.size();
-            List<ClaimedRow> batch = claimLockedShardsBatch(
-                conn, topicId, nodeId, remaining, lockedShards, laneBlocking
-            );
-            if (!batch.isEmpty()) {
-                if (result == null) {
-                    if (batch.size() >= limit || lockedShards.length < budget || lastOff >= 63) {
-                        batch.sort(Comparator.comparingLong(ClaimedRow::taskId));
-                        return batch;
-                    }
-                    result = new ArrayList<>(batch);
-                } else {
-                    result.addAll(batch);
-                }
-            }
-
-            int claimedSoFar = result == null ? 0 : result.size();
-            if (claimedSoFar >= limit || lockedShards.length < budget || lastOff >= 63) {
-                break;
-            }
-
-            int nextOffset = lastOff + 1;
-            budget = batch.isEmpty() ? Math.min(64, Math.max(budget * 2, shardBudget(limit - claimedSoFar))) : shardBudget(limit - claimedSoFar);
-            ShardLockResult next = lockReadyShardsRange(conn, topicId, nodeId, start, nextOffset, budget);
-            if (next.shards().length == 0) {
-                break;
-            }
-            lockedShards = next.shards();
-            lastOff = next.lastOff();
-        }
-
-        if (result == null || result.isEmpty()) {
-            return List.of();
-        }
-        result.sort(Comparator.comparingLong(ClaimedRow::taskId));
-        return result;
-    }
-
-    private ShardLockResult lockReadyShardsRange(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int start,
-        int fromOffset,
-        int budget
-    ) throws SQLException {
-        try (PreparedStatement ps = HotPlan.prepare(conn, LOCK_SHARDS_RANGE)) {
-            ps.setLong(1, clock.offsetMicros());
-            ps.setInt(2, fromOffset);
-            ps.setInt(3, start);
-            ps.setInt(4, topicId);
-            ps.setInt(5, topicId);
-            ps.setInt(6, budget);
-            ps.setLong(7, nodeId);
-            try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                rs.next();
-                return new ShardLockResult(readShortArray(rs, 1), rs.getInt(2));
-            }
-        }
-    }
-
-    private static List<ClaimedRow> claimLockedShardsBatch(
-        Connection conn,
-        int topicId,
-        long nodeId,
-        int remaining,
-        Short[] lockedShards,
-        LaneBlocking laneBlocking
-    ) throws SQLException {
-        int perShardLimit = Math.max(remaining, (remaining * 4 + lockedShards.length - 1) / lockedShards.length);
-        try (PreparedStatement ps = HotPlan.prepare(conn, CLAIM_SINGULAR_BATCH[laneBlocking.code()])) {
-            Array shardsArray = conn.createArrayOf("smallint", lockedShards);
-            int idx = 1;
-            ps.setInt(idx++, topicId);
-            ps.setArray(idx++, shardsArray);
-            ps.setInt(idx++, topicId);
-            ps.setArray(idx++, shardsArray);
-            ps.setInt(idx++, topicId);
-            ps.setInt(idx++, topicId);
-            idx = bindLaneBlockingPredicateParams(ps, idx, topicId, laneBlocking);
-            ps.setInt(idx++, perShardLimit);
-            ps.setInt(idx++, topicId);
-            ps.setInt(idx++, remaining);
-            ps.setLong(idx, nodeId);
-            try (ResultSet rs = HotPlan.executeQuery(ps)) {
-                return PostgresProtocol.readClaimedRows(rs);
-            }
-        }
-    }
-
     static Short[] readShortArray(ResultSet rs, int columnIndex) throws SQLException {
         Array arr = rs.getArray(columnIndex);
         if (arr == null) {
@@ -923,7 +659,4 @@ final class TaskClaimer {
             arr.free();
         }
     }
-
-    @SuppressWarnings("ArrayRecordComponent")
-    private record ShardLockResult(Short[] shards, int lastOff) {}
 }

@@ -141,30 +141,6 @@ class SingularLaneAndRetentionTest {
     }
 
     @Test
-    void claimLocksOnlyShardsWithWorkSoOtherClaimersStillGetNewKeys() throws Exception {
-        try (Connection a = ds.getConnection();
-             Connection b = ds.getConnection()) {
-            int topic = ensureTopic(b, "lane-shards", Ordering.SINGULAR, 7);
-            long node = registerNode(b, "lane-shards-node");
-            List<String> keys = List.of("k-1", "k-2", "k-3");
-            for (String key : keys) {
-                push(b, topic, key, false);
-            }
-            String lateKey = keyOutsideShardsOf(b, keys);
-
-            // Claimer A asks for far more than exists and keeps its transaction open
-            a.setAutoCommit(false);
-            assertThat(claim(a, topic, node, 50)).hasSize(3);
-            assertThat(lockedShardRows(b, topic)).isBetween(1, 3);
-
-            // A new key in an untouched shard is still claimable by B while A is open
-            long late = push(b, topic, lateKey, false);
-            assertThat(claim(b, topic, node, 50)).containsExactly(late);
-            a.commit();
-        }
-    }
-
-    @Test
     void expiredOutcomesArePurgedByTopicRetentionWhileLongerTopicsAreKept() throws SQLException {
         try (Connection conn = ds.getConnection()) {
             int shortTopic = ensureTopic(conn, "retain-1d", Ordering.FIFO, 1);
@@ -239,36 +215,6 @@ class SingularLaneAndRetentionTest {
             ps.executeUpdate();
         }
         PROTOCOL.promoteAndExpire(conn, 500);
-    }
-
-    private static String keyOutsideShardsOf(Connection conn, List<String> keys) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            SELECT 'late-' || g FROM generate_series(1, 10000) g
-            WHERE (hashtext('late-' || g) & 63) NOT IN (SELECT hashtext(k) & 63 FROM unnest(?::text[]) k)
-            LIMIT 1
-            """)) {
-            ps.setArray(1, conn.createArrayOf("text", keys.toArray()));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getString(1);
-            }
-        }
-    }
-
-    private static int lockedShardRows(Connection conn, int topicId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            SELECT (SELECT count(*) FROM varde.singular_shard WHERE topic_id = ?)
-                 - (SELECT count(*) FROM (
-                        SELECT 1 FROM varde.singular_shard WHERE topic_id = ? FOR UPDATE SKIP LOCKED
-                    ) unlocked)
-            """)) {
-            ps.setInt(1, topicId);
-            ps.setInt(2, topicId);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
     }
 
     /** Inserts a finished task (succeeded outcome with payload) created and completed the given intervals ago. */

@@ -93,6 +93,8 @@ API is smaller, and the sections below say what replaces what is gone.
   Grafana, started by one command.
 - Three small examples: `examples/fair-queue` shares workers between customers, `examples/import` imports a file as a batch
   with a task at the end, and `examples/plain-java` uses Varde without Spring.
+- Guides to move from [db-scheduler](docs/from-db-scheduler.md), [JobRunr](docs/from-jobrunr.md) and
+  [Quartz](docs/from-quartz.md).
 - Failed tasks are logged without any code of yours: a warning for each failed attempt, and an error with the stack trace for
   each task that becomes a dead letter. When many fail in the same way, a node logs ten of them and then only how many more
   there were, once a minute. The lines contain the task's identifier and the exception's message. If you log failures yourself,

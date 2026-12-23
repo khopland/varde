@@ -51,20 +51,23 @@ Sources: [db-scheduler](https://github.com/kagkarlsson/db-scheduler), [JobRunr](
 
 ## Coming from another library
 
-Nothing moves tasks over for you, and you don't need it: let both run side by side.
+Nothing moves tasks over for you, and you rarely need it: let both run side by side.
 
 1. Add Varde next to what you have. It keeps to its own schema, `varde`.
 2. Write a Varde handler that calls the same code as the old job.
 3. Send new work to Varde. The old library finishes what it has.
 4. Remove the old library when its tables are empty.
 
+Each library has a trap or two on the way, mostly in its recurring jobs. These guides have them, with how the concepts map, and
+code before and after:
+
+- [Moving from db-scheduler](from-db-scheduler.md)
+- [Moving from JobRunr](from-jobrunr.md)
+- [Moving from Quartz](from-quartz.md)
+
+And if you have no library today:
+
 | There | Here |
 |---|---|
-| db-scheduler: `OneTimeTask` and its instance id | A `TopicHandler`; the id becomes the identifier. Add `dedupKey` if a second push with the id must be ignored |
-| db-scheduler: `RecurringTask` | A [`RecurringSchedule`](tasks.md#recurring-schedules-varde-recurring) |
-| db-scheduler: `FailureHandler` | A [`RetryPolicy`](tasks.md#decisions), and dead letters after the last attempt |
-| JobRunr: a job is a lambda | A task is data for a handler, so a deploy never breaks what is queued because a method was renamed |
-| JobRunr: `@Job(retries = n)` | `options.retryPolicy(RetryPolicy.standard().attempts(n + 1))`, which counts the first one too |
-| JobRunr: `@Recurring` | A [`RecurringSchedule`](tasks.md#recurring-schedules-varde-recurring) |
 | An outbox table with a poller | `varde.push(...)` in the same transaction, and no poller |
 | `@Async`, `@TransactionalEventListener` | `varde.push(...)`, which survives a crash and is retried |

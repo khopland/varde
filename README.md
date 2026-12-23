@@ -104,6 +104,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | Guide | What it covers |
 |---|---|
 | [Is Varde for you?](docs/comparison.md) | When to use it, when not, and how it compares |
+| Moving from [db-scheduler](docs/from-db-scheduler.md), [JobRunr](docs/from-jobrunr.md) or [Quartz](docs/from-quartz.md) | How the concepts map, code before and after, and running both while the old queue drains |
 | [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |

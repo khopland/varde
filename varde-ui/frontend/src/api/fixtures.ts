@@ -181,6 +181,7 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       finishedAt: iso(-155),
       outcome: 'RETRY',
       error: 'Temporary lock timeout on warehouse_oslo_02',
+      trace: null,
     },
     {
       attempt: 2,
@@ -189,6 +190,7 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       finishedAt: null,
       outcome: 'RUNNING',
       error: null,
+      trace: null,
     },
   ],
   1005: [
@@ -199,6 +201,7 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       finishedAt: iso(-889),
       outcome: 'RETRY',
       error: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
+      trace: null,
     },
     {
       attempt: 5,
@@ -207,6 +210,12 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       finishedAt: iso(-580),
       outcome: 'FAILED',
       error: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
+      trace: [
+        'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
+        '\tat com.example.billing.Invoices.vatNumber(Invoices.java:88)',
+        '\tat com.example.billing.InvoiceHandler.handle(InvoiceHandler.java:31)',
+        '\t... 6 more',
+      ].join('\n'),
     },
   ],
 };

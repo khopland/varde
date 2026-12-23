@@ -72,8 +72,9 @@ public void placeOrder(OrderPlaced order) {
 }
 ```
 
-Varde creates its tables in the `varde` schema on startup. [`examples/quickstart`](examples/quickstart) is a complete
-application with tests.
+Varde creates its tables in the `varde` schema on startup. [`examples/quickstart`](examples/quickstart) is this application
+with tests. [`examples/shop`](examples/shop) is a larger one to run and break: orders as workflows, with the dashboard,
+Prometheus and Grafana, started by one command.
 
 ### Without Spring
 
@@ -94,7 +95,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 |---|---|
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
-| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`) |
+| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |

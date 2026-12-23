@@ -18,7 +18,7 @@ scripts/ci-local.sh                                              # full CI run; 
 - `varde-core`: public API in `varde`, extension points in `varde.extension`, internals in `varde.engine`. SQL is in
   `src/main/resources/.../engine/sql/<family>/*.sql`.
 - `varde-junit`: the test kit. Its own tests cover engine behaviour through the public API.
-- Other `varde-*` modules build on those two. `examples/quickstart` is a separate build.
+- Other `varde-*` modules build on those two. Each of `examples/*` is a separate build.
 
 ## Rules
 

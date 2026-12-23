@@ -288,13 +288,23 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
 | `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
 | `varde.workflow.runs.attention` | Workflow runs that are stuck |
-| `varde.flow.activations`, `varde.flow.activation.duration`, `varde.flow.steps`, `varde.flow.step.duration` | Workflow activation and step latency, counts, and outcomes |
+| `varde.workflow.activations`, `varde.workflow.activation.duration`, `varde.workflow.steps`, `varde.workflow.step.duration` | Workflow activation and step latency, counts, and outcomes |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
 | `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*` | Circuit breaker states/transitions, rate-limit deferrals, and limiter utilization |
 
-`ObservationVardeObserver` carries a trace from the push to the handler, `ObservationFeedObserver` creates a
-`varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.flow.activation` and
-`varde.flow.step` observations for workflow activations and live steps.
+[monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
+[monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks and feeds that keep
+failing, new dead letters, stuck workflow runs, failing schedules, and nodes that lose the database. Both are for Prometheus.
+Import the first in Grafana, add the second to `rule_files`, and set the limits to what your topics promise. The dashboard
+shows average times. For percentiles, turn histograms on for `varde.queue.wait` and `varde.task.duration`; with Spring that is
+`management.metrics.distribution.percentiles-histogram.varde.queue.wait=true`.
+
+Every node reports the whole queue, so take the highest value of a gauge over the nodes in queries of your own, and not the sum.
+
+`ObservationVardeObserver` carries a trace from the push to the handler. Its spans are called `push orders` and
+`process orders`, and have the `messaging.*` attributes that OpenTelemetry has for queues. `ObservationFeedObserver` creates a
+`varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.workflow.activation` and
+`varde.workflow.step` observations for workflow activations and live steps.
 
 An observer of your own can't disturb what it observes: what it throws is logged at debug level and otherwise ignored.
 

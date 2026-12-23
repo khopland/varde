@@ -27,6 +27,7 @@ public final class ObservationWorkflowObserver implements WorkflowObserver {
     @Override
     public Scope openActivationScope(String workflow, UUID runId, long activation) {
         Observation obs = Observation.createNotStarted(ACTIVATION_OBSERVATION, observations)
+            .contextualName("run " + workflow)
             .lowCardinalityKeyValue("workflow", workflow)
             .highCardinalityKeyValue("run.id", runId.toString())
             .highCardinalityKeyValue("activation", Long.toString(activation));
@@ -36,6 +37,7 @@ public final class ObservationWorkflowObserver implements WorkflowObserver {
     @Override
     public Scope openStepScope(String workflow, UUID runId, String stepName) {
         Observation obs = Observation.createNotStarted(STEP_OBSERVATION, observations)
+            .contextualName(stepName)
             .lowCardinalityKeyValue("workflow", workflow)
             .lowCardinalityKeyValue("step", stepName)
             .highCardinalityKeyValue("run.id", runId.toString());

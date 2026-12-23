@@ -59,6 +59,8 @@ API is smaller, and the sections below say what replaces what is gone.
   from, and whether they may change things and see payloads. In Spring, `varde.ui.viewer-token` is a second token that only
   looks and sees no payloads. Each change is logged with the user's name, which pauses, discards and rate limits keep too. See
   [operations](docs/operations.md#who-may-do-what).
+- A Grafana dashboard and Prometheus alerts for the meters of `varde-micrometer`, in `monitoring/`. See
+  [operations](docs/operations.md#metrics-and-tracing-varde-micrometer).
 - `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
   through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
 - `UnreadablePayloadException` is what a payload that can't be decoded fails with, for use in a `RetryPolicy`.
@@ -76,6 +78,8 @@ API is smaller, and the sections below say what replaces what is gone.
   `old-transaction` what a long-running transaction elsewhere in the database does to the queue.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
+- `examples/shop`, a Spring Boot application to run and break: orders as workflows, with the dashboard, Prometheus and
+  Grafana, started by one command.
 - Failed tasks are logged without any code of yours: a warning for each failed attempt, and an error with the stack trace for
   each task that becomes a dead letter. When many fail in the same way, a node logs ten of them and then only how many more
   there were, once a minute. The lines contain the task's identifier and the exception's message. If you log failures yourself,
@@ -285,6 +289,9 @@ API is smaller, and the sections below say what replaces what is gone.
   - The dashboard shows workflows only if its server has them: `VardeUiServer.Builder.workflows(workflows)`, which the
     starter sets.
   - Only the journal of a run's current generation is kept, so `continueAsNew` drops the one before.
+- `varde-micrometer`: spans are named after what they do, such as `push orders`, `process orders` and the name of a step,
+  instead of `varde.push`, `varde.task` and `varde.step`, and have OpenTelemetry's `messaging.*` attributes. The names and tags
+  of meters are unchanged.
 
 ### Removed
 

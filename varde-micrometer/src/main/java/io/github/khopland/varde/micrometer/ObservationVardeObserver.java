@@ -20,6 +20,10 @@ import org.jspecify.annotations.Nullable;
  * Micrometer Observation integration for Varde: propagates distributed tracing headers (W3C
  * {@code traceparent}/{@code tracestate}/{@code baggage}, B3, etc.) through {@code system_meta}
  * without touching user {@link Task#headers()}.
+ *
+ * <p>Spans are named as OpenTelemetry's conventions for messaging want it, such as {@code push orders} and
+ * {@code process orders}, and carry the {@code messaging.*} attributes. Those are not tags of the meters that Micrometer
+ * makes of observations, which have {@code topic}.
  */
 public final class ObservationVardeObserver implements VardeObserver {
 
@@ -37,8 +41,8 @@ public final class ObservationVardeObserver implements VardeObserver {
     @Override
     public PushScope openPushScope(String topic) {
         PushContext context = new PushContext(topic);
-        Observation obs = Observation.createNotStarted(PUSH_OBSERVATION, () -> context, observations)
-            .lowCardinalityKeyValue("topic", topic);
+        Observation obs = messaging(Observation.createNotStarted(PUSH_OBSERVATION, () -> context, observations),
+            topic, "push", "send");
         obs.start();
         Observation.Scope scope = obs.openScope();
         Map<String, String> carrier = context.getCarrier();
@@ -84,8 +88,9 @@ public final class ObservationVardeObserver implements VardeObserver {
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
         ReceiveContext context = new ReceiveContext(task.topic(), systemMeta);
-        Observation obs = Observation.createNotStarted(TASK_OBSERVATION, () -> context, observations)
-            .lowCardinalityKeyValue("topic", task.topic())
+        Observation obs = messaging(Observation.createNotStarted(TASK_OBSERVATION, () -> context, observations),
+            task.topic(), "process", "process")
+            .highCardinalityKeyValue("messaging.message.id", Long.toString(task.id()))
             .highCardinalityKeyValue("task.id", Long.toString(task.id()));
         obs.start();
         Observation.Scope scope = obs.openScope();
@@ -116,8 +121,9 @@ public final class ObservationVardeObserver implements VardeObserver {
     public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
         Map<String, String> shared = sharedMeta(systemMetas);
         Observation.Context context = shared != null ? new ReceiveContext(topic, shared) : new Observation.Context();
-        Observation obs = Observation.createNotStarted(BATCH_OBSERVATION, () -> context, observations)
-            .lowCardinalityKeyValue("topic", topic)
+        Observation obs = messaging(Observation.createNotStarted(BATCH_OBSERVATION, () -> context, observations),
+            topic, "process", "process")
+            .highCardinalityKeyValue("messaging.batch.message_count", Integer.toString(tasks.size()))
             .highCardinalityKeyValue("batch.size", Integer.toString(tasks.size()));
         obs.start();
         Observation.Scope scope = obs.openScope();
@@ -141,6 +147,7 @@ public final class ObservationVardeObserver implements VardeObserver {
     @Override
     public Scope openStepScope(String topic, String stepName) {
         Observation obs = Observation.createNotStarted(STEP_OBSERVATION, observations)
+            .contextualName(stepName)
             .lowCardinalityKeyValue("topic", topic)
             .lowCardinalityKeyValue("step", stepName);
         obs.start();
@@ -160,6 +167,15 @@ public final class ObservationVardeObserver implements VardeObserver {
                 }
             }
         };
+    }
+
+    private static Observation messaging(Observation observation, String topic, String operation, String operationType) {
+        return observation.contextualName(operation + " " + topic)
+            .lowCardinalityKeyValue("topic", topic)
+            .highCardinalityKeyValue("messaging.system", "varde")
+            .highCardinalityKeyValue("messaging.destination.name", topic)
+            .highCardinalityKeyValue("messaging.operation.name", operation)
+            .highCardinalityKeyValue("messaging.operation.type", operationType);
     }
 
     private static @Nullable Map<String, String> sharedMeta(List<Map<String, String>> systemMetas) {

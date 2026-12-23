@@ -1,0 +1,91 @@
+# Alerts on the meters of varde-micrometer. The limits are a place to start: set them to what your topics promise.
+# Every node reports the whole queue, so the gauges are read with max and not with sum.
+groups:
+  - name: varde
+    rules:
+      - alert: VardeBacklog
+        expr: max by (job, topic) (varde_queue_oldest_ready_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Tasks of {{ $labels.topic }} have waited {{ $value | humanizeDuration }}'
+          description: >-
+            Either no node works on the topic, it is paused, or its workers can't keep up. Ask for the reason with
+            VardeAdmin.explain(taskId) or in the dashboard, and raise the topic's concurrency if they can't keep up.
+
+      - alert: VardeTasksKeepFailing
+        expr: max by (job, topic) (varde_queue_oldest_failing_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A task of {{ $labels.topic }} has been failing for {{ $value | humanizeDuration }}'
+          description: Its error is in the dashboard. On a FIFO or SINGULAR topic it may hold back the tasks behind it.
+
+      - alert: VardeDeadLetters
+        # The gauge and not the counter: the first increment of a counter that has no samples yet goes unseen
+        expr: >-
+          max by (job, topic) (varde_queue_tasks{state="dead_letter"})
+          > max by (job, topic) (varde_queue_tasks{state="dead_letter"} offset 15m)
+        labels:
+          severity: warning
+        annotations:
+          summary: 'New dead letters in {{ $labels.topic }}, now {{ $value }}'
+          description: These tasks won't run again until someone revives them, and are deleted when their retention ends.
+
+      - alert: VardeNoHeartbeats
+        expr: sum by (job) (rate(varde_heartbeat_duration_seconds_count{alive="true"}[5m])) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No node of {{ $labels.job }} reaches the database'
+          description: No tasks run. Look at the database, and at the connection pool that the heartbeats use.
+
+      - alert: VardeLeaseLost
+        expr: sum by (job, instance) (increase(varde_node_rejoins_total[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.instance }} lost its lease and came back as a new node'
+          description: >-
+            It could not renew its lease in time, so its tasks ran again elsewhere. The cause is an outage of the database, a
+            long pause of the JVM, or a connection pool without a connection to spare.
+
+      - alert: VardeFeedFailing
+        expr: max by (job, feed, partition) (varde_feed_failing) == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} does not get past an error in partition {{ $labels.partition }}'
+          description: It tries the same entries again until they work, or until someone skips them.
+
+      - alert: VardeFeedBehind
+        expr: max by (job, feed, partition) (varde_feed_lag) > 1000
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Feed {{ $labels.feed }} has been behind for half an hour'
+          description: '{{ $value }} entries of partition {{ $labels.partition }} are unread.'
+
+      - alert: VardeWorkflowsStuck
+        expr: max by (job) (varde_workflow_runs_attention) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value }} workflow runs of {{ $labels.job }} are stuck'
+          description: They have the status STUCK or COMPENSATION_FAILED and need someone to look at them.
+
+      - alert: VardeScheduleFails
+        expr: >-
+          increase(varde_recurring_fire_failures_total[15m]) > 0
+          or (varde_recurring_fire_failures_total unless varde_recurring_fire_failures_total offset 15m) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Schedule {{ $labels.schedule }} could not push its task'
+          description: It tries again. The error is in the log of the node.

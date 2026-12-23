@@ -172,7 +172,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | Workflow | When |
 |---|---|
 | `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), [coverage](#coverage), and stress repeats on pull requests |
-| `bench-cost` | Pull requests that touch `varde-core` or `varde-bench`: [database cost](benchmarks.md#comparing-two-versions) against the base |
+| `bench-cost` | Every pull request, but it measures the [database cost](benchmarks.md#comparing-two-versions) against the base only for those that touch `varde-core` or `varde-bench` |
 | `model` | Changes to `model/`, and weekly |
 | `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and a [native image](#native-images) |
 | `bench`, `flake-hunt` | By hand |

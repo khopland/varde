@@ -1,11 +1,14 @@
 package io.github.khopland.varde.feed.rabbitmq;
 
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,10 +25,12 @@ import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@Timeout(60)
 class RabbitMqSourceTest {
 
     @Test
@@ -235,6 +240,87 @@ class RabbitMqSourceTest {
             assertThat(calls).containsOnlyOnce("basicGet");
             assertThat(source.receive("0", 25)).extracting(delivery -> delivery.receipt().tag())
                 .containsExactlyElementsOf(LongStream.rangeClosed(26, 39).boxed().toList());
+        }
+    }
+
+    /** A queue of 25 messages whose client hands over those that a consumer got only when {@code ready}. */
+    private static Channel slowToHandOver(AtomicBoolean open, Callable<?> ready) {
+        AtomicReference<Consumer> consumer = new AtomicReference<>();
+        return (Channel) Proxy.newProxyInstance(Channel.class.getClassLoader(), new Class<?>[] { Channel.class },
+            (_, method, args) -> switch (method.getName()) {
+                case "isOpen" -> open.get();
+                case "abort" -> { open.set(false); yield null; }
+                case "basicGet" -> new GetResponse(new Envelope(1, false, "ex", "rk"), new AMQP.BasicProperties(), new byte[0], 24);
+                case "basicQos" -> null;
+                case "basicConsume" -> { consumer.set((Consumer) args[2]); yield "c"; }
+                case "basicCancel" -> {
+                    Thread.ofVirtual().start(() -> {
+                        try {
+                            ready.call();
+                            for (long tag = 2; tag <= 25; tag++) {
+                                GetResponse next = response(tag, "m" + tag);
+                                consumer.get().handleDelivery("c", next.getEnvelope(), next.getProps(), next.getBody());
+                            }
+                            consumer.get().handleCancelOk("c");
+                        } catch (Exception e) {
+                            // Never
+                        }
+                    });
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+    }
+
+    @Test
+    void messagesThatTheClientIsSlowToHandOverAreReceivedToo() throws Exception {
+        AtomicBoolean open = new AtomicBoolean(true);
+        Thread receiver = Thread.currentThread();
+        Channel channel = slowToHandOver(open, () -> {
+            while (receiver.getState() != Thread.State.TIMED_WAITING) {
+                Thread.onSpinWait();
+            }
+            return null;
+        });
+        try (RabbitMqSource source = new RabbitMqSource(() -> channel, "orders.q", 1, Duration.ofMillis(1), Duration.ofSeconds(30))) {
+            source.open();
+            assertThat(source.receive("0", 25)).extracting(delivery -> delivery.receipt().tag())
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, 25).boxed().toList());
+            assertThat(open).isTrue();
+        }
+    }
+
+    @Test
+    void messagesThatTheClientNeverHandsOverGoBackToTheQueue() throws Exception {
+        AtomicBoolean open = new AtomicBoolean(true);
+        Channel channel = slowToHandOver(open, () -> {
+            throw new InterruptedException();
+        });
+        try (RabbitMqSource source = new RabbitMqSource(() -> channel, "orders.q", 1, Duration.ofMillis(1), Duration.ofMillis(20))) {
+            source.open();
+            assertThatThrownBy(() -> source.receive("0", 25)).isInstanceOf(IOException.class).hasMessageContaining("orders.q");
+            assertThat(open).as("closing the channel requeues them").isFalse();
+        }
+    }
+
+    @Test
+    void aReadEndsWhenTheBrokerCancelsItsConsumer() throws Exception {
+        Channel channel = (Channel) Proxy.newProxyInstance(Channel.class.getClassLoader(), new Class<?>[] { Channel.class },
+            (_, method, args) -> switch (method.getName()) {
+                case "isOpen" -> true;
+                case "abort", "basicQos" -> null;
+                case "basicGet" -> new GetResponse(new Envelope(1, false, "ex", "rk"), new AMQP.BasicProperties(), new byte[0], 24);
+                case "basicConsume" -> {
+                    GetResponse second = response(2, "m2");
+                    ((Consumer) args[2]).handleDelivery("c", second.getEnvelope(), second.getProps(), second.getBody());
+                    ((Consumer) args[2]).handleCancel("c"); // the queue was deleted
+                    yield "c";
+                }
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        try (RabbitMqSource source = new RabbitMqSource(() -> channel, "orders.q", 1, Duration.ofMinutes(5), Duration.ofMinutes(5))) {
+            source.open();
+            assertThat(source.receive("0", 25)).extracting(delivery -> delivery.receipt().tag()).containsExactly(1L, 2L);
         }
     }
 

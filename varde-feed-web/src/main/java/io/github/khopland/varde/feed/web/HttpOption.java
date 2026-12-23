@@ -33,7 +33,8 @@ public final class HttpOption {
      */
     public static HttpOption transport(HttpTransport transport) {
         Objects.requireNonNull(transport, "transport");
-        return new HttpOption(http -> http.transport = new GuardedTransport(transport));
+        HttpTransport guarded = new GuardedTransport(transport);
+        return new HttpOption(http -> http.transport = guarded);
     }
 
     /** A header every request to the source's own origin carries, such as {@code Authorization}. Others never get it. */
@@ -57,7 +58,10 @@ public final class HttpOption {
         return new HttpOption(http -> http.headers.add(headers));
     }
 
-    /** How long connecting and being answered may take. 30 seconds unless set. */
+    /**
+     * How long a request may take, from connecting until its answer has been read. For an event stream, how long until the
+     * answer begins. 30 seconds unless set.
+     */
     public static HttpOption timeout(Duration timeout) {
         if (!timeout.isPositive()) {
             throw new IllegalArgumentException("timeout must be > 0, not " + timeout);

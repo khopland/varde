@@ -4,97 +4,129 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpTimeoutException;
-import java.time.Duration;
+
+import org.jspecify.annotations.Nullable;
 
 /**
- * A client that was given to a source, held to what the source needs whatever the client does itself: an answer in time,
- * and a body that can be left before its end. Both work by an interrupt, which ends what waits for the network on a
- * virtual thread, as feeds are read on.
+ * An HTTP client held to what a source needs whatever the client does itself: an answer that is read in time, and a body
+ * that can be left before its end. Both work by an interrupt, which ends what waits for the network on a virtual thread, as
+ * feeds are read on.
  */
 record GuardedTransport(HttpTransport client) implements HttpTransport {
 
     @Override
     public Response send(Request request) throws IOException, InterruptedException {
-        Duration timeout = request.timeout();
-        if (timeout == null) {
-            return guarded(client.send(request));
-        }
-        Alarm alarm = new Alarm(Thread.currentThread());
-        Thread clock = Thread.ofVirtual().name("varde-http-timeout").start(() -> alarm.ringAfter(timeout));
+        Deadline deadline = new Deadline(request);
         try {
-            return guarded(client.send(request));
-        } catch (Exception e) {
-            if (!alarm.stop()) {
-                throw e;
-            }
-            HttpTimeoutException late = new HttpTimeoutException(request + " wasn't answered in " + timeout);
-            late.initCause(e);
-            throw late;
-        } finally {
-            alarm.stop();
-            clock.interrupt();
+            Response response = deadline.within(() -> client.send(request));
+            return new Response(response.status(), response.headers(), new Body(response.body(), deadline));
+        } catch (Throwable t) {
+            deadline.stop();
+            throw t;
         }
     }
 
-    private static Response guarded(Response response) {
-        return new Response(response.status(), response.headers(), new Body(response.body()));
+    @FunctionalInterface
+    private interface Call<T, X extends Exception> {
+        T call() throws IOException, X;
     }
 
-    /** Interrupts a thread, unless it is stopped first. */
-    private static final class Alarm {
-        private final Thread sleeper;
-        private boolean stopped;
-        private boolean rang;
+    /** When the answer to a request must have been read. It interrupts only a call that waits for the client by then. */
+    private static final class Deadline {
+        private final Request request;
+        private final @Nullable Thread clock;
+        // Guarded by this
+        private @Nullable Thread waiting;
+        private boolean passed;
 
-        Alarm(Thread sleeper) {
-            this.sleeper = sleeper;
+        Deadline(Request request) {
+            this.request = request;
+            this.clock = request.timeout() == null ? null : Thread.ofVirtual().name("varde-http-timeout").start(this::pass);
         }
 
-        void ringAfter(Duration time) {
+        private void pass() {
             try {
-                Thread.sleep(time);
+                Thread.sleep(request.timeout());
             } catch (InterruptedException e) {
                 return; // stopped
             }
             synchronized (this) {
-                if (!stopped) {
-                    rang = true;
-                    sleeper.interrupt();
+                passed = true;
+                if (waiting != null) {
+                    waiting.interrupt();
                 }
             }
         }
 
-        /** Returns whether it rang. The thread isn't interrupted by it any more after this. */
-        synchronized boolean stop() {
-            if (rang && !stopped) {
+        void stop() {
+            if (clock != null) {
+                clock.interrupt();
+            }
+        }
+
+        <T, X extends Exception> T within(Call<T, X> call) throws IOException, X {
+            synchronized (this) {
+                if (passed) {
+                    throw late(null);
+                }
+                waiting = Thread.currentThread();
+            }
+            try {
+                T result = call.call();
+                leave();
+                return result;
+            } catch (Throwable t) {
+                if (leave() && t instanceof Exception) {
+                    throw late(t);
+                }
+                throw t;
+            }
+        }
+
+        /** Returns whether the deadline passed during the call. The thread doesn't stay interrupted by that. */
+        private synchronized boolean leave() {
+            waiting = null;
+            if (passed) {
                 Thread.interrupted();
             }
-            stopped = true;
-            return rang;
+            return passed;
+        }
+
+        private HttpTimeoutException late(@Nullable Throwable cause) {
+            HttpTimeoutException late = new HttpTimeoutException(request + " wasn't answered in " + request.timeout());
+            late.initCause(cause);
+            return late;
         }
     }
 
     /** Many clients read a body to its end when it is closed, to use the connection again. Not one that may have no end. */
     private static final class Body extends FilterInputStream {
+        private final Deadline deadline;
         private boolean ended;
         private boolean closed;
 
-        Body(InputStream in) {
+        Body(InputStream in, Deadline deadline) {
             super(in);
+            this.deadline = deadline;
         }
 
         @Override
         public int read() throws IOException {
-            int next = in.read();
+            int next = deadline.within(in::read);
             ended |= next < 0;
             return next;
         }
 
         @Override
         public int read(byte[] bytes, int from, int length) throws IOException {
-            int read = in.read(bytes, from, length);
+            int read = deadline.within(() -> in.read(bytes, from, length));
             ended |= read < 0;
             return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            return deadline.within(() -> in.skip(count));
         }
 
         @Override
@@ -103,6 +135,7 @@ record GuardedTransport(HttpTransport client) implements HttpTransport {
                 return;
             }
             closed = true;
+            deadline.stop();
             if (ended) {
                 in.close();
                 return;

@@ -13,7 +13,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 - **Ordered when you need it.** `FIFO` topics run in parallel; `SINGULAR` topics run one task per key at a time, in
   order.
 - **No connection held while a handler runs.** Every change to a running task is fenced, so a node that lost its lease
-  can't complete work another node took over.
+  can't complete work another node took over. [Guarantees](docs/guarantees.md) says exactly what you can rely on.
 - **Plain SQL.** The schema is tables and indexes, with no stored procedures, and `varde.task_view` shows every task.
 - **More on top.** Pipelines, durable workflows, feeds, cron schedules and rate limits are there
   when you need them.
@@ -93,6 +93,8 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 
 | Guide | What it covers |
 |---|---|
+| [Is Varde for you?](docs/comparison.md) | When to use it, when not, and how it compares |
+| [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
@@ -101,7 +103,7 @@ varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order));
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
-| [Architecture](docs/architecture.md) | How it works, guarantees and deliberate limits |
+| [Architecture](docs/architecture.md) | How it works, and deliberate limits |
 | [Development](docs/development.md) | Building, testing and CI |
 | [Benchmarks](docs/benchmarks.md) | The benchmark harness and its scenarios |
 
@@ -130,8 +132,8 @@ says what changed. The task queue itself does not depend on them.
 
 ## Contributing
 
-`mvn install` builds and tests everything; see [docs/development.md](docs/development.md). Report security problems as
-described in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). `mvn install` builds and tests everything. Report security problems as described in
+[SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -118,30 +118,35 @@ final class CostScenario {
             if (!probe.checkpoint(notes)) {
                 notes.add("No CHECKPOINT before the run: full-page-image bytes may be higher in the first phase.");
             }
-            Varde producer = Varde.builder(db.dataSource())
-                .nodeName("bench-cost-producer")
-                .migrateSchema(false)
-                .listenNotifications(false)
-                .processingEnabled(false)
-                // Declared before the pushes, or the drain would also convert tasks that were pushed as FIFO
-                .internalTopic(InternalTopic.producerOnly("cost-singular", BYTES, topicOptions(opt, Ordering.SINGULAR)))
-                .internalTopic(InternalTopic.producerOnly("cost-singular-kept", BYTES,
-                    topicOptions(opt, Ordering.SINGULAR).toBuilder().succeededRetentionDays(1).build()))
-                .internalTopic(InternalTopic.producerOnly("cost-coalesce", BYTES, topicOptions(opt, Ordering.SINGULAR)))
-                .build();
+            // Declared before the pushes, or the drain would also convert tasks that were pushed as FIFO. One at a time, so
+            // that both sides of a comparison give them the same ids: the SINGULAR drain writes 4% less WAL for the topic
+            // with the highest id than for the others.
+            TopicOptions singular = topicOptions(opt, Ordering.SINGULAR);
+            List<InternalTopic<byte[]>> declared = List.of(
+                InternalTopic.producerOnly("cost-singular-kept", BYTES, singular.toBuilder().succeededRetentionDays(1).build()),
+                InternalTopic.producerOnly("cost-coalesce", BYTES, singular),
+                InternalTopic.producerOnly("cost-singular", BYTES, singular));
+            for (InternalTopic<byte[]> topic : declared) {
+                try (Varde declaring = producer(db).internalTopic(topic).build()) {
+                    declaring.start();
+                }
+            }
+            Varde.Builder builder = producer(db);
+            declared.forEach(builder::internalTopic);
+            Varde producer = builder.build();
             producer.start();
             try {
                 byte[] payload = new byte[opt.payloadBytes()];
                 new Random(42L).nextBytes(payload);
                 int fifo = share(opt.tasks(), 45);
                 int retry = share(opt.tasks(), 10);
-                int singular = share(opt.tasks(), 35);
+                int singularTasks = share(opt.tasks(), 35);
                 int coalesce = share(opt.tasks(), 10);
 
                 List<Phase> phases = new ArrayList<>();
                 phases.add(fifoPhase("fifo", db, probe, producer, opt, payload, fifo, false));
                 phases.add(fifoPhase("retry", db, probe, producer, opt, payload, retry, true));
-                phases.add(singularPhase("singular", db, probe, producer, opt, payload, singular, 0));
+                phases.add(singularPhase("singular", db, probe, producer, opt, payload, singularTasks, 0));
                 phases.add(coalescePhase(db, probe, producer, opt, payload, coalesce));
                 phases.add(singularPhase("singular-kept", db, probe, producer, opt, payload, share(opt.tasks(), 10), 1));
 
@@ -151,6 +156,14 @@ final class CostScenario {
                 producer.close();
             }
         }
+    }
+
+    private static Varde.Builder producer(BenchDb db) {
+        return Varde.builder(db.dataSource())
+            .nodeName("bench-cost-producer")
+            .migrateSchema(false)
+            .listenNotifications(false)
+            .processingEnabled(false);
     }
 
     private static int share(int tasks, int percent) {

@@ -182,6 +182,10 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(client.status().pausedReason()).isEqualTo("maintenance");
         client.resume();
         assertThat(client.status().paused()).isFalse();
+
+        // The polls that this ran and cancelled are the feed's own business
+        client.complete();
+        assertThat(ext.varde().admin().history().latest(null, 10)).isEmpty();
     }
 
     @Test

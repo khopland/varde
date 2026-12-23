@@ -271,6 +271,7 @@ public interface Varde extends AutoCloseable {
         private Duration nodeLease = Duration.ofSeconds(30);
         private Duration nodeRetention = Duration.ofDays(7);
         private Duration batchRetention = Duration.ofDays(30);
+        private Duration adminHistoryRetention = Duration.ofDays(30);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
         private @Nullable Integer maxDbInFlight;
         private int maxPayloadBytes = 0;
@@ -442,6 +443,15 @@ public interface Varde extends AutoCloseable {
          */
         public Builder batchRetention(Duration batchRetention) {
             this.batchRetention = Checks.notNegative(batchRetention, "batchRetention");
+            return this;
+        }
+
+        /**
+         * How long {@link VardeAdmin#history()} tells who did what by hand. Default 30 days; with zero, nothing is written
+         * down, and what is there is deleted.
+         */
+        public Builder adminHistoryRetention(Duration adminHistoryRetention) {
+            this.adminHistoryRetention = Checks.notNegative(adminHistoryRetention, "adminHistoryRetention");
             return this;
         }
 
@@ -642,6 +652,7 @@ public interface Varde extends AutoCloseable {
                 nodeLease,
                 nodeRetention,
                 batchRetention,
+                adminHistoryRetention,
                 shutdownDrainTimeout,
                 maxDbInFlight,
                 maxPayloadBytes,

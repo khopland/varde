@@ -13,6 +13,7 @@ import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.QueryTimeouts;
 import io.github.khopland.varde.engine.Sql;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -85,7 +86,7 @@ final class UiFeeds {
     /** Pulls forward polls that were scheduled for later, as a paused partition's is. */
     private void runPollsNow(String topic, @Nullable String partition) {
         try {
-            varde.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT)
+            VardeEngine.unrecordedAdmin(varde).withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT)
                 .tasks(VardeAdmin.Selector.builder(topic).identifier(partition).limit(10_000).build()).runNow();
         } catch (RuntimeException e) {
             // The feed is resumed all the same, and is polled when its polls are due

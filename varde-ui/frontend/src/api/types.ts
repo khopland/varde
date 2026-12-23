@@ -110,6 +110,26 @@ export interface Diagnosis {
   findings: Finding[];
 }
 
+/** Something that someone did by hand. */
+export interface AdminAction {
+  id: number;
+  at: string;
+  /** Such as REVIVE or PAUSE_TOPIC. A newer server may send others. */
+  kind: string;
+  topic: string | null;
+  batchId: number | null;
+  who: string | null;
+  node: string;
+  /** Why, or what was set. */
+  detail: string | null;
+  /** How many tasks it changed. */
+  tasks: number;
+  /** The first of them, or only the one that was asked about. */
+  taskIds: number[];
+  /** What each of `taskIds` was queued again as, if it was. */
+  copyIds: number[];
+}
+
 /** One reason that the server gives for where a task is, such as that its topic is paused. */
 export interface TaskReason {
   cause: string;

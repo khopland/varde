@@ -204,6 +204,7 @@ class FeedsUiTest {
 
                 client.post("/api/feeds/numbers/partitions/b/resume");
                 assertThat(received()).containsExactly("b1");
+                assertThat(elsewhere.admin().history().latest(null, 10)).isEmpty();
             });
         }
     }

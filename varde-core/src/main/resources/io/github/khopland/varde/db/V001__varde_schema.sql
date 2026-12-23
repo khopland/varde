@@ -187,6 +187,26 @@ CREATE INDEX IF NOT EXISTS task_batch_running_idx
 CREATE INDEX IF NOT EXISTS task_batch_finished_idx
     ON varde.task_batch (completed_at) WHERE state IN (2, 3);
 
+-- What someone did by hand, through the admin API, its endpoints or the dashboard: one row for each call and topic. Nothing
+-- else writes here. That makes few rows, so looking for a task reads them all: a GIN index would grow for ever, since it
+-- never drops an id that is gone.
+CREATE TABLE IF NOT EXISTS varde.admin_action (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at        timestamptz NOT NULL,
+    batch_id  bigint, -- the batch that was cancelled, whose tasks are not listed
+    tasks     int NOT NULL,
+    action    text NOT NULL,
+    topic     text, -- its name, which stays when the topic is deleted
+    who       text,
+    node      text NOT NULL,
+    detail    text, -- why, or what was set
+    task_ids  bigint[],
+    copy_ids  bigint[] -- on revive and replay, the task that each of task_ids was queued again as
+);
+
+CREATE INDEX IF NOT EXISTS admin_action_topic_idx
+    ON varde.admin_action (topic, id);
+
 -- Every task, queued or finished, for people and monitoring
 CREATE OR REPLACE VIEW varde.task_view AS
 SELECT q.task_id AS id, tp.name AS topic, q.identifier::text AS identifier,

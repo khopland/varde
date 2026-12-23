@@ -1,5 +1,7 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.AdminAction.Kind;
+import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Diagnosis;
@@ -19,6 +21,7 @@ import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.engine.ActionLog.Changed;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -30,6 +33,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -162,20 +166,40 @@ final class EngineAdmin implements VardeAdmin {
     private final VardeEngine engine;
     private final EngineTx tx;
     private final Db db;
+    private final @Nullable String who;
+    private final boolean recorded;
+    private final ActionLog log;
 
     EngineAdmin(VardeEngine engine) {
-        this(engine, engine.tx);
+        this(engine, engine.tx, null, true);
     }
 
-    EngineAdmin(VardeEngine engine, EngineTx tx) {
+    /** {@code recorded} is false for what Varde does by itself, which is not history. */
+    EngineAdmin(VardeEngine engine, EngineTx tx, @Nullable String who, boolean recorded) {
         this.engine = engine;
         this.tx = tx;
         this.db = engine.db;
+        this.who = who;
+        this.recorded = recorded;
+        this.log = new ActionLog(engine, tx, who, recorded);
     }
 
     @Override
     public VardeAdmin withQueryTimeout(Duration timeout) {
-        return new EngineAdmin(engine, tx.withQueryTimeout(timeout));
+        return new EngineAdmin(engine, tx.withQueryTimeout(timeout), who, recorded);
+    }
+
+    @Override
+    public VardeAdmin by(String name) {
+        if (Objects.requireNonNull(name, "name").isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
+        return new EngineAdmin(engine, tx, name, recorded);
+    }
+
+    @Override
+    public AdminHistory history() {
+        return log;
     }
 
     @Override
@@ -202,7 +226,7 @@ final class EngineAdmin implements VardeAdmin {
         return new Tasks(scope -> AdminTarget.of(scope, selector), selector);
     }
 
-    private static int checkLimit(int limit) {
+    static int checkLimit(int limit) {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
@@ -221,21 +245,34 @@ final class EngineAdmin implements VardeAdmin {
 
     @FunctionalInterface
     private interface Change {
-        TaskStore.Effect apply(Connection conn, AdminTarget target) throws SQLException;
+        /** Adds topics that have more tasks to run now, besides those of the tasks it returns, to {@code woken}. */
+        List<Changed> apply(Connection conn, Set<Integer> woken) throws SQLException;
     }
 
-    private int change(AdminTarget target, Change change) {
+    private List<Changed> change(Kind kind, @Nullable String detail, AdminTarget target, Change change) {
+        return change(kind, detail, null, target, change);
+    }
+
+    private List<Changed> change(
+        Kind kind, @Nullable String detail, @Nullable String named, AdminTarget target, Change change
+    ) {
         if (target.isEmpty()) {
-            return 0;
+            return List.of();
         }
-        TaskStore.Effect effect = tx.tx(conn -> engine.completing(conn, change.apply(conn, target)));
-        engine.announce(effect.topics());
-        return effect.tasks();
+        Set<Integer> woken = new LinkedHashSet<>();
+        List<Changed> changed = tx.tx(conn -> {
+            List<Changed> tasks = change.apply(conn, woken);
+            log.tasks(conn, kind, detail, named, tasks);
+            return tasks;
+        });
+        changed.forEach(task -> woken.add(task.topicId()));
+        engine.announce(woken);
+        return changed;
     }
 
-    private TaskStore.Effect run(Connection conn, Op op, AdminTarget target, String name, @Nullable Object value)
+    private List<Changed> run(Connection conn, Op op, AdminTarget target, String name, @Nullable Object value)
             throws SQLException {
-        return TaskStore.Effect.of(target.bind(db.sql(op.of(target))).set(name, value).list(conn, TaskStore.Effect::read));
+        return target.bind(db.sql(op.of(target))).set(name, value).list(conn, Changed::read);
     }
 
     private static @Nullable String text(@Nullable String text) {
@@ -243,26 +280,29 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     private int suspend(AdminTarget target, @Nullable String reason) {
-        return change(target, (conn, t) -> run(conn, SUSPEND, t, "reason", text(reason)));
+        String why = text(reason);
+        return change(Kind.SUSPEND, why, target, (conn, _) -> run(conn, SUSPEND, target, "reason", why)).size();
     }
 
     private int resume(AdminTarget target) {
-        return change(target, (conn, t) -> {
+        return change(Kind.RESUME, null, target, (conn, _) -> {
             Savepoint before = conn.setSavepoint();
             try {
-                return run(conn, RESUME, t, "coalesces", true);
+                return run(conn, RESUME, target, "coalesces", true);
             } catch (SQLException e) {
                 if (!PSQLState.UNIQUE_VIOLATION.getState().equals(e.getSQLState())) {
                     throw e;
                 }
                 conn.rollback(before); // a COALESCE push came in between, so these run as tasks of their own
-                return run(conn, RESUME, t, "coalesces", false);
+                return run(conn, RESUME, target, "coalesces", false);
             }
-        });
+        }).size();
     }
 
     private int reschedule(AdminTarget target, Instant runAt) {
-        int changed = change(target, (conn, t) -> run(conn, RESCHEDULE, t, "run_at", runAt));
+        boolean now = runAt.equals(Instant.EPOCH);
+        int changed = change(now ? Kind.RUN_NOW : Kind.RESCHEDULE, now ? null : "to " + runAt, target,
+            (conn, _) -> run(conn, RESCHEDULE, target, "run_at", runAt)).size();
         if (changed > 0) {
             engine.housekeeper.dueAt(runAt);
         }
@@ -273,20 +313,26 @@ final class EngineAdmin implements VardeAdmin {
         if (priority < Short.MIN_VALUE || priority > Short.MAX_VALUE) {
             throw new IllegalArgumentException("priority out of smallint range: " + priority);
         }
-        return change(target, (conn, t) -> run(conn, REPRIORITIZE, t, "priority", (short) priority));
+        return change(Kind.REPRIORITIZE, "to " + priority, target,
+            (conn, _) -> run(conn, REPRIORITIZE, target, "priority", (short) priority)).size();
     }
 
-    private record Marked(long taskId, int topicId, boolean running) {}
-
     private int cancel(AdminTarget target) {
-        return change(target, (conn, t) -> {
-            List<Marked> marked = t.bind(db.sql(REQUEST_CANCEL.of(t))).list(conn,
-                rs -> new Marked(rs.getLong("task_id"), rs.getInt("topic_id"), rs.getBoolean("running")));
-            List<Long> waiting = marked.stream().filter(m -> !m.running).map(Marked::taskId).toList();
-            TaskStore.Effect finished = waiting.isEmpty() ? TaskStore.Effect.NONE : TaskStore.Effect.of(
-                db.sql(CANCEL_WAITING).set("ids", waiting).set("limit", null).list(conn, TaskStore.Effect::read));
-            return new TaskStore.Effect(finished.tasks() + marked.size() - waiting.size(), finished.topics(), finished.readyBatches());
-        });
+        return change(Kind.CANCEL, null, target, (conn, woken) -> {
+            List<Long> waiting = new ArrayList<>();
+            List<Changed> marked = target.bind(db.sql(REQUEST_CANCEL.of(target))).list(conn, rs -> {
+                Changed task = Changed.read(rs);
+                if (!rs.getBoolean("running")) {
+                    waiting.add(task.taskId());
+                }
+                return task;
+            });
+            if (!waiting.isEmpty()) {
+                woken.addAll(engine.completing(conn, TaskStore.Effect.of(db.sql(CANCEL_WAITING).set("ids", waiting)
+                    .set("limit", null).list(conn, TaskStore.Effect::read))).topics());
+            }
+            return marked;
+        }).size();
     }
 
     private List<Long> pushRaw(String topic, List<ManualTask> tasks) {
@@ -298,7 +344,12 @@ final class EngineAdmin implements VardeAdmin {
             String meta = HeadersJson.encodeNullable(scope.systemMeta());
             PushPath.Prepared prepared =
                 new PushPath.Prepared(topic, List.of(), tasks.stream().map(task -> encode(topic, task, meta)).toList());
-            PushPath.Pushed pushed = tx.tx(conn -> engine.pushes.write(conn, prepared, true));
+            PushPath.Pushed pushed = tx.tx(conn -> {
+                PushPath.Pushed written = engine.pushes.write(conn, prepared, true);
+                log.tasks(conn, Kind.PUSH, null, null,
+                    written.results().stream().map(result -> new Changed(result.taskId(), written.topicId(), null)).toList());
+                return written;
+            });
             engine.pushes.announce(pushed);
             engine.pushes.close(scope, null);
             return pushed.results().stream().map(PushResult::taskId).toList();
@@ -322,20 +373,13 @@ final class EngineAdmin implements VardeAdmin {
 
     // ---- dead letters and other finished tasks ----
 
-    private record Copied(long taskId, long copyId, int topicId) {
-        static Copied read(ResultSet rs) throws SQLException {
-            return new Copied(rs.getLong("task_id"), rs.getLong("copy_id"), rs.getInt("topic_id"));
-        }
-    }
-
-    private List<Copied> announceCopies(List<Copied> copies) {
-        engine.announce(copies.stream().map(Copied::topicId).toList());
-        return copies;
+    private static Optional<Long> copy(List<Changed> tasks) {
+        return first(tasks).map(Changed::copyId);
     }
 
     private int revive(AdminTarget target) {
-        return target.isEmpty() ? 0
-            : announceCopies(tx.tx(conn -> target.bind(db.sql(REVIVE.of(target))).list(conn, Copied::read))).size();
+        return change(Kind.REVIVE, null, target,
+            (conn, _) -> target.bind(db.sql(REVIVE.of(target))).list(conn, Changed::copied)).size();
     }
 
     @Override
@@ -348,49 +392,56 @@ final class EngineAdmin implements VardeAdmin {
             codec.decode(payload, codec.contentType()); // a payload that its handler cannot read would only die again
         }
         AdminTarget target = AdminTarget.ids(SelectorScope.DEAD_LETTER, resolved.name(), taskId);
-        return first(announceCopies(tx.tx(conn -> {
-            List<Copied> copies = target.bind(db.sql(REVIVE.of(target))).list(conn, Copied::read);
-            for (Copied copy : copies) {
-                db.sql(NEW_PAYLOAD).set("task", copy.copyId).set("content_type", codec.contentType()).set("payload", payload).update(conn);
+        return copy(change(Kind.REVIVE, "with a new payload", target, (conn, _) -> {
+            List<Changed> revived = target.bind(db.sql(REVIVE.of(target))).list(conn, Changed::copied);
+            for (Changed task : revived) {
+                db.sql(NEW_PAYLOAD).set("task", task.copyId()).set("content_type", codec.contentType()).set("payload", payload).update(conn);
             }
-            return copies;
-        }))).map(Copied::copyId);
+            return revived;
+        }));
     }
 
     private int discard(AdminTarget target, @Nullable String reason, @Nullable String discardedBy) {
         Map<String, String> audit = new LinkedHashMap<>();
-        if (reason != null) {
-            audit.put("discard_reason", EngineSupport.formatText(reason));
+        String why = text(reason);
+        if (why != null) {
+            audit.put("discard_reason", why);
         }
-        if (discardedBy != null) {
-            audit.put("discarded_by", EngineSupport.formatText(discardedBy));
+        String by = named(discardedBy);
+        if (by != null) {
+            audit.put("discarded_by", by);
         }
-        return change(target, (conn, t) -> run(conn, DISCARD, t, "audit", HeadersJson.encode(audit)));
+        return change(Kind.DISCARD, why, by, target, (conn, _) -> run(conn, DISCARD, target, "audit", HeadersJson.encode(audit))).size();
     }
 
-    private List<Copied> replay(AdminTarget target, @Nullable Instant completedAt) {
+    /** Who a call says did it, or else who this API is used by. */
+    private @Nullable String named(@Nullable String name) {
+        return text(name != null ? name : who);
+    }
+
+    private List<Changed> replay(AdminTarget target, @Nullable Instant completedAt) {
         Db.Call call = target.bind(db.sql(REPLAY));
         if (completedAt != null) {
             call.set("finished_from", completedAt).set("finished_to", completedAt.plusNanos(1_000));
         }
-        return announceCopies(tx.tx(conn -> call.list(conn, Copied::read)));
+        return change(Kind.REPLAY, null, target, (conn, _) -> call.list(conn, Changed::copied));
     }
 
     @Override
     public Optional<Long> replay(long taskId) {
-        return first(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), null)).map(Copied::copyId);
+        return copy(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), null));
     }
 
     @Override
     public Optional<Long> replay(long taskId, Instant completedAt) {
         Objects.requireNonNull(completedAt, "completedAt");
-        return first(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), completedAt)).map(Copied::copyId);
+        return copy(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), completedAt));
     }
 
     @Override
     public ReplayResult replay(Selector selector) {
-        List<Copied> copies = replay(AdminTarget.of(SelectorScope.OUTCOME, selector), null);
-        return new ReplayResult(copies.size(), copies.isEmpty() ? selector.afterTaskId() : copies.getLast().taskId);
+        List<Changed> tasks = replay(AdminTarget.of(SelectorScope.OUTCOME, selector), null);
+        return new ReplayResult(tasks.size(), tasks.isEmpty() ? selector.afterTaskId() : tasks.getLast().taskId());
     }
 
     private <R> List<R> history(
@@ -619,7 +670,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public boolean cancelBatch(long batchId) {
-        return engine.batches().cancel(batchId);
+        return new EngineBatches(engine, new CallerTx(engine, null)).cancel(batchId, log);
     }
 
     // ---- topics ----
@@ -673,6 +724,7 @@ final class EngineAdmin implements VardeAdmin {
                 + "; delete them before deleting the topic");
         }
         db.sql(DELETE_TOPIC).set("topic", topic.id()).update(conn);
+        log.topic(conn, Kind.DELETE_TOPIC, name, null, null);
         if (use.hasBuckets) {
             db.sql(DELETE_BUCKETS).set("topic", name).update(conn);
         }
@@ -711,9 +763,17 @@ final class EngineAdmin implements VardeAdmin {
             throw new IllegalArgumentException("burst must be >= 1");
         }
         checkRevision(expectedRevision);
-        List<RateLimitOverride> saved = list(db.sql(SET_RATE_LIMIT).set("topic", topic).set("permits", permits)
-            .set("per_ms", per.toMillis()).set("burst", burst).set("updated_by", text(updatedBy))
-            .set("revision", expectedRevision), EngineAdmin::rateLimit);
+        String by = named(updatedBy);
+        Db.Call set = db.sql(SET_RATE_LIMIT).set("topic", topic).set("permits", permits).set("per_ms", per.toMillis())
+            .set("burst", burst).set("updated_by", by).set("revision", expectedRevision);
+        List<RateLimitOverride> saved = tx.tx(conn -> {
+            List<RateLimitOverride> rows = set.list(conn, EngineAdmin::rateLimit);
+            if (!rows.isEmpty()) {
+                String every = Duration.ofMillis(per.toMillis()).toString().substring(2).toLowerCase(Locale.ROOT);
+                log.topic(conn, Kind.SET_RATE_LIMIT, topic, permits + " per " + every + ", burst " + burst, by);
+            }
+            return rows;
+        });
         if (saved.isEmpty()) {
             if (tx.<TopicStore.@Nullable Stored>auto(conn -> engine.topicStore.find(conn, topic)) == null) {
                 throw new IllegalArgumentException("Unknown topic: " + topic);
@@ -726,8 +786,9 @@ final class EngineAdmin implements VardeAdmin {
 
     private boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
         checkRevision(expectedRevision);
-        int cleared = tx.auto(conn -> db.sql(CLEAR_RATE_LIMIT).set("topic", topic).set("revision", expectedRevision).update(conn));
-        if (cleared == 0) {
+        boolean cleared = changeTopic(Kind.CLEAR_RATE_LIMIT, topic, null, null,
+            db.sql(CLEAR_RATE_LIMIT).set("topic", topic).set("revision", expectedRevision));
+        if (!cleared) {
             rateLimit(topic).filter(_ -> expectedRevision != null).ifPresent(current -> {
                 throw conflict(topic, current.revision(), expectedRevision);
             });
@@ -735,6 +796,17 @@ final class EngineAdmin implements VardeAdmin {
         }
         engine.announceNamed(topic, true);
         return true;
+    }
+
+    /** Whether {@code change} changed the topic. */
+    private boolean changeTopic(Kind kind, String topic, @Nullable String detail, @Nullable String named, Db.Call change) {
+        return tx.tx(conn -> {
+            boolean changed = change.update(conn) > 0;
+            if (changed) {
+                log.topic(conn, kind, topic, detail, named);
+            }
+            return changed;
+        });
     }
 
     private static void checkRevision(@Nullable Long expectedRevision) {
@@ -842,13 +914,20 @@ final class EngineAdmin implements VardeAdmin {
 
         @Override
         public boolean pause(@Nullable String reason, @Nullable String pausedBy) {
-            return tx.auto(conn -> db.sql(PAUSE).set("topic", topic).set("reason", text(reason)).set("by", text(pausedBy))
-                .update(conn)) > 0;
+            String why = text(reason);
+            String by = named(pausedBy);
+            return changeTopic(Kind.PAUSE_TOPIC, topic, why, by, db.sql(PAUSE).set("topic", topic).set("reason", why).set("by", by));
         }
 
         @Override
         public boolean resume() {
-            List<Integer> resumed = list(db.sql(RESUME_TOPIC).set("topic", topic), rs -> rs.getInt(1));
+            List<Integer> resumed = tx.tx(conn -> {
+                List<Integer> ids = db.sql(RESUME_TOPIC).set("topic", topic).list(conn, rs -> rs.getInt(1));
+                if (!ids.isEmpty()) {
+                    log.topic(conn, Kind.RESUME_TOPIC, topic, null, null);
+                }
+                return ids;
+            });
             engine.announce(resumed);
             return !resumed.isEmpty();
         }

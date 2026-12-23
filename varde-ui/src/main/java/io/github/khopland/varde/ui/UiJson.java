@@ -3,6 +3,7 @@ package io.github.khopland.varde.ui;
 import java.time.Instant;
 import java.util.List;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.TaskExplanation;
@@ -99,6 +100,10 @@ final class UiJson {
 
     static String diagnosis(Diagnosis diagnosis) {
         return write(diagnosis);
+    }
+
+    static String actions(List<AdminAction> actions) {
+        return write(actions);
     }
 
     static String explanation(TaskExplanation explanation) {

@@ -77,8 +77,21 @@ final class EngineBatches implements Batches {
 
     @Override
     public boolean cancel(long batchId) {
+        return cancel(batchId, null);
+    }
+
+    /** {@code log} is for someone who does it by hand. */
+    boolean cancel(long batchId, @Nullable ActionLog log) {
         // Locks tasks before the batch, like a commit does
-        if (!caller.run(false, (conn, _) -> requestCancel(conn, batchId) >= 0 && engine.batchStore.cancel(conn, batchId))) {
+        boolean stopped = caller.run(false, (conn, _) -> {
+            requestCancel(conn, batchId);
+            boolean running = engine.batchStore.cancel(conn, batchId);
+            if (running && log != null) {
+                log.batch(conn, engine.batchStore.list(conn, batchId, false, null, 1).getFirst());
+            }
+            return running;
+        });
+        if (!stopped) {
             return false;
         }
         int cancelled;

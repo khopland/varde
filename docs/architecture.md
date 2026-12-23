@@ -14,6 +14,7 @@ the class path. A new script takes the next free number across all modules.
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
 | `topic` | Each topic's settings (`settings`, JSONB) and live rate limit (`rate_limit`, JSONB) |
+| `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
 | `node` | One row per worker node, with its lease and the topics it runs |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
@@ -50,7 +51,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `WakeUpBus` | Wakes workers across nodes |
 | `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
 | `UnhandledTopics` | Finds tasks on topics that no node handles |
-| `TopicStore`, `BatchStore`, `EngineAdmin` | Topic settings, batches and `VardeAdmin` |
+| `TopicStore`, `BatchStore`, `EngineAdmin`, `ActionLog` | Topic settings, batches, `VardeAdmin` and its history |
 | `Db`, `Sql` | Load, bind and run statements |
 
 **Push.** An append is a plain `INSERT` that takes no locks, so pushes never deadlock each other or hold up completions,

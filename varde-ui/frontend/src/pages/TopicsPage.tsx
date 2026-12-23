@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gauge, Pause, Play, Search, Trash2 } from 'lucide-react';
+import { Gauge, History, Pause, Play, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
@@ -20,15 +20,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { ActionHistory } from '@/components/varde/ActionHistory';
 import { StatusBadge } from '@/components/varde/StatusBadge';
 
 export function TopicsPage() {
-  const { refreshMs } = useAppContext();
+  const { refreshMs, setSelectedTaskId } = useAppContext();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [filter, setFilter] = React.useState('');
   const [editingTopic, setEditingTopic] = React.useState<string | null>(null);
+  /** Whose history is shown: a topic's, or with '' that of all of them. */
+  const [historyOf, setHistoryOf] = React.useState<string | null>(null);
   const [ratePerSec, setRatePerSec] = React.useState('25');
   const [burst, setBurst] = React.useState('50');
 
@@ -51,6 +55,7 @@ export function TopicsPage() {
     onSuccess: (res, topic) => {
       toast.success(`Deleted retired topic ${topic} (${res.outcomes} outcomes purged)`);
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -67,6 +72,7 @@ export function TopicsPage() {
     onSuccess: (_res, vars) => {
       toast.success(vars.paused ? `Resumed ${vars.topic}` : `Paused ${vars.topic}`);
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -78,6 +84,7 @@ export function TopicsPage() {
       toast.success(`Rate limit updated for ${vars.topic}`);
       setEditingTopic(null);
       void queryClient.invalidateQueries({ queryKey: ['rate-limits'] });
+      void queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -88,6 +95,7 @@ export function TopicsPage() {
       toast.success(`Cleared rate limit for ${topic}`);
       setEditingTopic(null);
       void queryClient.invalidateQueries({ queryKey: ['rate-limits'] });
+      void queryClient.invalidateQueries({ queryKey: ['history'] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -112,14 +120,20 @@ export function TopicsPage() {
           <h1 className="text-lg font-semibold tracking-tight">Topics &amp; rate limits</h1>
           <p className="text-xs text-muted-foreground">Pause/resume queues and tune Postgres token-bucket limits.</p>
         </div>
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter topics..."
-            className="pl-8 text-xs"
-          />
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setHistoryOf('')}>
+            <History className="h-3.5 w-3.5" />
+            Who did what
+          </Button>
+          <div className="relative w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter topics..."
+              className="pl-8 text-xs"
+            />
+          </div>
         </div>
       </div>
 
@@ -199,6 +213,10 @@ export function TopicsPage() {
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1">
+                          <Button variant="ghost" size="sm" onClick={() => setHistoryOf(t.topic)}>
+                            <History className="h-3.5 w-3.5" />
+                            History
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
@@ -239,6 +257,24 @@ export function TopicsPage() {
           </Table>
         </CardContent>
       </Card>
+
+      <Sheet open={historyOf != null} onOpenChange={(open) => !open && setHistoryOf(null)}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle className={historyOf ? 'font-mono' : undefined}>{historyOf || 'All topics'}</SheetTitle>
+            <SheetDescription>What was done by hand, and by whom. Latest first.</SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 overflow-y-auto px-5 py-4">
+            <ActionHistory
+              topic={historyOf || undefined}
+              onOpenTask={(taskId) => {
+                setHistoryOf(null);
+                setSelectedTaskId(taskId);
+              }}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
 
       <Dialog open={editingTopic != null} onOpenChange={(open) => !open && setEditingTopic(null)}>
         <DialogContent>

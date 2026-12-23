@@ -36,6 +36,7 @@ final class Housekeeper {
     private static final Sql AUTO_REVIVE = Sql.load("task/copy", "source", "{{> task/dead_source}}",
         "pick", "{{> housekeeping/revivable}}", "revives", "COALESCE((o.system_meta ->> 'auto_revives')::int, 0) + 1");
     private static final Sql PRUNE_NODES = Sql.load("node/prune");
+    private static final Sql PRUNE_ACTIONS = Sql.load("action/prune");
 
     private final VardeEngine engine;
     /** Held while a tick runs. */
@@ -273,7 +274,9 @@ final class Housekeeper {
     int prune() {
         return engine.tx.auto(conn ->
             engine.db.sql(PRUNE_NODES).set("retention_ms", engine.config.nodeRetention().toMillis()).update(conn)
-                + engine.batchStore.prune(conn, engine.config.batchRetention(), PURGE_BATCH));
+                + engine.batchStore.prune(conn, engine.config.batchRetention(), PURGE_BATCH)
+                + engine.db.sql(PRUNE_ACTIONS).set("retention", EngineSupport.micros(engine.config.adminHistoryRetention()))
+                    .set("limit", PURGE_BATCH).update(conn));
     }
 
     /** Interrupts tasks whose batch deadline has passed. */

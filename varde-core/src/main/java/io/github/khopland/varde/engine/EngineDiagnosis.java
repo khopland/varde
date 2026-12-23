@@ -71,7 +71,7 @@ final class EngineDiagnosis {
         this.engine = engine;
         this.limits = limits;
         this.tx = engine.tx.aside(QUERY_TIMEOUT);
-        this.admin = new EngineAdmin(engine, tx);
+        this.admin = new EngineAdmin(engine, tx, null, false);
     }
 
     private record Check(String of, Supplier<List<Finding>> run) {}

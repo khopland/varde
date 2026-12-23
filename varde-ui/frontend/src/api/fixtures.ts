@@ -1,4 +1,5 @@
 import type {
+  AdminAction,
   BatchSummary,
   AttemptSummary,
   BulkAction,
@@ -589,6 +590,32 @@ export function getFixtureDiagnosis(): Diagnosis {
       },
     ],
   };
+}
+
+const fixtureHistory: AdminAction[] = [
+  { kind: 'PAUSE_TOPIC', topic: 'payments.authorize', who: 'kari', detail: 'the ERP is down', tasks: 0, taskIds: [], minutes: 25 },
+  { kind: 'SUSPEND', topic: 'payments.authorize', who: 'kari', detail: 'wrong VAT number', tasks: 1, taskIds: [1005], minutes: 31 },
+  { kind: 'REVIVE', topic: 'payments.authorize', who: 'ola', detail: null, tasks: 120, taskIds: [871, 872, 875], copyIds: [1001, 1002, 1003], minutes: 90 },
+  { kind: 'REVIVE', topic: 'payments.authorize', who: 'ola', detail: null, tasks: 500, taskIds: [310, 311, 312], copyIds: [980, 981, 982], minutes: 90 },
+  { kind: 'SET_RATE_LIMIT', topic: 'payments.authorize', who: 'ola', detail: '25 per 1s, burst 50', tasks: 0, taskIds: [], minutes: 95 },
+  { kind: 'CANCEL_BATCH', topic: null, batchId: 39, who: 'kari', detail: 'nightly-import-2026-12-19', tasks: 412, taskIds: [], minutes: 1_500 },
+  { kind: 'RUN_NOW', topic: 'inventory.reserve', who: null, detail: null, tasks: 3, taskIds: [1002, 1004, 1006], minutes: 2_900 },
+].map(({ minutes, ...action }, i) => ({
+  batchId: null,
+  copyIds: [],
+  ...action,
+  id: 100 - i,
+  at: iso(-minutes * 60),
+  node: 'varde-worker-eu-01',
+}));
+
+export function getFixtureHistory(params: { taskId?: number; topic?: string }): AdminAction[] {
+  const { taskId, topic } = params;
+  if (taskId == null) return fixtureHistory.filter((a) => topic == null || a.topic === topic);
+  return fixtureHistory.flatMap((a) => {
+    const i = Math.max(a.taskIds.indexOf(taskId), a.copyIds.indexOf(taskId));
+    return i < 0 ? [] : [{ ...a, taskIds: a.taskIds.slice(i, i + 1), copyIds: a.copyIds.slice(i, i + 1) }];
+  });
 }
 
 export function getFixtureIndexStats(): IndexStats[] {

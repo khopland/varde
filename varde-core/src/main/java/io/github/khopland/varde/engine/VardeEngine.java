@@ -316,6 +316,11 @@ public final class VardeEngine implements Varde {
         return new EngineAdmin(this);
     }
 
+    /** For what Varde's own modules do by themselves, which is not kept in {@link VardeAdmin#history()}. */
+    public static VardeAdmin unrecordedAdmin(Varde varde) {
+        return varde instanceof VardeEngine engine ? new EngineAdmin(engine, engine.tx, null, false) : varde.admin();
+    }
+
     // ---- wake-ups ----
 
     /** Tells the topic's workers, here and on other nodes, that it has tasks to run. */

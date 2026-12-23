@@ -37,6 +37,7 @@ public record EngineConfig(
     Duration nodeLease,
     Duration nodeRetention,
     Duration batchRetention,
+    Duration adminHistoryRetention,
     Duration shutdownDrainTimeout,
     @Nullable Integer maxDbInFlight,
     int maxPayloadBytes,

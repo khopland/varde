@@ -1,8 +1,11 @@
 package io.github.khopland.varde.spring;
 
+import java.lang.reflect.Method;
+import java.security.Principal;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -22,9 +25,15 @@ import io.github.khopland.varde.VardeName;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.actuate.endpoint.InvocationContext;
+import org.springframework.boot.actuate.endpoint.OperationType;
+import org.springframework.boot.actuate.endpoint.SecurityContext;
+import org.springframework.boot.actuate.endpoint.invoke.reflect.OperationMethod;
+import org.springframework.boot.actuate.endpoint.invoke.reflect.ReflectiveOperationInvoker;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.Status;
@@ -38,6 +47,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -146,12 +156,12 @@ class VardeAdminEndpointsTest {
                 assertThat(actuator.topic("admin-demo")).containsKeys("stats", "deadLetters", "activeTasks");
 
                 Map<String, Object> updated = actuator.action(
-                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null);
+                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null, SecurityContext.NONE);
                 VardeAdmin.RateLimitOverride rl = (VardeAdmin.RateLimitOverride) updated.get("rateLimit");
                 assertThat(rl.permits()).isEqualTo(50);
                 assertThat(rl.burst()).isEqualTo(20);
 
-                assertThat(actuator.clearRateLimit("admin-demo")).containsEntry("cleared", true);
+                assertThat(actuator.clearRateLimit("admin-demo", SecurityContext.NONE)).containsEntry("cleared", true);
 
                 mvc.perform(delete("/varde/admin/rate-limits/admin-demo"))
                     .andExpect(status().isOk())
@@ -295,7 +305,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.findings[?(@.problem == 'TOPIC_PAUSED' && @.topic == 'bean-backlog')].advice").isNotEmpty());
 
                 Map<String, Object> actDryRun = actuator.action(
-                    "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE);
+                    "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE, SecurityContext.NONE);
                 assertThat(actDryRun.get("count")).isEqualTo(3L);
 
                 Health health = healthIndicator.health();
@@ -505,6 +515,63 @@ class VardeAdminEndpointsTest {
                         assertThat(o.discardedBy()).isEqualTo("ops-2");
                     });
             });
+    }
+
+    @Test
+    void whoIsSignedInGoesIntoTheHistory() throws Exception {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withUserConfiguration(BaseConfig.class)
+            .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false")
+            .run(ctx -> {
+                Principal kari = () -> "kari";
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+                long task = ctx.getBean(Varde.class).push(TaskDraft.builder(BaseConfig.AdminDemoHandler.class, "history")
+                    .payload("x").delay(Duration.ofHours(1)).build()).taskId();
+                mvc.perform(post("/varde/admin/topics/admin-demo/suspend").principal(kari)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"taskIds\":[" + task + "],\"reason\":\"look at it\"}"))
+                    .andExpect(jsonPath("$.suspended").value(1));
+                mvc.perform(post("/varde/admin/topics/admin-demo/cancel")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"taskIds\":[" + task + "]}"))
+                    .andExpect(jsonPath("$.cancelled").value(1));
+                act(ctx.getBean(VardeActuatorEndpoint.class), kari, "admin-demo", "pause");
+                act(ctx.getBean(VardeActuatorEndpoint.class), null, "admin-demo", "resume");
+
+                mvc.perform(get("/varde/admin/history?taskId=" + task))
+                    .andExpect(jsonPath("$.length()").value(2))
+                    .andExpect(jsonPath("$[0].kind").value("CANCEL"))
+                    .andExpect(jsonPath("$[0].who").value(nullValue()))
+                    .andExpect(jsonPath("$[1].kind").value("SUSPEND"))
+                    .andExpect(jsonPath("$[1].who").value("kari"))
+                    .andExpect(jsonPath("$[1].detail").value("look at it"))
+                    .andExpect(jsonPath("$[1].tasks").value(1));
+                mvc.perform(get("/varde/admin/history?topic=admin-demo&limit=2"))
+                    .andExpect(jsonPath("$.length()").value(2))
+                    .andExpect(jsonPath("$[0].kind").value("RESUME_TOPIC"))
+                    .andExpect(jsonPath("$[0].who").value(nullValue()))
+                    .andExpect(jsonPath("$[1].kind").value("PAUSE_TOPIC"))
+                    .andExpect(jsonPath("$[1].who").value("kari"));
+                mvc.perform(get("/varde/admin/history")).andExpect(jsonPath("$[0].topic").value("admin-demo"));
+                mvc.perform(get("/varde/admin/history?topic=admin-demo&taskId=1")).andExpect(status().isBadRequest());
+            });
+    }
+
+    /** Calls the endpoint as Actuator does, over HTTP and JMX. */
+    private static void act(VardeActuatorEndpoint endpoint, @Nullable Principal user, String topic, String action) {
+        Method method = Arrays.stream(VardeActuatorEndpoint.class.getMethods())
+            .filter(m -> m.getName().equals("action")).findFirst().orElseThrow();
+        new ReflectiveOperationInvoker(endpoint, new OperationMethod(method, OperationType.WRITE), (_, value) -> value)
+            .invoke(new InvocationContext(new SecurityContext() {
+                @Override
+                public @Nullable Principal getPrincipal() {
+                    return user;
+                }
+
+                @Override
+                public boolean isUserInRole(String role) {
+                    return false;
+                }
+            }, Map.of("topic", topic, "action", action)));
     }
 
     @Test

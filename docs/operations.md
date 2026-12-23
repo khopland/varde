@@ -70,6 +70,7 @@ admin.tasks(4711, 4712).cancel();
 | Try a bulk action first | `count`, `preview`, `query` |
 | Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `indexStats` |
 | Look at batches | `batches`, `batch`, `cancelBatch` |
+| Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
 
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
 that outcome finished at that time.
@@ -90,6 +91,33 @@ not due yet, another task of its key running, waiting for a retry or blocking th
 For a task that is ready it also says whether a claim gate, such as a rate limit, or a lack of room holds back the topic on
 the node you ask. Other nodes may differ, since each has its own gates. `GET /varde/admin/tasks/{id}/explain` and the
 dashboard show the same.
+
+### Who did what
+
+Everything that is changed through `VardeAdmin` is written down with what it was, when, on which node and for how many tasks,
+in the same transaction as the change. Say who does it with `by`:
+
+```java
+admin.by("kari").tasks(4711).cancel();
+admin.history().ofTask(4711, null, 20).forEach(a -> System.out.println(a.at() + " " + a.kind() + " by " + a.who()));
+// 2026-12-23T12:41:07Z CANCEL by kari
+```
+
+`by` also fills in who paused a topic, discarded a task or set a rate limit when that call has no name of its own. Without `by`,
+the history has the name given with such a call, or none.
+
+- **The dashboard** gives the name of its [user](#who-may-do-what). It shows the history of a task in its panel, and that of a
+  topic, or of all of them, on the Topics page.
+- **`/varde/admin` and `/actuator/varde`** give the name of whoever is signed in to your application (the request's
+  `Principal`). `GET /varde/admin/history` returns the history, for a `taskId` or a `topic` if you ask for one, `limit` at a time
+  and older than `before`.
+- `history().latest`, `ofTopic` and `ofTask` return the latest first. A topic's history stays when the topic is deleted. A
+  revived or replayed task goes on under a new id, and both ids tell of it.
+
+A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as reviving dead letters
+automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing a schedule or changing a workflow run is only in the
+[dashboard's log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
+30 days). With zero, none are written.
 
 ### Bulk actions
 
@@ -181,8 +209,8 @@ VardeUiConfigurer dashboardUsers() {
 Make sure that the dashboard can only be reached through the proxy, as anyone else could set the header too.
 
 Every change is logged at `INFO` by `io.github.khopland.varde.ui.changes`, with who made it, what they asked for and how it
-went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. Paused topics and feeds, discarded tasks and rate
-limits also keep the name in the database.
+went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. What they do to tasks, topics and batches is also in
+the [history](#who-did-what), in the database.
 
 ## HTTP endpoints
 
@@ -202,6 +230,7 @@ With the Spring starter:
     headers for optimistic concurrency (`304 Not Modified` on `GET`, `412 Precondition Failed` on write mismatch). The
     existing `expectedRevision` field continues to return `409 Conflict` when used without precondition headers. An
     `expectedRevision` of `0` creates the override only if none exists, so of two concurrent creates one gets the `409`.
+  - `GET /varde/admin/history` (`taskId` or `topic`, `before`, `limit`) tells [who did what](#who-did-what).
   - `GET /varde/admin/batches` (`running`, `before`, `limit`), `GET /varde/admin/batches/{id}` and
     `POST /varde/admin/batches/{id}/cancel` list, show and cancel batches.
   - `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`; a body without it is a `400 Bad Request` rather

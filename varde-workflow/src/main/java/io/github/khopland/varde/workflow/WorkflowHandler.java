@@ -1,8 +1,10 @@
 package io.github.khopland.varde.workflow;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** Defines the steps of a workflow. Implement it, or use {@link Workflow#forSpec(Class)}. */
+@Experimental
 @FunctionalInterface
 public interface WorkflowHandler<I, O> extends WorkflowSpec<I, O> {
 

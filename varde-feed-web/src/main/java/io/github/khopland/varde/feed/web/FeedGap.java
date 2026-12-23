@@ -2,6 +2,8 @@ package io.github.khopland.varde.feed.web;
 
 import java.net.URI;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * What a {@link WebFeedSource} found when the feed no longer reached back to the last item read:
  * more items were added since it was last read than the feed keeps, or than the {@code maxPages}
@@ -14,6 +16,7 @@ import java.net.URI;
  * @param pages     how many documents were read, the newest and those it links back to
  * @param morePages whether the feed links back to more documents than that: a higher {@code maxPages} may close the gap
  */
+@Experimental
 public record FeedGap(URI feed, ItemCursor cursor, ItemCursor oldest, int pages, boolean morePages) {
 
     @Override

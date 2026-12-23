@@ -3,6 +3,7 @@ package io.github.khopland.varde.feed.web;
 import java.time.Instant;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -22,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  * @param raw       the entry as the document wrote it: an Atom {@code entry} or RSS {@code item} element as XML, with the
  *                  namespaces it uses declared, or a JSON Feed item as JSON. Read extensions from here
  */
+@Experimental
 public record FeedItem(String id, Instant time, @Nullable Instant published, @Nullable String title, @Nullable String link,
                        @Nullable String summary, @Nullable String content, String raw) {
 

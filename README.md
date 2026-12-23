@@ -139,7 +139,8 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 `varde-workflow` and the `varde-feed` modules are experimental. They are tested like the rest and fine to try, but their
 API and behaviour may change in any release, also after 1.0, until they lose this label. The [changelog](CHANGELOG.md)
-says what changed. The task queue itself does not depend on them.
+says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
+queue itself does not depend on them.
 
 ## Contributing
 

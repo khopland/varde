@@ -2,6 +2,8 @@ package io.github.khopland.varde.feed.source;
 
 import java.util.function.Function;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * A feed source whose position is persisted by Varde in Postgres.
  *
@@ -11,6 +13,7 @@ import java.util.function.Function;
  * @param <E> entry type
  * @param <C> cursor type
  */
+@Experimental
 public interface CursorSource<E, C> extends FeedSource {
 
     CursorCodec<C> cursors();

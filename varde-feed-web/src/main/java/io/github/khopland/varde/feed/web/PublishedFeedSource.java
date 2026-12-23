@@ -13,6 +13,7 @@ import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 import io.github.khopland.varde.feed.web.SequenceJsonFormat.Document;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @param <E> event type
  */
+@Experimental
 public final class PublishedFeedSource<E> implements ReverseCursorSource<PublishedEntry<E>, Long>, Bounded<PublishedEntry<E>, Long>,
     TimeSeekable<Long>, Lag<Long> {
 

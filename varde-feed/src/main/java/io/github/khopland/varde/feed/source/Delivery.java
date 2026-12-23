@@ -5,6 +5,7 @@ import java.util.function.Function;
 
 import io.github.khopland.varde.engine.EngineSupport;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -19,6 +20,7 @@ import org.jspecify.annotations.Nullable;
  * @param <E>     entry type
  * @param <R>     receipt type
  */
+@Experimental
 public record Delivery<E, R>(@Nullable E value, R receipt, @Nullable Exception failure) {
 
     public Delivery {

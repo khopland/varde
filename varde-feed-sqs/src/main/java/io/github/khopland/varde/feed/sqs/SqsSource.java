@@ -14,6 +14,7 @@ import java.util.concurrent.Future;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.BatchResultErrorEntry;
@@ -64,6 +65,7 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
  *                               a queue with such a policy: on any other a message that can't be taken keeps coming
  *                               back, whatever the poison policy or an operator's skip says
  */
+@Experimental
 public record SqsSource(SqsClient client, String queueUrl, int lanes, Duration waitTime, @Nullable Duration visibilityTimeout,
                         boolean leaveRejectedToRedrive) implements AckSource<Message, String> {
 

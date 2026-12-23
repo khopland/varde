@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import io.github.khopland.varde.RetryPolicy;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -21,6 +22,7 @@ import org.jspecify.annotations.Nullable;
  * @param healthOnPause          what a paused feed, or paused partition that isn't completed, does to the health
  * @param pauseGracePeriod       how long a pause may last before that
  */
+@Experimental
 public record FeedOptions(
     int pageSize,
     Duration pollInterval,

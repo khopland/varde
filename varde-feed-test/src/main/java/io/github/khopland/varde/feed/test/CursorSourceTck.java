@@ -12,6 +12,7 @@ import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * empty-feed cursor stability, and any optional capabilities ({@link Bounded}, {@link TimeSeekable},
  * {@link SeeksToLatest}).
  */
+@Experimental
 public abstract class CursorSourceTck<E, C> {
 
     private interface Check<E, C> {

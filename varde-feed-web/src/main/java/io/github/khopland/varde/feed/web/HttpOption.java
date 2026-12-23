@@ -7,9 +7,11 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** How a source reads over HTTP, given to it when it is made: {@code WebFeedSource.of(address, header("Authorization", token))}. */
+@Experimental
 public final class HttpOption {
 
     final Consumer<Http> change;

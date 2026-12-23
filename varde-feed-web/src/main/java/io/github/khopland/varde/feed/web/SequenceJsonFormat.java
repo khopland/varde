@@ -5,6 +5,7 @@ import java.util.List;
 import io.github.khopland.varde.feed.FeedFormat;
 import io.github.khopland.varde.feed.FeedPage;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -15,6 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @param mapper writes the events
  */
+@Experimental
 public record SequenceJsonFormat<E>(JsonMapper mapper) implements FeedFormat<E> {
 
     record Document<E>(String feed, long trimmed, long last, boolean more, @Nullable Long atPosition, List<PublishedEntry<E>> events) {}

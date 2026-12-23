@@ -11,6 +11,7 @@ import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,6 +29,7 @@ import org.slf4j.LoggerFactory;
  *
  * @param <E> what a record becomes
  */
+@Experimental
 public final class LogSource<E> implements CursorSource<LogSource.Entry<E>, Long>, Bounded<LogSource.Entry<E>, Long>,
     SeeksToLatest<Long> {
 

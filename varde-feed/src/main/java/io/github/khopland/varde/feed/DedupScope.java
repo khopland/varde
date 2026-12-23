@@ -1,8 +1,11 @@
 package io.github.khopland.varde.feed;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * How long a feed's {@link FeedHandler#dedupKey deduplication keys} are remembered.
  */
+@Experimental
 public enum DedupScope {
 
     /** For {@link FeedOptions#dedupRetention()} after an entry was last seen, in {@code varde.feed_seen_key}. */

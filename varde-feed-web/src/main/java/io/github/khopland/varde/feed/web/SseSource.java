@@ -21,6 +21,7 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Page;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -36,6 +37,7 @@ import org.jspecify.annotations.Nullable;
  * which stays connected and says it is at most once. Events without an {@code id:} of their own
  * are sent again after a read that ended on them.
  */
+@Experimental
 public final class SseSource implements CursorSource<ServerSentEvent, String> {
 
     /** How long a read waits for the next event once it has some, before it returns them. */

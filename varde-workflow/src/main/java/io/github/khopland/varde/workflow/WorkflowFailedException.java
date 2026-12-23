@@ -2,8 +2,10 @@ package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.VardeException;
 import java.util.UUID;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /** A run that someone waited for has failed, or was cancelled or terminated. */
+@Experimental
 public final class WorkflowFailedException extends VardeException {
 
     private final UUID runId;

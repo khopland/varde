@@ -3,11 +3,14 @@ package io.github.khopland.varde.feed.web;
 import java.net.URI;
 import java.nio.file.Path;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Bytes appended to, that a {@link LogSource} reads its records from: a {@linkplain #file file}, an {@linkplain #http address}
  * read by range, or whatever else can be read from an offset, such as an object store. Its {@code toString()}
  * describes it to operators, so leave out secrets.
  */
+@Experimental
 public interface ByteLog extends AutoCloseable {
 
     /**

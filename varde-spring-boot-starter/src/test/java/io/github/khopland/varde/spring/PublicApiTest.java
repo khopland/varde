@@ -1,6 +1,10 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.engine.SchemaScripts;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -18,7 +22,10 @@ import org.springframework.core.type.classreading.CachingMetadataReaderFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What the modules offer to applications can be kept stable only if it does not take or return their internals. */
+/**
+ * What the modules offer to applications can be kept stable only if it does not take or return their internals, and what is
+ * not stable has to say so.
+ */
 class PublicApiTest {
 
     private static final String INTERNAL = "io.github.khopland.varde.engine.";
@@ -40,6 +47,35 @@ class PublicApiTest {
                 .filter(parent -> parent.getTypeName().contains(INTERNAL)).forEach(parent -> leaks.add(type.getName() + " is a " + parent.getTypeName()));
         }
         assertThat(leaks).isEmpty();
+    }
+
+    @Test
+    void everyTypeOfAnExperimentalModuleSaysSo() throws Exception {
+        List<Class<?>> types = apiTypes().stream()
+            .filter(type -> type.getName().matches("io\\.github\\.khopland\\.varde\\.(workflow|feed)\\..*"))
+            .filter(type -> !type.isMemberClass()) // an editor takes a nested type to be what the type around it is
+            .toList();
+        assertThat(types).extracting(Class::getName).contains("io.github.khopland.varde.workflow.Workflow",
+            "io.github.khopland.varde.feed.VardeFeeds", "io.github.khopland.varde.feed.source.FeedSource",
+            "io.github.khopland.varde.feed.sql.JdbcFeedSource", "io.github.khopland.varde.feed.web.WebFeedSource",
+            "io.github.khopland.varde.feed.kafka.KafkaSource", "io.github.khopland.varde.feed.rabbitmq.RabbitMqSource",
+            "io.github.khopland.varde.feed.sqs.SqsSource", "io.github.khopland.varde.feed.test.MemoryQueue");
+        List<String> silent = new ArrayList<>();
+        for (Class<?> type : types) {
+            if (!isExperimental(type)) {
+                silent.add(type.getName());
+            }
+        }
+        assertThat(silent).as("types that lack @ApiStatus.Experimental").isEmpty();
+    }
+
+    /** Reads the class file, since the annotation is not there at run time. */
+    private static boolean isExperimental(Class<?> type) throws IOException {
+        try (InputStream file = type.getResourceAsStream(type.getSimpleName() + ".class")) {
+            return ClassFile.of().parse(file.readAllBytes()).findAttribute(Attributes.runtimeInvisibleAnnotations()).stream()
+                .flatMap(all -> all.annotations().stream())
+                .anyMatch(one -> one.className().equalsString("Lorg/jetbrains/annotations/ApiStatus$Experimental;"));
+        }
     }
 
     private static List<Class<?>> apiTypes() throws Exception {

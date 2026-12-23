@@ -1,9 +1,11 @@
 package io.github.khopland.varde.workflow;
 
 import java.time.Duration;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** How a run goes on after a step that decides. */
+@Experimental
 public sealed interface WorkflowDecision {
 
     static WorkflowDecision continueWorkflow() {

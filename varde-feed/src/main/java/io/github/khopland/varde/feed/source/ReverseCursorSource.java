@@ -1,5 +1,6 @@
 package io.github.khopland.varde.feed.source;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -11,6 +12,7 @@ import org.jspecify.annotations.Nullable;
  * @param <E> entry type
  * @param <C> cursor type
  */
+@Experimental
 public interface ReverseCursorSource<E, C> extends CursorSource<E, C>, SeeksToLatest<C> {
 
     /**

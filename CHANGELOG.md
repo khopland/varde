@@ -149,7 +149,8 @@ API is smaller, and the sections below say what replaces what is gone.
   randomized state-machine tests, workflows, feeds and hot-statement query plans against Postgres 15, 16, 17, 18 and 19.
   Java 25, Spring Boot 4 and Jackson 3 remain required.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
-  release, also after 1.0. See the [README](README.md#experimental-modules).
+  release, also after 1.0. Their public types have `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them,
+  which adds `org.jetbrains:annotations` to their dependencies. See the [README](README.md#experimental-modules).
 - Reprioritizing now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,

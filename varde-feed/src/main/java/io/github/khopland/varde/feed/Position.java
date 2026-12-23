@@ -3,9 +3,11 @@ package io.github.khopland.varde.feed;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** A place in a partition of a feed, to {@linkplain FeedClient#seek seek}, peek at or replay from. */
+@Experimental
 public sealed interface Position {
 
     /** Before the oldest entry. */

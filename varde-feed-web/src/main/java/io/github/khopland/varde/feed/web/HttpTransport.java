@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -31,6 +32,7 @@ import org.jspecify.annotations.Nullable;
  * <p>Return the body as it arrives instead of reading it first: an event stream may never end, and a source reads no more
  * than {@link HttpOption#maxSize}. The source closes it. The calls come from several threads at once.
  */
+@Experimental
 @FunctionalInterface
 public interface HttpTransport {
 

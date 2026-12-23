@@ -3,11 +3,14 @@ package io.github.khopland.varde.feed.source;
 import java.util.Objects;
 import java.util.function.Function;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Encodes and decodes a {@link CursorSource}'s cursor to and from text stored in Postgres.
  *
  * @param <C> cursor type
  */
+@Experimental
 public interface CursorCodec<C> {
 
     /** Maximum length in characters of an encoded cursor. */

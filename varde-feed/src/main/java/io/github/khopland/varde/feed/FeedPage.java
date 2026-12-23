@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -21,6 +22,7 @@ import org.jspecify.annotations.Nullable;
  * @param atPosition resolved sequence cursor when requested with {@code ?at=<instant>}, or null
  * @param <E>        event type
  */
+@Experimental
 public record FeedPage<E>(
     String feed,
     List<FeedEvent<E>> events,

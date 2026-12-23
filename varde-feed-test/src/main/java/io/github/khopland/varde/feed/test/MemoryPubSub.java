@@ -10,6 +10,8 @@ import java.util.function.Consumer;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.LiveSource;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Publish and subscribe in memory, for tests of a feed read through a
  * {@link io.github.khopland.varde.feed.source.LiveBridge}: a message published goes to whoever
@@ -24,6 +26,7 @@ import io.github.khopland.varde.feed.source.LiveSource;
  *
  * @param <E> a message
  */
+@Experimental
 public final class MemoryPubSub<E> implements LiveSource<E> {
 
     private final List<String> partitions;

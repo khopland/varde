@@ -10,6 +10,8 @@ import java.util.Objects;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * A queue in memory, for tests: what is received is hidden until it is acknowledged (deleted),
  * given back, or its visibility timeout passes, in real time, as SQS does. What is
@@ -23,6 +25,7 @@ import io.github.khopland.varde.feed.source.Delivery;
  *
  * @param <E> a message
  */
+@Experimental
 public final class MemoryQueue<E> implements AckSource<E, Long> {
 
     private record Message<E>(E entry, long visibleAt) {}

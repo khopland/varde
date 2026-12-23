@@ -9,6 +9,8 @@ import java.util.Set;
 import io.github.khopland.varde.SpecResolver;
 import io.github.khopland.varde.TypeRef;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Where a {@link PublishedFeed} goes: the sinks it is pushed to, the documents it is served as, and
  * how long its events are kept.
@@ -31,6 +33,7 @@ import io.github.khopland.varde.TypeRef;
  * @param eventsPerDocument how many events each document has
  * @param <E>               event type
  */
+@Experimental
 public record FeedPublication<E>(String name, TypeRef<E> eventType, Map<String, Sink<E>> sinks, Map<String, FeedFormat<E>> documents,
                                  Duration retention, int eventsPerDocument) {
 

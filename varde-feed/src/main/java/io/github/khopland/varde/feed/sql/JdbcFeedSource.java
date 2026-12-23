@@ -17,6 +17,7 @@ import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.ReverseCursorSource;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -45,6 +46,7 @@ import org.jspecify.annotations.Nullable;
  * }
  * }</pre>
  */
+@Experimental
 public final class JdbcFeedSource<E> implements ReverseCursorSource<JdbcRow<E>, Long>, Bounded<JdbcRow<E>, Long>,
     Lag<Long> {
 

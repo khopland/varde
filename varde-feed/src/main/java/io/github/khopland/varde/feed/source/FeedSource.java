@@ -2,10 +2,13 @@ package io.github.khopland.varde.feed.source;
 
 import java.util.List;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Common base for every feed source read by {@code varde-feed}: {@link CursorSource},
  * {@link AckSource}, and {@link LiveSource}.
  */
+@Experimental
 public interface FeedSource extends AutoCloseable {
 
     /** Default single-partition name. */

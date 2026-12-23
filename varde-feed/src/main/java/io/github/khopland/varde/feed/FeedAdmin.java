@@ -4,7 +4,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /** Operates the feeds of an application by name, for dashboards and the like. Get it from {@link VardeFeeds#admin()}. */
+@Experimental
 public final class FeedAdmin {
 
     private final VardeFeeds feeds;

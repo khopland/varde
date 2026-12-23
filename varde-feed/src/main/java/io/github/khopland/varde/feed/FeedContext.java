@@ -11,6 +11,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeException;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -18,6 +19,7 @@ import org.jspecify.annotations.Nullable;
  * Tasks pushed here and SQL on {@link #connection()} commit together with the feed's new position, or, for an
  * {@link io.github.khopland.varde.feed.source.AckSource}, before the deliveries are acknowledged.
  */
+@Experimental
 public final class FeedContext {
 
     private final String partition;

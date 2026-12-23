@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -30,6 +31,7 @@ import org.jspecify.annotations.Nullable;
  * workflows.start(OrderFlow.class, "order-1", order);
  * }</pre>
  */
+@Experimental
 public final class VardeWorkflows extends WorkflowOperations implements Consumer<Varde.Builder> {
 
     private final Builder settings;

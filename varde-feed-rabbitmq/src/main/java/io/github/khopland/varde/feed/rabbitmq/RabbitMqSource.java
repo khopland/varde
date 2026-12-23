@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -46,6 +47,7 @@ import org.jspecify.annotations.Nullable;
  * <p>Each lane has a channel. A delivery belongs to the channel it came on, and the broker requeues it itself when
  * that channel closes.
  */
+@Experimental
 public final class RabbitMqSource implements AckSource<GetResponse, RabbitMqSource.Receipt> {
 
     /** Opens the channel of a lane. */

@@ -6,6 +6,7 @@ import java.util.function.Function;
 
 import io.github.khopland.varde.Task;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -38,6 +39,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> event type, encoded with the engine's payload codecs
  */
+@Experimental
 public interface PublishedFeed<E> {
 
     /**

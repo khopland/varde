@@ -3,6 +3,7 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.RetryPolicy;
 import java.time.Duration;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * How the runs of a workflow are executed and kept.
@@ -16,6 +17,7 @@ import java.time.Duration;
  * @param activationDeadline how long a batch may take before it is interrupted
  * @param retryPolicy        for steps that have none of their own
  */
+@Experimental
 public record WorkflowOptions(
     int concurrency, int batchSize, int stepConcurrency, KeyUniqueness keyUniqueness, Duration retention, int version,
     Duration activationDeadline, RetryPolicy retryPolicy

@@ -20,11 +20,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.PGConnection;
 import org.postgresql.PGNotification;
 
@@ -57,7 +60,7 @@ class WakeUpBusThrottleTest {
         try (Statement st = listener.createStatement()) {
             st.execute("LISTEN bus");
         }
-        bus = new WakeUpBus(ds, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
+        bus = new WakeUpBus(ds, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
     }
 
     @AfterEach
@@ -169,6 +172,69 @@ class WakeUpBusThrottleTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDatabaseThatIsStartingUpDoesNotMoveTheListenerIntoThePool(boolean ownUrl) throws Exception {
+        URI database = URI.create(ds.getJdbcUrl().substring("jdbc:".length()));
+        try (SilentNetwork network = new SilentNetwork(database.getPort()); HikariDataSource through = new HikariDataSource()) {
+            String url = "jdbc:postgresql://localhost:" + network.port() + database.getPath();
+            through.setJdbcUrl(url);
+            through.setUsername("postgres");
+            network.startingUp(2);
+            try (WakeUpBus other = bus(ownUrl ? ds : through, ownUrl ? url + "?user=postgres" : null, "late", Duration.ofMillis(100))) {
+                TestDb.await(other::isListening);
+                assertThat(network.refusalsLeft()).isZero();
+                assertThat(other.usesDirectListenConnection()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void aListenerWithAUrlOfItsOwnNeverUsesThePool() throws Exception {
+        String url = ds.getJdbcUrl() + (ds.getJdbcUrl().contains("?") ? "&" : "?") + "user=nobody";
+        try (WakeUpBus other = bus(ds, url, "refused", Duration.ofMillis(100))) {
+            TestDb.await(other::isDeaf);
+            assertThat(other.usesDirectListenConnection()).isTrue();
+        }
+    }
+
+    @Test
+    void behindATransactionPoolerItKnowsThatItHearsNothingUnlessItHasAnotherUrl() throws Exception {
+        try (WakeUpBus deaf = bus(transactionPooler(), null, "pooler", Duration.ofMillis(100))) {
+            TestDb.await(deaf::isDeaf);
+            assertThat(deaf.isListening()).isFalse();
+        }
+        String url = ds.getJdbcUrl() + (ds.getJdbcUrl().contains("?") ? "&" : "?") + "user=postgres";
+        try (WakeUpBus hears = bus(transactionPooler(), url, "pooler", Duration.ofMillis(100))) {
+            TestDb.await(hears::isListening);
+            assertThat(hears.isDeaf()).isFalse();
+            notify("pooler", "7:5");
+            TestDb.await(() -> woken.contains("5"));
+        }
+    }
+
+    /** Runs each statement on a connection that the client doesn't keep, as PgBouncer does. */
+    private DataSource transactionPooler() {
+        ClassLoader loader = getClass().getClassLoader();
+        return (DataSource) Proxy.newProxyInstance(loader, new Class<?>[] {DataSource.class}, (_, method, args) -> {
+            if (method.getName().equals("isWrapperFor")) {
+                return false;
+            }
+            Connection client = (Connection) method.invoke(ds, args);
+            return Proxy.newProxyInstance(loader, new Class<?>[] {Connection.class}, (_, called, callArgs) -> {
+                if (!called.getName().equals("createStatement")) {
+                    return called.invoke(client, callArgs);
+                }
+                return Proxy.newProxyInstance(loader, new Class<?>[] {Statement.class}, (_, onStatement, sql) -> {
+                    if (onStatement.getName().equals("execute")) {
+                        TestDb.query(ds, "SELECT 1");
+                    }
+                    return onStatement.getName().equals("execute") ? true : null;
+                });
+            });
+        });
+    }
+
     private static void notify(String channel, String payload) {
         try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
             st.execute("NOTIFY " + channel + ", '" + payload + "'");
@@ -182,9 +248,14 @@ class WakeUpBusThrottleTest {
     }
 
     private WakeUpBus listening(DataSource dataSource, String channel, Duration check) throws InterruptedException {
-        WakeUpBus other = new WakeUpBus(dataSource, channel, 43, false, true, check, scheduler, (_, topic) -> woken.add("" + topic), () -> { });
+        WakeUpBus other = bus(dataSource, null, channel, check);
         TestDb.await(other::isListening);
         return other;
+    }
+
+    private WakeUpBus bus(DataSource dataSource, @Nullable String listenUrl, String channel, Duration check) {
+        return new WakeUpBus(dataSource, listenUrl, channel, 43, false, true, check, scheduler, (_, topic) -> woken.add("" + topic),
+            () -> { });
     }
 
     private static long sessions(String lastStatement) {

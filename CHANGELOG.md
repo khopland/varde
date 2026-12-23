@@ -46,6 +46,8 @@ API is smaller, and the sections below say what replaces what is gone.
   `TaskDraft.Builder.fairnessKey(key)`. `TopicOptions.Builder.maxConcurrencyPerKey(n)`
   (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of one key run at once across all nodes. It is a
   stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
+- `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
+  through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
 - `PublishedFeed.appendAll(events, key)` stores many events with one statement.
 - `varde-feed-web`: `EntryDecoder.json(type)` reads the records of a log as JSON, and `HttpOption.header(name, supplier)`
   works for every web source.
@@ -270,6 +272,11 @@ API is smaller, and the sections below say what replaces what is gone.
 - `varde-core`: a node noticed only by chance that a firewall or NAT had silently dropped its `LISTEN` connection, and until
   then started tasks from other nodes up to `listeningPollInterval` late. It now checks a connection that has been silent
   for 30 seconds, which also keeps it from being dropped as idle.
+- Behind PgBouncer in transaction mode, a node took it for granted that it heard of tasks that other nodes push, which it never
+  did. Those tasks waited for a second on average. A node now checks that notifications arrive. If not, it logs a warning and
+  polls at the shorter `pollInterval`.
+- A node that lost its `LISTEN` connection because Postgres restarted could take one from the pool instead, and keep it until
+  the node was restarted. That happened if Postgres was still starting up when the node came back.
 - A transaction that stayed open for long, anywhere in the database, could bring the queue almost to a halt. It keeps vacuum
   from removing finished tasks. If a vacuum then came by while no task was waiting, Postgres took the queue for empty and read
   all of its primary key for each task that finished. Postgres 15 and 16 also read all of a topic for each push with

@@ -16,6 +16,7 @@ properties are applied, in `@Order`.
 | `varde.node-name` | `varde-<pid>` | Name shown in `varde.node` |
 | `varde.synchronous-commit` | `true` | `false` trades the flush on each commit for throughput. A Postgres crash can lose the latest commits. See [what is flushed](tasks.md#options) |
 | `varde.listen-notifications` | `true` | Wake workers across nodes with `LISTEN/NOTIFY` |
+| `varde.listen-url` | unset | JDBC URL for the `LISTEN` connection, [behind PgBouncer](#jdbc-settings) |
 | `varde.max-db-in-flight` | `16` | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
@@ -128,5 +129,7 @@ source.
 
 - Keep server-side prepared statements on: leave `prepareThreshold` at 5 and `preparedStatementCacheQueries` at 256 or
   more. Lowering the threshold to 1 made no measurable difference.
-- Behind PgBouncer in transaction mode you need version 1.21 or later with `max_prepared_statements` set. On older
-  versions, set `prepareThreshold=0`.
+- Everything works behind PgBouncer in transaction mode, except that notifications don't arrive. Set `varde.listen-url`, or
+  `Varde.builder(ds).listenUrl(url)`, to the JDBC URL of Postgres itself: each node opens one connection there. Without it, a
+  node logs a warning and finds what other nodes push by polling, every `poll-interval`. You need PgBouncer 1.21 or later
+  with `max_prepared_statements` set. On older versions, set `prepareThreshold=0`.

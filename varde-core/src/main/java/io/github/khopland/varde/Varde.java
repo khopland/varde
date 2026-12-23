@@ -259,6 +259,7 @@ public interface Varde extends AutoCloseable {
         private boolean migrateSchema = true;
         private boolean synchronousCommit = true;
         private boolean listenNotifications = true;
+        private @Nullable String listenUrl;
         private boolean processingEnabled = true;
         private boolean startNewTopicsPaused = false;
         private final List<String> includeTopics = new ArrayList<>();
@@ -327,8 +328,22 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /**
+         * Whether nodes tell each other of new tasks with {@code LISTEN} and {@code NOTIFY} (default true). Without it, a node
+         * finds what others push by polling.
+         */
         public Builder listenNotifications(boolean listenNotifications) {
             this.listenNotifications = listenNotifications;
+            return this;
+        }
+
+        /**
+         * JDBC URL that each node opens its one {@code LISTEN} connection to, for when the data source connects to PgBouncer or
+         * another pooler in transaction mode, which doesn't pass notifications on. Give the URL of Postgres itself. The user
+         * and password of a HikariCP data source are used unless the URL has its own.
+         */
+        public Builder listenUrl(@Nullable String listenUrl) {
+            this.listenUrl = listenUrl;
             return this;
         }
 
@@ -615,6 +630,7 @@ public interface Varde extends AutoCloseable {
                 migrateSchema,
                 synchronousCommit,
                 listenNotifications,
+                listenUrl,
                 processingEnabled,
                 List.copyOf(includeTopics),
                 List.copyOf(excludeTopics),

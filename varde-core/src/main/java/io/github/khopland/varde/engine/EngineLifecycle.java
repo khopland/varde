@@ -188,7 +188,7 @@ final class EngineLifecycle {
             Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
         timers.setRemoveOnCancelPolicy(true);
         scheduler = timers;
-        bus = new WakeUpBus(config.dataSource(), config.schema().notifyChannel(), id, config.listenNotifications(),
+        bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
             config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
             () -> engine.workers.values().forEach(TopicWorker::wake));
         startExtensions();

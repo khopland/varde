@@ -46,6 +46,9 @@ on a topic to turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
 
+What a node logs has no properties of its own. Set the level of its loggers, such as
+`logging.level.io.github.khopland.varde.failures=error`; see [operations](operations.md#logging).
+
 ## Modules
 
 | Property | Default | Description |

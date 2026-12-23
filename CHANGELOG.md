@@ -59,6 +59,21 @@ API is smaller, and the sections below say what replaces what is gone.
 - The benchmark scenario `workflow` measures runs per second and database work per run for typical workflows.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
+- Failed tasks are logged without any code of yours: a warning for each failed attempt, and an error with the stack trace for
+  each task that becomes a dead letter. When many fail in the same way, a node logs ten of them and then only how many more
+  there were, once a minute. The lines contain the task's identifier and the exception's message. If you log failures yourself,
+  turn them off with the level of the logger `io.github.khopland.varde.failures`. See [operations](docs/operations.md#logging).
+- The latest attempt of a task that has failed more than once, or became a dead letter, keeps a short stack trace:
+  `AttemptError.trace()`, also in the admin API and the dashboard. Tasks that fail once and then succeed cost no more than
+  before.
+- Tasks that wait on a topic that no running node handles, as after a handler was renamed, are reported: a node warns about
+  them when it starts and while it runs, and after a minute `health()` is `DEGRADED` with `IssueKind.NO_HANDLER`.
+- A node logs what it runs when it has started: its version, id and schema, and each topic with its ordering, concurrency,
+  attempts, dead letters and whether it is paused.
+- Mistakes in the set-up throw a `VardeSetupException` that says what is wrong and what to do: settings that differ from the
+  stored ones, options or a pattern for a topic that isn't there, two handlers for one topic (it names both), a lambda that
+  doesn't say which topic it is for, or a database that can't be reached. Spring Boot shows the two parts in place of a stack
+  trace, and also says why there is no `Varde` bean when `varde.enabled` is `false` or there is no `DataSource`.
 
 ### Changed
 
@@ -83,6 +98,9 @@ API is smaller, and the sections below say what replaces what is gone.
   instead of leaving housekeeping to repair them.
 - A commit hook, a push or a `BatchContext` whose task lost its claim fails that task alone; the rest of its batch commits.
   `BatchContext.afterCommit` no longer lists such a task.
+- **Breaking:** the mistakes in the set-up listed above threw an `IllegalArgumentException`, or for a settings conflict an
+  exception with the SQL state `P0412`. Catch `VardeSetupException` instead.
+- **Breaking:** `VardeAdmin.AttemptError` has a new last component, `trace`.
 - Finished tasks past their retention are deleted about every 30 seconds.
 - **Breaking:** a topic's default `concurrency` is 16 instead of 4, so a topic that does not set it handles up to four times
   as many tasks at once on each node: 16 for a task handler, 16 batches of 10 for a batch handler or pipeline. Set
@@ -244,6 +262,9 @@ API is smaller, and the sections below say what replaces what is gone.
 - A child step in a workflow that uses `continueAsNew` starts a new child in each round.
 - Expired workflow runs are all deleted. Each node deleted at most 1,000 per `runPruneInterval`, an hour by default, so the
   table grew without end when more than that finished.
+- A commit hook or follow-up push that fails is a failed attempt. The task used to run again every few seconds without end: it
+  used up no attempts, never became a dead letter, and only a log line told of it. Now the topic's `retryPolicy` applies, and
+  the hook's own exception is kept with the task.
 - `varde-core`: nodes that share some topics and start at the same time could deadlock, and one of them failed to start.
 - `varde-core`: a node noticed only by chance that a firewall or NAT had silently dropped its `LISTEN` connection, and until
   then started tasks from other nodes up to `listeningPollInterval` late. It now checks a connection that has been silent
@@ -295,6 +316,7 @@ API is smaller, and the sections below say what replaces what is gone.
   - `run_queue.state` is gone: a task runs while `node_id` is set, and `stage` says where it waits otherwise. Read
     `varde.task_view`, which still has a `state` by name.
   - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
+  - `node.topics` lists the topics that a node runs.
 - `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it.
 - **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
   `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in

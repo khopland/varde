@@ -18,7 +18,7 @@ on:
       runs:
         description: 'Runs per side'
         type: number
-        default: 3
+        default: 5
 
 permissions:
   contents: read
@@ -60,7 +60,8 @@ jobs:
         if: steps.changed.outputs.measure == 'true'
         env:
           BASE: ${{ github.base_ref || inputs.base }}
-          RUNS: ${{ inputs.runs || 3 }}
+          # With 3 runs a side, about 1 in 15 comparisons of a build with itself failed. With 5 it was 1 in 500
+          RUNS: ${{ inputs.runs || 5 }}
         run: |
           scripts/bench-ab.sh --runs="$RUNS" --fail --out="$PWD/target/bench-ab" \
             --markdown="$RUNNER_TEMP/compare.md" "origin/$BASE"

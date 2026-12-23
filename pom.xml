@@ -56,11 +56,16 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>25</maven.compiler.release>
-    <!-- Match GitHub Actions 2-vCPU runners locally by default; -Pstress narrows this to 1. -->
     <!-- The release that the api-check profile compares the public API with. RELEASING.md says when to raise it. -->
     <varde.api.baseline>0.2.0</varde.api.baseline>
+    <!-- Match GitHub Actions 2-vCPU runners locally by default; -Pstress narrows this to 1. -->
     <varde.test.cpus>2</varde.test.cpus>
     <varde.test.forks>1</varde.test.forks>
+    <!-- Empty, unless jacoco:prepare-agent runs first; see "Coverage" in docs/development.md. -->
+    <varde.test.agent/>
+    <!-- One file for all modules, because the tests of one module also run the code of others. -->
+    <jacoco.destFile>${maven.multiModuleProjectDirectory}/target/jacoco.exec</jacoco.destFile>
+    <jacoco.dataFile>${jacoco.destFile}</jacoco.dataFile>
     <!-- Release profile: true builds the Central bundle without uploading it, to check it locally. -->
     <central.skipPublishing>false</central.skipPublishing>
 
@@ -331,11 +336,22 @@
           <configuration>
             <forkCount>${varde.test.forks}</forkCount>
             <reuseForks>true</reuseForks>
-            <argLine>-XX:ActiveProcessorCount=${varde.test.cpus}</argLine>
+            <argLine>@{varde.test.agent} -XX:ActiveProcessorCount=${varde.test.cpus}</argLine>
             <trimStackTrace>false</trimStackTrace>
             <systemPropertyVariables>
               <org.slf4j.simpleLogger.defaultLogLevel>warn</org.slf4j.simpleLogger.defaultLogLevel>
             </systemPropertyVariables>
+          </configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.jacoco</groupId>
+          <artifactId>jacoco-maven-plugin</artifactId>
+          <version>0.8.16</version>
+          <configuration>
+            <propertyName>varde.test.agent</propertyName>
+            <includes>
+              <include>io/github/khopland/varde/**</include>
+            </includes>
           </configuration>
         </plugin>
         <plugin>

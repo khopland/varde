@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -12,6 +14,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
@@ -32,6 +35,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerA
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
@@ -175,6 +179,107 @@ class SpringTransactionBindingRegressionTest {
                     .isInstanceOf(VardeException.class)
                     .hasMessageContaining("not bound to Varde's DataSource");
             }
+        }
+    }
+
+    /** What libraries that log or count queries put around a DataSource: a wrapper as JDBC knows it, but Spring doesn't. */
+    private static final class QueryCounting extends AbstractDataSource {
+        private final DataSource target;
+
+        QueryCounting(DataSource target) {
+            this.target = target;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return target.getConnection();
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            return target.getConnection(username, password);
+        }
+
+        @Override
+        public <T> T unwrap(Class<T> type) throws SQLException {
+            return type.isInstance(target) ? type.cast(target) : super.unwrap(type);
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> type) throws SQLException {
+            return type.isInstance(target) || super.isWrapperFor(type);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void joinsATransactionOfADataSourceThatOnlyJdbcKnowsAsAWrapper(boolean vardeHasTheWrapper) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            DataSource wrapper = new QueryCounting(db.dataSource());
+            DataSource vardes = vardeHasTheWrapper ? wrapper : db.dataSource();
+            TransactionTemplate tx = new TransactionTemplate(
+                new DataSourceTransactionManager(vardeHasTheWrapper ? db.dataSource() : wrapper));
+            try (Varde varde = Varde.builder(vardes).migrateSchema(false).processingEnabled(false)
+                .transactionBinding(new SpringTransactionBinding(vardes)).handler(new TxDemoTopic()).build()) {
+                varde.start();
+                tx.executeWithoutResult(status -> {
+                    varde.push(TaskDraft.of(TxDemoTopic.class, "rolled-back", "v"));
+                    status.setRollbackOnly();
+                });
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isZero();
+                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "committed", "v")));
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
+            }
+        }
+    }
+
+    @Test
+    void anActionThatFailsAfterTheCommitDoesNotStopTheOthers() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(db.dataSource()));
+            SpringTransactionBinding binding = new SpringTransactionBinding(db.dataSource());
+            List<String> ran = new CopyOnWriteArrayList<>();
+
+            assertThatThrownBy(() -> tx.executeWithoutResult(_ -> {
+                TransactionBinding.ActiveTransaction transaction = binding.current().orElseThrow();
+                transaction.afterCommit(() -> {
+                    throw new IllegalStateException("first");
+                });
+                transaction.afterCommit(() -> ran.add("commit"));
+                transaction.afterCommit(() -> {
+                    throw new IllegalStateException("second");
+                });
+                transaction.afterCompletion(_ -> {
+                    throw new IllegalStateException("third");
+                });
+                transaction.afterCompletion(committed -> ran.add("completion, committed: " + committed));
+                transaction.afterCompletion(_ -> {
+                    throw new IllegalStateException("fourth");
+                });
+            })).hasMessage("first").satisfies(failure ->
+                assertThat(failure.getSuppressed()).extracting(Throwable::getMessage).containsExactly("second"));
+            assertThat(ran).containsExactly("commit", "completion, committed: true");
+        }
+    }
+
+    @Test
+    void anActionThatComesAfterTheCommitRunsAtOnce() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(db.dataSource()));
+            SpringTransactionBinding binding = new SpringTransactionBinding(db.dataSource());
+            List<String> ran = new CopyOnWriteArrayList<>();
+            tx.executeWithoutResult(_ -> {
+                TransactionBinding.ActiveTransaction transaction = binding.current().orElseThrow();
+                transaction.afterCommit(() -> ran.add("in time"));
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        transaction.afterCommit(() -> ran.add("late"));
+                        ran.add("after the late one");
+                    }
+                });
+            });
+            assertThat(ran).containsExactly("in time", "late", "after the late one");
         }
     }
 

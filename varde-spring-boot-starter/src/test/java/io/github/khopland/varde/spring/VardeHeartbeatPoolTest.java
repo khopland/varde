@@ -1,0 +1,100 @@
+package io.github.khopland.varde.spring;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.function.Supplier;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.util.Credentials;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.jdbc.datasource.AbstractDataSource;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** The pool of its own that heartbeats get connects like the application's pool does, or isn't there. */
+class VardeHeartbeatPoolTest {
+
+    interface Check {
+        void on(@Nullable HikariDataSource pool) throws Exception;
+    }
+
+    private static void poolFor(Supplier<DataSource> dataSource, Check check) {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeHeartbeatPoolAutoConfiguration.class))
+            .withBean(DataSource.class, dataSource)
+            .run(ctx -> check.on((HikariDataSource) ctx.getBean(VardeHeartbeatPool.class).dataSource()));
+    }
+
+    @Test
+    void connectsLikeTheApplicationsPool() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            HikariConfig config = new HikariConfig();
+            config.setJdbcUrl(db.dataSource().getJdbcUrl());
+            config.setCredentialsProvider(() -> Credentials.of(db.dataSource().getUsername(), db.dataSource().getPassword()));
+            config.setSchema("varde");
+            config.setCatalog(db.name());
+            config.setConnectionInitSql("SET application_name = 'orders'");
+            config.addDataSourceProperty("options", "-c work_mem=5MB");
+            config.setMaximumPoolSize(1);
+            poolFor(() -> new HikariDataSource(config), pool -> {
+                assertThat(pool).isNotNull();
+                assertThat(pool.getMaximumPoolSize()).isEqualTo(2);
+                try (Connection connection = pool.getConnection(); var statement = connection.createStatement();
+                     var row = statement.executeQuery("SELECT current_schema, current_setting('application_name'), "
+                         + "current_setting('work_mem'), current_database()")) {
+                    row.next();
+                    assertThat(row.getString(1)).isEqualTo("varde");
+                    assertThat(row.getString(2)).isEqualTo("orders");
+                    assertThat(row.getString(3)).isEqualTo("5MB");
+                    assertThat(row.getString(4)).isEqualTo(db.name());
+                }
+            });
+        }
+    }
+
+    @Test
+    void findsThePoolInsideAWrapper() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            poolFor(() -> new DelegatingDataSource(db.dataSource()),
+                pool -> assertThat(pool).isNotNull().isNotSameAs(db.dataSource()));
+        }
+    }
+
+    @Test
+    void thereIsNoneWithoutAPoolToCopyOrADatabaseToReach() {
+        poolFor(() -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/none"), pool -> assertThat(pool).isNull());
+        poolFor(Unhelpful::new, pool -> assertThat(pool).isNull());
+        poolFor(() -> {
+            HikariDataSource unreachable = new HikariDataSource();
+            unreachable.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/none");
+            return unreachable;
+        }, pool -> assertThat(pool).as("Heartbeats use the application's pool then").isNull());
+    }
+
+    /** Can't even say what it wraps. */
+    private static final class Unhelpful extends AbstractDataSource {
+        @Override
+        public Connection getConnection() throws SQLException {
+            throw new SQLException("no");
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            throw new SQLException("no");
+        }
+
+        @Override
+        public boolean isWrapperFor(Class<?> type) throws SQLException {
+            throw new SQLException("can't tell");
+        }
+    }
+}

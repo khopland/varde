@@ -42,6 +42,21 @@ The first run downloads Playwright and its browser, about 350 MB. The ordinary b
 every page end up in `varde-ui/target/browser`: the operator's are dark, the viewer's light. A new page goes in the test's
 `PAGES`.
 
+## Coverage
+
+The summary of the `build` workflow shows how much of each module's code the tests ran, and keeps the reports that show it line
+by line. It counts the tests of all modules together, because those in `varde-junit` run the engine. No share is required. To
+see it yourself:
+
+```bash
+rm -f target/jacoco.exec
+mvn -pl '!varde-bom' jacoco:prepare-agent surefire:test    # after a build; or name one module
+mvn -pl '!varde-bom' jacoco:report && scripts/coverage.sh
+open varde-core/target/site/jacoco/index.html
+```
+
+A line that ran is not a line that is checked.
+
 ## Schema changes
 
 Every module's DDL lives in `src/main/resources/io/github/khopland/varde/db/`, so one Flyway location holds all of them.
@@ -156,7 +171,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 
 | Workflow | When |
 |---|---|
-| `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), and stress repeats on pull requests |
+| `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), [coverage](#coverage), and stress repeats on pull requests |
 | `bench-cost` | Pull requests that touch `varde-core` or `varde-bench`: [database cost](benchmarks.md#comparing-two-versions) against the base |
 | `model` | Changes to `model/`, and weekly |
 | `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and a [native image](#native-images) |

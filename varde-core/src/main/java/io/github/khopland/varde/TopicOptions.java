@@ -19,9 +19,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
  *       and failed, unless extended with {@link Task#extendDeadline(Duration)}. A deadline over two seconds may
  *       be noticed up to a quarter of a second late.</li>
- *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long an idle worker waits before polling
- *       again. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
- *       housekeeping on any node wake workers directly, so an idle worker only polls every
+ *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long the topic is idle before its node looks for
+ *       tasks again, with one statement for all idle topics that are due. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
+ *       housekeeping on any node wake workers directly, so an idle topic is only polled every
  *       {@code max(pollInterval, listeningPollInterval)} as a safety net. Pushes made directly via SQL
  *       (e.g. CDC triggers) or through {@code varde.on(connection)} without {@code afterCommit()} do not
  *       notify, so topics fed that way should set {@code listeningPollInterval} to their {@code pollInterval}.</li>

@@ -88,6 +88,9 @@ API is smaller, and the sections below say what replaces what is gone.
   interrupted. See [operations](docs/operations.md#health).
 - `Varde.start()` works after `close()`, so a Spring context that is stopped and started again runs tasks, feeds, schedules
   and workflows again. `VardeScheduler.start()` does too.
+- **Breaking:** `Varde.Builder.maxDbInFlight` is no more than the size of a smaller HikariCP pool unless you set it, and
+  `VardeProperties.getMaxDbInFlight()` is null then. It used to be 16, also with a pool of 10, and workers then waited for
+  connections until they timed out.
 - `varde-junit`: `VardeExtension.simulateLeaseLoss()` returns once the node is back under a new id. It used to leave the node
   stopped.
 - A topic's finished tasks and its next claims share round trips to the database: what finishes while a few are on
@@ -132,6 +135,8 @@ API is smaller, and the sections below say what replaces what is gone.
   back.
 - `WorkflowAdmin.retryFromFailure` runs steps again that were undone, and `resetToStep` also takes the path of a step in a
   branch or loop.
+- A node looks for missed tasks on all of its idle topics with one statement, instead of one per topic. A node with 50 idle
+  topics runs 1.4 transactions per second instead of 31, and 4.4 instead of 196 when it can't use `LISTEN`, as behind PgBouncer.
 - An idle node uses less CPU: the connection that listens for work of other nodes no longer wakes up ten times a second.
 - A feed reads a partition page after page until it has caught up, for up to a second at a time, instead of one page per
   poll task, and the tasks a page pushes go to Postgres together.

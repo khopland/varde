@@ -38,7 +38,7 @@ public record EngineConfig(
     Duration nodeRetention,
     Duration batchRetention,
     Duration shutdownDrainTimeout,
-    int maxDbInFlight,
+    @Nullable Integer maxDbInFlight,
     int maxPayloadBytes,
     @Nullable Long maxTotalQueueSize,
     TransactionBinding transactionBinding,
@@ -61,6 +61,11 @@ public record EngineConfig(
         topicPurgeCallbacks = copy(topicPurgeCallbacks);
         extensions = List.copyOf(extensions);
         batchContexts = List.copyOf(batchContexts);
+    }
+
+    /** How many database calls this node makes at once. */
+    int databaseSlots() {
+        return maxDbInFlight != null ? maxDbInFlight : Math.min(16, PoolInfo.maximumSize(dataSource).orElse(16));
     }
 
     private static <V> Map<String, List<V>> copy(Map<String, List<V>> byTopic) {

@@ -57,6 +57,7 @@ public final class VardeEngine implements Varde {
     final PushPath pushes;
     final NodeLease lease;
     final Housekeeper housekeeper;
+    final IdlePoll idlePoll;
     final EngineTestHooks testHooks;
     final EngineLifecycle lifecycle;
     final FailureLog failures;
@@ -84,6 +85,7 @@ public final class VardeEngine implements Varde {
         this.pushes = new PushPath(this);
         this.lease = new NodeLease(this);
         this.housekeeper = new Housekeeper(this);
+        this.idlePoll = new IdlePoll(this);
         this.testHooks = new EngineTestHooks(this);
         this.lifecycle = new EngineLifecycle(this);
         this.failures = new FailureLog(this);
@@ -370,6 +372,7 @@ public final class VardeEngine implements Varde {
     void wakeAll() {
         workers.values().forEach(TopicWorker::wakeAll);
         housekeeper.dueIn(Duration.ZERO);
+        idlePoll.dueAt(System.nanoTime());
     }
 
     public boolean isListening() {

@@ -17,7 +17,7 @@ properties are applied, in `@Order`.
 | `varde.synchronous-commit` | `true` | `false` trades the flush on each commit for throughput. A Postgres crash can lose the latest commits. See [what is flushed](tasks.md#options) |
 | `varde.listen-notifications` | `true` | Wake workers across nodes with `LISTEN/NOTIFY` |
 | `varde.listen-url` | unset | JDBC URL for the `LISTEN` connection, [behind PgBouncer](#jdbc-settings) |
-| `varde.max-db-in-flight` | `16` | Most database operations workers run at once |
+| `varde.max-db-in-flight` | `16`, or the size of a smaller HikariCP pool | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |

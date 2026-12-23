@@ -272,7 +272,7 @@ public interface Varde extends AutoCloseable {
         private Duration nodeRetention = Duration.ofDays(7);
         private Duration batchRetention = Duration.ofDays(30);
         private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
-        private int maxDbInFlight = 16;
+        private @Nullable Integer maxDbInFlight;
         private int maxPayloadBytes = 0;
         private @Nullable Long maxTotalQueueSize;
         private TransactionBinding transactionBinding = TransactionBinding.NONE;
@@ -450,6 +450,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** How many database calls this node makes at once. Default 16, or the size of a HikariCP pool that is smaller. */
         public Builder maxDbInFlight(int maxDbInFlight) {
             Checks.atLeast(1, maxDbInFlight, "maxDbInFlight");
             this.maxDbInFlight = maxDbInFlight;

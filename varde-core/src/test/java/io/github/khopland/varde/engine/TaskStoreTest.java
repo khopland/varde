@@ -16,6 +16,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -210,7 +212,7 @@ class TaskStoreTest {
                             for (ClaimedRow row : tryClaim(own, topic, ordering.code(), node)) {
                                 assertThat(count("SELECT max(n) FROM (SELECT count(*) AS n FROM varde.run_queue WHERE stage = 1"
                                     + " AND topic_id = " + topic + " GROUP BY lane_key) x")).isLessThanOrEqualTo(limit);
-                                assertThat(engine.tasks.commit(own, List.of(decided(row.taskId(), row.claimToken(), 1, null)), null, true)
+                                assertThat(engine.tasks.commit(own, List.of(new TaskStore.Decided(row.claim(), 1, null, null)), null, true)
                                     .settled()).hasSize(1);
                             }
                         }
@@ -395,11 +397,11 @@ class TaskStoreTest {
     }
 
     private void settle(long task, int claims, int kind, @Nullable Long delayMicros) throws SQLException {
-        assertThat(engine.tasks.commit(conn, List.of(decided(task, claims, kind, delayMicros)), null, true).settled()).hasSize(1);
-    }
-
-    private static TaskStore.Decided decided(long task, int claims, int kind, @Nullable Long delayMicros) {
-        return new TaskStore.Decided(task, claims, (short) kind, kind == 1 ? null : "why", delayMicros, false);
+        Instant created = Instant.EPOCH.plus(count("SELECT extract(epoch FROM created_at) * 1000000 FROM varde.run_queue WHERE task_id = " + task),
+            ChronoUnit.MICROS);
+        long node = count("SELECT node_id FROM varde.run_queue WHERE task_id = " + task);
+        TaskStore.Decided decided = new TaskStore.Decided(new TaskStore.Held(task, node, claims, created), kind, kind == 1 ? null : "why", delayMicros);
+        assertThat(engine.tasks.commit(conn, List.of(decided), null, true).settled()).hasSize(1);
     }
 
     private static long count(String sql) {

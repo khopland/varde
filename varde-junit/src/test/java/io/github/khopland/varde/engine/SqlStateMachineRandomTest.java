@@ -141,7 +141,7 @@ class SqlStateMachineRandomTest {
         "push.replace", "push.replace-dead", "push.replace-waiting",
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
-        "fence.refused", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
+        "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
         "later", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
@@ -219,6 +219,7 @@ class SqlStateMachineRandomTest {
         @Nullable Long node;
         boolean coalescable;
         final @Nullable String dedup;
+        final long createdAt;
         @Nullable Long dedupUntil;
         int leaseRequeues;
         boolean cancelRequested;
@@ -228,12 +229,13 @@ class SqlStateMachineRandomTest {
         /** The fairness key the task's system metadata names, if any. */
         @Nullable String fairnessKey;
 
-        Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup) {
+        Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup, long createdAt) {
             this.id = id;
             this.topic = topic;
             this.ident = ident;
             this.coalescable = coalescable;
             this.dedup = dedup;
+            this.createdAt = createdAt;
         }
     }
 
@@ -618,7 +620,7 @@ class SqlStateMachineRandomTest {
             }
             expect("push status", PushResult.Status.ENQUEUED, result.status());
             expectNewId(id);
-            Row row = new Row(id, t, ident, coalesce, dedup);
+            Row row = new Row(id, t, ident, coalesce, dedup, now);
             row.dedupUntil = window != null ? now + window : null;
             row.priority = priority;
             row.runAt = runAt;
@@ -674,9 +676,13 @@ class SqlStateMachineRandomTest {
         /** Commits one decision; returns "outcome runAt" of what became of the task, or null if it was fenced. */
         private @Nullable String decide(Token tok, int kind, @Nullable String detail, @Nullable Long delayMs) throws SQLException {
             TaskStore.Settled settled = commit(List.of(new TaskStore.Decided(
-                tok.id(), tok.claims(), (short) kind, detail, micros(delayMs), false)), null).settled().get(tok.id());
+                held(tok), kind, detail, micros(delayMs))), null).settled().get(tok.id());
             return settled == null ? null : settled.outcome() + " "
                 + (settled.outcome() == 0 && settled.runAt() != null ? Duration.between(baseInstant, settled.runAt()).toMillis() : null);
+        }
+
+        private TaskStore.Held held(Token tok) {
+            return new TaskStore.Held(tok.id(), tok.node(), tok.claims(), baseInstant.plusMillis(tok.createdAt()));
         }
 
         private static @Nullable Long micros(@Nullable Long millis) {
@@ -690,8 +696,9 @@ class SqlStateMachineRandomTest {
             }
             note("complete " + tok);
             Row row = matching(tok);
-            boolean lean = row != null && row.dedupUntil == null && topics.get(row.topic).succeededRetentionDays() == 0;
-            Set<Long> got = commit(List.of(new TaskStore.Decided(tok.id(), tok.claims(), (short) 1, null, null, lean)), null)
+            Row queued = queue.get(tok.id()); // also one that the token does not match, so that both statements get to refuse it
+            boolean lean = queued != null && queued.dedupUntil == null && topics.get(queued.topic).succeededRetentionDays() == 0;
+            Set<Long> got = commit(List.of(new TaskStore.Decided(held(tok), (short) 1, null, null, null, lean)), null)
                 .settled().keySet();
             if (row != null) {
                 finish(row, 1);
@@ -915,7 +922,7 @@ class SqlStateMachineRandomTest {
                     long newId = newIds.get(i);
                     expectNewId(newId);
                     dead.remove(d.id());
-                    Row row = new Row(newId, d.topic(), d.ident(), false, null);
+                    Row row = new Row(newId, d.topic(), d.ident(), false, null, now);
                     row.fairnessKey = d.fairnessKey();
                     row.priority = 1;
                     row.runAt = now;
@@ -957,7 +964,7 @@ class SqlStateMachineRandomTest {
             long got = op(_ -> admin.replay(id)).orElse(-1L);
             Outcome o = Objects.requireNonNull(outcomes.get(id));
             expectNewId(got);
-            Row row = new Row(got, o.topic(), o.ident(), false, null);
+            Row row = new Row(got, o.topic(), o.ident(), false, null, now);
             row.fairnessKey = o.fairnessKey();
             row.runAt = now;
             queue.put(got, row);
@@ -1097,7 +1104,7 @@ class SqlStateMachineRandomTest {
                 .formatted(tok, topics.get(t).name(), limit, claim.cursor(), claim.after()));
             Row row = matching(tok);
             TaskStore.Committed got = commit(
-                List.of(new TaskStore.Decided(tok.id(), tok.claims(), (short) 1, "ok", null, false)), claim);
+                List.of(new TaskStore.Decided(held(tok), 1, "ok", null)), claim);
             expect("completed before the claim", row != null ? Set.of(tok.id()) : Set.of(), got.settled().keySet());
             if (row != null) {
                 finish(row, 1);
@@ -1426,10 +1433,10 @@ class SqlStateMachineRandomTest {
         // Helpers
         // -------------------------------------------------------------------------------------------
 
-        private record Token(long id, int claims, long node) {
+        private record Token(long id, int claims, long createdAt, long node) {
             @Override
             public String toString() {
-                return "#" + id + "/c" + claims + "/n" + node;
+                return "#" + id + "/c" + claims + "/t" + createdAt + "/n" + node;
             }
         }
 
@@ -1440,17 +1447,25 @@ class SqlStateMachineRandomTest {
                     return null;
                 }
                 long finished = new ArrayList<>(outcomes.keySet()).get(rnd.nextInt(outcomes.size()));
-                return new Token(finished, 1, workers.getFirst());
+                return new Token(finished, 1, now, workers.getFirst());
             }
             Row r = active.get(rnd.nextInt(active.size()));
             long node = Objects.requireNonNull(r.node);
-            return new Token(r.id, rnd.nextInt(8) == 0 ? r.claims - 1 : r.claims, node);
+            return switch (rnd.nextInt(16)) {
+                case 0, 1 -> new Token(r.id, r.claims - 1, r.createdAt, node);
+                case 2 -> new Token(r.id, r.claims, r.createdAt - 1, node); // a task that a failover lost, and that had the same id
+                case 3 -> new Token(r.id, r.claims, r.createdAt, pick(workers)); // a claim that a failover lost, and that looks the same
+                default -> new Token(r.id, r.claims, r.createdAt, node);
+            };
         }
 
         private @Nullable Row matching(Token tok) {
             Row r = queue.get(tok.id());
             if (r != null && r.state == 1 && r.claims == tok.claims()) {
-                return r;
+                if (r.createdAt == tok.createdAt() && Objects.equals(r.node, tok.node())) {
+                    return r;
+                }
+                hit(r.createdAt == tok.createdAt() ? "fence.other-node" : "fence.other-task");
             }
             hit("fence.refused");
             return null;

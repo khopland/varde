@@ -202,7 +202,12 @@ final class EngineLifecycle {
         scheduler = timers;
         bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
             config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
-            () -> engine.workers.values().forEach(TopicWorker::wake));
+            () -> {
+                if (!engine.isListening()) { // when Postgres crashes, this ends too, and commits may be gone that it had not flushed
+                    engine.lease.suspectLost = true;
+                }
+                engine.workers.values().forEach(TopicWorker::wake);
+            });
         startExtensions();
         if (!config.processingEnabled()) {
             return;

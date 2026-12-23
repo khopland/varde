@@ -1,5 +1,6 @@
--- Commits how attempts ended. picked holds (task_id, claims, kind, detail, trace, delay_us). A kind above 0 is the outcome to
--- finish the task with. The others put it back on the queue, unless a limit or a cancel request finishes it:
+-- Commits how attempts ended. picked holds the claim (task_id, node_id, claims, created_at) and (kind, detail, trace,
+-- delay_us). A kind above 0 is the outcome to finish the task with. The others put it back on the queue, unless a limit or a
+-- cancel request finishes it:
 -- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped.
 -- A task that this claim no longer holds returns no row.
 WITH {{pick}},
@@ -24,7 +25,7 @@ done AS MATERIALIZED (
     -- One lookup for each task. A join could read the whole primary key, as complete.sql says
     CROSS JOIN LATERAL (
         SELECT r.* FROM varde.run_queue r
-        WHERE r.task_id = p.task_id AND r.claims = p.claims AND r.node_id IS NOT NULL
+        WHERE r.task_id = p.task_id AND r.node_id = p.node_id AND r.claims = p.claims AND r.created_at = p.created_at
         FOR UPDATE
     ) q
     JOIN varde.topic t ON t.id = q.topic_id

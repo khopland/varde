@@ -12,6 +12,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -36,6 +37,7 @@ class HotStatementPlanTest {
     private static final int BATCH = 10;
     /** How many tasks a vacuum may have found among the finished ones. Each can make another plan look cheap. */
     private static final int[] FEW = { 0, 1, 3, 10, 30, 100, 1_000 };
+    private static final Instant CREATED = Instant.parse("2026-01-01T00:00:00.123456Z");
 
     /** What the planner believes about the queue. It knows the finished tasks well, since those stay for a while. */
     enum Statistics {
@@ -194,10 +196,10 @@ class HotStatementPlanTest {
             hot.put("look for tasks on an idle topic while finished ones pile up", new Hot(Settings.PLAN, 300, c -> assertThat(
                 engine.db.sql(Sql.load("claim/ready_topics")).set("topics", List.of(piledSingular)).set("cursors", List.of(piled + BATCH))
                     .list(c, rs -> 1)).isEmpty()));
-            hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, running, 1, true)));
-            hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, runningKept, 1, false)));
-            hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, running, 0, false)));
-            hot.put("dead-letter", new Hot(Settings.BOTH, 380, c -> settle(engine, c, running, 6, false)));
+            hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, node, running, 1, true)));
+            hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, node, runningKept, 1, false)));
+            hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, node, running, 0, false)));
+            hot.put("dead-letter", new Hot(Settings.BOTH, 380, c -> settle(engine, c, node, running, 6, false)));
             // Postgres 15 and 16 go down the index once for each task
             hot.put("look for cancel requests", new Hot(Settings.DEFAULT, 50, c -> engine.db.sql(Sql.load("node/cancel_requests"))
                 .set("node", node).set("ids", running).list(c, rs -> 1)));
@@ -212,7 +214,7 @@ class HotStatementPlanTest {
 
     private static void fill(Statement st, int topic, int count, String identifier, String laneKey, int stage) throws SQLException {
         st.execute("INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, lane_key, stage, replaceable, payload)"
-            + " SELECT nextval('varde.task_id_seq'), " + topic + ", now(), now() + interval '1 hour' * " + stage + ", " + identifier + ", "
+            + " SELECT nextval('varde.task_id_seq'), " + topic + ", '" + CREATED + "', now() + interval '1 hour' * " + stage + ", " + identifier + ", "
             + laneKey + ", " + stage + ", " + (laneKey.equals("NULL")) + ", '\\x00' FROM generate_series(1, " + count + ") i");
     }
 
@@ -242,8 +244,9 @@ class HotStatementPlanTest {
             true).claimed()).hasSize(BATCH);
     }
 
-    private static void settle(VardeEngine engine, Connection conn, List<Long> tasks, int kind, boolean lean) throws SQLException {
-        assertThat(engine.tasks.commit(conn, tasks.stream().map(id -> new TaskStore.Decided(id, 1, (short) kind, null, null, lean)).toList(),
+    private static void settle(VardeEngine engine, Connection conn, long node, List<Long> tasks, int kind, boolean lean) throws SQLException {
+        assertThat(engine.tasks.commit(conn, tasks.stream().map(id -> new TaskStore.Decided(
+            new TaskStore.Held(id, node, 1, CREATED), (short) kind, null, null, null, lean)).toList(),
             null, true).settled()).hasSize(BATCH);
     }
 

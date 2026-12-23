@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -36,17 +37,20 @@ final class TaskStore {
     private static final Sql OLDEST = Sql.load("claim/oldest");
     static final Sql LANE_CHECK = Sql.load("claim/lane_check");
     static final Sql COMPLETE = Sql.load("task/complete");
-    static final Sql SETTLE = Sql.load("task/settle", "pick", "picked AS (SELECT * FROM unnest(:ids::bigint[], "
-        + ":claims::int[], :kinds::smallint[], :details::text[], :traces::text[], :delays::bigint[]) "
-        + "AS d(task_id, claims, kind, detail, trace, delay_us))");
+    static final Sql SETTLE = Sql.load("task/settle", "pick", """
+        picked AS (
+            SELECT d.*, 'epoch'::timestamptz + interval '1 microsecond' * d.created_us AS created_at
+            FROM unnest(:ids::bigint[], :nodes::bigint[], :claims::int[], :created::bigint[], :kinds::smallint[], :details::text[],
+                        :traces::text[], :delays::bigint[])
+                AS d(task_id, node_id, claims, created_us, kind, detail, trace, delay_us))""");
     private static final Sql SETTLE_DEAD_NODES = Sql.load("task/settle", "pick", """
         dead AS (UPDATE varde.node n SET stopped_at = :clock WHERE n.stopped_at IS NULL AND n.expires_at < :clock RETURNING n.id),
-        picked AS (SELECT q.task_id, q.claims, -4 AS kind, NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us
-            FROM varde.run_queue q
+        picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, -4 AS kind, NULL::text AS detail, NULL::text AS trace,
+            0::bigint AS delay_us FROM varde.run_queue q
             WHERE (SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d)))""");
     private static final Sql JIT_OFF = Sql.load("housekeeping/jit_off");
     private static final Sql SETTLE_NODELESS = Sql.load("task/settle", "pick", """
-        picked AS (SELECT q.task_id, q.claims, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
+        picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
             NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us FROM varde.run_queue q
             WHERE q.node_id IS NOT NULL
               AND (:node::bigint >= 0 OR EXISTS (SELECT 1 FROM varde.node n WHERE n.stopped_at > :clock - interval '10 minutes'))
@@ -335,12 +339,15 @@ final class TaskStore {
 
     // ---- claim and commit ----
 
+    /** A claim on a task. Every change to a running task has to match all of it, so that it does nothing once the claim is lost. */
+    record Held(long taskId, long node, int claims, Instant createdAt) {}
+
     /** How an attempt ended. {@code kind} is one of the codes in {@code settle.sql}. */
     record Decided(
-        long taskId, int claims, short kind, @Nullable String detail, @Nullable String trace, @Nullable Long delayMicros, boolean lean
+        Held claim, short kind, @Nullable String detail, @Nullable String trace, @Nullable Long delayMicros, boolean lean
     ) {
-        Decided(long taskId, int claims, short kind, @Nullable String detail, @Nullable Long delayMicros, boolean lean) {
-            this(taskId, claims, kind, detail, null, delayMicros, lean);
+        Decided(Held claim, int kind, @Nullable String detail, @Nullable Long delayMicros) {
+            this(claim, (short) kind, detail, null, delayMicros, false);
         }
     }
 
@@ -397,7 +404,7 @@ final class TaskStore {
     Committed commit(Connection conn, List<Decided> decisions, @Nullable Claim claim, boolean synchronousCommit)
             throws SQLException {
         List<Decided> lean = decisions.stream().filter(Decided::lean)
-            .sorted(Comparator.comparingLong(Decided::taskId).thenComparingInt(Decided::claims)).toList();
+            .sorted(Comparator.comparingLong((Decided d) -> d.claim.taskId).thenComparingInt(d -> d.claim.claims)).toList();
         List<Decided> others = decisions.stream().filter(d -> !d.lean).toList();
         List<Db.Call> calls = new ArrayList<>();
         if (conn.getAutoCommit()) {
@@ -408,10 +415,10 @@ final class TaskStore {
         }
         int skip = calls.size();
         if (!lean.isEmpty()) {
-            calls.add(db.sql(COMPLETE).column("ids", lean, Decided::taskId).column("claims", lean, Decided::claims));
+            calls.add(claims(COMPLETE, lean.stream().map(Decided::claim).toList()));
         }
         if (!others.isEmpty()) {
-            calls.add(db.sql(SETTLE).column("ids", others, Decided::taskId).column("claims", others, Decided::claims)
+            calls.add(claims(SETTLE, others.stream().map(Decided::claim).toList())
                 .column("kinds", others, Decided::kind).column("details", others, Decided::detail)
                 .column("traces", others, Decided::trace).column("delays", others, Decided::delayMicros));
         }
@@ -451,9 +458,9 @@ final class TaskStore {
                 rs.list(Settled::read).forEach(s -> settled.put(s.taskId, s));
             }
             if (claim != null && claim.ordering == 0) {
-                claimed.addAll(rs.list(TaskStore::readClaimed));
+                claimed.addAll(rs.list(row -> readClaimed(row, claim.nodeId)));
             } else if (claim != null) {
-                for (KeyedRow row : rs.list(TaskStore::readKeyed)) {
+                for (KeyedRow row : rs.list(row -> readKeyed(row, claim.nodeId))) {
                     if (row.task != null) {
                         claimed.add(row.task);
                     }
@@ -481,13 +488,13 @@ final class TaskStore {
     /** {@code ended}: the claim got to the last key, and none has more tasks that may start. */
     private record KeyedRow(@Nullable ClaimedRow task, @Nullable String cursor, boolean ended, long tookMicros) {}
 
-    private static KeyedRow readKeyed(ResultSet rs) throws SQLException {
-        return new KeyedRow(rs.getObject("task_id") != null ? readClaimed(rs) : null, rs.getString("cursor"), rs.getBoolean("ended"),
+    private static KeyedRow readKeyed(ResultSet rs, long node) throws SQLException {
+        return new KeyedRow(rs.getObject("task_id") != null ? readClaimed(rs, node) : null, rs.getString("cursor"), rs.getBoolean("ended"),
             rs.getLong("took"));
     }
 
-    private static ClaimedRow readClaimed(ResultSet rs) throws SQLException {
-        return new ClaimedRow(rs.getLong("task_id"), Db.time(rs, "created_at"), rs.getString("identifier"), rs.getInt("claims"),
+    private static ClaimedRow readClaimed(ResultSet rs, long node) throws SQLException {
+        return new ClaimedRow(rs.getLong("task_id"), node, Db.time(rs, "created_at"), rs.getString("identifier"), rs.getInt("claims"),
             rs.getInt("failures"), rs.getShort("priority"), rs.getString("content_type"), rs.getBytes("payload"),
             HeadersJson.decode(rs.getString("headers")), HeadersJson.decode(rs.getString("system_meta")),
             Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getBoolean("lean"));
@@ -510,11 +517,14 @@ final class TaskStore {
     }
 
     /** Puts back tasks of this node that it does not know of. */
-    List<Settled> settleLost(Connection conn, Map<Long, Integer> claimsById) throws SQLException {
-        List<Map.Entry<Long, Integer>> rows = List.copyOf(claimsById.entrySet());
-        return db.sql(SETTLE).column("ids", rows, Map.Entry::getKey).column("claims", rows, Map.Entry::getValue)
-            .column("kinds", rows, _ -> (short) -4).set("details", null).set("traces", null).column("delays", rows, _ -> 0L)
-            .list(conn, Settled::read);
+    List<Settled> settleLost(Connection conn, List<Held> lost) throws SQLException {
+        return claims(SETTLE, lost).column("kinds", lost, _ -> (short) -4).set("details", null).set("traces", null)
+            .column("delays", lost, _ -> 0L).list(conn, Settled::read);
+    }
+
+    private Db.Call claims(Sql sql, List<Held> claims) {
+        return db.sql(sql).column("ids", claims, Held::taskId).column("nodes", claims, Held::node).column("claims", claims, Held::claims)
+            .column("created", claims, claim -> ChronoUnit.MICROS.between(Instant.EPOCH, claim.createdAt));
     }
 
     /** Cancels the identifier's tasks that never started. Only replaceable topics have an index for this. */

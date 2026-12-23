@@ -364,6 +364,12 @@ API is smaller, and the sections below say what replaces what is gone.
   polls at the shorter `pollInterval`.
 - A node that lost its `LISTEN` connection because Postgres restarted could take one from the pool instead, and keep it until
   the node was restarted. That happened if Postgres was still starting up when the node came back.
+- After a failover to a standby that lacked the last commits, a node that still ran a task from one of them could finish another
+  task in its place. The standby gives out the ids of the lost tasks again, and Varde took the new task for the old one. See
+  [guarantees](docs/guarantees.md#what-varde-needs-from-postgres).
+- A task could stay marked as running until its node stopped. That happened if a node lived through such a failover, or through a
+  crash of Postgres with `synchronousCommit` off, and the commit that finished the task was among the lost ones. The node now
+  finds these tasks within a few heartbeats, and they run again.
 - A transaction that stayed open for long, anywhere in the database, could bring the queue almost to a halt. It keeps vacuum
   from removing finished tasks. If a vacuum then came by while no task was waiting, Postgres took the queue for empty and read
   all of its primary key for each task that finished. Postgres 15 and 16 also read all of a topic for each push with

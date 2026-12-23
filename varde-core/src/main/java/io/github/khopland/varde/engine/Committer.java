@@ -154,7 +154,7 @@ final class Committer<T> {
     /** Returns tasks that did not start because this node stops. */
     void giveBack(List<ClaimedRow> claimed) {
         List<Decided> decisions = claimed.stream()
-            .map(row -> new Decided(row.taskId(), row.claimToken(), (short) -5, null, 0L, false)).toList();
+            .map(row -> new Decided(row.claim(), -5, null, 0L)).toList();
         engine.afterSettled(engine.tx.auto(conn -> engine.tasks.commit(conn, decisions, null, true)).settled().values());
     }
 
@@ -350,8 +350,8 @@ final class Committer<T> {
             // What the hooks wrote may break a constraint that Postgres only checks at the end
             throw written[0] && TransientSql.isRefused(e.getCause()) ? OwnFailure.of(Objects.requireNonNull(e.getCause())) : e;
         } catch (EngineTestHooks.LostCommit e) {
-            committed = engine.tx.auto(conn -> engine.tasks.commit(conn, done.stream().map(t -> new Decided(t.id(), t.claimToken(),
-                (short) -1, "Simulated pre-commit crash for deliverTwice", 0L, false)).toList(), null, true));
+            committed = engine.tx.auto(conn -> engine.tasks.commit(conn, done.stream().map(t -> new Decided(t.row.claim(), -1,
+                "Simulated pre-commit crash for deliverTwice", 0L)).toList(), null, true));
             report(done, Map.of(), start, new VardeException("Completion transaction rolled back"));
             return committed;
         }
@@ -402,7 +402,7 @@ final class Committer<T> {
                 delay = 0L;
             }
         }
-        return new Decided(task.id(), task.claimToken(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
+        return new Decided(task.row.claim(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
             trace, delay, kind == 1 && detail == null && task.row.lean());
     }
 
@@ -482,6 +482,8 @@ final class Committer<T> {
                 if (queued && runAt != null && (due == null || runAt.isBefore(due))) {
                     due = runAt;
                 }
+            } else if (failure == null) {
+                engine.lease.suspectLost = true; // the queue may have an earlier claim of this node, after a failover
             }
             if (task.run != null) {
                 engine.emit(event(task, task.run, decision, result, commit, failure));

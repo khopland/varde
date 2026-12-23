@@ -41,6 +41,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     volatile long durationNanos;
     private volatile @Nullable String step;
     private volatile boolean cancelRequested;
+    /** This node has claimed another task with the same id, so a failover has lost this one or its claim. */
+    volatile boolean replaced;
 
     // guarded by this
     private @Nullable Thread thread;

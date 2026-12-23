@@ -86,8 +86,9 @@ key after the claim started. `lane_check.sql` runs after the claim in the same t
 newer state, and puts such tasks back.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
-and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
-match and change nothing. A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps
+and every later change must match `(task_id, node_id, claims, created_at)`. If a node pauses, loses its lease and wakes up,
+its writes no longer match and change nothing. A standby that takes over without the last commits gives out the ids of lost
+tasks again, and lets another node repeat a lost claim; `created_at` and `node_id` tell those apart. A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps
 trying with every heartbeat. If its lease still holds when the database answers again, it goes on where it was. If not, it
 gets a new lease under a new id, interrupts what it was still running, and works on as a new node.
 
@@ -102,6 +103,11 @@ for the length of one. If an attempt had gone through without an answer, the nex
 
 A claim that commits nothing else is not flushed to disk on a `FIFO` topic, or a `FAIR` one without a limit: if Postgres
 crashes right then, the task is ready again when it comes back.
+
+A standby that takes over may lack the last commits, and so may Postgres after a crash if it didn't flush them. Then a task can
+be back that a node has finished, held by a node that no longer knows it. So when a node's `LISTEN` connection ends, or a
+heartbeat finds that Postgres has started since the last one, the node compares the tasks it holds in the database with those it
+runs. It puts back the ones it doesn't run.
 
 **Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
 and `pending_count`, which fails if the batch is sealed. Every statement that finishes tasks returns their batches, and

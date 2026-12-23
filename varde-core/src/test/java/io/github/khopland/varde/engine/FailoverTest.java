@@ -1,0 +1,258 @@
+package io.github.khopland.varde.engine;
+
+import static io.github.khopland.varde.engine.TestDb.await;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * Another server takes over without the last commits, as an asynchronous standby may, or Postgres crashes before it flushed
+ * them, while the nodes live on. The tests undo in the tables what would be missing.
+ */
+class FailoverTest {
+
+    private static HikariDataSource ds;
+    private static FakeServer server;
+
+    private final Map<String, CountDownLatch> mayFinish = new ConcurrentHashMap<>();
+    private final List<String> started = new CopyOnWriteArrayList<>();
+    private final List<String> committed = new CopyOnWriteArrayList<>();
+    private final List<TaskEvent.Outcome> outcomes = new CopyOnWriteArrayList<>();
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(12);
+        server = new FakeServer(ds);
+    }
+
+    @AfterAll
+    static void closePool() {
+        ds.close();
+    }
+
+    /** The claim is gone, and another node makes the same one. What the first attempt has read may be gone too. */
+    @ParameterizedTest
+    @ValueSource(strings = { "succeeds", "succeeds-leaving-nothing", "writes", "fails" })
+    void onlyTheNodeWithTheClaimFinishesATask(String key) throws Exception {
+        String topic = "claimed-elsewhere-" + key;
+        try (Varde one = node("one", topic, 1, false)) {
+            long task = push(one, topic, key);
+            await(() -> started.contains("one " + key));
+            try (Varde _ = node("two", topic, 1, false)) {
+                TestDb.update(ds, "UPDATE varde.run_queue SET node_id = NULL, claims = 0 WHERE task_id = " + task);
+                await(() -> started.contains("two " + key));
+
+                finish("one " + key);
+                await(() -> outcomes.stream().anyMatch(TaskEvent.LostClaim.class::isInstance));
+                assertThat(count("SELECT claims FROM varde.run_queue WHERE node_id IS NOT NULL AND task_id = " + task)).isEqualTo(1);
+            }
+        }
+    }
+
+    /** The push and the claim are gone, so the sequence gives out the same id again. */
+    @ParameterizedTest
+    @ValueSource(strings = { "succeeds", "writes", "fails" })
+    void anAttemptAtALostTaskDoesNotTouchTheOneThatGotItsId(String old) throws Exception {
+        String topic = "reused-" + old;
+        try (Varde one = node("one", topic, 1, false)) {
+            long lost = push(one, topic, old);
+            await(() -> started.contains("one " + old));
+            TestDb.update(ds, "DELETE FROM varde.run_queue WHERE task_id = " + lost);
+            TestDb.query(ds, "SELECT setval('varde.task_id_seq', " + lost + ", false)");
+            assertThat(push(one, topic, "new")).isEqualTo(lost);
+            try (Varde _ = node("two", topic, 1, false)) {
+                await(() -> started.contains("two new"));
+
+                finish("one " + old);
+                await(() -> !outcomes.isEmpty());
+                assertThat(outcomes).singleElement().isInstanceOf(TaskEvent.LostClaim.class);
+                assertThat(count("SELECT claims FROM varde.run_queue WHERE node_id IS NOT NULL AND task_id = " + lost)).isEqualTo(1);
+                finish("two new");
+                awaitDone(lost);
+                assertThat(committed).containsExactly("two new");
+            }
+        }
+    }
+
+    /** The claim is gone, so the node gets the task again, with the same claim, while the first attempt still runs. */
+    @Test
+    void aNodeThatClaimsATaskAgainEndsItsFirstAttempt() throws Exception {
+        try (Varde varde = node("one", "reclaimed", 4, false)) {
+            long task = push(varde, "reclaimed", "k");
+            await(() -> started.size() == 1);
+            TestDb.update(ds, "UPDATE varde.run_queue SET node_id = NULL, claims = 0 WHERE task_id = " + task);
+            await(() -> outcomes.size() == 1);
+            assertThat(outcomes).singleElement().isInstanceOf(TaskEvent.LostClaim.class);
+            assertThat(started).hasSize(2);
+            finish("one k");
+            awaitDone(task);
+            assertThat(committed).containsExactly("one k");
+        }
+    }
+
+    /** The node believes that it finished the task, so nothing but the look for lost claims can put it back. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aTaskWhoseCompletionIsLostRunsAgain(boolean listens) throws Exception {
+        String topic = "unfinished-" + listens;
+        try (Varde varde = node("one", topic, 4, listens)) {
+            await(() -> ((VardeEngine) varde).isListening() == listens);
+            long task = push(varde, topic, "k");
+            await(() -> started.size() == 1);
+            TestDb.update(ds, "CREATE TABLE public.saved_" + listens + " AS SELECT * FROM varde.run_queue WHERE task_id = " + task);
+            finish("one k");
+            awaitDone(task);
+
+            TestDb.update(ds, "DELETE FROM varde.task_outcome WHERE task_id = " + task);
+            TestDb.update(ds, "INSERT INTO varde.run_queue SELECT * FROM public.saved_" + listens);
+            if (listens) {
+                assertThat(count("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE query LIKE 'LISTEN %'"
+                    + " AND datname = current_database()")).isEqualTo(1);
+            } else {
+                server.restarted();
+            }
+            awaitDone(task);
+            assertThat(started).hasSize(2);
+        }
+    }
+
+    /** The queue has the claim of the first attempt while the second one runs. */
+    @ParameterizedTest
+    @ValueSource(strings = { "fails-once", "fails-once-leaving-nothing" })
+    void aTaskWhoseLatestClaimIsLostRunsAgain(String key) throws Exception {
+        String topic = "earlier-claim-" + key;
+        try (Varde varde = node("one", topic, 4, false)) {
+            long task = push(varde, topic, key);
+            await(() -> started.size() == 2);
+            TestDb.update(ds, "UPDATE varde.run_queue SET claims = 1 WHERE task_id = " + task);
+            finish("one " + key);
+            await(() -> count("SELECT count(*) FROM varde.run_queue WHERE task_id = " + task) == 0);
+            assertThat(started).hasSizeGreaterThan(2);
+            assertThat(outcomes).hasAtLeastOneElementOfType(TaskEvent.LostClaim.class);
+        }
+    }
+
+    /** Slow claims leave out what is older than the tasks that they find, and that is where a lost id comes back. */
+    @ParameterizedTest
+    @EnumSource(names = { "SINGULAR", "FAIR" })
+    void aTaskThatGetsALostIdRunsWhileClaimsLeaveOutOlderTasks(Ordering ordering) throws Exception {
+        try (HikariDataSource slow = TestDb.create(8)) {
+            TestDb.update(slow, "CREATE SCHEMA slow");
+            TestDb.update(slow, """
+                CREATE FUNCTION slow.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+                'SELECT pg_catalog.clock_timestamp() + interval ''25 milliseconds'''""");
+            TestDb.update(slow,
+                "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = slow, pg_catalog', current_database()); END $$");
+            slow.getHikariPoolMXBean().softEvictConnections();
+            AtomicInteger leaveOut = new AtomicInteger();
+            JdbcProbe claims = new JdbcProbe();
+            claims.after = sql -> leaveOut.addAndGet(
+                sql.contains("claims = q.claims + 1") && sql.contains("(q.topic_id, q.task_id) >") ? 1 : 0);
+            Set<String> ran = ConcurrentHashMap.newKeySet();
+            TopicOptions options = TopicOptions.builder().ordering(ordering).concurrency(1).pollInterval(Duration.ofMillis(20)).build();
+            try (Varde varde = Varde.builder(claims.wrap(slow)).nodeName("one").migrateSchema(false).listenNotifications(false)
+                    .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> {
+                        ran.add(task.identifier());
+                        return Decision.success();
+                    })).build()) {
+                varde.start();
+                long lost = push(varde, "mail", "lost");
+                for (int i = 0; leaveOut.get() < 5; i++) {
+                    String key = "k" + i;
+                    push(varde, "mail", key);
+                    await(() -> ran.contains(key));
+                }
+                TestDb.query(slow, "SELECT setval('varde.task_id_seq', " + lost + ", false)");
+                assertThat(push(varde, "mail", "new")).isEqualTo(lost);
+                await(() -> ran.contains("new"));
+            }
+        }
+    }
+
+    private Varde node(String name, String topic, int concurrency, boolean listens) {
+        // What leaves nothing behind is finished by a statement of its own
+        Retention retention = topic.endsWith("leaving-nothing") ? Retention.none() : Retention.allOutcomes(Duration.ofDays(1));
+        TopicOptions.Builder options = TopicOptions.builder().concurrency(concurrency).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(10), Duration.ofMillis(10))).retention(retention);
+        Varde varde = Varde.builder(ds).nodeName(name).migrateSchema(false).listenNotifications(listens)
+            .heartbeatInterval(Duration.ofMillis(100)).nodeLease(Duration.ofSeconds(10)).shutdownDrainTimeout(Duration.ofSeconds(1))
+            .observer(new VardeObserver() {
+                @Override
+                public void onEvent(TaskEvent event) {
+                    if (event instanceof TaskEvent.Outcome outcome) {
+                        outcomes.add(outcome);
+                    }
+                }
+            })
+            .internalTopic(InternalTopic.of(topic, String.class, options.build(), task -> handle(name, task))).build();
+        varde.start();
+        return varde;
+    }
+
+    private Decision handle(String node, Task<String> task) throws InterruptedException {
+        String key = task.identifier();
+        String attempt = node + " " + key;
+        started.add(attempt);
+        if (key.startsWith("fails-once") && started.size() == 1) {
+            throw new IllegalStateException("simulated");
+        }
+        latch(attempt).await();
+        if (key.equals("fails")) {
+            throw new IllegalStateException("simulated");
+        }
+        if (!key.startsWith("succeeds") && !key.startsWith("fails-once")) { // these two commit without a transaction of their own
+            task.onCommit(_ -> committed.add(attempt));
+        }
+        return Decision.success();
+    }
+
+    private void finish(String attempt) {
+        latch(attempt).countDown();
+    }
+
+    private CountDownLatch latch(String attempt) {
+        return mayFinish.computeIfAbsent(attempt, _ -> new CountDownLatch(1));
+    }
+
+    private static long push(Varde varde, String topic, String key) {
+        return varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, key, "v")).taskId();
+    }
+
+    private static void awaitDone(long task) throws InterruptedException {
+        await(() -> count("SELECT count(*) FROM varde.task_outcome WHERE outcome = 1 AND task_id = " + task) == 1);
+    }
+
+    private static long count(String sql) {
+        try {
+            return TestDb.query(ds, sql);
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+}

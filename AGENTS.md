@@ -23,7 +23,7 @@ scripts/ci-local.sh                                              # full CI run; 
 ## Rules
 
 - **No stored procedures.** Queue logic is Java plus plain SQL, one statement per file.
-- **Fence every change to a running task** on `(task_id, claims)`.
+- **Fence every change to a running task** on the whole claim, `TaskStore.Held`: a failover can bring back an id or a claim.
 - **Never hold a connection while a handler runs.** A push stays a plain `INSERT` that takes no locks.
 - **Extra round trips, WAL or indexes on the hot path cost everyone.** Compare with `scripts/bench-ab.sh origin/main`, and
   add hot statements to `HotStatementPlanTest`.

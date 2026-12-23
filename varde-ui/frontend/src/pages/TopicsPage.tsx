@@ -301,7 +301,7 @@ export function TopicsPage() {
                 <label className="mb-1 block text-xs font-medium">Rate per second</label>
                 <Input
                   type="number"
-                  step="0.5"
+                  step="any"
                   min="0.1"
                   value={ratePerSec}
                   onChange={(e) => setRatePerSec(e.target.value)}

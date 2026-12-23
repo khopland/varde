@@ -173,6 +173,16 @@ and `notCounting(ConnectException.class)`.
 
 Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same across retries.
 
+### Shutdowns and outages
+
+A node that shuts down claims nothing more and gives its handlers `shutdownDrainTimeout` (30 seconds) to finish. Then it
+interrupts those that still run. If such a handler fails, by an exception or by returning a counted `retry`, the attempt doesn't
+count and the task is ready for another node at once. A handler that finishes in the next 2 seconds is committed as usual.
+
+If the database is out of reach when a handler finishes, the node keeps the result and commits it when the database is back.
+It gives up when it loses its lease, or after `nodeLease` (30 seconds), and then the task runs again. `task.onCommit` hooks may
+be called more than once meanwhile, but their writes are committed once.
+
 ## Options
 
 | Option | Default | Meaning |

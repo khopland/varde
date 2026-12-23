@@ -24,6 +24,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.SqlSchema;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.InternalTopicRegistrar;
@@ -240,7 +241,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         FeedKeeper keeper = new FeedKeeper(feeds.values(), config.keeperInterval, () -> open, engine, store, logs);
         open = true;
         running = new Running(engine, started.dataSource(), store,
-            new FeedPoller(() -> open, engine, started.dataSource(), store, observer), keeper);
+            new FeedPoller(() -> open, () -> engine instanceof VardeEngine node && node.isForcedStop(),
+                engine, started.dataSource(), store, observer), keeper);
         try {
             createFeeds(store);
             for (Feed<?> feed : feeds.values()) {

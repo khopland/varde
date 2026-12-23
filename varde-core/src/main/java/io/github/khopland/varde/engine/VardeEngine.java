@@ -230,6 +230,11 @@ public final class VardeEngine implements Varde {
         return lifecycle.draining || closed || lease.isFenced();
     }
 
+    /** Whether the node is stopping and has interrupted the handlers that still ran. */
+    public boolean isForcedStop() {
+        return lifecycle.forcedStop;
+    }
+
     /** Whether the tasks that ran here are still ours to commit. */
     boolean mayCommit() {
         return !closed && !lease.isFenced();

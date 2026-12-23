@@ -252,7 +252,9 @@ final class Committer<T> {
         List<PushPath.Pushed> pushed = new ArrayList<>();
         Committed committed;
         try {
-            committed = engine.tx.retrying(!transactional, () -> !engine.mayCommit(), conn -> {
+            // The handler is done, so wait for a database that is gone. With a claim, the caller tries again without it first
+            Duration outage = claim == null ? engine.config.nodeLease() : Duration.ZERO;
+            committed = engine.tx.retrying(!transactional, () -> !engine.mayCommit(), outage, conn -> {
                 Committed result = engine.tasks.commit(conn, decisions, claim, worker.synchronousCommit);
                 if (transactional) {
                     pushed.clear();

@@ -117,10 +117,11 @@ final class NodeLease {
             }
             renewed(start);
             requeueLost();
-        } catch (RuntimeException e) {
+        } catch (Throwable t) {
+            EngineSupport.rethrowFatal(t);
             healthy = false;
             observe(false, start);
-            VardeEngine.log.warn("Varde heartbeat failed for node {}: {}", id, e.getMessage());
+            VardeEngine.log.warn("Varde heartbeat failed for node {}: {}", id, t.toString());
         } finally {
             lock.unlock();
         }
@@ -138,9 +139,9 @@ final class NodeLease {
         suspectLost = false; // before the look, since a claim that gets lost during it may not be seen
         try {
             putBackLost();
-        } catch (RuntimeException e) {
+        } catch (Throwable t) {
             suspectLost = true;
-            throw e;
+            throw t;
         }
     }
 

@@ -2,10 +2,13 @@ package io.github.khopland.varde.workflow;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
-/** Hears about activations, which are the times that a run executes, and about the steps in them. */
+import io.github.khopland.varde.engine.EngineSupport;
+
+/**
+ * Hears about activations, which are the times that a run executes, and about the steps in them. What it throws is logged at
+ * debug level and otherwise ignored.
+ */
 public interface WorkflowObserver {
 
     WorkflowObserver NOOP = new WorkflowObserver() {};
@@ -53,67 +56,87 @@ public interface WorkflowObserver {
 
     default void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long durationNanos) {}
 
+    /** Combines several observers into one. One that throws does not stop the others. */
     static WorkflowObserver composite(List<WorkflowObserver> observers) {
-        return observers.stream().filter(observer -> !observer.equals(NOOP)).reduce(PairOfObservers::new).orElse(NOOP);
+        return observers.stream().filter(observer -> !observer.equals(NOOP)).<WorkflowObserver>map(QuietWorkflowObserver::new)
+            .reduce(PairOfObservers::new).orElse(NOOP);
     }
 }
 
-/** Passes everything on to both. When one throws, the other still gets its turn. */
+/** Passes everything on to both, neither of which throws. */
 record PairOfObservers(WorkflowObserver first, WorkflowObserver second) implements WorkflowObserver {
 
     private record Pair(Scope first, Scope second) implements Scope {
         @Override
         public void onError(Throwable error) {
-            try {
-                second.onError(error);
-            } finally {
-                first.onError(error);
-            }
+            second.onError(error);
+            first.onError(error);
         }
 
         @Override
         public void close() {
-            try (first) {
-                second.close();
-            }
-        }
-    }
-
-    private Scope open(Function<WorkflowObserver, Scope> opener) {
-        Scope opened = opener.apply(first);
-        try {
-            return new Pair(opened, opener.apply(second));
-        } catch (Throwable t) {
-            opened.close();
-            throw t;
-        }
-    }
-
-    private void both(Consumer<WorkflowObserver> action) {
-        try {
-            action.accept(first);
-        } finally {
-            action.accept(second);
+            second.close();
+            first.close();
         }
     }
 
     @Override
     public Scope openActivationScope(String workflow, UUID runId, long activation) {
-        return open(o -> o.openActivationScope(workflow, runId, activation));
+        Scope outer = first.openActivationScope(workflow, runId, activation);
+        return new Pair(outer, second.openActivationScope(workflow, runId, activation));
     }
 
     @Override
     public void onActivationCompleted(String workflow, UUID runId, long activation, ActivationOutcome outcome, long nanos) {
-        both(o -> o.onActivationCompleted(workflow, runId, activation, outcome, nanos));
+        first.onActivationCompleted(workflow, runId, activation, outcome, nanos);
+        second.onActivationCompleted(workflow, runId, activation, outcome, nanos);
     }
 
     @Override
     public Scope openStepScope(String workflow, UUID runId, String stepName) {
-        return open(o -> o.openStepScope(workflow, runId, stepName));
+        Scope outer = first.openStepScope(workflow, runId, stepName);
+        return new Pair(outer, second.openStepScope(workflow, runId, stepName));
     }
 
     @Override
     public void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long nanos) {
-        both(o -> o.onStepCompleted(workflow, runId, stepName, outcome, nanos));
+        first.onStepCompleted(workflow, runId, stepName, outcome, nanos);
+        second.onStepCompleted(workflow, runId, stepName, outcome, nanos);
+    }
+}
+
+/** An observer that fails neither what it observes nor the other observers. */
+record QuietWorkflowObserver(WorkflowObserver observer) implements WorkflowObserver {
+
+    private record Quiet(Scope scope) implements Scope {
+        @Override
+        public void onError(Throwable error) {
+            EngineSupport.observe(() -> scope.onError(error));
+        }
+
+        @Override
+        public void close() {
+            EngineSupport.observe(scope::close);
+        }
+    }
+
+    @Override
+    public Scope openActivationScope(String workflow, UUID runId, long activation) {
+        return new Quiet(EngineSupport.observed(NOOP_SCOPE, () -> observer.openActivationScope(workflow, runId, activation)));
+    }
+
+    @Override
+    public void onActivationCompleted(String workflow, UUID runId, long activation, ActivationOutcome outcome, long nanos) {
+        EngineSupport.observe(() -> observer.onActivationCompleted(workflow, runId, activation, outcome, nanos));
+    }
+
+    @Override
+    public Scope openStepScope(String workflow, UUID runId, String stepName) {
+        return new Quiet(EngineSupport.observed(NOOP_SCOPE, () -> observer.openStepScope(workflow, runId, stepName)));
+    }
+
+    @Override
+    public void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long nanos) {
+        EngineSupport.observe(() -> observer.onStepCompleted(workflow, runId, stepName, outcome, nanos));
     }
 }

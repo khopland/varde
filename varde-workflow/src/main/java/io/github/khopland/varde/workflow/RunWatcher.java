@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.engine.EngineSupport;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -69,8 +70,9 @@ final class RunWatcher {
             }
             try {
                 store.finished(List.copyOf(watches.keySet())).forEach(this::finished);
-            } catch (RuntimeException e) {
-                log.debug("Could not look for finished workflow runs", e);
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
+                log.debug("Could not look for finished workflow runs", t);
             }
         }
     }

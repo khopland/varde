@@ -3,9 +3,11 @@ package io.github.khopland.varde.recurring;
 import java.util.List;
 import java.util.Objects;
 
+import io.github.khopland.varde.engine.EngineSupport;
+
 /**
  * Lifecycle hook for observing recurring schedule fires without coupling {@code varde-recurring}
- * to any metrics or tracing library.
+ * to any metrics or tracing library. What it throws is logged at debug level and otherwise ignored.
  */
 public interface SchedulerObserver {
 
@@ -32,20 +34,15 @@ public interface SchedulerObserver {
      */
     default void onFireFailed(String scheduleName, String topicName, Throwable error, long durationNanos) {}
 
-    /** Combines several observers into one, invoking them in registration order. */
+    /** Combines several observers into one, invoking them in registration order. One that throws does not stop the others. */
     static SchedulerObserver composite(List<SchedulerObserver> observers) {
         Objects.requireNonNull(observers, "observers");
         List<SchedulerObserver> copy = observers.stream().filter(o -> o != NOOP).toList();
-        if (copy.isEmpty()) {
-            return NOOP;
-        }
-        if (copy.size() == 1) {
-            return copy.getFirst();
-        }
-        return new CompositeSchedulerObserver(copy);
+        return copy.isEmpty() ? NOOP : new CompositeSchedulerObserver(copy);
     }
 }
 
+/** Passes everything on to several observers. One that throws fails neither the others nor what they observe. */
 final class CompositeSchedulerObserver implements SchedulerObserver {
 
     private final List<SchedulerObserver> observers;
@@ -57,14 +54,14 @@ final class CompositeSchedulerObserver implements SchedulerObserver {
     @Override
     public void onFired(String scheduleName, String topicName, boolean manual, long durationNanos) {
         for (SchedulerObserver observer : observers) {
-            observer.onFired(scheduleName, topicName, manual, durationNanos);
+            EngineSupport.observe(() -> observer.onFired(scheduleName, topicName, manual, durationNanos));
         }
     }
 
     @Override
     public void onFireFailed(String scheduleName, String topicName, Throwable error, long durationNanos) {
         for (SchedulerObserver observer : observers) {
-            observer.onFireFailed(scheduleName, topicName, error, durationNanos);
+            EngineSupport.observe(() -> observer.onFireFailed(scheduleName, topicName, error, durationNanos));
         }
     }
 }

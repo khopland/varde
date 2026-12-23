@@ -241,10 +241,11 @@ final class TopicWorker<T> {
             while (going) {
                 try {
                     going = turn();
-                } catch (Exception e) {
+                } catch (Throwable t) {
                     engine.lease.suspectLost = true;
+                    EngineSupport.rethrowFatal(t);
                     if (!isStopping()) {
-                        VardeEngine.log.warn("Worker on topic {} failed: {}", topic, e.getMessage());
+                        VardeEngine.log.warn("Worker on topic {} failed: {}", topic, t.toString());
                         EngineSupport.sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
                     }
                 }
@@ -352,8 +353,9 @@ final class TopicWorker<T> {
         private ClaimGateCoordinator.Grant acquire(int free) {
             try {
                 return gates.acquire(free);
-            } catch (RuntimeException e) {
-                VardeEngine.log.warn("ClaimGate failed on topic {}: {}", topic, e.getMessage());
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
+                VardeEngine.log.warn("ClaimGate failed on topic {}: {}", topic, t.toString());
                 return gates.refused(Duration.ofMillis(500));
             }
         }

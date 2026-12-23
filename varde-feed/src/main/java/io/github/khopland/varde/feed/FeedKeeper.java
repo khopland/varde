@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -16,6 +17,7 @@ import java.util.stream.Collectors;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.EngineSupport;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -36,6 +38,7 @@ final class FeedKeeper {
     private final FeedLogs logs;
     /** Where going through the deduplication keys of a feed stopped, unless it got through all of them. */
     private final Map<String, Stop> stops = new HashMap<>();
+    private final CountDownLatch seeded = new CountDownLatch(1);
     private final Thread thread = Thread.ofVirtual().name("varde-feed-keeper").unstarted(this::run);
 
     FeedKeeper(Collection<Feed<?>> feeds, Duration interval, BooleanSupplier running, Varde engine, FeedStore store, FeedLogs logs) {
@@ -47,9 +50,14 @@ final class FeedKeeper {
         this.logs = logs;
     }
 
+    /** Returns once every partition that was found has a task. */
     void start() {
-        seedAllQuietly(false);
         thread.start();
+        try {
+            seeded.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     void stop() {
@@ -62,28 +70,33 @@ final class FeedKeeper {
     }
 
     private void run() {
+        try {
+            // Also the first time on this virtual thread, where a source that times out can interrupt any call it waits for
+            attempt("start reading some partitions", () -> seedAll(false));
+        } finally {
+            seeded.countDown();
+        }
         while (running.getAsBoolean()) {
             try {
                 Thread.sleep(interval);
             } catch (InterruptedException e) {
                 return; // stopped
             }
-            seedAllQuietly(true);
-            logs.deleteOldEvents();
-            try {
+            attempt("start reading some partitions", () -> seedAll(true));
+            attempt("delete old events of published feeds", logs::deleteOldEvents);
+            attempt("delete old deduplication keys and replays", () -> {
                 store.pruneReplays();
                 feeds.forEach(this::pruneKeys);
-            } catch (RuntimeException e) {
-                log.warn("Failed to delete old deduplication keys and replays; trying again in {}", interval, e);
-            }
+            });
         }
     }
 
-    private void seedAllQuietly(boolean onlyMissing) {
+    private void attempt(String what, Runnable work) {
         try {
-            seedAll(onlyMissing);
-        } catch (RuntimeException e) {
-            log.warn("Failed to start reading some partitions; trying again in {}", interval, e);
+            work.run();
+        } catch (Throwable t) { // a source may throw anything
+            EngineSupport.rethrowFatal(t);
+            log.warn("Failed to {}; trying again in {}", what, interval, t);
         }
     }
 

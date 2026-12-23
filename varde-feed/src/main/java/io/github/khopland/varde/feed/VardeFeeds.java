@@ -235,7 +235,8 @@ public final class VardeFeeds implements Consumer<Varde.Builder>, AutoCloseable 
         }
         Varde engine = started.varde();
         FeedStore store = new FeedStore(started.dataSource(), SqlSchema.of(engine.schema()), new Db(started::clockOffset));
-        FeedObserver observer = config.observers.stream().reduce(FeedObserver.NOOP, FeedObserver::and);
+        FeedObserver observer = config.observers.stream().<FeedObserver>map(QuietFeedObserver::new)
+            .reduce(FeedObserver.NOOP, FeedObserver::and);
         FeedKeeper keeper = new FeedKeeper(feeds.values(), config.keeperInterval, () -> open, engine, store, logs);
         open = true;
         running = new Running(engine, started.dataSource(), store,

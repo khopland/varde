@@ -188,9 +188,10 @@ final class WakeUpBus implements AutoCloseable {
                         conn.setAutoCommit(false);
                     }
                 }
-            } catch (SQLException | RuntimeException e) {
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
                 if (!closed) {
-                    log.debug("LISTEN connection lost, reconnecting: {}", e.getMessage());
+                    log.debug("LISTEN connection lost, reconnecting: {}", t.toString());
                     EngineSupport.sleepQuietly(500);
                 }
             }

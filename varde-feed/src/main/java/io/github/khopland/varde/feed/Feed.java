@@ -20,6 +20,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Bounded;
 import io.github.khopland.varde.feed.source.CursorCodec;
@@ -262,8 +263,8 @@ public final class Feed<E> {
             return source.partitions().stream().map(Feed::checkPartition).toList();
         } catch (RuntimeException e) {
             throw e;
-        } catch (Exception e) {
-            throw new VardeException("Failed to list partitions for feed '" + name + "'", e);
+        } catch (Throwable t) {
+            throw new VardeException("Failed to list partitions for feed '" + name + "'", EngineSupport.asException(t));
         }
     }
 
@@ -282,8 +283,9 @@ public final class Feed<E> {
                 : Objects.requireNonNull(start(partition).cursor());
         } catch (UnsupportedOperationException e) {
             throw e;
-        } catch (Exception e) {
-            throw new VardeException("Failed to find the " + position + " position of " + name + "/" + partition, e);
+        } catch (Throwable t) {
+            throw new VardeException("Failed to find the " + position + " position of " + name + "/" + partition,
+                EngineSupport.asException(t));
         }
     }
 

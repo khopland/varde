@@ -174,6 +174,12 @@ Tasks that are not in a batch never touch the batch table.
 with `attempts(n)`, `giveUpAfter(duration)`, `forever()`, `withBackoff(...)`, `deadLetterAt(ValidationException.class)`
 and `notCounting(ConnectException.class)`.
 
+**Payloads that can't be read.** During a rolling deploy, an old node may claim a task whose payload only the new version can
+read. In the first hour after its push, such a task is put back without using up an attempt, for as long as it has waited,
+but at most a minute, so that a newer node gets it. After that, it fails with an `UnreadablePayloadException` like any other
+task, by the topic's retry policy. To give up on such tasks at once instead, use
+`RetryPolicy.standard().deadLetterAt(UnreadablePayloadException.class)`.
+
 Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same across retries.
 
 ### Shutdowns and outages

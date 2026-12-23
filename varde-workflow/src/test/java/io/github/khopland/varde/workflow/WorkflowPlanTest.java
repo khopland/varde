@@ -24,7 +24,7 @@ import java.util.stream.IntStream;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * What the statements read when there are many runs and messages: never the whole of a table, also when the planner
@@ -34,6 +34,15 @@ final class WorkflowPlanTest {
 
     /** Runs per statement. */
     private static final int BATCH = 10;
+
+    /** What the planner believes about the tables. */
+    enum Statistics {
+        FRESH,
+        /** From before there were runs. */
+        OLD,
+        /** From a vacuum that found only removed rows, but had to leave them because of a transaction that is still open. */
+        ALL_DEAD
+    }
 
     interface Flow extends WorkflowSpec<String, String> {}
 
@@ -52,9 +61,9 @@ final class WorkflowPlanTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.configure(workflows));
 
-    @ParameterizedTest(name = "fresh statistics: {0}")
-    @ValueSource(booleans = { true, false })
-    void statementsReadFewPages(boolean fresh) throws Exception {
+    @ParameterizedTest
+    @EnumSource
+    void statementsReadFewPages(Statistics statistics) throws Exception {
         Engine engine = workflows.engine();
         Instant now = engine.now();
         workflows.start(Flow.class, "first", "x"); // creates the topic
@@ -63,8 +72,11 @@ final class WorkflowPlanTest {
             st.execute("ALTER TABLE varde.run_queue SET (autovacuum_enabled = false)");
             st.execute("ANALYZE varde.workflow_run, varde.run_queue");
             seed(st);
-            if (fresh) {
+            if (statistics == Statistics.FRESH) {
                 st.execute("ANALYZE varde.workflow_run, varde.run_queue");
+            } else if (statistics == Statistics.ALL_DEAD) {
+                st.execute("UPDATE pg_class SET reltuples = 0, relpages = pg_relation_size(oid) / 8192"
+                    + " WHERE relname LIKE 'workflow\\_run%' OR relname LIKE 'run\\_queue%'");
             }
             List<UUID> open = IntStream.range(0, BATCH).mapToObj(i -> UUID.fromString("%08d-0000-7000-8000-000000000000"
                 .formatted(70_000 + i * 100))).toList();

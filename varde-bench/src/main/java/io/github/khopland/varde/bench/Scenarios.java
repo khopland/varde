@@ -68,6 +68,9 @@ final class Scenarios {
                 + "set --rate to half the knee"));
         p.put("contention", new Preset(Kind.LOAD, List.of("--duration=10m", "--warmup=1m", "--rate=1000", "--nodes=1"),
             "10 min at 1,000/s: repeat with --nodes=2, 4 and 8 and compare the cost per claim"));
+        p.put("old-transaction", new Preset(Kind.LOAD,
+            List.of("--duration=20m", "--warmup=1m", "--rate=1000", "--nodes=2", "--old-transaction=12m"),
+            "20 min at 1,000/s, 12 of them with a transaction open that keeps vacuum from cleaning up"));
         p.put("rtt", new Preset(Kind.LOAD,
             List.of("--duration=15m", "--warmup=1m", "--rate=500", "--nodes=2", "--simulated-rtt-ms=1"),
             "15 min at 500/s with 1 ms added to every round trip; repeat with --simulated-rtt-ms=0 and 5"));

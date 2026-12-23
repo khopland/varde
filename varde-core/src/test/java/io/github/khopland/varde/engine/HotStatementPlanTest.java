@@ -16,11 +16,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,19 +34,38 @@ class HotStatementPlanTest {
     /** Tasks per statement. */
     private static final int BATCH = 10;
 
+    /** What the planner believes about the queue. It knows the finished tasks well, since those stay for a while. */
+    enum Statistics {
+        FRESH,
+        /** From before the tasks were pushed. */
+        OLD,
+        /**
+         * From a vacuum that came by when no task was waiting, but could not remove the finished ones because of a transaction
+         * that is still open. The planner takes it that all these pages have no row, and that an index of them is read at once.
+         */
+        ALL_DEAD
+    }
+
     @FunctionalInterface
     private interface Work {
         void run(Connection conn) throws SQLException;
     }
 
+    /** Whether the engine runs a statement with {@link Db#planSettings}. */
+    private enum Settings {
+        PLAN, DEFAULT,
+        /** With them on its own, and without them in a transaction that also runs commit hooks. */
+        BOTH
+    }
+
     /** @param pages the most pages, of tables and indexes, that the statement may read */
-    private record Hot(int pages, Work work) {}
+    private record Hot(Settings settings, int pages, Work work) {}
 
     private record Cost(long scans, long pages, long updated, long updatedInPlace) {}
 
-    @ParameterizedTest(name = "fresh statistics: {0}")
-    @ValueSource(booleans = { true, false })
-    void hotStatementsReadFewPages(boolean fresh) throws Exception {
+    @ParameterizedTest
+    @EnumSource
+    void hotStatementsReadFewPages(Statistics statistics) throws Exception {
         try (HikariDataSource ds = TestDb.create(2)) {
             VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
             TestDb.update(ds, "ALTER TABLE varde.run_queue SET (autovacuum_enabled = false)");
@@ -54,16 +74,25 @@ class HotStatementPlanTest {
             Map<String, Hot> statements;
             try (Connection conn = ds.getConnection()) {
                 statements = seed(engine, conn);
-                if (fresh) {
+                TestDb.update(ds, "ANALYZE varde.task_outcome");
+                if (statistics == Statistics.FRESH) {
                     TestDb.update(ds, "ANALYZE");
+                } else if (statistics == Statistics.ALL_DEAD) {
+                    TestDb.update(ds, "UPDATE pg_class SET reltuples = 0, relpages = pg_relation_size(oid) / 8192 "
+                        + "WHERE relname LIKE 'run\\_queue%'");
                 }
                 SoftAssertions soft = new SoftAssertions();
                 Map<String, Cost> costs = new LinkedHashMap<>();
-                for (Map.Entry<String, Hot> hot : statements.entrySet()) {
-                    Cost cost = cost(engine, conn, true, hot.getValue().work);
-                    costs.put(hot.getKey(), cost);
-                    soft.assertThat(cost.scans).as("%s scans the queue", hot.getKey()).isZero();
-                    soft.assertThat(cost.pages).as("pages that %s reads", hot.getKey()).isLessThanOrEqualTo(hot.getValue().pages);
+                for (Map.Entry<String, Hot> entry : statements.entrySet()) {
+                    Hot hot = entry.getValue();
+                    for (boolean planSettings : hot.settings == Settings.BOTH ? new boolean[] { true, false }
+                            : new boolean[] { hot.settings == Settings.PLAN }) {
+                        String name = entry.getKey() + (planSettings ? "" : ", planned with the settings of the database,");
+                        Cost cost = cost(engine, conn, planSettings, hot.work);
+                        costs.put(name, cost);
+                        soft.assertThat(cost.scans).as("%s scans the queue", name).isZero();
+                        soft.assertThat(cost.pages).as("pages that %s reads", name).isLessThanOrEqualTo(hot.pages);
+                    }
                 }
                 soft.assertThat(costs.get("claim fifo").updatedInPlace).as("a FIFO claim writes no index")
                     .isEqualTo(costs.get("claim fifo").updated).isEqualTo(BATCH);
@@ -106,30 +135,42 @@ class HotStatementPlanTest {
                 + " SELECT -i, now(), now(), " + kept + ", 1, 0, CASE WHEN i % 10 = 0 THEN 6 ELSE 1 END, 'k' || i FROM generate_series(1, 20000) i");
             st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
                 + " SELECT -100000 - i, now(), now(), " + blocked + ", 1, 0, 6, 'dead' || i FROM generate_series(1, 5000) i");
+            // Dead letters and dedup windows of the topic that is pushed to, and tasks that are due to be purged
+            st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
+                + " SELECT -200000 - i, now(), now(), " + fifo + ", 1, 0, 6, 'k' || i FROM generate_series(1, 55000) i");
+            st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier,"
+                + " dedup_key, dedup_until) SELECT -300000 - i, now(), now() + interval '1 hour', " + fifo + ", 1, 0, 0, 'k', 'w' || i,"
+                + " now() + interval '1 hour'"
+                + " FROM generate_series(1, 20000) i");
+            st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
+                + " SELECT -400000 - i, now(), now() - interval '9 days', " + kept + ", 1, 0, 1, 'k' || i FROM generate_series(1, 5000) i");
             List<Long> running = run(st, fifo, node);
             List<Long> runningKept = run(st, kept, node);
+            TopicStore.Stored stored = Objects.requireNonNull(engine.topicStore.find(conn, "fifo"));
             Map<String, Hot> hot = new LinkedHashMap<>();
-            hot.put("push", new Hot(130, c -> push(engine, c, fifo, Insertion.APPEND, null)));
-            hot.put("push coalescing", new Hot(170, c -> push(engine, c, fifo, Insertion.COALESCE, null)));
-            hot.put("push replacing", new Hot(380, c -> push(engine, c, fifo, Insertion.REPLACE, null)));
-            hot.put("push with a dedup key", new Hot(210, c -> push(engine, c, fifo, Insertion.APPEND, "d")));
-            hot.put("claim fifo", new Hot(85, c -> claim(engine, c, fifo, 0, false, node, Long.toString(finished))));
-            hot.put("claim singular", new Hot(280, c -> claim(engine, c, singular, 1, false, node, "k1")));
-            hot.put("claim singular with lane blocking", new Hot(320, c -> claim(engine, c, blocked, 1, true, node, "k1")));
-            hot.put("claim fair", new Hot(300, c -> claim(engine, c, fair, 2, false, node, "")));
-            hot.put("claim fair with a limit per key", new Hot(310, c -> claim(engine, c, capped, 2, false, node, "")));
-            hot.put("complete", new Hot(90, c -> settle(engine, c, running, 1, true)));
-            hot.put("complete and keep", new Hot(300, c -> settle(engine, c, runningKept, 1, false)));
-            hot.put("retry", new Hot(350, c -> settle(engine, c, running, 0, false)));
-            hot.put("dead-letter", new Hot(350, c -> settle(engine, c, running, 6, false)));
+            hot.put("push", new Hot(Settings.DEFAULT, 130, c -> push(engine, c, fifo, Insertion.APPEND, null)));
+            hot.put("push coalescing", new Hot(Settings.DEFAULT, 170, c -> push(engine, c, fifo, Insertion.COALESCE, null)));
+            hot.put("push replacing", new Hot(Settings.DEFAULT, 480, c -> push(engine, c, fifo, Insertion.REPLACE, null)));
+            hot.put("cancel what waits", new Hot(Settings.DEFAULT, 60, c -> assertThat(engine.tasks.cancelPending(c, stored, "k50000").tasks()).isOne()));
+            hot.put("push with a dedup key", new Hot(Settings.DEFAULT, 210, c -> push(engine, c, fifo, Insertion.APPEND, "d")));
+            hot.put("push with a dedup window", new Hot(Settings.DEFAULT, 260, c -> push(engine, c, fifo, Insertion.APPEND, "w")));
+            hot.put("claim fifo", new Hot(Settings.PLAN, 85, c -> claim(engine, c, fifo, 0, false, node, Long.toString(finished))));
+            hot.put("claim singular", new Hot(Settings.PLAN, 280, c -> claim(engine, c, singular, 1, false, node, "k1")));
+            hot.put("claim singular with lane blocking", new Hot(Settings.PLAN, 320, c -> claim(engine, c, blocked, 1, true, node, "k1")));
+            hot.put("claim fair", new Hot(Settings.PLAN, 300, c -> claim(engine, c, fair, 2, false, node, "")));
+            hot.put("claim fair with a limit per key", new Hot(Settings.PLAN, 310, c -> claim(engine, c, capped, 2, false, node, "")));
+            hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, running, 1, true)));
+            hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, runningKept, 1, false)));
+            hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, running, 0, false)));
+            hot.put("dead-letter", new Hot(Settings.BOTH, 380, c -> settle(engine, c, running, 6, false)));
             // Postgres 15 and 16 go down the index once for each task
-            hot.put("look for cancel requests", new Hot(50, c -> engine.db.sql(Sql.load("node/cancel_requests"))
+            hot.put("look for cancel requests", new Hot(Settings.DEFAULT, 50, c -> engine.db.sql(Sql.load("node/cancel_requests"))
                 .set("node", node).set("ids", running).list(c, rs -> 1)));
-            hot.put("expire", new Hot(20, c -> engine.db.sql(TaskStore.EXPIRE).set("limit", 500).list(c, rs -> 1)));
-            hot.put("promote", new Hot(20, c -> engine.db.sql(Sql.load("housekeeping/promote")).set("limit", 500).list(c, rs -> 1)));
-            hot.put("take over from dead nodes", new Hot(35, c -> engine.tasks.settleDeadNodes().list(c, rs -> 1)));
-            hot.put("find the next wake-up", new Hot(35, c -> engine.db.sql(Sql.load("housekeeping/next_wake")).list(c, rs -> 1)));
-            hot.put("purge", new Hot(90, c -> engine.db.sql(Sql.load("housekeeping/purge")).set("limit", 500).list(c, rs -> 1)));
+            hot.put("expire", new Hot(Settings.PLAN, 20, c -> engine.db.sql(TaskStore.EXPIRE).set("limit", 500).list(c, rs -> 1)));
+            hot.put("promote", new Hot(Settings.PLAN, 20, c -> engine.db.sql(Sql.load("housekeeping/promote")).set("limit", 500).list(c, rs -> 1)));
+            hot.put("take over from dead nodes", new Hot(Settings.PLAN, 35, c -> engine.tasks.settleDeadNodes().list(c, rs -> 1)));
+            hot.put("find the next wake-up", new Hot(Settings.PLAN, 35, c -> engine.db.sql(Sql.load("housekeeping/next_wake")).list(c, rs -> 1)));
+            hot.put("purge", new Hot(Settings.DEFAULT, 170, c -> engine.db.sql(Sql.load("housekeeping/purge")).set("limit", BATCH).list(c, rs -> 1)));
             return hot;
         }
     }
@@ -149,8 +190,8 @@ class HotStatementPlanTest {
 
     private static void push(VardeEngine engine, Connection conn, int topic, Insertion insertion, String dedupKey) throws SQLException {
         List<EncodedPush> pushes = IntStream.range(0, BATCH).mapToObj(i -> new EncodedPush("k" + (50_000 + i), "text",
-            "v".getBytes(StandardCharsets.UTF_8), null, null, insertion, (short) 0, dedupKey != null ? dedupKey + i : null, null, null,
-            null, null, null, null, false, null, null, false)).toList();
+            "v".getBytes(StandardCharsets.UTF_8), null, null, insertion, (short) 0, dedupKey != null ? dedupKey + i : null,
+            "w".equals(dedupKey) ? 60_000_000L : null, null, null, null, null, null, false, null, null, false)).toList();
         assertThat(engine.tasks.push(conn, topic, pushes, true, new ArrayList<>())).hasSize(BATCH);
     }
 

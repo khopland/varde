@@ -15,7 +15,7 @@ final class BenchArgs {
 
     /** Load-mix flags that {@link SustainedBenchmark.Options#from} and {@link Claiming#from} read from the arguments. */
     private static final Pattern LOAD_MIX_FLAGS = Pattern.compile(
-        "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler|handler-ms)=");
+        "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler|handler-ms|old-transaction)=");
 
     private BenchArgs() {}
 
@@ -43,6 +43,8 @@ final class BenchArgs {
      *       (one call per claimed batch; {@code --concurrency} then counts batches), in load and {@code cost} runs</li>
      *   <li>{@code --handler-ms=<n>} (0): load-run handlers sleep this long, standing in for I/O; a batch handler sleeps
      *       once per batch</li>
+     *   <li>{@code --old-transaction=<duration>} (0): hold a transaction open that long, from a fifth into a load run on,
+     *       so that vacuum can't clean up meanwhile</li>
      *   <li>{@code --ramp-step=<n>}, {@code --ramp-every=<duration>} (5m) and {@code --ramp-max-p99=<ms>} (1000): step
      *       the rate up from {@code --rate} until it stops being healthy, and report the knee</li>
      *   <li>{@code --max-load=<x>}: refuse to start above this load average per CPU</li>

@@ -90,7 +90,8 @@ final class SustainedBenchmark {
         boolean listen,
         int keepSucceededDays,
         Duration handlerTime,
-        boolean batchHandler
+        boolean batchHandler,
+        Duration oldTransaction
     ) {
         Options {
             if (duration.isNegative() || duration.isZero()) {
@@ -124,13 +125,13 @@ final class SustainedBenchmark {
         Options withRate(int newRate) {
             return new Options(duration, newRate, nodes, singularShare, singularKeys, retryShare, payloadBytes, warmup,
                 seedReady, role, runId, sampleInterval, statementsInterval, concurrency, batchSize, drainTimeout,
-                deadLetterShare, listen, keepSucceededDays, handlerTime, batchHandler);
+                deadLetterShare, listen, keepSucceededDays, handlerTime, batchHandler, oldTransaction);
         }
 
         static Options of(Duration duration, int rate, int nodes) {
             return new Options(duration, rate, Math.max(1, nodes), 0.3, 1_000, 0.02, 256, Duration.ZERO, 0, Role.ALL,
                 "local", Duration.ofSeconds(10), Duration.ofMinutes(5), 64, 16, Duration.ofMinutes(10), 0, true, 0,
-                Duration.ZERO, false);
+                Duration.ZERO, false, Duration.ZERO);
         }
 
         /**
@@ -140,7 +141,8 @@ final class SustainedBenchmark {
          * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row) and
          * {@code --handler-ms} (0: each handler call sleeps this long first, standing in for I/O, so
          * {@code --concurrency} matters as it does for a handler that calls another service; a batch handler sleeps once
-         * per batch) and {@code --handler=batch} (see {@link Claiming}).
+         * per batch), {@code --handler=batch} (see {@link Claiming}) and {@code --old-transaction} (0: see
+         * {@link OldTransaction}).
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
@@ -149,6 +151,7 @@ final class SustainedBenchmark {
             boolean listen = true;
             int keepSucceededDays = 0;
             Duration handlerTime = Duration.ZERO;
+            Duration oldTransaction = Duration.ZERO;
             Claiming claiming = Claiming.from(cfg.args());
             for (String arg : cfg.args()) {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
@@ -164,12 +167,14 @@ final class SustainedBenchmark {
                     keepSucceededDays = Integer.parseInt(value);
                 } else if (arg.startsWith("--handler-ms=")) {
                     handlerTime = Duration.ofNanos(Math.round(Double.parseDouble(value) * 1e6));
+                } else if (arg.startsWith("--old-transaction=")) {
+                    oldTransaction = BenchArgs.parseDuration(value);
                 }
             }
             return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
                 cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5),
                 claiming.concurrency(), claiming.batchSize(),
-                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime, claiming.batchHandler());
+                Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime, claiming.batchHandler(), oldTransaction);
         }
     }
 
@@ -218,6 +223,57 @@ final class SustainedBenchmark {
         }
     }
 
+    /**
+     * A transaction that reads once and then stays open, as a report or a backup does. Until it ends, vacuum can remove
+     * nothing that was deleted after it began, so every claim meets more dead rows. It begins a fifth into the run.
+     */
+    private static final class OldTransaction implements AutoCloseable {
+        private final DataSource ds;
+        private final List<String> notes;
+        private @Nullable Connection conn;
+
+        OldTransaction(DataSource ds, List<String> notes) {
+            this.ds = ds;
+            this.notes = notes;
+        }
+
+        List<ScheduledFuture<?>> schedule(ScheduledExecutorService timer, Options opt) {
+            long beginsAt = opt.duration().dividedBy(5).toMillis();
+            notes.add("A transaction was held open for " + opt.oldTransaction().toSeconds() + " s, from "
+                + TimeUnit.MILLISECONDS.toSeconds(beginsAt) + " s on.");
+            return List.of(timer.schedule(this::begin, beginsAt, TimeUnit.MILLISECONDS),
+                timer.schedule(this::close, beginsAt + opt.oldTransaction().toMillis(), TimeUnit.MILLISECONDS));
+        }
+
+        private synchronized void begin() {
+            try {
+                Connection opened = ds.getConnection();
+                conn = opened;
+                opened.setAutoCommit(false);
+                opened.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                try (Statement st = opened.createStatement()) {
+                    st.execute("SELECT 1");
+                }
+            } catch (SQLException e) {
+                notes.add("Could not hold a transaction open: " + e.getMessage());
+            }
+        }
+
+        @Override
+        public synchronized void close() {
+            Connection held = conn;
+            conn = null;
+            if (held != null) {
+                try (held) {
+                    held.rollback();
+                    held.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                } catch (SQLException e) {
+                    notes.add("The open transaction did not last: " + e.getMessage());
+                }
+            }
+        }
+    }
+
     private static final Duration WAL_WINDOW = Duration.ofSeconds(60);
     private static final TypeRef<byte[]> BYTES = TypeRef.of(byte[].class);
     private static final String FIFO = "sustained-fifo";
@@ -257,7 +313,7 @@ final class SustainedBenchmark {
             ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
             List<Varde> nodes = List.of();
             boolean nodesClosed = false;
-            try {
+            try (OldTransaction oldTransaction = new OldTransaction(ds, notes)) {
                 producer.start();
                 SustainedMonitor monitor = new SustainedMonitor(ds, bundle, workers.latency, notes,
                     opt.role() == Role.ALL ? workers.executed::get : null);
@@ -302,6 +358,10 @@ final class SustainedBenchmark {
                     TimeUnit.MILLISECONDS));
                 timers.add(sampler.scheduleAtFixedRate(monitor::statements, opt.statementsInterval().toMillis(),
                     opt.statementsInterval().toMillis(), TimeUnit.MILLISECONDS));
+
+                if (opt.oldTransaction().isPositive()) {
+                    timers.addAll(oldTransaction.schedule(sampler, opt));
+                }
 
                 Duration windowStart = opt.duration().multipliedBy(2).dividedBy(5);
                 AtomicReference<PostgresStatsCollector.@Nullable WalMark> windowMark = new AtomicReference<>();

@@ -7,10 +7,15 @@ mine AS (
     SELECT unnest(current_setting('varde.pushed')::bigint[]) AS task_id
 ),
 taken AS MATERIALIZED (
-    SELECT DISTINCT ON (o.dedup_key) o.dedup_key, o.task_id
-    FROM varde.task_outcome o
-    WHERE o.topic_id = :topic::int AND o.dedup_until > :now AND o.dedup_key = ANY (:window_keys::text[])
-    ORDER BY o.dedup_key, o.dedup_until DESC
+    SELECT w.dedup_key, h.task_id
+    FROM (SELECT DISTINCT k.dedup_key COLLATE "C" AS dedup_key FROM unnest(:window_keys::text[]) AS k(dedup_key)) w
+    CROSS JOIN LATERAL (
+        SELECT o.task_id
+        FROM varde.task_outcome o
+        WHERE o.topic_id = :topic::int AND o.dedup_until > :now AND o.dedup_key = w.dedup_key
+        ORDER BY o.dedup_until DESC
+        LIMIT 1
+    ) h
 ),
 undone AS (
     DELETE FROM varde.run_queue q

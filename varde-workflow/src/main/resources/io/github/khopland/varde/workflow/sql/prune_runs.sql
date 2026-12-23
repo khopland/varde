@@ -4,4 +4,4 @@ WITH expired AS (
      LIMIT :limit::int
        FOR UPDATE SKIP LOCKED
 )
-DELETE FROM varde.workflow_run r USING expired WHERE r.id = expired.id
+DELETE FROM varde.workflow_run WHERE id = ANY(ARRAY(SELECT id FROM expired))

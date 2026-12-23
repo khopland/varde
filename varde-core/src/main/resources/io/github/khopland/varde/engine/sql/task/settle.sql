@@ -4,7 +4,7 @@
 -- A task that this claim no longer holds returns no row.
 WITH {{pick}},
 done AS MATERIALIZED (
-    SELECT q.task_id, q.topic_id, p.kind, f.failures, f.first_failed_at,
+    SELECT {{> task/finish_columns}}, p.kind, f.failures, f.first_failed_at,
            x.outcome::smallint AS outcome,
            CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'Exceeded maximum claim limit (suspected crash loop)'
                 ELSE p.detail END AS detail,
@@ -20,8 +20,13 @@ done AS MATERIALIZED (
                    || CASE WHEN p.trace IS NOT NULL AND (q.errors IS NOT NULL OR x.outcome = 6)
                            THEN jsonb_build_object('trace', p.trace) ELSE '{}' END)
                ELSE q.errors END AS errors
-    FROM picked p
-    JOIN varde.run_queue q ON q.task_id = p.task_id AND q.claims = p.claims AND q.node_id IS NOT NULL
+    FROM (SELECT * FROM picked ORDER BY task_id) p
+    -- One lookup for each task. A join could read the whole primary key, as complete.sql says
+    CROSS JOIN LATERAL (
+        SELECT r.* FROM varde.run_queue r
+        WHERE r.task_id = p.task_id AND r.claims = p.claims AND r.node_id IS NOT NULL
+        FOR UPDATE
+    ) q
     JOIN varde.topic t ON t.id = q.topic_id
     CROSS JOIN LATERAL (
         SELECT COALESCE((t.settings ->> 'retry_max_attempts')::int, 5) AS attempts,
@@ -44,8 +49,6 @@ done AS MATERIALIZED (
                          OR f.first_failed_at + interval '1 millisecond' * r.budget_ms <= :now) THEN 6
                     WHEN p.kind = -4 AND q.lease_requeues >= GREATEST(5, r.attempts) THEN 6 END AS outcome
     ) x
-    ORDER BY q.task_id
-    FOR UPDATE OF q
 ),
 back AS (
     UPDATE varde.run_queue q
@@ -61,7 +64,7 @@ back AS (
     FROM done d
     JOIN varde.topic t ON t.id = d.topic_id
     CROSS JOIN LATERAL (SELECT CASE WHEN d.kind = -3 THEN 3 WHEN d.run_at > :now THEN 2 ELSE 0 END AS stage) s
-    WHERE q.task_id = d.task_id AND d.outcome IS NULL
+    WHERE q.task_id = ANY (ARRAY(SELECT b.task_id FROM done b WHERE b.outcome IS NULL)) AND q.task_id = d.task_id
 ),
 {{> task/finish_tail}}
 SELECT d.task_id, d.topic_id, d.outcome, d.run_at,

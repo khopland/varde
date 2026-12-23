@@ -22,12 +22,24 @@ import io.github.khopland.varde.junit.VardeExtension;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** What the feeds' statements read with many feeds, keys and events: never all of them, also when the planner believes there are none. */
 final class FeedStatementPlanTest {
+
+    /** What the planner believes about the tables. */
+    enum Statistics {
+        FRESH,
+        /** From before there were feeds. */
+        OLD,
+        /**
+         * From a vacuum that found only removed events and keys, but had to leave them because of a transaction that is still
+         * open. The feeds themselves are not removed.
+         */
+        ALL_DEAD
+    }
 
     private static final int PAGE = 100;
     private static final String FEED = "f1";
@@ -46,9 +58,9 @@ final class FeedStatementPlanTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing()
         .configure(b -> b.configure(VardeFeeds.builder().autoStart(false).build()));
 
-    @ParameterizedTest(name = "fresh statistics: {0}")
-    @ValueSource(booleans = { true, false })
-    void statementsReadFewPages(boolean fresh) throws Exception {
+    @ParameterizedTest
+    @EnumSource
+    void statementsReadFewPages(Statistics statistics) throws Exception {
         String schema = ext.varde().schema();
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             FeedStore store = new FeedStore(only(conn), SqlSchema.of(schema), new Db(() -> Duration.ZERO));
@@ -67,8 +79,10 @@ final class FeedStatementPlanTest {
             st.execute("UPDATE " + schema + ".feed SET last_position = 100000, last_published_at = now() WHERE id = " + log);
             store.append(null, log, "text", IntStream.range(0, PAGE).mapToObj(i -> "k" + i).toList(),
                 IntStream.range(0, PAGE).mapToObj(_ -> new byte[1]).toList());
-            if (fresh) {
+            if (statistics == Statistics.FRESH) {
                 st.execute("ANALYZE");
+            } else if (statistics == Statistics.ALL_DEAD) {
+                st.execute("UPDATE pg_class SET reltuples = 0, relpages = pg_relation_size(oid) / 8192 WHERE relname LIKE 'feed\\_%' AND relname NOT IN ('feed_pkey', 'feed_name_uq')");
             }
             SoftAssertions soft = new SoftAssertions();
             statements(store, row, log).forEach((name, hot) -> {

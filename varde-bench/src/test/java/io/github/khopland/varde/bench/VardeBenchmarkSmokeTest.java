@@ -75,6 +75,17 @@ class VardeBenchmarkSmokeTest {
     }
 
     @Test
+    void sustainedRunGoesOnWhileATransactionStaysOpen() throws Exception {
+        VardeBenchmark.Config cfg = BenchArgs.parseArgs(
+            new String[] {"--scenario=old-transaction", "--duration=4s", "--warmup=500ms", "--rate=250", "--nodes=1", "--old-transaction=2s"});
+        SustainedReport.Report r = SustainedBenchmark.run(cfg, SustainedBenchmark.Options.from(cfg, Duration.ofSeconds(4)));
+
+        assertThat(r.executed()).isEqualTo(r.pushed());
+        assertThat(r.notes()).contains("A transaction was held open for 2 s, from 0 s on.")
+            .noneMatch(note -> note.contains("transaction did not last") || note.contains("Could not hold"));
+    }
+
+    @Test
     void parsesSustainedDurationsAndRates() {
         assertThat(BenchArgs.parseDuration("90s")).isEqualTo(Duration.ofSeconds(90));
         assertThat(BenchArgs.parseDuration("10m")).isEqualTo(Duration.ofMinutes(10));

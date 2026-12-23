@@ -1,11 +1,8 @@
 -- Takes the tasks in done that have an outcome off the queue, keeps those that the topic retains, and counts them in
--- their batches
+-- their batches. done has locked the tasks, and has the columns in finish_columns.
 gone AS (
     DELETE FROM varde.run_queue q
-    USING done d
-    WHERE q.task_id = d.task_id AND d.outcome IS NOT NULL
-    RETURNING d.*, q.created_at, q.claims, q.parent_id, q.root_id, q.batch_id, q.identifier, q.content_type, q.payload,
-              q.headers, q.system_meta, q.dedup_key, q.dedup_until
+    WHERE q.task_id = ANY (ARRAY(SELECT d.task_id FROM done d WHERE d.outcome IS NOT NULL))
 ),
 kept AS (
     INSERT INTO varde.task_outcome (
@@ -17,12 +14,12 @@ kept AS (
            CASE WHEN k.outcome > 0 THEN g.payload END, CASE WHEN k.outcome > 0 THEN g.headers END,
            CASE WHEN k.outcome > 0 THEN g.system_meta END, CASE WHEN k.outcome > 0 THEN g.errors END,
            CASE WHEN g.dedup_until > :now THEN g.dedup_key END, CASE WHEN g.dedup_until > :now THEN g.dedup_until END
-    FROM gone g
+    FROM done g
     JOIN varde.topic t ON t.id = g.topic_id
     CROSS JOIN LATERAL (
         SELECT CASE WHEN g.outcome = 6 OR t.retention[g.outcome] > 0 THEN g.outcome ELSE 0 END AS outcome
     ) k
-    WHERE k.outcome > 0 OR g.dedup_until > :now
+    WHERE g.outcome IS NOT NULL AND (k.outcome > 0 OR g.dedup_until > :now)
 ),
 counted AS (
     UPDATE varde.task_batch b
@@ -38,8 +35,8 @@ counted AS (
                  (count(*) FILTER (WHERE g.outcome = 3))::int AS expired,
                  (count(*) FILTER (WHERE g.outcome = 5))::int AS filtered,
                  (count(*) FILTER (WHERE g.outcome = 6))::int AS dead
-          FROM gone g
-          WHERE g.batch_id IS NOT NULL
+          FROM done g
+          WHERE g.outcome IS NOT NULL AND g.batch_id IS NOT NULL
           GROUP BY g.batch_id
           ORDER BY g.batch_id) c
     WHERE b.batch_id = c.batch_id

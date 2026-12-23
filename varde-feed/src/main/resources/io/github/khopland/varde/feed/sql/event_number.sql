@@ -1,21 +1,27 @@
 -- Gives the oldest events without a position the next ones, if event_lock.sql took the lock. Each gets a published_at of
--- its own, at least a microsecond after the one before, so readers that go by time see the same order.
+-- its own, at least a microsecond after the one before, so readers that go by time see the same order. The oldest event
+-- has the highest of the negative positions. They are looked up as an array, because a join could read all events when
+-- the statistics say that there are none.
 WITH head AS MATERIALIZED (
     SELECT f.id, f.last_position, GREATEST(f.last_published_at, :clock) AS base
     FROM varde.feed f
     WHERE f.id = :log::bigint AND current_setting('varde.feed_log', true) = f.id::text
 ),
-numbered AS (
-    UPDATE varde.feed_event e
-    SET position = h.last_position + n.n, published_at = h.base + n.n * interval '1 microsecond'
+oldest AS MATERIALIZED (
+    SELECT array_agg(u.position ORDER BY u.position) AS positions, count(*) + 1 AS above
     FROM head h
     CROSS JOIN LATERAL (
-        SELECT u.position, row_number() OVER (ORDER BY u.position DESC) AS n
-        FROM (SELECT e.position FROM varde.feed_event e
-              WHERE e.log = h.id AND e.position < 0
-              ORDER BY e.position DESC LIMIT :limit::int) u
-    ) n
-    WHERE e.log = h.id AND e.position = n.position
+        SELECT e.position FROM varde.feed_event e
+        WHERE e.log = h.id AND e.position < 0
+        ORDER BY e.position DESC LIMIT :limit::int
+    ) u
+),
+numbered AS (
+    UPDATE varde.feed_event e
+    SET position = h.last_position + o.above - width_bucket(e.position, o.positions),
+        published_at = h.base + (o.above - width_bucket(e.position, o.positions)) * interval '1 microsecond'
+    FROM head h, oldest o
+    WHERE e.log = :log::bigint AND e.position = ANY ((SELECT a.positions FROM oldest a)::bigint[])
     RETURNING e.position, e.published_at
 )
 UPDATE varde.feed f

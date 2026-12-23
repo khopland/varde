@@ -90,6 +90,10 @@ class BenchHarnessTest {
         // at this light load every snapshot can land while all sessions sit idle, so only the fields are required
         assertThat(series).allMatch(l -> l.contains("\"waits\":{") && l.contains("\"oldestXactSeconds\""));
         assertThat(series).anyMatch(l -> l.contains("\"indexReads\":{") && l.contains("\"ready_idx\":"));
+
+        // Postgres counts this setting in pages of 8 kB, which was once written as 163848kB
+        assertThat(BenchJson.read(out.resolve("fingerprint.json")).get("postgresSettings").get("shared_buffers").asString())
+            .matches("\\d+(MB|GB)");
     }
 
     @Test

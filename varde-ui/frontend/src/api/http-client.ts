@@ -451,7 +451,14 @@ export const httpClient = {
 
   taskAttempts: async (id: number): Promise<AttemptSummary[]> => {
     const raw = await request<
-      Array<{ attempt: number; failedAt: string; node: string | null; kind: string; error: string | null }>
+      Array<{
+        attempt: number;
+        failedAt: string;
+        node: string | null;
+        kind: string;
+        error: string | null;
+        trace: string | null;
+      }>
     >(`/api/tasks/${id}/attempts`);
     return raw.map((a) => ({
       attempt: a.attempt,
@@ -460,6 +467,7 @@ export const httpClient = {
       finishedAt: a.failedAt,
       outcome: a.kind,
       error: a.error,
+      trace: a.trace,
     }));
   },
 

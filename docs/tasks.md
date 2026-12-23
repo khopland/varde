@@ -110,6 +110,9 @@ public Decision handle(Task<OrderPlaced> task) {
 `task.push(...)` does the same explicitly, and `Decision.next(ShipmentsHandler.class, payload)` pushes with the same
 identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdmin.lineage` follows.
 
+If a commit hook throws, or a follow-up can't be inserted, nothing of the transaction is kept and the attempt has failed,
+just as if the handler had thrown: the topic's `retryPolicy` decides whether and when it runs again.
+
 ## Batches
 
 A batch groups tasks and pushes one `onComplete` task once all of them have finished, however each one ended. Open it,
@@ -229,9 +232,9 @@ topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
 **Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable`
 and `deadLetterAutoRevive` are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
-and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup. Changing the ordering
-moves the topic's queued tasks to the new ordering's lanes in the same transaction, one `UPDATE` over every task of the
-topic, so expect it to take a while on a large backlog.
+and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup, and the error names the
+settings that differ. Changing the ordering moves the topic's queued tasks to the new ordering's lanes in the same
+transaction, one `UPDATE` over every task of the topic, so expect it to take a while on a large backlog.
 
 **Dead-letter auto-revive.** Set `deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofHours(1), 3))` (or
 `forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives dead letters

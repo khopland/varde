@@ -60,7 +60,8 @@ public interface BatchContext extends AutoCloseable {
      *
      * <p>Return {@code null} (the default) when no database work is needed on commit so Varde keeps
      * its single-statement auto-commit fast path. When a batch commit falls back to per-task
-     * commits, this is called once per committing task with a single-element list.
+     * commits, this is called once per committing task with a single-element list. That is also what
+     * happens when this method or the hook throws, and a task it then throws for has failed.
      */
     default @Nullable CommitHook onCommit(List<? extends Task<?>> succeeded) {
         return null;

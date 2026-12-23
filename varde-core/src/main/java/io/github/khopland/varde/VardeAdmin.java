@@ -455,9 +455,13 @@ public interface VardeAdmin {
 
     /**
      * One failed attempt. {@code attempt} is the claim token of the failed run; {@code node} is null when the
-     * node row has since been pruned.
+     * node row has since been pruned. Only the latest attempt has a {@code trace}, if it was not the first or the
+     * task became a dead letter: the stack trace of the exception and its causes, shortened to where each was thrown and the
+     * application's own lines.
      */
-    record AttemptError(int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error) {}
+    record AttemptError(
+        int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
+    ) {}
 
     /** Searches tasks across every topic by exact identifier, newest task id first. */
     List<TaskSummary> searchByIdentifier(String identifier, int limit);

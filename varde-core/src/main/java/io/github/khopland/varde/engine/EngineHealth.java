@@ -36,8 +36,23 @@ final class EngineHealth {
                 return result(Status.DEGRADED, List.of("dbInFlight saturated"), List.of());
             }
             engine.tx.slots.release();
-            List<String> drifts = engine.tx.auto(conn -> engine.topicStore.drifts(conn, List.copyOf(engine.topics.values())));
-            List<TopicIssue> issues = topicIssues();
+            Map<String, TopicOptions> declared = new TreeMap<>();
+            engine.topics.forEach((name, topic) -> {
+                if (topic.options() != null) {
+                    declared.put(name, topic.options());
+                }
+            });
+            List<TopicIssue> issues = new ArrayList<>();
+            List<String> drifts = engine.tx.auto(conn -> {
+                try (Db.Results results = engine.db.run(conn, List.of(
+                        engine.topicStore.find(declared.keySet()), engine.unhandled.find()))) {
+                    List<TopicStore.Stored> stored = results.list(TopicStore.Stored::read);
+                    results.list(UnhandledTopics.Unhandled::read).stream().filter(UnhandledTopics.Unhandled::isProblem)
+                        .forEach(t -> issues.add(new TopicIssue(t.topic(), IssueKind.NO_HANDLER, t.describe())));
+                    return TopicStore.drifts(declared, stored);
+                }
+            });
+            addPolicyIssues(issues);
             return result(drifts.isEmpty() && issues.isEmpty() ? Status.UP : Status.DEGRADED, drifts, issues);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -53,7 +68,7 @@ final class EngineHealth {
             engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues);
     }
 
-    private List<TopicIssue> topicIssues() {
+    private void addPolicyIssues(List<TopicIssue> issues) {
         Map<String, TopicHealthPolicy> policies = new TreeMap<>();
         engine.topics.forEach((name, topic) -> {
             TopicOptions options = topic.options();
@@ -63,12 +78,11 @@ final class EngineHealth {
         });
         Long maxTotal = engine.config.maxTotalQueueSize();
         if (policies.isEmpty() && maxTotal == null) {
-            return List.of();
+            return;
         }
         VardeAdmin admin = engine.admin().withQueryTimeout(QUERY_TIMEOUT);
         Map<String, VardeAdmin.TopicQueueSnapshot> snapshots = new TreeMap<>();
         admin.queueSnapshots().forEach(s -> snapshots.put(s.topic(), s));
-        List<TopicIssue> issues = new ArrayList<>();
         policies.forEach((topic, policy) -> {
             VardeAdmin.TopicQueueSnapshot queue = snapshots.get(topic);
             if (queue != null) {
@@ -80,7 +94,6 @@ final class EngineHealth {
             issues.add(issue(TopicIssue.ALL_TOPICS, IssueKind.TOTAL_QUEUE_SIZE,
                 "total queue size %d across %d topic(s) exceeds max %d", total, snapshots.size(), maxTotal));
         }
-        return issues;
     }
 
     private void check(

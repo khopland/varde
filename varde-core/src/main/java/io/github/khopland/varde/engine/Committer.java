@@ -202,7 +202,7 @@ final class Committer<T> {
         }
         long start = System.nanoTime();
         try {
-            List<CommitHook> hooks = contexts != null ? contexts.commitHooks(succeeded(done)) : List.of();
+            List<CommitHook> hooks = contextHooks(contexts, done);
             // Hooks should not run under the plan settings and locks of a claim
             if (limit > 0 && hooks.isEmpty() && !isTransactional(done)) {
                 Claim claim = claim(limit);
@@ -215,27 +215,77 @@ final class Committer<T> {
                 }
             }
             commitOnce(done, contexts, hooks, null);
-        } catch (Throwable e) { // a hook of the application may throw anything
+        } catch (Throwable e) {
             EngineSupport.rethrowFatal(e);
             if (done.size() == 1 || !engine.mayCommit()) {
-                lost(done, start, e);
-                throw e;
+                notCommitted(done, start, e);
+                return null;
             }
             VardeEngine.log.warn("Batch commit failed on topic {} ({}); committing its {} tasks one by one",
-                worker.topic, e.toString(), done.size());
+                worker.topic, (e instanceof OwnFailure own ? own.cause() : e).toString(), done.size());
             for (ActiveTaskHandle<T> task : done) {
                 List<ActiveTaskHandle<T>> one = List.of(task);
                 long taskStart = System.nanoTime();
                 try {
-                    commitOnce(one, contexts, contexts != null ? contexts.commitHooks(succeeded(one)) : List.of(), null);
+                    try {
+                        commitOnce(one, contexts, contextHooks(contexts, one), null);
+                    } catch (Throwable failure) {
+                        notCommitted(one, taskStart, failure);
+                    }
                 } catch (Throwable failure) {
                     EngineSupport.rethrowFatal(failure);
                     VardeEngine.log.warn("Failed to commit task {} on topic {}: {}", task.id(), worker.topic, failure.toString());
-                    lost(one, taskStart, failure);
                 }
             }
         }
         return null;
+    }
+
+    /** What a task does in its commit failed, and nothing of it was committed. That counts as if its handler had thrown. */
+    private static final class OwnFailure extends VardeException {
+        private static final long serialVersionUID = 1L;
+
+        private OwnFailure(Throwable cause) {
+            super("A commit hook or follow-up push failed: " + cause, cause);
+        }
+
+        static OwnFailure of(Throwable t) {
+            EngineSupport.rethrowFatal(t); // a hook of the application may throw anything else
+            return new OwnFailure(t);
+        }
+
+        Throwable cause() {
+            return Objects.requireNonNull(getCause());
+        }
+    }
+
+    /** Commits a task as failed if that is its own doing. Otherwise throws, and the database still has it running here. */
+    private void notCommitted(List<ActiveTaskHandle<T>> tasks, long start, Throwable failure) {
+        Throwable cause = failure;
+        if (failure instanceof OwnFailure own && tasks.size() == 1 && engine.mayCommit()) {
+            ActiveTaskHandle<T> task = tasks.getFirst();
+            task.decision = worker.failure(task, task.deadline, own.cause());
+            try {
+                commitOnce(tasks, null, List.of(), null);
+                return;
+            } catch (RuntimeException e) {
+                e.addSuppressed(own);
+                cause = e;
+            }
+        }
+        lost(tasks, start, cause);
+        if (cause instanceof Error e) {
+            throw e;
+        }
+        throw cause instanceof RuntimeException e ? e : new VardeException(cause.toString(), cause);
+    }
+
+    private List<CommitHook> contextHooks(@Nullable TaskContexts<T> contexts, List<ActiveTaskHandle<T>> done) {
+        try {
+            return contexts != null ? contexts.commitHooks(succeeded(done)) : List.of();
+        } catch (Throwable t) {
+            throw OwnFailure.of(t);
+        }
     }
 
     private List<ActiveTaskHandle<T>> succeeded(List<ActiveTaskHandle<T>> done) {
@@ -251,19 +301,32 @@ final class Committer<T> {
         List<Decided> decisions = done.stream().map(Committer::decide).toList();
         List<PushPath.Pushed> pushed = new ArrayList<>();
         Committed committed;
+        boolean[] written = new boolean[1];
         try {
             // The handler is done, so wait for a database that is gone. With a claim, the caller tries again without it first
             Duration outage = claim == null ? engine.config.nodeLease() : Duration.ZERO;
-            committed = engine.tx.retrying(!transactional, () -> !engine.mayCommit(), outage, conn -> {
+            committed = engine.tx.retrying(!transactional, () -> {
+                written[0] = false; // here, since an attempt may not even get a connection
+                return !engine.mayCommit();
+            }, outage, conn -> {
                 Committed result = engine.tasks.commit(conn, decisions, claim, worker.synchronousCommit);
                 if (transactional) {
+                    checkClaims(succeeded, contextHooks, result);
                     pushed.clear();
-                    runHooks(conn, succeeded, contextHooks, result);
-                    pushed.addAll(pushStaged(conn, succeeded));
+                    try {
+                        runHooks(conn, succeeded, contextHooks);
+                        pushed.addAll(pushStaged(conn, succeeded));
+                    } catch (Throwable t) {
+                        throw OwnFailure.of(t);
+                    }
                     engine.testHooks.maybeLoseCommit(worker.topic, done);
+                    written[0] = true;
                 }
                 return result;
             });
+        } catch (VardeException e) {
+            // What the hooks wrote may break a constraint that Postgres only checks at the end
+            throw written[0] && TransientSql.isRefused(e.getCause()) ? OwnFailure.of(Objects.requireNonNull(e.getCause())) : e;
         } catch (EngineTestHooks.LostCommit e) {
             committed = engine.tx.auto(conn -> engine.tasks.commit(conn, done.stream().map(t -> new Decided(t.id(), t.claimToken(),
                 (short) -1, "Simulated pre-commit crash for deliverTwice", 0L, false)).toList(), null, true));
@@ -284,6 +347,7 @@ final class Committer<T> {
     private static Decided decide(ActiveTaskHandle<?> task) {
         int kind;
         String detail = null;
+        String trace = null;
         Long delay = null;
         switch (Objects.requireNonNull(task.decision)) {
             case Decision.Success s -> {
@@ -298,10 +362,12 @@ final class Committer<T> {
             case Decision.DeadLetter d -> {
                 kind = TaskStore.DEAD;
                 detail = EngineSupport.formatError(task.step(), d.cause());
+                trace = StoredTrace.of(d.cause());
             }
             case Decision.Retry r -> {
                 kind = r.counted() ? 0 : -1;
                 detail = EngineSupport.formatError(task.step(), r.cause());
+                trace = StoredTrace.of(r.cause());
                 delay = r.retryAfter() != null ? EngineSupport.micros(r.retryAfter()) : null;
             }
             case Decision.Later l -> {
@@ -315,18 +381,22 @@ final class Committer<T> {
             }
         }
         return new Decided(task.id(), task.claimToken(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
-            delay, kind == 1 && detail == null && task.row.lean());
+            trace, delay, kind == 1 && detail == null && task.row.lean());
     }
 
-    private void runHooks(
-        Connection conn, List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks, Committed result
-    ) throws SQLException {
+    /** Throws for a task that is no longer ours, so that the others commit one by one without this one's writes. */
+    private void checkClaims(List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks, Committed result) {
+        for (ActiveTaskHandle<T> task : succeeded) {
+            if ((task.needsTransaction() || !contextHooks.isEmpty()) && !result.settled().containsKey(task.id())) {
+                throw claimLost(task);
+            }
+        }
+    }
+
+    private void runHooks(Connection conn, List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks) throws SQLException {
         Connection hookConnection = SchemaJdbc.unwrap(conn);
         for (ActiveTaskHandle<T> task : succeeded) {
             task.beginCommit();
-            if ((task.needsTransaction() || !contextHooks.isEmpty()) && !result.settled().containsKey(task.id())) {
-                throw claimLost(task); // rolls back, so that the other tasks commit one by one without this one's writes
-            }
             for (CommitHook hook : task.hooks()) {
                 TopicScope.run(engine, task, () -> TopicScope.callWithoutStaging(IN_COMMIT_HOOK, () -> {
                     hook.onCommit(hookConnection);
@@ -376,6 +446,7 @@ final class Committer<T> {
             if (result != null && result.outcome() == 1) {
                 succeeded++;
             } else if (result != null) {
+                engine.failures.settled(task, decision, result, worker.options.retryPolicy());
                 boolean queued = result.outcome() == 0 && !(decision instanceof Decision.Suspend);
                 if (result.outcome() == TaskStore.DEAD || (queued && decision instanceof Decision.Retry r && r.counted())) {
                     failed++;

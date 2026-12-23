@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -65,7 +66,7 @@ class VardeJunitPolishTest {
             .configure(b -> b.overrideTopicOptions("non-existent-topic", opts -> opts));
         try {
             assertThatThrownBy(() -> failingExt.beforeEach(null))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(VardeSetupException.class)
                 .hasMessageContaining("non-existent-topic");
         } finally {
             // afterEach must clean up ownedDatabase cleanly even after beforeEach threw

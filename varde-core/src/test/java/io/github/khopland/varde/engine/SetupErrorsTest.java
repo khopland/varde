@@ -1,0 +1,150 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.VardeSetupException;
+import io.github.khopland.varde.Task;
+import java.net.ServerSocket;
+import java.util.List;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+/** Each mistake in the set-up says what is wrong, with the names involved, and what to do. */
+class SetupErrorsTest {
+
+    private static HikariDataSource ds;
+
+    @VardeName("mail")
+    static class MailHandler implements TopicHandler<String> {
+        @Override
+        public Decision handle(Task<String> task) {
+            return Decision.success();
+        }
+    }
+
+    @VardeName("mail")
+    static final class OtherMailHandler extends MailHandler {}
+
+    @VardeName("mail")
+    static final class ChangedMailHandler extends MailHandler {
+        @Override
+        public void configure(TopicOptions.Builder options) {
+            options.succeededRetentionDays(3);
+        }
+    }
+
+    /** A lambda of an interface like this one has a name and a type. */
+    interface NamedTopic extends TopicHandler<String> {}
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(4);
+    }
+
+    @AfterAll
+    static void closePool() {
+        ds.close();
+    }
+
+    private static Varde.Builder node() {
+        return Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false);
+    }
+
+    private static VardeSetupException failure(ThrowingCallable setup) {
+        VardeSetupException e = catchThrowableOfType(VardeSetupException.class, setup);
+        assertThat(e).isNotNull();
+        assertThat(e).hasMessage(e.problem() + " " + e.action());
+        return e;
+    }
+
+    private static void start(Varde.Builder builder) {
+        try (Varde varde = builder.build()) {
+            varde.start();
+        }
+    }
+
+    @Test
+    void twoHandlersForOneTopic() {
+        VardeSetupException e = failure(() -> node().handler(new MailHandler()).handler(new OtherMailHandler()).build());
+        assertThat(e.problem()).isEqualTo("The topic \"mail\" is registered twice, by the handler " + MailHandler.class.getName()
+            + " and by the handler " + OtherMailHandler.class.getName() + ".");
+        assertThat(e.action()).contains("@VardeName");
+    }
+
+    @Test
+    void aLambdaThatNamesNoTopic() {
+        TopicHandler<String> lambda = _ -> Decision.success();
+        VardeSetupException e = failure(() -> node().handler(lambda).build());
+        assertThat(e.problem()).startsWith("A lambda in " + getClass().getName() + " is registered as a handler");
+        assertThat(e.action()).contains("TopicHandler.forTopic(MyTopic.class, task -> ...)");
+
+        start(node().handler((NamedTopic) _ -> Decision.success()));
+    }
+
+    @Test
+    void optionsForATopicThatIsNotThere() {
+        VardeSetupException e = failure(() -> start(node().handler(new MailHandler()).overrideTopicOptions("mial", o -> o)));
+        assertThat(e.problem()).isEqualTo("There are options for the topic \"mial\", but this application has no such topic. It has mail.");
+        assertThat(e.action()).contains("varde.topics.mial.*");
+    }
+
+    @Test
+    void optionsForATopicThatIsOnlyPushedTo() {
+        VardeSetupException e = failure(() -> start(node().producerTopic(MailHandler.class).overrideTopicOptions("mail", o -> o)));
+        assertThat(e.problem()).contains("\"mail\"", "only pushes");
+    }
+
+    @Test
+    void aPatternThatMatchesNoTopic() {
+        VardeSetupException e = failure(() -> start(node().handler(new MailHandler()).excludeTopics(List.of("sms.*"))));
+        assertThat(e.problem()).isEqualTo("This node is to exclude topics like \"sms.*\", but this application has none. It has mail.");
+        assertThat(e.action()).contains("excludeTopics(...)", "varde.processing.exclude");
+    }
+
+    @Test
+    void otherOptionsUnderTheSameVersion() {
+        start(node().handler(new MailHandler()));
+        VardeSetupException e = failure(() -> start(node().handler(new ChangedMailHandler())));
+        assertThat(e.problem()).contains("\"mail\"", "settingsVersion 0", "retention");
+        assertThat(e.action()).contains("settingsVersion to 1", "varde.topics.mail.settings-version");
+    }
+
+    @Test
+    void noDatabase() throws Exception {
+        int port;
+        try (ServerSocket closed = new ServerSocket(0)) {
+            port = closed.getLocalPort();
+        }
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl("jdbc:postgresql://localhost:" + port + "/shop");
+        config.setInitializationFailTimeout(-1);
+        config.setConnectionTimeout(250);
+        try (HikariDataSource nowhere = new HikariDataSource(config)) {
+            VardeSetupException e = failure(() -> start(Varde.builder(nowhere).nodeName("n")));
+            assertThat(e.problem()).startsWith("Varde can't connect to its database. Connection to ").contains("localhost:" + port);
+            assertThat(e).hasCauseInstanceOf(Exception.class);
+        }
+    }
+
+    @Test
+    void theWrongDatabase() {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(ds.getJdbcUrl().replaceFirst("/test\\d+$", "/shop"));
+        config.setUsername("postgres");
+        config.setInitializationFailTimeout(-1);
+        config.setConnectionTimeout(250);
+        try (HikariDataSource missing = new HikariDataSource(config)) {
+            assertThat(failure(() -> start(Varde.builder(missing).nodeName("n"))).problem()).contains("database \"shop\" does not exist");
+        }
+    }
+}

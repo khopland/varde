@@ -1450,7 +1450,8 @@ class SqlStateMachineRandomTest {
         }
 
         private long registerNode() throws SQLException {
-            long id = op(c -> engine.db.sql(Sql.load("node/register")).set("name", "rnd-node").set("lease_ms", LEASE_MS)
+            long id = op(c -> engine.db.sql(Sql.load("node/register")).set("name", "rnd-node").set("topics", null)
+                .set("lease_ms", LEASE_MS)
                 .list(c, rs -> rs.getLong(1))).getFirst();
             nodes.put(id, new NodeState(now + LEASE_MS));
             return id;

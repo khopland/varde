@@ -23,6 +23,7 @@ import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
@@ -179,7 +180,7 @@ class VardeProductionConfigAndObservabilityTest {
                 .withPropertyValues("varde.processing.include[0]=nonexistent.*")
                 .run(ctx -> {
                     assertThat(ctx).hasFailed();
-                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(VardeSetupException.class);
                 });
         }
     }
@@ -258,7 +259,7 @@ class VardeProductionConfigAndObservabilityTest {
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasFailed();
-                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(VardeSetupException.class);
                 });
         }
     }

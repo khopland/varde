@@ -356,6 +356,22 @@ class EngineLifecycleSafetyTest {
     }
 
     @Test
+    void aForcedShutdownDoesNotUseUpAnAttemptInACommitHook() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        assertRunsAgain("life-forced-hook", running, InternalTopic.of("life-forced-hook", String.class, onlyAttempt(), task -> {
+            task.onCommit(_ -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException("wrapped", e);
+                }
+            });
+            return Decision.success();
+        }));
+    }
+
+    @Test
     void aFailureBeforeTheForcedShutdownStillCounts() throws Exception {
         CountDownLatch running = new CountDownLatch(1);
         AtomicReference<Varde> ref = new AtomicReference<>();

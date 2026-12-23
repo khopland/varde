@@ -87,14 +87,18 @@ class TaskStoreTest {
     void aTaskWhoseNodesKeepDyingIsDeadLettered() throws SQLException {
         int topic = topic(TopicOptions.builder().retryPolicy(RetryPolicy.standard().attempts(2)));
         long task = push(topic, append("k")).getFirst().taskId();
-        for (int crash = 1; crash <= 6; crash++) {
-            long node = node();
-            assertThat(claim(topic, 0, node, 1)).singleElement().satisfies(r -> assertThat(r.taskId()).isEqualTo(task));
-            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
-            assertThat(engine.housekeeper.runOnce()).isEqualTo(1);
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NOT NULL AND id = " + node)).isEqualTo(1);
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE stage = 0 AND node_id IS NULL AND lease_requeues = "
-                + crash + " AND task_id = " + task)).isEqualTo(crash <= 5 ? 1 : 0);
+        try (CapturedLog log = new CapturedLog()) {
+            for (int crash = 1; crash <= 6; crash++) {
+                long node = node();
+                assertThat(claim(topic, 0, node, 1)).singleElement().satisfies(r -> assertThat(r.taskId()).isEqualTo(task));
+                TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
+                assertThat(engine.housekeeper.runOnce()).isEqualTo(1);
+                assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NOT NULL AND id = " + node)).isEqualTo(1);
+                assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE stage = 0 AND node_id IS NULL AND lease_requeues = "
+                    + crash + " AND task_id = " + task)).isEqualTo(crash <= 5 ? 1 : 0);
+            }
+            assertThat(log.lines("ERROR " + FailureLog.NAME)).singleElement().asString()
+                .contains("task " + task + " is now a dead letter, because every node that ran it died");
         }
         assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome WHERE outcome = 6 AND last_error LIKE '%crash loop%'"
             + " AND task_id = " + task)).isEqualTo(1);
@@ -354,7 +358,7 @@ class TaskStoreTest {
     }
 
     private long node() throws SQLException {
-        return engine.db.sql(Sql.load("node/register")).set("name", "n").set("lease_ms", 600_000L).list(conn, rs -> rs.getLong(1)).getFirst();
+        return engine.db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 600_000L).list(conn, rs -> rs.getLong(1)).getFirst();
     }
 
     private List<PushResult> push(int topic, EncodedPush... pushes) throws SQLException {

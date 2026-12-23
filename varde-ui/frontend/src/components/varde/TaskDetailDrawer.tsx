@@ -341,6 +341,14 @@ export function TaskDetailDrawer() {
                               {a.error}
                             </pre>
                           )}
+                          {a.trace && (
+                            <details className="mt-2">
+                              <summary className="cursor-pointer text-[11px] text-muted-foreground">Stack trace</summary>
+                              <pre className="mt-1 max-h-80 overflow-auto rounded border border-border bg-muted/40 p-2 font-mono text-[11px]">
+                                {a.trace}
+                              </pre>
+                            </details>
+                          )}
                         </div>
                       );
                     })

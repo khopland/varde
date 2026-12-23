@@ -41,6 +41,7 @@ final class NodeLease {
     void register(boolean processes) {
         long start = System.nanoTime();
         id = !processes ? 0 : engine.tx.auto(conn -> engine.db.sql(REGISTER).set("name", engine.config.nodeName())
+            .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
             .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> rs.getLong(1))).getFirst();
         fenced = false;
         renewed(start);

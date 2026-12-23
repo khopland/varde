@@ -161,7 +161,8 @@ Implement `BatchContext` directly:
 
 - `apply(tasks, decisions)` sees every decision before the commit and may change them.
 - `onCommit(succeeded)` returns a `CommitHook` for JDBC writes inside the completion transaction. Return `null` when there
-  is nothing to write, which keeps the cheaper single-statement commit.
+  is nothing to write, which keeps the cheaper single-statement commit. If it throws, the tasks commit one by one, and
+  those it throws for have failed.
 - `afterCommit(succeeded)` runs after the completion transaction commits and before `close()`, with only the tasks whose
   commit succeeded. Use it for best-effort side effects like cache invalidation or notifications. It does not run if the
   commit rolls back, and runtime exceptions are logged without affecting the committed tasks or remaining contexts.

@@ -97,6 +97,8 @@ export interface AttemptSummary {
   finishedAt: string | null;
   outcome: string;
   error: string | null;
+  /** The stack trace, of the latest failed attempt only. */
+  trace: string | null;
 }
 
 export interface RateLimitEntry {

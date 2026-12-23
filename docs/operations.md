@@ -9,7 +9,7 @@ you call them from a service that doesn't process the topic.
 |---|---|
 | Look at a topic | `stats`, `queuedTasks`, `activeTasks`, `suspendedTasks`, `deadLetters` |
 | Look back | `recentOutcomes`, `outcomes`, `outcomeCounts`, `resolveTaskId` |
-| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors) |
+| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace) |
 | Try a bulk action first | `count`, `preview` |
 | Run work | `runNow`, `reviveDeadLetters`, `reviveWithPayload`, `replay` (a finished task), `resumeSuspended`, `pushRaw` |
 | Hold work | `suspend`, `pause` and `resume` (a whole topic, on every node) |
@@ -115,13 +115,46 @@ With the Spring starter:
   - `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`; a body without it is a `400 Bad Request` rather
     than a reset that drops the whole journal. Send `{"upToSeq": 0}` to replay from the start.
 
+## Logging
+
+A node logs what it runs once it has started, so a topic that is missing or set up another way is easy to see:
+
+```
+Varde 0.3.0 is running as node 12 (shop-1) in schema "varde"
+  mail          FIFO      16 at once       5 attempts        2 dead letters
+  stock-levels  SINGULAR  4 batches of 10  1 attempt         paused
+  web-hooks     FIFO      2 at once        retries for 12 h
+  Not handled here: invoices
+```
+
+You also get a line for every failure, without an observer or a `catch` of your own. A failed attempt is a warning, and a
+task that gives up is an error with its stack trace:
+
+```
+WARN  mail "order-7" failed, attempt 1 of 5, again in 1.2 s: java.net.ConnectException: Connection refused, at com.shop.Mail.send(Mail.java:31)
+ERROR mail "order-7" gave up after attempt 5 of 5. It is now a dead letter, task 824
+```
+
+When many tasks of a topic fail with the same exception in the same place, as in an outage, a node logs ten of them and then
+only how many more there were, once a minute.
+
+These lines contain the task's identifier and the exception's message. They have a logger of their own,
+`io.github.khopland.varde.failures`. Set it to `error` to leave out the attempts, or to `off` if you log failures yourself.
+
+**Tasks that nothing handles.** Tasks can wait on a topic that no running node has a handler for, usually because the
+handler was renamed. A node warns about that when it starts and while it runs, and `health()` reports it once the first of
+the tasks has waited for a minute. Give the handler its old name with `@VardeName`, start a node that has the handler, or
+delete the topic. A paused topic is left out.
+
 ## Health
 
 `varde.health()` and the Actuator health indicator report:
 
 - **`UP`**: running, with a valid lease.
-- **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, or a topic
-  breached its `TopicHealthPolicy` (`topicIssues`). Actuator shows `UP` with `degraded: true` and any `topicIssues`.
+- **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, a topic
+  breached its `TopicHealthPolicy`, or tasks have waited for a minute on a topic that no running node handles
+  (`IssueKind.NO_HANDLER`). The last two are in `topicIssues`. Actuator shows `UP` with `degraded: true` and any
+  `topicIssues`.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
 
 To flag silent stalls, elevated failure rates, or queue backlogs per topic, attach a `TopicHealthPolicy` in

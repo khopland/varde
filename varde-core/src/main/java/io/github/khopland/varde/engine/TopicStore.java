@@ -4,12 +4,13 @@ import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.VardeSetupException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,8 +20,6 @@ import org.jspecify.annotations.Nullable;
 
 /** Topics and the options stored with them. */
 final class TopicStore {
-
-    static final String SQLSTATE_SETTINGS_CONFLICT = "P0412";
 
     private static final Sql CREATE = Sql.load("topic/create");
     private static final Sql FIND = Sql.load("topic/find", "lock", "");
@@ -100,9 +99,10 @@ final class TopicStore {
         if (topic.version != null && topic.version == version) {
             List<String> differences = diff(wanted, topic.settings);
             if (!differences.isEmpty()) {
-                throw new SQLException("Topic \"" + name + "\" settings conflict at settings_version " + version + " ("
-                    + String.join("; ", differences) + "). Bump settingsVersion to update stored topic settings.",
-                    SQLSTATE_SETTINGS_CONFLICT);
+                throw new VardeSetupException("The options of the topic \"" + name + "\" are not the ones that are stored, though both "
+                    + "have settingsVersion " + version + ": " + String.join(", ", differences) + ".",
+                    "To store the ones of this application, set the topic's settingsVersion to " + (version + 1) + ", in configure(...) "
+                    + "or with Spring in varde.topics." + name + ".settings-version. Otherwise make them the same.");
             }
             return topic.id;
         }
@@ -117,18 +117,17 @@ final class TopicStore {
         db.sql(REALIGN).update(conn);
     }
 
-    /** How the stored options differ from the ones this node's own topics declare. */
-    List<String> drifts(Connection conn, List<InternalTopic<?>> topics) throws SQLException {
-        Map<String, TopicOptions> owned = new TreeMap<>();
-        for (InternalTopic<?> topic : topics) {
-            if (topic.options() != null) {
-                owned.put(topic.name(), topic.options());
-            }
-        }
+    /** Reads topics, as {@link Stored}. */
+    Db.Call find(Collection<String> names) {
+        return db.sql(FIND).set("names", List.copyOf(names));
+    }
+
+    /** How the stored options differ from the ones that this node declares, by topic. */
+    static List<String> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
         Map<String, Stored> stored = new TreeMap<>();
-        db.sql(FIND).set("names", List.copyOf(owned.keySet())).list(conn, Stored::read).forEach(t -> stored.put(t.name, t));
+        found.forEach(topic -> stored.put(topic.name, topic));
         List<String> drifts = new ArrayList<>();
-        owned.forEach((name, options) -> {
+        declared.forEach((name, options) -> {
             Stored topic = stored.get(name);
             if (topic == null) {
                 drifts.add(name + ": topic row missing in DB");

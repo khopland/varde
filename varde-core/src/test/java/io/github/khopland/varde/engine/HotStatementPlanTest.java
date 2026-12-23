@@ -87,7 +87,7 @@ class HotStatementPlanTest {
         int capped = engine.topicStore.ensure(conn, "capped",
             TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(2).build());
         int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build());
-        long node = engine.db.sql(Sql.load("node/register")).set("name", "n").set("lease_ms", 600_000L)
+        long node = engine.db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 600_000L)
             .list(conn, rs -> rs.getLong(1)).getFirst();
         try (Statement st = conn.createStatement()) {
             // Finished tasks that no vacuum has removed yet, then waiting ones
@@ -171,6 +171,8 @@ class HotStatementPlanTest {
             "taking over from stopped nodes", c -> engine.tasks.settleNodeless(c, -1),
             "realigning topics", c -> engine.topicStore.realign(c),
             "completing batches", c -> engine.batchStore.complete(c, null),
+            "looking for topics that nothing handles", c ->
+                engine.unhandled.find().list(c, UnhandledTopics.Unhandled::read),
             "pruning nodes", c -> engine.db.sql(Sql.load("node/prune")).set("retention_ms", 1_000L).update(c),
             "pruning batches", c -> engine.batchStore.prune(c, Duration.ofDays(1), 100));
     }

@@ -32,15 +32,16 @@ final class TaskStore {
     static final Sql LANE_CHECK = Sql.load("claim/lane_check");
     static final Sql COMPLETE = Sql.load("task/complete");
     static final Sql SETTLE = Sql.load("task/settle", "pick", "picked AS (SELECT * FROM unnest(:ids::bigint[], "
-        + ":claims::int[], :kinds::smallint[], :details::text[], :delays::bigint[]) "
-        + "AS d(task_id, claims, kind, detail, delay_us))");
+        + ":claims::int[], :kinds::smallint[], :details::text[], :traces::text[], :delays::bigint[]) "
+        + "AS d(task_id, claims, kind, detail, trace, delay_us))");
     private static final Sql SETTLE_DEAD_NODES = Sql.load("task/settle", "pick", """
         dead AS (UPDATE varde.node n SET stopped_at = :clock WHERE n.stopped_at IS NULL AND n.expires_at < :clock RETURNING n.id),
-        picked AS (SELECT q.task_id, q.claims, -4 AS kind, NULL::text AS detail, 0::bigint AS delay_us FROM varde.run_queue q
+        picked AS (SELECT q.task_id, q.claims, -4 AS kind, NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us
+            FROM varde.run_queue q
             WHERE (SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d)))""");
     private static final Sql SETTLE_NODELESS = Sql.load("task/settle", "pick", """
         picked AS (SELECT q.task_id, q.claims, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
-            NULL::text AS detail, 0::bigint AS delay_us FROM varde.run_queue q
+            NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us FROM varde.run_queue q
             WHERE q.node_id IS NOT NULL
               AND (:node::bigint >= 0 OR EXISTS (SELECT 1 FROM varde.node n WHERE n.stopped_at > :clock - interval '10 minutes'))
               AND NOT EXISTS (SELECT 1 FROM varde.node n WHERE n.id = q.node_id AND n.stopped_at IS NULL))""");
@@ -326,7 +327,13 @@ final class TaskStore {
     // ---- claim and commit ----
 
     /** How an attempt ended. {@code kind} is one of the codes in {@code settle.sql}. */
-    record Decided(long taskId, int claims, short kind, @Nullable String detail, @Nullable Long delayMicros, boolean lean) {}
+    record Decided(
+        long taskId, int claims, short kind, @Nullable String detail, @Nullable String trace, @Nullable Long delayMicros, boolean lean
+    ) {
+        Decided(long taskId, int claims, short kind, @Nullable String detail, @Nullable Long delayMicros, boolean lean) {
+            this(taskId, claims, kind, detail, null, delayMicros, lean);
+        }
+    }
 
     /** What became of the task: its outcome, or 0 when it went back to the queue until {@code runAt}. */
     record Settled(long taskId, int topicId, int outcome, @Nullable Instant runAt, List<Long> readyBatches) {
@@ -372,7 +379,7 @@ final class TaskStore {
         if (!others.isEmpty()) {
             calls.add(db.sql(SETTLE).column("ids", others, Decided::taskId).column("claims", others, Decided::claims)
                 .column("kinds", others, Decided::kind).column("details", others, Decided::detail)
-                .column("delays", others, Decided::delayMicros));
+                .column("traces", others, Decided::trace).column("delays", others, Decided::delayMicros));
         }
         boolean laneCheck = false;
         if (claim != null) {
@@ -449,7 +456,7 @@ final class TaskStore {
     List<Settled> settleLost(Connection conn, Map<Long, Integer> claimsById) throws SQLException {
         List<Map.Entry<Long, Integer>> rows = List.copyOf(claimsById.entrySet());
         return db.sql(SETTLE).column("ids", rows, Map.Entry::getKey).column("claims", rows, Map.Entry::getValue)
-            .column("kinds", rows, _ -> (short) -4).set("details", null).column("delays", rows, _ -> 0L)
+            .column("kinds", rows, _ -> (short) -4).set("details", null).set("traces", null).column("delays", rows, _ -> 0L)
             .list(conn, Settled::read);
     }
 

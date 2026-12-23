@@ -14,7 +14,7 @@ the class path. A new script takes the next free number across all modules.
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
 | `topic` | Each topic's settings (`settings`, JSONB) and live rate limit (`rate_limit`, JSONB) |
-| `node` | One row per worker node, with its lease |
+| `node` | One row per worker node, with its lease and the topics it runs |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
@@ -48,6 +48,8 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
 | `NodeLease` | Heartbeats, and fencing when they stop |
 | `WakeUpBus` | Wakes workers across nodes |
+| `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
+| `UnhandledTopics` | Finds tasks on topics that no node handles |
 | `TopicStore`, `BatchStore`, `EngineAdmin` | Topic settings, batches and `VardeAdmin` |
 | `Db`, `Sql` | Load, bind and run statements |
 
@@ -78,7 +80,8 @@ newer state, and puts such tasks back.
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
 match and change nothing. A node that can't renew its lease also fences itself.
 
-**Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. Everything else that
+**Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. If a hook or a push fails, the
+task is committed as failed in another. Everything else that
 finishes on a topic is collected by its `Committer`: while up to four round trips are on their way, finished tasks and
 free slots gather, and the next round trip commits all of them and claims the next tasks. The busier the topic, the more
 tasks share a round trip.

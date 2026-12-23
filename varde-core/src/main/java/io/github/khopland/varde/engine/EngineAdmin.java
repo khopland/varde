@@ -628,7 +628,8 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<AttemptError> attemptErrors(long taskId) {
         return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
-            Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error")));
+            Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error"),
+            rs.getString("trace")));
     }
 
     @Override

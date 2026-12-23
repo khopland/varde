@@ -32,7 +32,7 @@ class DbTest {
             for (int i = 0; i < 12; i++) { // the driver changes its protocol after 5 runs
                 try (Db.Results results = db.run(conn, List.of(db.asyncCommit(),
                         db.sql(TaskStore.SETTLE).column("ids", none, _ -> 1L).column("claims", none, _ -> 1).column("kinds", none, _ -> (short) 0)
-                            .column("details", none, _ -> null).set("delays", null),
+                            .column("details", none, _ -> null).set("traces", null).set("delays", null),
                         db.sql(TaskStore.PUSH_DEDUP).set("topic", 1).set("batch", null).set("batch_member", false)
                             .column("identifiers", none, EncodedPush::identifier).column("content_types", none, EncodedPush::contentType)
                             .column("payloads", none, EncodedPush::payload).column("run_ats", none, _ -> null)
@@ -57,10 +57,10 @@ class DbTest {
     void aFailedStatementUndoesTheOnesSentWithIt() throws Exception {
         try (HikariDataSource ds = TestDb.create(1); Connection conn = ds.getConnection()) {
             Db db = new Db(() -> Duration.ZERO);
-            Db.Call register = db.sql(Sql.load("node/register")).set("name", "n");
+            Db.Call register = db.sql(Sql.load("node/register")).set("name", "n").set("topics", null);
             assertThatThrownBy(() -> db.run(conn, List.of(register.set("lease_ms", 1L),
-                db.sql(Sql.load("node/register")).set("name", "n").set("lease_ms", Long.MAX_VALUE)))).isInstanceOf(SQLException.class);
-            assertThat(db.sql(Sql.load("node/register")).set("name", "n").set("lease_ms", 1L).list(conn, rs -> 1)).hasSize(1);
+                db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", Long.MAX_VALUE)))).isInstanceOf(SQLException.class);
+            assertThat(db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 1L).list(conn, rs -> 1)).hasSize(1);
         }
     }
 }

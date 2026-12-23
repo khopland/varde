@@ -48,15 +48,19 @@ public record VardeHealth(
         DOWN
     }
 
-    /** Kind of SLA health breach configured via {@link TopicHealthPolicy} or {@link Varde.Builder#maxTotalQueueSize}. */
+    /**
+     * What is wrong with a topic: a limit of its {@link TopicHealthPolicy} or of {@link Varde.Builder#maxTotalQueueSize}, or
+     * tasks that have waited for a minute while no running node handles the topic.
+     */
     public enum IssueKind {
         FAILURE_RATE,
         IDLE_TIME,
         QUEUE_SIZE,
-        TOTAL_QUEUE_SIZE
+        TOTAL_QUEUE_SIZE,
+        NO_HANDLER
     }
 
-    /** Per-topic (or global, with {@link #ALL_TOPICS}) SLA threshold breach reported in {@link #topicIssues()}. */
+    /** Something wrong with a topic, or with all of them ({@link #ALL_TOPICS}), reported in {@link #topicIssues()}. */
     public record TopicIssue(String topic, IssueKind kind, String detail) {
 
         /** Topic sentinel used for global queue-wide issues such as {@link IssueKind#TOTAL_QUEUE_SIZE}. */

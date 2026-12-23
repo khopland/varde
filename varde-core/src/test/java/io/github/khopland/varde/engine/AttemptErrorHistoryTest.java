@@ -67,6 +67,8 @@ class AttemptErrorHistoryTest {
             assertThat(history.getFirst().error()).contains("boom-2");
             assertThat(history.getLast().error()).contains("boom-0");
             assertThat(history).extracting(AttemptError::node).containsOnly("ae-history-node");
+            assertThat(history.getFirst().trace()).startsWith("java.lang.IllegalStateException: boom-2\n\tat " + getClass().getName());
+            assertThat(history.subList(1, 3)).as("only the latest attempt's is kept").allSatisfy(e -> assertThat(e.trace()).isNull());
             assertThat(history.get(0).failedAt()).isAfterOrEqualTo(history.get(1).failedAt());
         }
     }
@@ -90,6 +92,23 @@ class AttemptErrorHistoryTest {
                     assertThat(e.kind()).isEqualTo(AttemptKind.DEAD_LETTER);
                     assertThat(e.error()).contains("poison");
                 });
+        }
+    }
+
+    @Test
+    void aTaskThatFailsOnceKeepsNoStackTraceAndOneThatGoesOnFailingDoes() throws Exception {
+        String topic = "ae-trace";
+        AtomicInteger runs = new AtomicInteger();
+        TaskHandler<String> handler = _ -> Decision.retryAfter(Duration.ofHours(1), new IllegalStateException("run " + runs.incrementAndGet()));
+        try (Varde varde = engine("ae-trace-node", topic, fastRetries(5), handler)) {
+            varde.start();
+            long id = varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, "k", "x")).taskId();
+            TestDb.await(() -> varde.admin().attemptErrors(id).size() == 1);
+            assertThat(varde.admin().attemptErrors(id).getFirst().trace()).isNull();
+
+            varde.admin().runNow(topic, id);
+            TestDb.await(() -> varde.admin().attemptErrors(id).size() == 2);
+            assertThat(varde.admin().attemptErrors(id).getFirst().trace()).contains("IllegalStateException: run 2", getClass().getName());
         }
     }
 

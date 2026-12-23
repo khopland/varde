@@ -33,13 +33,18 @@ final class FeedPoller {
     private static final Logger log = LoggerFactory.getLogger(FeedPoller.class);
 
     private final BooleanSupplier running;
+    /** Whether this node interrupts its handlers to stop: what fails then says nothing about the feed or its entries. */
+    private final BooleanSupplier interrupted;
     private final Varde engine;
     private final DataSource dataSource;
     private final FeedStore store;
     private final FeedObserver observer;
 
-    FeedPoller(BooleanSupplier running, Varde engine, DataSource dataSource, FeedStore store, FeedObserver observer) {
+    FeedPoller(
+        BooleanSupplier running, BooleanSupplier interrupted, Varde engine, DataSource dataSource, FeedStore store, FeedObserver observer
+    ) {
         this.running = running;
+        this.interrupted = interrupted;
         this.engine = engine;
         this.dataSource = dataSource;
         this.store = store;
@@ -149,7 +154,7 @@ final class FeedPoller {
                     Exception e = EngineSupport.asException(t);
                     scope.onError(t);
                     boolean kept = row.version() != before.version();
-                    boolean stop = failed(e);
+                    boolean stop = !interrupted.getAsBoolean() && failed(e);
                     observe(before, stop ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
                         kept ? rejected.size() : 0, start);
                     if (!stop) {
@@ -258,7 +263,7 @@ final class FeedPoller {
                     throw e;
                 } catch (Throwable t) {
                     EngineSupport.rethrowFatal(t);
-                    if (!isolates) {
+                    if (!isolates || interrupted.getAsBoolean()) {
                         throw t;
                     }
                     // Perhaps the database failed, and not an entry: only one that fails by itself is to blame
@@ -307,6 +312,9 @@ final class FeedPoller {
                     part.forEach(d -> done(d, done));
                     return;
                 } catch (Throwable t) {
+                    if (interrupted.getAsBoolean()) {
+                        throw t;
+                    }
                     failure = EngineSupport.asException(t);
                     accepted = before;
                     tx.undo(mark);

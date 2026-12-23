@@ -274,6 +274,9 @@ API is smaller, and the sections below say what replaces what is gone.
 - A handler that a shutdown interrupts, because it still runs after `shutdownDrainTimeout`, no longer uses up an attempt. A
   deploy could make a dead letter of a long task that had failed before, or whose topic allows only one attempt. It is now
   ready for another node at once, whatever exception the interrupt turned into.
+- `varde-feed`: a poll that a shutdown interrupts no longer counts as a failure of the feed. With `maxConsecutiveFailures`
+  or `stopOnError`, a deploy could pause a healthy partition until someone resumed it. With `PoisonPolicy.DEAD_LETTER` or
+  `skipFailing()`, it could reject healthy entries. The next node now reads the page again.
 - A task whose handler finishes while the database is out of reach is committed when the database is back, as long as the node
   has its lease. After an outage of a few seconds, such tasks used to run again. See
   [tasks](docs/tasks.md#shutdowns-and-outages).

@@ -54,7 +54,7 @@ final class FeedPollerAckTest {
         store.create(List.of(FeedStore.Start.feed("acked", false)));
         feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().build());
         Varde watched = watching(ext.varde());
-        poller = new FeedPoller(() -> true, watched, ds, store, FeedObserver.NOOP);
+        poller = new FeedPoller(() -> true, () -> false, watched, ds, store, FeedObserver.NOOP);
     }
 
     /** The engine, noting which pushers announce their tasks. */
@@ -154,7 +154,7 @@ final class FeedPollerAckTest {
     @Test
     void aCommitThatFailsIsNotBlamedOnTheEntry() throws Exception {
         feed = new Feed<>("acked", new AckedFeed(), FeedOptions.builder().poisonPolicy(PoisonPolicy.DEAD_LETTER).build());
-        poller = new FeedPoller(() -> true, watching(ext.varde()), failingFirstCommit(ext.dataSource()), store, FeedObserver.NOOP);
+        poller = new FeedPoller(() -> true, () -> false, watching(ext.varde()), failingFirstCommit(ext.dataSource()), store, FeedObserver.NOOP);
         onEntry = FeedPollerAckTest::push;
         queue.waiting.add("a");
         poll();

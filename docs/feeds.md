@@ -47,7 +47,7 @@ Varde varde = Varde.builder(dataSource).configure(feeds).handler(new ReleasesHan
 | `direction` | `FORWARD` (default), `FORWARD_ONCE`, `BACKWARD` (continuous: each poll scans newest-to-oldest down to the previous high-water mark), `BACKWARD_ONCE` (one-shot backward pass), or `BACKWARD_THEN_FORWARD`; backward modes need a `ReverseCursorSource` |
 | `stopWhen` | End the pass at the first matching entry |
 | `onDeadLetter` | Handle a skipped poison entry on a `CursorSource` inside the commit transaction, after its savepoint rolls back |
-| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying |
+| `stopOnError` | Return `true` to pause the failing partition automatically instead of retrying. A poll that a [shutdown](tasks.md#shutdowns-and-outages) interrupts is no failure |
 | `configure` | `pageSize` (500), `pollInterval` (5 s), `concurrency` (4), `poisonPolicy`, `startPaused`, `dedupRetention` (90 days), `dedupScope`, `healthOnError`, `healthGracePeriod`, `healthOnPause` (`IGNORE`), `pauseGracePeriod` (`0s`), `maxConsecutiveFailures`, `retryPolicy` |
 
 A page is one transaction. The tasks it pushes go to Postgres together when the handler is done with it, and a partition

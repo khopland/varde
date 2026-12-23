@@ -6,6 +6,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.SchemaMigrator;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
@@ -178,8 +179,9 @@ final class EngineLifecycle {
                 config.databaseSlots(), poolSize.getAsInt());
         }
         if (config.migrateSchema()) {
-            SchemaMigrator.migrate(config.dataSource(), config.schema());
+            SchemaMigrator.migrate(config.dataSource(), config.schema().name());
         }
+        SchemaMigrator.check(config.dataSource(), config.schema().name());
         engine.topicIds.putAll(engine.tx.<Map<String, Integer>>tx(conn -> {
             Map<String, Integer> ids = new HashMap<>();
             // In the same order on every node, as this locks them: nodes with other topics may start at the same time

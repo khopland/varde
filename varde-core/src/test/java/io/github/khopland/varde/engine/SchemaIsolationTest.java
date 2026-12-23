@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.khopland.varde.SchemaMigrator;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
@@ -81,7 +82,7 @@ class SchemaIsolationTest {
         assertThat(tenant.notifyChannel()).isEqualTo("tenant_a_ready");
         assertThat(tenant.render(sql)).isSameAs(out);
 
-        assertThat(SchemaMigrator.script(tenant).getFirst())
+        assertThat(SchemaMigrator.script("tenant_a").getFirst())
             .contains("CREATE SCHEMA tenant_a;", "nspname = 'tenant_a'")
             .doesNotContain("varde.");
         assertThatThrownBy(() -> SqlSchema.of("Bad-Name")).isInstanceOf(IllegalArgumentException.class);

@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.github.khopland.varde.engine.SchemaMigrator;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariConfig;

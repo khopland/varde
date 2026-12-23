@@ -48,6 +48,6 @@ CREATE INDEX IF NOT EXISTS workflow_run_finished_idx ON varde.workflow_run (outc
     WHERE outcome IS NOT NULL;
 CREATE INDEX IF NOT EXISTS workflow_run_parent_idx ON varde.workflow_run (parent_run_id) WHERE parent_run_id IS NOT NULL;
 
-INSERT INTO varde.schema_version (version, description)
-VALUES (4, 'varde-workflow tables')
+INSERT INTO varde.schema_version (version, needs, module, description)
+VALUES (4, 4, 'varde-workflow', 'varde-workflow tables')
 ON CONFLICT (version) DO NOTHING;

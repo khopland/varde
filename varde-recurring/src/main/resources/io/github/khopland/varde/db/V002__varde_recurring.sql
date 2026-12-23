@@ -26,6 +26,6 @@ CREATE INDEX IF NOT EXISTS schedule_due_idx
     ON varde.schedule (next_fire_at ASC)
     WHERE NOT paused;
 
-INSERT INTO varde.schema_version (version, description)
-VALUES (2, 'varde-recurring tables')
+INSERT INTO varde.schema_version (version, needs, module, description)
+VALUES (2, 2, 'varde-recurring', 'varde-recurring tables')
 ON CONFLICT (version) DO NOTHING;

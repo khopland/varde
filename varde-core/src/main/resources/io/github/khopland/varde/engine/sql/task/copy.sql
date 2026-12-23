@@ -19,7 +19,7 @@ queued AS (
     )
     SELECT v.copy_id, v.topic_id, :now, :now, v.copy_parent_id, v.copy_root_id, r.batch_id, v.copy_priority,
            t.replaceable, v.identifier, {{> task/lane_key}}, v.content_type, v.payload, v.headers,
-           COALESCE(v.system_meta, '{}') || v.copy_meta
+           COALESCE(v.system_meta, '{}') - ARRAY['revived_from', 'auto_revives', 'first_run'] || v.copy_meta
     FROM copy v
     JOIN varde.topic t ON t.id = v.topic_id
     LEFT JOIN rejoined r ON r.batch_id = v.batch_id AND v.rejoins

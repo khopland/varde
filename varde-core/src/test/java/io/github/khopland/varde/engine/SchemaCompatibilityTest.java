@@ -1,0 +1,100 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.SchemaMigrator;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeSetupException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** A node starts only on tables that it can work with, and says what is wrong otherwise. */
+class SchemaCompatibilityTest {
+
+    private HikariDataSource ds;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        ds = TestDb.createEmpty(4);
+    }
+
+    @AfterEach
+    void tearDown() {
+        ds.close();
+    }
+
+    @Test
+    void tablesThatANewerVersionOnlyAddedToAreFine() throws SQLException {
+        SchemaMigrator.migrate(ds);
+        run("INSERT INTO varde.schema_version (version, needs, module, description) VALUES (900, 1, 'varde-core', 'only adds')");
+
+        try (Varde varde = varde(true)) {
+            varde.start();
+            assertThat(varde.isRunning()).isTrue();
+        }
+    }
+
+    @Test
+    void refusesTablesThatANewerVersionChanged() throws SQLException {
+        SchemaMigrator.migrate(ds);
+        run("INSERT INTO varde.schema_version (version, needs, module, description) VALUES (900, 900, 'varde-core', 'breaks')");
+
+        try (Varde varde = varde(true)) {
+            assertThatThrownBy(varde::start).isInstanceOf(VardeSetupException.class)
+                .hasMessage("A newer version of varde-core has changed the tables in the schema \"varde\" (script 900), and this version, "
+                    + "which knows them up to script 1, can't work with them. Upgrade this application.");
+            assertThat(varde.isRunning()).isFalse();
+        }
+    }
+
+    @Test
+    void aModuleThatThisNodeDoesNotHaveMayChangeItsTables() throws SQLException {
+        SchemaMigrator.migrate(ds);
+        run("INSERT INTO varde.schema_version (version, needs, module, description) VALUES (900, 900, 'varde-other', 'breaks')");
+
+        try (Varde varde = varde(true)) {
+            varde.start();
+            assertThat(varde.isRunning()).isTrue();
+        }
+    }
+
+    @Test
+    void saysWhichScriptsHaveNotRun() throws SQLException {
+        try (Varde varde = varde(false)) {
+            assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
+                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql.");
+                assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
+            });
+
+            SchemaMigrator.migrate(ds);
+            varde.start();
+            assertThat(varde.isRunning()).isTrue();
+        }
+    }
+
+    @Test
+    void refusesTheTablesOfAnOldVersionAlsoWhenItDoesNotMigrate() throws SQLException {
+        run("CREATE SCHEMA varde; CREATE TABLE varde.dead_letter (id bigint); CREATE TABLE varde.schema_version (version int)");
+
+        try (Varde varde = varde(false)) {
+            assertThatThrownBy(varde::start).isInstanceOf(VardeSetupException.class)
+                .hasMessageStartingWith("This database has the schema of Varde 0.2 or older");
+        }
+    }
+
+    private Varde varde(boolean migrate) {
+        return Varde.builder(ds).nodeName("node").migrateSchema(migrate).listenNotifications(false).build();
+    }
+
+    private void run(String sql) throws SQLException {
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+}

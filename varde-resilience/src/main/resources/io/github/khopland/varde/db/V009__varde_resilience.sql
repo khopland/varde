@@ -8,6 +8,6 @@ CREATE TABLE IF NOT EXISTS varde.rate_limit_bucket (
     last_granted integer NOT NULL DEFAULT 0
 ) WITH (fillfactor = 50);
 
-INSERT INTO varde.schema_version (version, description)
-VALUES (9, 'varde-resilience tables')
+INSERT INTO varde.schema_version (version, needs, module, description)
+VALUES (9, 9, 'varde-resilience', 'varde-resilience tables')
 ON CONFLICT (version) DO NOTHING;

@@ -8,6 +8,11 @@ import io.github.khopland.varde.engine.SchemaScripts;
 public final class FeedSchemaScripts implements SchemaScripts {
 
     @Override
+    public String module() {
+        return "varde-feed";
+    }
+
+    @Override
     public List<String> scriptNames() {
         return List.of("V003__varde_feed.sql");
     }

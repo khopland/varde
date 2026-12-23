@@ -1,5 +1,6 @@
 package io.github.khopland.varde.junit;
 
+import io.github.khopland.varde.SchemaMigrator;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,8 +15,6 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.engine.SchemaMigrator;
-import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
@@ -105,7 +104,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         Varde engine = builder.build();
         try {
             if (ownedDatabase != null && !"varde".equals(engine.schema())) {
-                SchemaMigrator.migrate(ds, SqlSchema.of(engine.schema()));
+                SchemaMigrator.migrate(ds, engine.schema());
             }
             clock.attach(engine);
             VardeTester tester = VardeTester.of(List.of(engine), clock::advance, clock::reset);

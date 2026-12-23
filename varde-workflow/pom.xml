@@ -15,6 +15,7 @@
   <description>Experimental. Batch-capable durable pipelines and workflows for Varde, stored in Postgres next to the task queue.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.workflow</varde.module.name>
   </properties>
 

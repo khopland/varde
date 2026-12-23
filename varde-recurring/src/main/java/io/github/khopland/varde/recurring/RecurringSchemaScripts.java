@@ -8,6 +8,11 @@ import io.github.khopland.varde.engine.SchemaScripts;
 public final class RecurringSchemaScripts implements SchemaScripts {
 
     @Override
+    public String module() {
+        return "varde-recurring";
+    }
+
+    @Override
     public List<String> scriptNames() {
         return List.of("V002__varde_recurring.sql");
     }

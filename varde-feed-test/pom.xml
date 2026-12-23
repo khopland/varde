@@ -15,6 +15,7 @@
   <description>Experimental. In-memory test feeds and TCKs for Varde Feed sources.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.feed.test</varde.module.name>
   </properties>
 

@@ -104,13 +104,22 @@ version is recorded in `varde.schema_version`. To do it yourself, set `varde.mig
 - **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`
   (`io/github/khopland/varde/db/liquibase/varde-changelog.xml`). It includes one changelog per script from each
   module's jar.
-- **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script(SqlSchema.of("orders_q"))`, or call
+- **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script("orders_q")`, or call
   `SchemaMigrator.migrate(dataSource, "orders_q")`. The bundled scripts name `varde` directly, so Flyway and Liquibase
   only work for the default schema.
 
 Once the tables exist, the engine needs no DDL rights.
 
-Varde 0.3 has a new schema and does not migrate tables of an older version: it refuses to start on them. Let the old
+### Upgrading
+
+From 0.3.0 on, every release works with the tables of the release before it, and the two can run at the same time. So upgrade
+one release at a time, with an ordinary rolling deploy: the first new node migrates the schema while old ones go on.
+
+A node checks the tables when it starts, also with `migrate-schema=false`. It refuses to start if a script has not run yet, or
+if a newer version has changed the tables in a way that it can't deal with, and says which. A rollback to the release before
+therefore either works or fails at once.
+
+Varde 0.3 itself has a new schema and does not migrate tables of an older version: it refuses to start on them. Let the old
 version finish its tasks, then drop the schema (`DROP SCHEMA varde CASCADE`) or give the new version another one with
 `varde.schema`.
 

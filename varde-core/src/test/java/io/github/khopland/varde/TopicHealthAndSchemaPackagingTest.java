@@ -3,7 +3,6 @@ package io.github.khopland.varde;
 import java.io.InputStream;
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import io.github.khopland.varde.engine.SchemaMigrator;
 
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;

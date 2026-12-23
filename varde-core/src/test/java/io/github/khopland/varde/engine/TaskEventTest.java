@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.khopland.varde.SchemaMigrator;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;

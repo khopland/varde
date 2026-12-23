@@ -8,6 +8,11 @@ import io.github.khopland.varde.engine.SchemaScripts;
 public final class ResilienceSchemaScripts implements SchemaScripts {
 
     @Override
+    public String module() {
+        return "varde-resilience";
+    }
+
+    @Override
     public List<String> scriptNames() {
         return List.of("V009__varde_resilience.sql");
     }

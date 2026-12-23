@@ -62,6 +62,6 @@ CREATE TABLE IF NOT EXISTS varde.feed_event (
     PRIMARY KEY (log, position)
 );
 
-INSERT INTO varde.schema_version (version, description)
-VALUES (3, 'varde-feed tables')
+INSERT INTO varde.schema_version (version, needs, module, description)
+VALUES (3, 3, 'varde-feed', 'varde-feed tables')
 ON CONFLICT (version) DO NOTHING;

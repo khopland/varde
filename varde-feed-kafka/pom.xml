@@ -15,6 +15,7 @@
   <description>Experimental. Kafka topic feed source for Varde: Varde-managed Postgres offsets per partition, seekable and replayable.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.feed.kafka</varde.module.name>
   </properties>
 

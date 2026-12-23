@@ -2,6 +2,7 @@ package io.github.khopland.varde;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,9 +23,15 @@ public interface Task<T> {
 
     String identifier();
 
-    /** Stable key across retries of this task, suitable for external idempotency headers. */
+    /**
+     * A key for other systems, such as an {@code Idempotency-Key} header, so that they do the work of this task once. It
+     * stays the same when the task is retried and when it is revived from a dead letter. A replayed task gets a new one,
+     * and so does one that is revived with another payload.
+     *
+     * <p>It includes when the task was pushed, because ids start over in a new or restored database.
+     */
     default String idempotencyKey() {
-        return topic() + ":" + id();
+        return topic() + ":" + id() + ":" + ChronoUnit.MICROS.between(Instant.EPOCH, createdAt());
     }
 
     /** Parent task id when this task was pushed from another task's handler or replayed, or null. */

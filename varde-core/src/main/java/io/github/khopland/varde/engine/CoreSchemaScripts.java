@@ -6,6 +6,11 @@ import java.util.List;
 public final class CoreSchemaScripts implements SchemaScripts {
 
     @Override
+    public String module() {
+        return "varde-core";
+    }
+
+    @Override
     public List<String> scriptNames() {
         return List.of("V001__varde_schema.sql");
     }

@@ -57,6 +57,8 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>25</maven.compiler.release>
     <!-- Match GitHub Actions 2-vCPU runners locally by default; -Pstress narrows this to 1. -->
+    <!-- The release that the api-check profile compares the public API with. RELEASING.md says when to raise it. -->
+    <varde.api.baseline>0.2.0</varde.api.baseline>
     <varde.test.cpus>2</varde.test.cpus>
     <varde.test.forks>1</varde.test.forks>
     <!-- Release profile: true builds the Central bundle without uploading it, to check it locally. -->
@@ -357,6 +359,11 @@
           <version>0.12.0</version>
         </plugin>
         <plugin>
+          <groupId>com.github.siom79.japicmp</groupId>
+          <artifactId>japicmp-maven-plugin</artifactId>
+          <version>1.0.0</version>
+        </plugin>
+        <plugin>
           <groupId>org.codehaus.mojo</groupId>
           <artifactId>exec-maven-plugin</artifactId>
           <version>3.8.0</version>
@@ -450,6 +457,52 @@
             </plugin>
           </plugins>
         </pluginManagement>
+      </build>
+    </profile>
+    <!--
+      Compares the public API with the release before, and writes what changed to target/japicmp in each module. From 1.0
+      on, the build fails if a minor or patch version breaks it. The engine package and the experimental modules, which
+      set japicmp.skip, may change at any time.
+    -->
+    <profile>
+      <id>api-check</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>com.github.siom79.japicmp</groupId>
+            <artifactId>japicmp-maven-plugin</artifactId>
+            <configuration>
+              <oldVersion>
+                <dependency>
+                  <groupId>${project.groupId}</groupId>
+                  <artifactId>${project.artifactId}</artifactId>
+                  <version>${varde.api.baseline}</version>
+                </dependency>
+              </oldVersion>
+              <parameter>
+                <onlyModified>true</onlyModified>
+                <excludes>
+                  <exclude>io.github.khopland.varde.engine</exclude>
+                </excludes>
+                <breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
+                <ignoreMissingOldVersion>true</ignoreMissingOldVersion>
+                <ignoreMissingClasses>true</ignoreMissingClasses>
+                <skipPomModules>true</skipPomModules>
+              </parameter>
+              <skipHtmlReport>true</skipHtmlReport>
+              <skipXmlReport>true</skipXmlReport>
+            </configuration>
+            <executions>
+              <execution>
+                <id>compare-api</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>cmp</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
       </build>
     </profile>
     <!--

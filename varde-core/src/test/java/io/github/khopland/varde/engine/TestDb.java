@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SchemaMigrator;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;

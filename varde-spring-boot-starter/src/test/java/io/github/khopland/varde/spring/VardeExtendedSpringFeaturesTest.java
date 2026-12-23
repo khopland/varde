@@ -172,7 +172,7 @@ class VardeExtendedSpringFeaturesTest {
                 assertThat(ctx).hasNotFailed();
                 Varde varde = ctx.getBean(Varde.class);
                 // Topic override start-paused=false wins over global start-new-topics-paused=true
-                VardeAdmin.TopicInfo info = varde.admin().topics().stream()
+                VardeAdmin.TopicInfo info = varde.admin().cluster().topics().stream()
                     .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isFalse();
@@ -194,7 +194,7 @@ class VardeExtendedSpringFeaturesTest {
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 Varde varde = ctx.getBean(Varde.class);
-                VardeAdmin.TopicInfo info = varde.admin().topics().stream()
+                VardeAdmin.TopicInfo info = varde.admin().cluster().topics().stream()
                     .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isTrue();

@@ -88,7 +88,7 @@ final class EngineHealth {
             return;
         }
         Map<String, VardeAdmin.TopicQueueSnapshot> snapshots = new TreeMap<>();
-        admin.queueSnapshots().forEach(s -> snapshots.put(s.topic(), s));
+        admin.cluster().queueSnapshots().forEach(s -> snapshots.put(s.topic(), s));
         policies.forEach((topic, policy) -> {
             VardeAdmin.TopicQueueSnapshot queue = snapshots.get(topic);
             if (queue != null) {

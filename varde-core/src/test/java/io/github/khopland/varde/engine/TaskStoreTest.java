@@ -354,7 +354,7 @@ class TaskStoreTest {
     void theSchemaHasNoFunctionsAndItsIndexesAreReported() throws SQLException {
         assertThat(count("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'varde'")).isZero();
         long indexes = count("SELECT count(*) FROM pg_indexes WHERE schemaname = 'varde' AND tablename = 'run_queue'");
-        assertThat(engine.admin().indexStats()).hasSize((int) indexes)
+        assertThat(engine.admin().cluster().indexStats()).hasSize((int) indexes)
             .allSatisfy(index -> {
                 assertThat(index.valid()).isTrue();
                 assertThat(index.estimatedBloat()).isBetween(0.0, 1.0);

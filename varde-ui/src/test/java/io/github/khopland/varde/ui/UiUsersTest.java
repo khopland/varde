@@ -117,7 +117,7 @@ class UiUsersTest {
         assertThat(discarded.discardReason()).isEqualTo("duplicate");
         assertThat(discarded.discardedBy()).isEqualTo("anna");
         VardeAdmin.TopicInfo mail =
-            ext.varde().admin().topics().stream().filter(topic -> topic.name().equals("mail")).findFirst().orElseThrow();
+            ext.varde().admin().cluster().topics().stream().filter(topic -> topic.name().equals("mail")).findFirst().orElseThrow();
         assertThat(mail.pausedReason()).isEqualTo("outage");
         assertThat(mail.pausedBy()).isEqualTo("anna");
     }

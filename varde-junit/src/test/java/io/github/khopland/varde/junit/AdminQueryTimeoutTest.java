@@ -42,7 +42,7 @@ class AdminQueryTimeoutTest {
         }
 
         assertThat(impatient.topic(SlowTopic.class).stats().ready()).isEqualTo(1);
-        assertThat(impatient.indexStats()).isNotEmpty();
+        assertThat(impatient.cluster().indexStats()).isNotEmpty();
         assertThat(impatient.tasks(pushed.taskId()).cancel()).isEqualTo(1);
     }
 

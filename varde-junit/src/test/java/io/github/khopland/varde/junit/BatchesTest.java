@@ -365,17 +365,17 @@ class BatchesTest {
         long first = openBatch("first");
         long second = openBatch("second");
         batches().seal(first);
-        assertThat(ext.varde().admin().batches(false, null, 10)).extracting(BatchInfo::batchId)
+        assertThat(ext.varde().admin().batches().list(false, null, 10)).extracting(BatchInfo::batchId)
             .containsExactly(second, first);
-        assertThat(ext.varde().admin().batches(true, null, 10)).extracting(BatchInfo::batchId)
+        assertThat(ext.varde().admin().batches().list(true, null, 10)).extracting(BatchInfo::batchId)
             .containsExactly(second);
-        assertThat(ext.varde().admin().batches(false, second, 10)).extracting(BatchInfo::batchId)
+        assertThat(ext.varde().admin().batches().list(false, second, 10)).extracting(BatchInfo::batchId)
             .containsExactly(first);
-        BatchInfo info = ext.varde().admin().batch(second).orElseThrow();
+        BatchInfo info = ext.varde().admin().batches().get(second).orElseThrow();
         assertThat(info.name()).isEqualTo("second");
         assertThat(info.onCompleteTopic()).isEqualTo("batch-done");
         assertThat(info.onCompleteIdentifier()).isEqualTo("second-done");
-        assertThat(ext.varde().admin().cancelBatch(second)).isTrue();
+        assertThat(ext.varde().admin().batches().cancel(second)).isTrue();
     }
 
     @Test

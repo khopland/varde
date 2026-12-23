@@ -77,17 +77,17 @@ final class TasksUiHandler implements UiEndpoint {
             case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));
             case "history" -> history(admin.history(), call);
             case "topics" -> UiAnswer.ok(UiJson.topics(topicSummaries()));
-            case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.queueSnapshots()));
-            case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.indexStats()));
-            case "rate-limits" -> UiAnswer.ok(UiJson.rateLimits(admin.rateLimits()));
-            case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.nodes()));
+            case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.cluster().queueSnapshots()));
+            case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.cluster().indexStats()));
+            case "rate-limits" -> UiAnswer.ok(UiJson.rateLimits(admin.cluster().rateLimits()));
+            case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.cluster().nodes()));
             case "schedules" -> UiAnswer.ok(tables().recurring() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
             case "batches" -> {
                 String before = call.param("before");
-                yield UiAnswer.ok(UiJson.batches(admin.batches("true".equals(call.param("running")),
+                yield UiAnswer.ok(UiJson.batches(admin.batches().list("true".equals(call.param("running")),
                     before == null ? null : Long.valueOf(before), call.limit(100))));
             }
-            case "batches/*" -> found(admin.batch(call.id()).map(UiJson::batch));
+            case "batches/*" -> found(admin.batches().get(call.id()).map(UiJson::batch));
             case "feeds" -> UiAnswer.ok(tables().feed() ? feeds.list() : "[]");
             case "feeds/*" -> found(tables().feed() ? Optional.ofNullable(feeds.detail(call.name())) : Optional.empty());
             case "tasks/*" -> call.name().equals("search") ? search(call) : found(admin.find(call.id())
@@ -175,7 +175,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "tasks/*/suspend" -> UiAnswer.done("suspended", admin.tasks(call.id()).suspend(call.reason()));
             case "tasks/*/resume" -> UiAnswer.done("resumed", admin.tasks(call.id()).resume());
             case "tasks/*/run-now" -> UiAnswer.done("promoted", admin.tasks(call.id()).runNow());
-            case "batches/*/cancel" -> UiAnswer.done("cancelled", admin.cancelBatch(call.id()));
+            case "batches/*/cancel" -> UiAnswer.done("cancelled", admin.batches().cancel(call.id()));
             case "topics/*/dead-letters/revive" -> UiAnswer.done("revived", admin.tasks(deadLetters(call)).revive());
             case "topics/*/dead-letters/discard" ->
                 UiAnswer.done("discarded", admin.tasks(deadLetters(call)).discard(call.reason(), by));

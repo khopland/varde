@@ -217,7 +217,7 @@ class VardeTesterTest {
             assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
-        assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
+        assertThat(admin.cluster().topics()).noneMatch(VardeAdmin.TopicInfo::paused);
         assertThat(tester.captured()).isEmpty();
         assertThat(ext.clockOffset()).isZero();
 

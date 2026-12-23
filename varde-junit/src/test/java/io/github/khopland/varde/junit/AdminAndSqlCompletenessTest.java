@@ -165,7 +165,7 @@ class AdminAndSqlCompletenessTest {
         assertThat(admin.topic(PausableTopic.class).pause()).isTrue();
         assertThat(admin.topic(PausableTopic.class).pause()).isFalse(); // already paused
 
-        assertThat(admin.topics())
+        assertThat(admin.cluster().topics())
             .filteredOn(t -> t.name().equals("admin-pausable"))
             .singleElement()
             .satisfies(t -> {
@@ -243,7 +243,7 @@ class AdminAndSqlCompletenessTest {
             assertThat(search).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());
 
             // nodes()
-            assertThat(ext.varde().admin().nodes()).anySatisfy(n -> assertThat(n.alive()).isTrue());
+            assertThat(ext.varde().admin().cluster().nodes()).anySatisfy(n -> assertThat(n.alive()).isTrue());
 
             // Direct SQL check on varde.task_view
             try (Connection conn = ext.dataSource().getConnection();

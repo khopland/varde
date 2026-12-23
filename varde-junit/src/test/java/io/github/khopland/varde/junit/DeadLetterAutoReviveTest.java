@@ -150,7 +150,7 @@ class DeadLetterAutoReviveTest {
 
     @Test
     void topicInfoExposesPolicyAndSameVersionConflictRejectsDifferentAutoRevive() throws Exception {
-        VardeAdmin.TopicInfo info = ext.varde().admin().topics().stream()
+        VardeAdmin.TopicInfo info = ext.varde().admin().cluster().topics().stream()
             .filter(t -> t.name().equals("ar-capped"))
             .findFirst()
             .orElseThrow();

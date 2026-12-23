@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -54,9 +55,9 @@ class MicrometerPolishRegressionTest {
         AtomicInteger snapshotCalls = new AtomicInteger();
         AtomicReference<RuntimeException> failWith = new AtomicReference<>();
 
-        VardeAdmin fakeAdmin = (VardeAdmin) Proxy.newProxyInstance(
-            VardeAdmin.class.getClassLoader(),
-            new Class<?>[]{VardeAdmin.class},
+        ClusterAdmin fakeCluster = (ClusterAdmin) Proxy.newProxyInstance(
+            ClusterAdmin.class.getClassLoader(),
+            new Class<?>[]{ClusterAdmin.class},
             (_, method, _) -> switch (method.getName()) {
                 case "queueSnapshots" -> {
                     snapshotCalls.incrementAndGet();
@@ -73,6 +74,13 @@ class MicrometerPolishRegressionTest {
                     new VardeAdmin.IndexStats("run_queue_pkey_ccnew1", 2048L, 0.01, false),
                     new VardeAdmin.IndexStats("run_queue_pkey_ccold", 512L, 0.2, false)
                 );
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        VardeAdmin fakeAdmin = (VardeAdmin) Proxy.newProxyInstance(
+            VardeAdmin.class.getClassLoader(),
+            new Class<?>[]{VardeAdmin.class},
+            (_, method, _) -> switch (method.getName()) {
+                case "cluster" -> fakeCluster;
                 default -> throw new UnsupportedOperationException(method.getName());
             });
 

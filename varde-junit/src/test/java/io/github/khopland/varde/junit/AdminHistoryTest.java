@@ -177,8 +177,8 @@ class AdminHistoryTest {
             List.of(TaskDraft.of(Orders.class, "a", "ok"), TaskDraft.of(Mail.class, "b", "ok")), TaskDraft.of(Mail.class, "done", "ok"))
             .batchId();
         long member = admin().searchByIdentifier("b", 1).getFirst().taskId();
-        assertThat(kari().cancelBatch(batch)).isTrue();
-        assertThat(kari().cancelBatch(batch)).isFalse();
+        assertThat(kari().batches().cancel(batch)).isTrue();
+        assertThat(kari().batches().cancel(batch)).isFalse();
 
         assertThat(admin().history().ofTask(member, null, 100)).isEqualTo(all());
         assertThat(only()).satisfies(action -> {
@@ -204,10 +204,10 @@ class AdminHistoryTest {
         assertThat(all()).extracting(AdminAction::kind, AdminAction::who).containsExactly(
             tuple(Kind.RESUME_TOPIC, null), tuple(Kind.DISCARD, "kari"), tuple(Kind.SET_RATE_LIMIT, "kari"),
             tuple(Kind.SET_RATE_LIMIT, "ola"), tuple(Kind.PAUSE_TOPIC, "kari"), tuple(Kind.PAUSE_TOPIC, "kari"));
-        assertThat(admin().rateLimits()).extracting(VardeAdmin.RateLimitOverride::updatedBy).containsExactly("ola", "kari");
+        assertThat(admin().cluster().rateLimits()).extracting(VardeAdmin.RateLimitOverride::updatedBy).containsExactly("ola", "kari");
         assertThat(admin().searchByIdentifier("a", 1).getFirst().discardedBy()).isEqualTo("kari");
         kari().topic(Mail.class).pause(null, "ola");
-        assertThat(admin().topics()).filteredOn(topic -> topic.pausedAt() != null)
+        assertThat(admin().cluster().topics()).filteredOn(topic -> topic.pausedAt() != null)
             .extracting(VardeAdmin.TopicInfo::name, VardeAdmin.TopicInfo::pausedBy)
             .containsExactlyInAnyOrder(tuple("hist-orders", "kari"), tuple("hist-mail", "ola"));
         assertThatThrownBy(() -> admin().by(" ")).isInstanceOf(IllegalArgumentException.class);

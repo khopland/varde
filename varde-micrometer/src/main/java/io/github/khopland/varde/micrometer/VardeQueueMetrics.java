@@ -23,7 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Cached per-topic queue depth and SLA age gauges backed by {@link VardeAdmin#queueSnapshots()}.
+ * Cached per-topic queue depth and SLA age gauges backed by {@link io.github.khopland.varde.ClusterAdmin#queueSnapshots()}.
  *
  * <p>Refreshes on a dedicated daemon scheduler with a bounded query timeout and adaptive backoff
  * ({@code max(refreshInterval, lastDuration * backoffFactor)}, clamped to {@code maxRefreshInterval}) so
@@ -165,7 +165,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
                 return null;
             }
             VardeAdmin admin = adminForRefresh();
-            List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.queueSnapshots();
+            List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
             Map<String, VardeAdmin.TopicQueueSnapshot> byTopic = new HashMap<>(snapshots.size() * 2);
             for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
                 byTopic.put(s.topic(), s);
@@ -220,7 +220,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
     ) {
         try {
             Map<String, VardeAdmin.IndexStats> byName = new HashMap<>();
-            for (VardeAdmin.IndexStats i : admin.indexStats()) {
+            for (VardeAdmin.IndexStats i : admin.cluster().indexStats()) {
                 if (TRANSIENT_REINDEX_SUFFIX.matcher(i.name()).find()) {
                     continue;
                 }

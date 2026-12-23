@@ -414,7 +414,7 @@ class RateLimitTest {
         void persistsAndSyncsLiveOverridesFromPostgres() {
             VardeAdmin admin = ext.varde().admin();
             String topicName = SpecResolver.topicName(RlDbOverrideTopic.class);
-            assertThat(admin.rateLimits()).isEmpty();
+            assertThat(admin.cluster().rateLimits()).isEmpty();
             assertThat(limit.hasOverride(topicName)).isFalse();
 
             VardeAdmin.RateLimitOverride saved = admin.topic(RlDbOverrideTopic.class).setRateLimit(5, Duration.ofSeconds(2), 3);
@@ -422,7 +422,7 @@ class RateLimitTest {
             assertThat(saved.permits()).isEqualTo(5);
             assertThat(saved.per()).isEqualTo(Duration.ofSeconds(2));
             assertThat(saved.burst()).isEqualTo(3);
-            assertThat(admin.rateLimits()).containsExactly(saved);
+            assertThat(admin.cluster().rateLimits()).containsExactly(saved);
 
             limit.refreshOverrides();
             assertThat(limit.hasOverride(topicName)).isTrue();
@@ -430,7 +430,7 @@ class RateLimitTest {
 
             assertThat(admin.topic(RlDbOverrideTopic.class).clearRateLimit()).isTrue();
             assertThat(admin.topic(RlDbOverrideTopic.class).clearRateLimit()).isFalse();
-            assertThat(admin.rateLimits()).isEmpty();
+            assertThat(admin.cluster().rateLimits()).isEmpty();
 
             limit.refreshOverrides();
             assertThat(limit.hasOverride(topicName)).isFalse();

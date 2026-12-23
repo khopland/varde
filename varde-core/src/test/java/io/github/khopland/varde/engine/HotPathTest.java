@@ -229,7 +229,8 @@ class HotPathTest {
             lease.suspectLost = true; // so that it looks
             for (int heartbeats = 1; heartbeats <= 10; heartbeats++) {
                 lease.heartbeat();
-                if (TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE node_id = " + lease.id) == 0) {
+                // Once it is back, a worker may claim it again at once, which raises its claims
+                if (TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE claims = 1 AND node_id = " + lease.id) == 0) {
                     return heartbeats;
                 }
             }

@@ -33,6 +33,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.EncodedPusher;
+import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -103,7 +104,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
         this.pusher = new EncodedPusher(clockOffsetSupplier);
-        this.observer = Objects.requireNonNull(observer, "observer");
+        this.observer = SchedulerObserver.composite(List.of(Objects.requireNonNull(observer, "observer")));
     }
 
     public void start() {
@@ -489,9 +490,7 @@ public final class VardeScheduler implements AutoCloseable {
                             firedEvents.add(new FiredEvent(name, topicName, System.nanoTime() - rowStarted));
                             fired++;
                         } catch (Throwable rowErr) {
-                            if (rowErr instanceof VirtualMachineError && !(rowErr instanceof StackOverflowError)) {
-                                throw rowErr;
-                            }
+                            EngineSupport.rethrowFatal(rowErr);
                             log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
                                 name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
                             conn.rollback(sp);
@@ -615,9 +614,10 @@ public final class VardeScheduler implements AutoCloseable {
                     // One more, because the fraction was cut off: waking early would find nothing due
                     sleepMs = Math.clamp(untilNext + 1, MIN_SLEEP_MS, MAX_SLEEP_MS);
                 }
-            } catch (RuntimeException e) {
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
                 if (!closed.get()) {
-                    log.warn("Recurring scheduler cycle failed: {}", e.getMessage());
+                    log.warn("Recurring scheduler cycle failed: {}", t.toString());
                     sleepMs = 1_000L;
                 }
             }

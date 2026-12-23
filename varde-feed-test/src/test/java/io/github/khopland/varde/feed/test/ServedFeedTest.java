@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 import io.github.khopland.varde.feed.FeedResponse;
 import io.github.khopland.varde.feed.FeedPublication;
@@ -20,6 +21,9 @@ import io.github.khopland.varde.feed.web.AtomFormat;
 import io.github.khopland.varde.feed.web.FeedItem;
 import io.github.khopland.varde.feed.web.ItemCursor;
 import io.github.khopland.varde.feed.web.JsonFeedFormat;
+import io.github.khopland.varde.feed.web.PublishedEntry;
+import io.github.khopland.varde.feed.web.PublishedFeedSource;
+import io.github.khopland.varde.feed.web.SequenceJsonFormat;
 import io.github.khopland.varde.feed.web.WebFeedSource;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -52,6 +56,7 @@ final class ServedFeedTest {
             .serve("/bare.atom", AtomFormat.of("Bare", (_, item) -> item))
             .serve("/html.atom", AtomFormat.<String>of("Html", (event, item) -> item.content("<b>" + event.value() + "</b>"))
                 .withHtmlContent().withAuthor("Ann").withId("tag:example.com,2026:releases"))
+            .serve("/releases", SequenceJsonFormat.of())
             .eventsPerDocument(3))
         .overrideFeedOptions("releases-to-list", o -> o.pollInterval(Duration.ofHours(1)))
         .build();
@@ -112,6 +117,18 @@ final class ServedFeedTest {
             assertThat(reader.read("0", ItemCursor.BEGINNING, 1).entries().getFirst().content()).startsWith("<b>v1");
         }
         assertThat(get("/releases.json?token=a%20b", null).body()).contains("token=a%20b&before=");
+    }
+
+    @Test
+    void aPageMayBeLargerThanWhatIsServedAtOnce() throws Exception {
+        releases.appendAll(IntStream.rangeClosed(1, 1_001).mapToObj(i -> "v" + i).toList(), _ -> null);
+        try (PublishedFeedSource<String> reader = PublishedFeedSource.of(base + "/releases", String.class)) {
+            Page<PublishedEntry<String>, Long> first = reader.read("0", 0L, 5_000);
+            assertThat(first.entries()).hasSize(1_000);
+            assertThat(first.more()).isTrue();
+            assertThat(reader.read("0", first.next(), 5_000).entries()).extracting(PublishedEntry::payload).containsExactly("v1001");
+            assertThat(reader.readBackward("0", 1_001L, 5_000).entries()).hasSize(1_000);
+        }
     }
 
     @Test

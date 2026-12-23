@@ -191,7 +191,7 @@ final class Committer<T> {
     }
 
     /** Another node took one of the keys first; the unique index let only one of us have it. */
-    private static boolean lostRace(RuntimeException e) {
+    private static boolean lostRace(Throwable e) {
         return EngineSupport.hasSqlState(e, PSQLState.UNIQUE_VIOLATION.getState());
     }
 
@@ -208,26 +208,29 @@ final class Committer<T> {
                 Claim claim = claim(limit);
                 try {
                     return turn(claim, commitOnce(done, contexts, hooks, claim));
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {
+                    EngineSupport.rethrowFatal(e);
                     engine.lease.suspectLost |= !lostRace(e);
                     VardeEngine.log.debug("Commit with a claim failed on topic {}, trying without: {}", worker.topic, e.getMessage());
                 }
             }
             commitOnce(done, contexts, hooks, null);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) { // a hook of the application may throw anything
+            EngineSupport.rethrowFatal(e);
             if (done.size() == 1 || !engine.mayCommit()) {
                 lost(done, start, e);
                 throw e;
             }
             VardeEngine.log.warn("Batch commit failed on topic {} ({}); committing its {} tasks one by one",
-                worker.topic, e.getMessage(), done.size());
+                worker.topic, e.toString(), done.size());
             for (ActiveTaskHandle<T> task : done) {
                 List<ActiveTaskHandle<T>> one = List.of(task);
                 long taskStart = System.nanoTime();
                 try {
                     commitOnce(one, contexts, contexts != null ? contexts.commitHooks(succeeded(one)) : List.of(), null);
-                } catch (RuntimeException failure) {
-                    VardeEngine.log.warn("Failed to commit task {} on topic {}: {}", task.id(), worker.topic, failure.getMessage());
+                } catch (Throwable failure) {
+                    EngineSupport.rethrowFatal(failure);
+                    VardeEngine.log.warn("Failed to commit task {} on topic {}: {}", task.id(), worker.topic, failure.toString());
                     lost(one, taskStart, failure);
                 }
             }
@@ -352,14 +355,14 @@ final class Committer<T> {
         return new VardeException("Claim fenced: task " + task.id() + " is no longer owned by this node");
     }
 
-    private void lost(List<ActiveTaskHandle<T>> tasks, long start, RuntimeException cause) {
+    private void lost(List<ActiveTaskHandle<T>> tasks, long start, Throwable cause) {
         engine.lease.suspectLost = true;
         report(tasks, Map.of(), start, cause);
     }
 
     /** Tells the housekeeper about retries, and observers and the health window about every task. */
     private void report(
-        List<ActiveTaskHandle<T>> tasks, Map<Long, Settled> settled, long start, @Nullable RuntimeException failure
+        List<ActiveTaskHandle<T>> tasks, Map<Long, Settled> settled, long start, @Nullable Throwable failure
     ) {
         Duration commit = Duration.ofNanos(System.nanoTime() - start);
         long succeeded = 0;
@@ -394,7 +397,7 @@ final class Committer<T> {
 
     private static TaskEvent event(
         ActiveTaskHandle<?> task, TaskEvent.Run run, Decision decision, @Nullable Settled result, Duration commit,
-        @Nullable RuntimeException failure
+        @Nullable Throwable failure
     ) {
         Duration handler = Duration.ofNanos(task.durationNanos);
         String step = task.step();

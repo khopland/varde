@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -31,6 +32,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.transaction.ConfigurableTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -46,6 +49,22 @@ import tools.jackson.databind.json.JsonMapper;
 @EnableConfigurationProperties(VardeProperties.class)
 @ImportRuntimeHints(VardeRuntimeHints.class)
 public class VardeAutoConfiguration {
+
+    /** Lets a push from an after-commit callback commit by itself, whichever transaction manager the callback is from. */
+    @Bean
+    static TransactionManagerWatcher vardeTransactionManagerWatcher() {
+        return new TransactionManagerWatcher();
+    }
+
+    static final class TransactionManagerWatcher implements BeanPostProcessor {
+        @Override
+        public Object postProcessBeforeInitialization(Object bean, String beanName) {
+            if (bean instanceof PlatformTransactionManager && bean instanceof ConfigurableTransactionManager manager) {
+                SpringTransactionBinding.watch(manager);
+            }
+            return bean;
+        }
+    }
 
     @Bean
     @ConditionalOnMissingBean

@@ -2,7 +2,7 @@ package io.github.khopland.varde.feed;
 
 /**
  * Told of every page a feed reads, for metrics and tracing. Register it on
- * {@link VardeFeeds.Builder#observer(FeedObserver)}.
+ * {@link VardeFeeds.Builder#observer(FeedObserver)}. What it throws is logged at debug level and otherwise ignored.
  */
 public interface FeedObserver {
 

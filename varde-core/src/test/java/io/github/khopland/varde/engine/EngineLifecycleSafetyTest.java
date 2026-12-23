@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -30,6 +31,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -106,6 +108,33 @@ class EngineLifecycleSafetyTest {
                 Thread.sleep(20);
             }
             assertThat(ticks.get()).as("one tick per interval").isGreaterThanOrEqualTo(3);
+            assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
+        }
+    }
+
+    @Test
+    void heartbeatsGoOnAfterAnErrorInTheDataSource() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        AtomicBoolean started = new AtomicBoolean();
+        probe.before = _ -> {
+            if (started.getAndSet(false)) {
+                throw new NoClassDefFoundError("com/example/Missing");
+            }
+        };
+        List<Boolean> beats = new CopyOnWriteArrayList<>();
+        try (Varde varde = builder("life-error")
+            .heartbeatInterval(Duration.ofMillis(100))
+            .heartbeatDataSource(probe.wrap(ds))
+            .observer(new VardeObserver() {
+                @Override
+                public void onHeartbeat(boolean alive, Duration duration) {
+                    beats.add(alive);
+                }
+            })
+            .build()) {
+            varde.start();
+            started.set(true);
+            await(() -> beats.contains(false) && beats.getLast());
             assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
         }
     }

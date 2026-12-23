@@ -82,8 +82,11 @@ deduplicating the key after its window has ended, as `dedupKey(key)` does. Windo
 `varde.task_outcome` keeps the key taken until housekeeping deletes it after the window. Pushes without a window write
 nothing extra.
 
-With the Spring starter, a push joins the active `@Transactional`. Elsewhere, use `varde.on(connection)` and call
-`afterCommit()` on it once you have committed. Without that call, workers find the tasks on their next poll.
+With the Spring starter, a push joins the active `@Transactional`. A push from an `afterCommit` callback comes too late for
+that, so it commits by itself. This works for every transaction manager that is a bean; for any other, call
+`SpringTransactionBinding.watch(transactionManager)` once, or such a push may be lost. Without Spring, use
+`varde.on(connection)` and call `afterCommit()` on it once you have committed. Without that call, workers find the tasks on
+their next poll.
 
 **Withdrawing work.** `varde.cancelPending(topic, identifier)` cancels every ready or scheduled task for the identifier
 that was never claimed, in your transaction, and returns how many. Tasks that ran before, including those waiting to

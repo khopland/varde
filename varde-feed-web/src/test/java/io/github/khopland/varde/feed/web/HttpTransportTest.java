@@ -3,6 +3,7 @@ package io.github.khopland.varde.feed.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +32,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** A source reads with any HTTP client, here {@link HttpURLConnection}, and keeps what it promises whatever the client does. */
 @Timeout(60)
@@ -61,13 +64,13 @@ class HttpTransportTest {
 
                 @Override
                 public void close() throws IOException {
+                    if (closed.compareAndSet(false, true)) {
+                        open.decrementAndGet();
+                    }
                     try {
                         in.transferTo(OutputStream.nullOutputStream());
                     } finally {
                         in.close();
-                        if (closed.compareAndSet(false, true)) {
-                            open.decrementAndGet();
-                        }
                     }
                 }
             });
@@ -183,6 +186,47 @@ class HttpTransportTest {
             });
             assertThat(interrupted).as("the task goes on after the failure").isFalse();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAnswerThatStopsHalfwayTimesOut(boolean givenClient) throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        own.on("/api", exchange -> {
+            exchange.sendResponseHeaders(200, 1_000);
+            exchange.getResponseBody().write('[');
+            exchange.getResponseBody().flush();
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                // The server stops
+            }
+        });
+        HttpOption client = givenClient ? HttpOption.transport(signing) : HttpOption.maxSize(10_000);
+        try (HttpApiSource<String, Long> api = HttpApiSource.of((_, _) -> own.uri("/api"), CursorCodec.number(), 0L,
+                (body, _) -> Page.last(List.of(body), 1L), client, HttpOption.timeout(Duration.ofMillis(200)))) {
+            boolean interrupted = onVirtualThread(() -> {
+                assertThatThrownBy(() -> api.read(P, 0L, 10)).isInstanceOf(HttpTimeoutException.class).hasMessageContaining("PT0.2S");
+                return Thread.currentThread().isInterrupted();
+            });
+            assertThat(interrupted).as("the task goes on after the failure").isFalse();
+        }
+        assertThat(open).as("bodies left open").hasValue(0);
+    }
+
+    @Test
+    void theTimeoutInterruptsOnlyWhatWaitsForTheClient() {
+        HttpTransport guarded = new GuardedTransport(
+            _ -> new HttpTransport.Response(200, Map.of(), new ByteArrayInputStream(new byte[] {'x'})));
+        HttpTransport.Request request = new HttpTransport.Request(own.uri("/api"), Map.of(), Duration.ofMillis(20));
+        assertThatThrownBy(() -> {
+            try (InputStream body = guarded.send(request).body()) {
+                while (true) { // the client never waits
+                    body.read();
+                }
+            }
+        }).isInstanceOf(HttpTimeoutException.class);
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
     @Test

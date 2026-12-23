@@ -3,6 +3,8 @@ package io.github.khopland.varde.feed.source;
 import java.util.Objects;
 import java.util.function.Function;
 
+import io.github.khopland.varde.engine.EngineSupport;
+
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -54,8 +56,8 @@ public record Delivery<E, R>(@Nullable E value, R receipt, @Nullable Exception f
         }
         try {
             return of(mapper.apply(value), receipt);
-        } catch (RuntimeException e) {
-            return undecodable(receipt, e);
+        } catch (Throwable t) {
+            return undecodable(receipt, EngineSupport.asException(t));
         }
     }
 }

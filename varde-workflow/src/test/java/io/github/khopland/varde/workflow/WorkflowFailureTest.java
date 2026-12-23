@@ -6,12 +6,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.workflow.WorkflowObserver.ActivationOutcome;
+import io.github.khopland.varde.workflow.WorkflowObserver.StepOutcome;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -53,6 +56,8 @@ final class WorkflowFailureTest {
 
     interface Flaky extends WorkflowSpec<String, String> {}
 
+    interface Observed extends WorkflowSpec<String, String> {}
+
     private final List<String> log = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, AtomicInteger> calls = new ConcurrentHashMap<>();
     private final AtomicReference<Runnable> during = new AtomicReference<>();
@@ -62,7 +67,61 @@ final class WorkflowFailureTest {
         return calls.computeIfAbsent(name, _ -> new AtomicInteger()).incrementAndGet();
     }
 
+    /** What the observer after {@link #FAILING} hears. */
+    private final List<Object> observed = new CopyOnWriteArrayList<>();
+
+    private static final WorkflowObserver FAILING = new WorkflowObserver() {
+        private static final Scope SCOPE = new Scope() {
+            @Override
+            public void onError(Throwable error) {
+                throw new IllegalStateException("tracing is down");
+            }
+
+            @Override
+            public void close() {
+                throw new IllegalStateException("tracing is down");
+            }
+        };
+
+        @Override
+        public Scope openActivationScope(String workflow, UUID runId, long activation) {
+            return SCOPE;
+        }
+
+        @Override
+        public void onActivationCompleted(String workflow, UUID runId, long activation, ActivationOutcome outcome, long nanos) {
+            throw new NoClassDefFoundError("com/example/Metrics");
+        }
+
+        @Override
+        public Scope openStepScope(String workflow, UUID runId, String stepName) {
+            if (workflow.contains("flaky")) {
+                return SCOPE;
+            }
+            throw new NoClassDefFoundError("com/example/Tracing");
+        }
+
+        @Override
+        public void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long nanos) {
+            throw new NoClassDefFoundError("com/example/Metrics");
+        }
+    };
+
+    private final WorkflowObserver recording = new WorkflowObserver() {
+        @Override
+        public void onActivationCompleted(String workflow, UUID runId, long activation, ActivationOutcome outcome, long nanos) {
+            observed.add(outcome);
+        }
+
+        @Override
+        public void onStepCompleted(String workflow, UUID runId, String stepName, StepOutcome outcome, long nanos) {
+            observed.add(outcome);
+        }
+    };
+
     private final VardeWorkflows workflows = VardeWorkflows.builder()
+        .observer(FAILING)
+        .observer(recording)
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
         .handlers(
             Workflow.forSpec(BadCode.class)
@@ -106,6 +165,12 @@ final class WorkflowFailureTest {
                 }).onError((_, _, _) -> WorkflowDecision.continueWorkflow())
                 .sleep("nap", Duration.ofMinutes(1))
                 .returns((run, ctx) -> ctx.probe(run, String.class).orElse("without")),
+            Workflow.forSpec(Observed.class)
+                .step("work", String.class, (run, _) -> {
+                    call("observed");
+                    return run.input() + "!";
+                })
+                .returns((run, ctx) -> ctx.probe(run, String.class).orElseThrow()),
             Workflow.forSpec(Slow.class)
                 .step("work", String.class, (_, _) -> {
                     new CountDownLatch(1).await();
@@ -254,6 +319,13 @@ final class WorkflowFailureTest {
         assertThat(info.failedActivations()).isZero();
         assertThat(info.error()).isNull();
         assertThat(calls.get("flaky")).hasValue(3);
+    }
+
+    @Test
+    void anObserverThatThrowsFailsNeitherTheRunNorTheNextObserver() {
+        assertThat(run(Observed.class, "k", "x")).isEqualTo(new RunOutcome.Completed<>("x!"));
+        assertThat(calls.get("observed")).as("runs of the step").hasValue(1);
+        assertThat(observed).containsExactly(StepOutcome.SUCCEEDED, ActivationOutcome.COMPLETED);
     }
 
     @Test

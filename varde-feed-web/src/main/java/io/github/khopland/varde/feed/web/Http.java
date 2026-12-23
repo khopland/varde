@@ -75,6 +75,7 @@ final class Http {
     @Nullable HttpClient given;
     @Nullable HttpTransport transport;
     private @Nullable HttpClient own;
+    private final HttpTransport usual = new GuardedTransport(this::send);
     private final Map<URI, Cached> documents = new ConcurrentHashMap<>();
     private final Set<String> warned = ConcurrentHashMap.newKeySet();
 
@@ -111,7 +112,7 @@ final class Http {
      * it stays on the origin of {@code source}; once it has been elsewhere, they are left out for good.
      *
      * @param sent  headers that may go anywhere
-     * @param timed whether the request times out; the body may be cut off by that too
+     * @param timed whether the request times out, unless its whole answer has been read by then
      */
     Answer get(URI source, URI address, Map<String, String> sent, boolean timed) throws IOException, InterruptedException {
         Map<String, String> all = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -121,7 +122,7 @@ final class Http {
         URI at = address;
         boolean trusted = sameOrigin(source, address);
         for (int hops = 0; ; hops++) {
-            HttpTransport by = trusted && transport != null ? transport : this::send;
+            HttpTransport by = trusted && transport != null ? transport : usual;
             HttpTransport.Response response = by.send(new HttpTransport.Request(at, trusted ? all : sent, timed ? timeout : null));
             int status = response.status();
             if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {

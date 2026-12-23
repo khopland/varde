@@ -205,6 +205,8 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 `varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.flow.activation` and
 `varde.flow.step` observations for workflow activations and live steps.
 
+An observer of your own can't disturb what it observes: what it throws is logged at debug level and otherwise ignored.
+
 ## Indexes
 
 Varde does not rebuild its indexes. After a large backlog has drained, those on `varde.run_queue` keep their size until

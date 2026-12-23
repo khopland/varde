@@ -26,6 +26,9 @@ import tools.jackson.databind.json.JsonMapper;
 public final class PublishedFeedSource<E> implements ReverseCursorSource<PublishedEntry<E>, Long>, Bounded<PublishedEntry<E>, Long>,
     TimeSeekable<Long>, Lag<Long> {
 
+    /** A published feed refuses to give more events at once. */
+    private static final int MOST = 1_000;
+
     private final URI endpoint;
     private final Http http;
     private final JsonMapper mapper;
@@ -115,7 +118,7 @@ public final class PublishedFeedSource<E> implements ReverseCursorSource<Publish
 
     private Document<E> fetch(String query, int max) throws Exception {
         String address = endpoint + (endpoint.toString().contains("?") ? "&" : "?") + "limit=";
-        return http.page(size -> URI.create(address + size + query), max,
+        return http.page(size -> URI.create(address + size + query), Math.min(max, MOST),
             response -> mapper.readValue(http.body(response, http.maxSize, 200), type));
     }
 }

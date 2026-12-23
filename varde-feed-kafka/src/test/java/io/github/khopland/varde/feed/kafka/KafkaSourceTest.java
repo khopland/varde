@@ -285,6 +285,29 @@ class KafkaSourceTest {
     }
 
     @Test
+    void aBackwardReadDownToWhereAForwardReadStoppedSkipsNothing() throws Exception {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", () -> {
+            MockConsumer<String, String> mock = new MockConsumer<>("earliest") {
+                @Override
+                public synchronized void seek(TopicPartition partition, long offset) {
+                    super.seek(partition, offset);
+                    for (long at = offset; at < 5; at++) {
+                        addRecord(new ConsumerRecord<>("orders", 0, at, "k", "v" + at));
+                    }
+                }
+            };
+            mock.updateBeginningOffsets(Map.of(tp, 0L));
+            mock.updateEndOffsets(Map.of(tp, 5L));
+            return mock;
+        }).pollTimeout(Duration.ofMillis(20));
+        source.open();
+        assertThat(source.read("0", 0L, 2).next()).isEqualTo(2); // its consumer has read ahead to the end
+        assertThat(source.readBackward("0", 5L, 2L, 10).entries()).extracting(ConsumerRecord::value).containsExactly("v4", "v3", "v2");
+        source.close();
+    }
+
+    @Test
     void suppliedDeserializersBelongToOneConsumerEach() {
         List<Closable> keys = new ArrayList<>();
         KafkaSource<String, String> source = KafkaSource.<String, String>of("orders", NOWHERE, () -> {

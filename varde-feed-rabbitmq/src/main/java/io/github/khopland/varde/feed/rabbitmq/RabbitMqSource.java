@@ -9,12 +9,12 @@ import com.rabbitmq.client.GetResponse;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -61,18 +61,24 @@ public final class RabbitMqSource implements AckSource<GetResponse, RabbitMqSour
     /** How many messages are worth starting a consumer for, which takes a few round trips rather than one for each message. */
     private static final int CONSUMED = 8;
     /** The longest wait for the next message of a queue that said it has more. */
-    private static final long GONE_AFTER_MS = 500;
+    private static final Duration GONE_AFTER = Duration.ofMillis(500);
+    /** The longest wait for the client to hand over what it had received when the consumer was cancelled. */
+    private static final Duration HANDED_OVER_WITHIN = Duration.ofSeconds(10);
 
     private final ChannelSupplier supplier;
     private final String queue;
     private final List<String> lanes;
+    private final Duration goneAfter;
+    private final Duration handedOverWithin;
     private final Map<String, Channel> channels = new HashMap<>();
     private int opened;
 
-    private RabbitMqSource(ChannelSupplier supplier, String queue, int lanes) {
+    RabbitMqSource(ChannelSupplier supplier, String queue, int lanes, Duration goneAfter, Duration handedOverWithin) {
         this.supplier = Objects.requireNonNull(supplier, "channels");
         this.queue = Objects.requireNonNull(queue, "queue");
         this.lanes = AckSource.lanes(lanes);
+        this.goneAfter = goneAfter;
+        this.handedOverWithin = handedOverWithin;
         if (queue.isBlank()) {
             throw new IllegalArgumentException("queue must not be blank");
         }
@@ -85,12 +91,12 @@ public final class RabbitMqSource implements AckSource<GetResponse, RabbitMqSour
 
     /** A queue read on these channels, one for each lane. */
     public static RabbitMqSource of(ChannelSupplier channels, String queue) {
-        return new RabbitMqSource(channels, queue, 1);
+        return new RabbitMqSource(channels, queue, 1, GONE_AFTER, HANDED_OVER_WITHIN);
     }
 
     /** This source with this many receivers at once across the cluster: one unless set. */
     public RabbitMqSource lanes(int lanes) {
-        return new RabbitMqSource(supplier, queue, lanes);
+        return new RabbitMqSource(supplier, queue, lanes, goneAfter, handedOverWithin);
     }
 
     @Override
@@ -165,32 +171,47 @@ public final class RabbitMqSource implements AckSource<GetResponse, RabbitMqSour
 
     /** Adds this many messages, or fewer if others take them first. */
     private void consume(Channel channel, int count, List<GetResponse> messages) throws Exception {
-        BlockingQueue<Optional<GetResponse>> arrived = new LinkedBlockingQueue<>();
+        BlockingQueue<List<GetResponse>> arrived = new LinkedBlockingQueue<>(); // one at a time, and none at the end
         channel.basicQos(count); // so no more than this many come
         String consumer = channel.basicConsume(queue, false, new DefaultConsumer(channel) {
             @Override
             public void handleDelivery(String tag, Envelope envelope, AMQP.BasicProperties properties, byte[] body) {
-                arrived.add(Optional.of(new GetResponse(envelope, properties, body, 0)));
+                arrived.add(List.of(new GetResponse(envelope, properties, body, 0)));
             }
 
             @Override
             public void handleCancelOk(String tag) {
-                arrived.add(Optional.empty());
+                arrived.add(List.of());
+            }
+
+            @Override
+            public void handleCancel(String tag) { // by the broker, such as when the queue is deleted
+                arrived.add(List.of());
             }
         });
-        int left = count;
-        for (@Nullable GetResponse next; left > 0 && (next = next(arrived)) != null; left--) {
-            messages.add(next);
+        boolean ended = false;
+        @Nullable List<GetResponse> next;
+        for (int left = count; left > 0 && !ended && (next = poll(arrived, goneAfter)) != null; left--) {
+            messages.addAll(next);
+            ended = next.isEmpty();
         }
-        channel.basicCancel(consumer);
-        // What came while it was being cancelled is ours as well.
-        for (@Nullable GetResponse next; (next = next(arrived)) != null; ) {
-            messages.add(next);
+        if (!ended) {
+            channel.basicCancel(consumer);
+        }
+        // What came before that is ours as well. The client may be slow to hand it over, but does so before it says it is done
+        while (!ended) {
+            next = poll(arrived, handedOverWithin);
+            if (next == null) {
+                throw new IOException("The client didn't hand over what it had received from RabbitMQ queue " + queue
+                    + " within " + handedOverWithin);
+            }
+            messages.addAll(next);
+            ended = next.isEmpty();
         }
     }
 
-    private static @Nullable GetResponse next(BlockingQueue<Optional<GetResponse>> arrived) throws InterruptedException {
-        return Objects.requireNonNullElse(arrived.poll(GONE_AFTER_MS, TimeUnit.MILLISECONDS), Optional.<GetResponse>empty()).orElse(null);
+    private static <T> @Nullable T poll(BlockingQueue<T> queue, Duration wait) throws InterruptedException {
+        return queue.poll(wait.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /**

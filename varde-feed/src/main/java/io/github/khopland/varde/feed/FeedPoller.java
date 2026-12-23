@@ -13,6 +13,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.varde.feed.FeedObserver.PollOutcome;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
@@ -144,14 +145,15 @@ final class FeedPoller {
                     outcome = feed.acknowledged() ? receive() : read();
                 } catch (FeedChangedException e) {
                     throw e; // a seek or another poll at the same time, not a failure of the feed
-                } catch (Exception e) {
-                    scope.onError(e);
+                } catch (Throwable t) {
+                    Exception e = EngineSupport.asException(t);
+                    scope.onError(t);
                     boolean kept = row.version() != before.version();
                     boolean stop = failed(e);
                     observe(before, stop ? PollOutcome.STOPPED : PollOutcome.FAILED, raw, accepted, kept ? ingested : 0,
                         kept ? rejected.size() : 0, start);
                     if (!stop) {
-                        throw e;
+                        throw t;
                     }
                     row = Objects.requireNonNullElse(store.row(feed.name(), row.partition()), row);
                     return;
@@ -225,9 +227,10 @@ final class FeedPoller {
                 if (!receipts.isEmpty()) {
                     call.accept(row.partition(), receipts);
                 }
-            } catch (Exception e) {
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
                 log.warn("Failed to {} {} deliveries on feed {}/{}; the broker may redeliver them", how, receipts.size(),
-                    feed.name(), row.partition(), e);
+                    feed.name(), row.partition(), t);
             }
         }
 
@@ -253,9 +256,10 @@ final class FeedPoller {
                     return;
                 } catch (FeedChangedException e) {
                     throw e;
-                } catch (Exception e) {
+                } catch (Throwable t) {
+                    EngineSupport.rethrowFatal(t);
                     if (!isolates) {
-                        throw e;
+                        throw t;
                     }
                     // Perhaps the database failed, and not an entry: only one that fails by itself is to blame
                 }
@@ -302,8 +306,8 @@ final class FeedPoller {
                     handle(tx, part.stream().map(Delivery::entry).toList(), true);
                     part.forEach(d -> done(d, done));
                     return;
-                } catch (Exception e) {
-                    failure = e;
+                } catch (Throwable t) {
+                    failure = EngineSupport.asException(t);
                     accepted = before;
                     tx.undo(mark);
                 }

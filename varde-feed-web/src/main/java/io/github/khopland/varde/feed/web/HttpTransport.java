@@ -40,8 +40,9 @@ public interface HttpTransport {
      * A {@code GET} to send.
      *
      * @param headers those of the source and of {@link HttpOption#header}
-     * @param timeout how long the answer may take, or null for a stream. The source interrupts the thread after that. This
-     *                ends any blocking call on the virtual threads that feeds are read on, so a client may ignore it
+     * @param timeout how long the answer may take, with its body, or null for a stream. The source interrupts the thread
+     *                after that. This ends any blocking call on the virtual threads that feeds are read on, so a client may
+     *                ignore it
      */
     record Request(URI uri, Map<String, String> headers, @Nullable Duration timeout) {
 

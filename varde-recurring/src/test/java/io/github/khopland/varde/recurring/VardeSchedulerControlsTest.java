@@ -4,6 +4,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
@@ -106,5 +108,56 @@ class VardeSchedulerControlsTest {
         assertThat(scheduler.delete("alpha")).isTrue();
         assertThat(scheduler.delete("alpha")).isFalse();
         assertThat(scheduler.list()).extracting(ScheduleInfo::name).containsExactly("beta");
+    }
+
+    /** An observer that throws, also an {@link Error}, and the one after it. */
+    private VardeScheduler observedBy(Throwable failure, CountDownLatch fired) {
+        SchedulerObserver failing = new SchedulerObserver() {
+            @Override
+            public void onFired(String scheduleName, String topicName, boolean manual, long durationNanos) {
+                VardeSchedulerControlsTest.<RuntimeException>rethrow(failure);
+            }
+        };
+        SchedulerObserver counting = new SchedulerObserver() {
+            @Override
+            public void onFired(String scheduleName, String topicName, boolean manual, long durationNanos) {
+                fired.countDown();
+            }
+
+            @Override
+            public void onFireFailed(String scheduleName, String topicName, Throwable error, long durationNanos) {
+                observerEvents.add("failed:" + scheduleName + ":" + topicName);
+            }
+        };
+        return new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset,
+            SchedulerObserver.composite(List.of(failing, counting)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <X extends Throwable> void rethrow(Throwable t) throws X {
+        throw (X) t;
+    }
+
+    @Test
+    void aFailingObserverDoesNotFailTheTriggerItHearsOf() {
+        CountDownLatch fired = new CountDownLatch(1);
+        VardeScheduler observed = observedBy(new IllegalStateException("metrics are down"), fired);
+        observed.register(RecurringSchedule.fixedRate("alpha", CtrlTicksTopic.class, "k-a", "A", Duration.ofHours(1)));
+        assertThat(observed.triggerNow("alpha")).isTrue();
+        assertThat(fired.getCount()).as("the next observer hears of it too").isZero();
+        assertThat(observerEvents).isEmpty();
+    }
+
+    @Test
+    void schedulesGoOnAfterAnErrorInAnObserver() throws Exception {
+        CountDownLatch fired = new CountDownLatch(3);
+        VardeScheduler observed = observedBy(new NoClassDefFoundError("com/example/Missing"), fired);
+        observed.register(RecurringSchedule.fixedRate("beta", CtrlTicksTopic.class, "k-b", "B", Duration.ofSeconds(1)));
+        observed.start();
+        try {
+            assertThat(fired.await(30, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            observed.close();
+        }
     }
 }

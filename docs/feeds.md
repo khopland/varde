@@ -114,6 +114,9 @@ WebFeedSource.of("https://example.com/feed.atom",
     HttpOption.timeout(Duration.ofSeconds(10)));
 ```
 
+The timeout, 30 seconds unless set, covers the whole request, until the body has been read. Give a source of large documents
+on a slow line more. For an `SseSource` it covers the time until the answer begins.
+
 #### Using your own HTTP client
 
 The sources use the JDK's HTTP client. To send their requests with another, such as one that signs them, renews tokens or

@@ -439,21 +439,12 @@ public final class VardeEngine implements Varde {
     }
 
     void observe(Runnable callback) {
-        this.<@Nullable Void>observed(null, () -> {
-            callback.run();
-            return null;
-        });
+        EngineSupport.observe(callback);
     }
 
     /** An observer never fails what it observes. */
     <R extends @Nullable Object> R observed(R fallback, Supplier<R> callback) {
-        try {
-            return callback.get();
-        } catch (Throwable t) {
-            EngineSupport.rethrowFatal(t);
-            log.debug("Observer callback failed: {}", t.getMessage());
-            return fallback;
-        }
+        return EngineSupport.observed(fallback, callback);
     }
 
     /** Hears of every committed push, for the test kit. */

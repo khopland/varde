@@ -1,29 +1,55 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.VardeException;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
-/** Small helpers shared by the engine classes. */
-final class EngineSupport {
+/** Small helpers shared by the engine classes, and where they are public by Varde's other modules. */
+public final class EngineSupport {
 
     static final Duration MAX_DELAY = Duration.ofDays(3650);
     private static final int MAX_TEXT = 2000;
 
     private EngineSupport() {}
 
-    /** Whether the JVM cannot go on; every other failure is a task's or a callback's own. */
+    /** Whether the JVM cannot go on; every other failure is a task's or a callback's own, also if it is an {@link Error}. */
     static boolean isFatalError(Throwable t) {
         return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
     }
 
-    static void rethrowFatal(Throwable t) {
+    public static void rethrowFatal(Throwable t) {
         if (isFatalError(t)) {
             throw (Error) t;
         }
     }
 
-    static boolean hasSqlState(RuntimeException e, String state) {
+    /** What failed, as an exception for whoever only takes those. Throws {@code t} if it is fatal. */
+    public static Exception asException(Throwable t) {
+        rethrowFatal(t);
+        return t instanceof Exception e ? e : new VardeException(t.toString(), t);
+    }
+
+    /** Calls an observer, which never fails what it observes. */
+    public static <R extends @Nullable Object> R observed(R fallback, Supplier<R> callback) {
+        try {
+            return callback.get();
+        } catch (Throwable t) {
+            rethrowFatal(t);
+            VardeEngine.log.debug("Observer callback failed: {}", t.toString());
+            return fallback;
+        }
+    }
+
+    public static void observe(Runnable callback) {
+        EngineSupport.<@Nullable Void>observed(null, () -> {
+            callback.run();
+            return null;
+        });
+    }
+
+    static boolean hasSqlState(Throwable e, String state) {
         return e.getCause() instanceof SQLException sql && state.equals(sql.getSQLState());
     }
 

@@ -224,7 +224,7 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
     public Page<ConsumerRecord<K, V>, Long> read(String partition, Long cursor, int max) throws Exception {
         TopicPartition tp = partition(partition);
         return use(tp, reader -> {
-            reader.seek(tp, cursor);
+            reader.goOn(tp, cursor);
             if (reader.ahead.isEmpty()) {
                 reader.ahead = poll(reader.consumer, tp, Long.MAX_VALUE);
             }
@@ -345,11 +345,16 @@ public final class KafkaSource<K, V> implements ReverseCursorSource<ConsumerReco
             this.consumer = consumer;
         }
 
+        /** Leaves the consumer as it is, with what it has read ahead, if the last read stopped at this offset. */
+        void goOn(TopicPartition tp, long offset) {
+            if (!tp.equals(partition) || offset != next) {
+                seek(tp, offset);
+            }
+        }
+
         void seek(TopicPartition tp, long offset) {
             if (!tp.equals(partition)) {
                 consumer.assign(List.of(tp));
-            } else if (offset == next) {
-                return;
             }
             consumer.seek(tp, offset);
             partition = tp;

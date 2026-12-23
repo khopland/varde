@@ -135,6 +135,16 @@ final class NodeLease {
         if (!suspectLost && lost.isEmpty()) {
             return;
         }
+        suspectLost = false; // before the look, since a claim that gets lost during it may not be seen
+        try {
+            putBackLost();
+        } catch (RuntimeException e) {
+            suspectLost = true;
+            throw e;
+        }
+    }
+
+    private void putBackLost() {
         Map<Long, Integer> held = new HashMap<>();
         Map<Long, Integer> twice = new HashMap<>();
         engine.tx.heartbeat(conn -> engine.db.sql(HELD).set("node", id).set("ids", List.copyOf(engine.activeTasks.keySet()))
@@ -142,7 +152,6 @@ final class NodeLease {
                 boolean seen = task.getValue().equals(lost.get(task.getKey())) && !engine.activeTasks.containsKey(task.getKey());
                 (seen ? twice : held).put(task.getKey(), task.getValue());
             });
-        suspectLost = false;
         lost = held;
         if (!twice.isEmpty()) {
             List<TaskStore.Settled> settled = engine.tx.heartbeat(conn -> engine.tasks.settleLost(conn, twice));

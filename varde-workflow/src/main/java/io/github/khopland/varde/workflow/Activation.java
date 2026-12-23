@@ -452,7 +452,7 @@ final class Activation<I, O> {
             return;
         }
         try {
-            Save save = take(expiresAt, newInput);
+            Save save = take(expiresAt, newInput, false);
             if (touched || row.status != savedStatus || save.chunk().unsaved() > 0 || !save.messages().isEmpty()
                 || !save.received().isEmpty()) {
                 write(save);
@@ -494,9 +494,10 @@ final class Activation<I, O> {
         return new Lost(error, RunStore.FENCE_LOST.equals(RunStore.sqlState(error)));
     }
 
-    private synchronized Save take(@Nullable Instant expiresAt, @Nullable Stored newInput) {
+    /** @param recorded a step of the run is recorded with this, so it has progressed if this is written */
+    private synchronized Save take(@Nullable Instant expiresAt, @Nullable Stored newInput, boolean recorded) {
         begun++;
-        if (progressed && end == null) {
+        if ((progressed || recorded) && end == null) {
             row.failures = 0;
         }
         Chunk chunk;
@@ -545,7 +546,7 @@ final class Activation<I, O> {
             others.add(new Message(row.workflow, row.id, null));
         }
         giveBack(new Save(row, save.chunk(), save.at(), null, null, free, others, save.pushes(), save.received()));
-        return take(save.expiresAt(), save.newInput());
+        return take(save.expiresAt(), save.newInput(), false);
     }
 
     /** The run that has the key of a child, which may be one that this run starts at the same time. */
@@ -723,6 +724,7 @@ final class Activation<I, O> {
         List<Visit<I>> locked = new ArrayList<>();
         List<List<Entry>> entries = new ArrayList<>();
         List<Save> saves = new ArrayList<>();
+        List<Integer> failures = new ArrayList<>();
         try {
             backend.transact((connection, save) -> {
                 invoke(node, call, connection, visits);
@@ -731,8 +733,8 @@ final class Activation<I, O> {
                     visit.activation.lock(true);
                     locked.add(visit);
                     visit.activation.stage(entries.getLast(), visit.pushes);
-                    visit.activation.progressed = true;
-                    saves.add(visit.activation.take(null, null));
+                    failures.add(visit.activation.row.failures);
+                    saves.add(visit.activation.take(null, null, true));
                 }
                 try {
                     save.accept(saves);
@@ -749,6 +751,7 @@ final class Activation<I, O> {
             for (int i = 0; i < saves.size(); i++) {
                 sorted.get(i).activation.giveBack(saves.get(i));
                 sorted.get(i).activation.row.journal().remove(entries.get(i));
+                sorted.get(i).activation.row.failures = failures.get(i); // or a commit that fails would never use up the attempts
             }
             throw t;
         } finally {

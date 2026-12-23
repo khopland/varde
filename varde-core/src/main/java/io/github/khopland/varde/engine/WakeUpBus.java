@@ -32,13 +32,16 @@ final class WakeUpBus implements AutoCloseable {
     private static final int MAX_PAYLOAD = 7_500;
     /** How long the listener waits at a time. A notification ends the wait, and so does {@link #close} by an interrupt. */
     static final Duration LISTEN_WAIT = Duration.ofSeconds(5);
-    /** The same on a connection from the pool, which an interrupt would break for whoever gets it next. */
+    /** A connection that has been silent for this long is checked, because a network can drop it without telling us. */
+    static final Duration LISTEN_CHECK = Duration.ofSeconds(30);
+    /** {@link #LISTEN_WAIT} on a connection from the pool, which an interrupt would break for whoever gets it next. */
     private static final Duration POOLED_LISTEN_WAIT = Duration.ofMillis(100);
 
     private final DataSource dataSource;
     private final String channel;
     private final long nodeId;
     private final boolean notifies;
+    private final Duration listenCheck;
     private final ScheduledExecutorService scheduler;
     /** Takes whether the wake-up is also for gated workers, and the topic. */
     private final ObjIntConsumer<Boolean> wake;
@@ -53,13 +56,14 @@ final class WakeUpBus implements AutoCloseable {
     private volatile @Nullable Thread listener;
 
     WakeUpBus(
-        DataSource dataSource, String channel, long nodeId, boolean notifies, boolean listens,
+        DataSource dataSource, String channel, long nodeId, boolean notifies, boolean listens, Duration listenCheck,
         ScheduledExecutorService scheduler, ObjIntConsumer<Boolean> wake, Runnable onListening
     ) {
         this.dataSource = dataSource;
         this.channel = channel;
         this.nodeId = nodeId;
         this.notifies = notifies;
+        this.listenCheck = listenCheck;
         this.scheduler = scheduler;
         this.wake = wake;
         this.onListening = onListening;
@@ -160,9 +164,18 @@ final class WakeUpBus implements AutoCloseable {
                     try {
                         listening = true;
                         onListening.run();
+                        long heard = System.nanoTime();
                         while (!closed) {
-                            for (PGNotification note : pg.getNotifications(waitMs)) {
+                            PGNotification[] notes = pg.getNotifications(waitMs);
+                            for (PGNotification note : notes) {
                                 receive(note.getParameter());
+                            }
+                            boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();
+                            if (check && !conn.isValid(Math.toIntExact(LISTEN_WAIT.toSeconds()))) {
+                                throw new SQLException("the database does not answer on it");
+                            }
+                            if (check || notes.length > 0) {
+                                heard = System.nanoTime();
                             }
                         }
                     } finally {

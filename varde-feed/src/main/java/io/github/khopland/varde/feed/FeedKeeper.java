@@ -3,6 +3,7 @@ package io.github.khopland.varde.feed;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -33,8 +34,8 @@ final class FeedKeeper {
     private final Varde engine;
     private final FeedStore store;
     private final FeedLogs logs;
-    /** How far each partition's deduplication keys have been gone through, by row id. */
-    private final Map<Long, String> pruned = new HashMap<>();
+    /** Where going through the deduplication keys of a feed stopped, unless it got through all of them. */
+    private final Map<String, Stop> stops = new HashMap<>();
     private final Thread thread = Thread.ofVirtual().name("varde-feed-keeper").unstarted(this::run);
 
     FeedKeeper(Collection<Feed<?>> feeds, Duration interval, BooleanSupplier running, Varde engine, FeedStore store, FeedLogs logs) {
@@ -173,22 +174,33 @@ final class FeedKeeper {
         return (partition != null ? tasks.identifier(partition) : tasks).build();
     }
 
-    /** Goes through some more of a feed's keys. */
+    /** Goes through some more of a feed's keys, from where the last time stopped, so that every partition gets its turn. */
     private void pruneKeys(Feed<?> feed) {
         if (!feed.deduplicates() || feed.options().dedupScope() != DedupScope.PERSISTENT) {
             return;
         }
+        List<FeedRow> partitions = new ArrayList<>(store.rows(List.of(feed.name())));
+        partitions.removeIf(row -> !row.isPartition());
+        Stop stop = stops.getOrDefault(feed.name(), Stop.NOWHERE);
+        int first = partitions.stream().map(FeedRow::id).toList().indexOf(stop.partition());
+        String after = first < 0 ? "" : stop.key();
+        Collections.rotate(partitions, -Math.max(0, first));
         int batches = 0;
-        for (FeedRow row : store.rows(List.of(feed.name()))) {
-            String after = pruned.getOrDefault(row.id(), "");
-            while (row.isPartition() && after != null && batches++ < KEY_BATCHES && running.getAsBoolean()) {
-                after = store.pruneKeys(row, after, feed.options().dedupRetention());
-                if (after != null) {
-                    pruned.put(row.id(), after);
-                } else {
-                    pruned.remove(row.id());
+        for (FeedRow partition : partitions) {
+            while (after != null) {
+                if (batches++ == KEY_BATCHES || !running.getAsBoolean()) {
+                    stops.put(feed.name(), new Stop(partition.id(), after));
+                    return;
                 }
+                after = store.pruneKeys(partition, after, feed.options().dedupRetention());
             }
+            after = "";
         }
+        stops.remove(feed.name());
+    }
+
+    /** The row id of a partition, and the last key of it that has been looked at. */
+    private record Stop(long partition, String key) {
+        static final Stop NOWHERE = new Stop(-1, "");
     }
 }

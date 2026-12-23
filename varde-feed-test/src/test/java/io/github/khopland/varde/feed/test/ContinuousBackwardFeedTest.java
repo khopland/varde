@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Tests continuous {@link FeedDirection#BACKWARD} burst reading and crash-safe
- * {@link DedupScope#RUN} deduplication across restarts, savepoints, and sources.
+ * {@link DedupScope} deduplication across restarts, savepoints, and sources.
  */
 final class ContinuousBackwardFeedTest {
 
@@ -104,6 +104,24 @@ final class ContinuousBackwardFeedTest {
             assertThat(feeds.feed("cont-back").status().partitions().getFirst().cursor()).isEqualTo("12");
             assertThat(seenKeyCount(false, "cont-back")).isZero();
             assertThat(seenKeyCount(true, "cont-back")).isZero();
+        }
+    }
+
+    @Test
+    void lastingKeysAreAlsoKeptForBurstsOfOnePage() throws Exception {
+        MemoryFeed<String> source = MemoryFeed.of();
+        List<String> processed = new CopyOnWriteArrayList<>();
+        VardeFeeds feeds = VardeFeeds.of(new LastingBackFeed(source, processed));
+        try (Varde varde = Varde.builder(ext.dataSource()).schema(ext.varde().schema()).configure(feeds).build()) {
+            VardeTester tester = VardeTester.of(varde);
+            tester.setManualProcessing(true);
+            varde.start();
+            drainFeedBurst(tester, feeds, "lasting-back"); // the first scan ends where the source was at the start
+            for (List<String> burst : List.of(List.of("p1:1", "p2:2"), List.of("p1:3", "p3:4"), List.of("p3:5"))) {
+                source.append(burst);
+                drainFeedBurst(tester, feeds, "lasting-back");
+            }
+            assertThat(processed).containsExactly("p2:2", "p1:1", "p3:4");
         }
     }
 
@@ -317,6 +335,18 @@ final class ContinuousBackwardFeedTest {
     private static final class ContBackFeed extends BackFeed {
         ContBackFeed(MemoryFeed<String> source, List<String> processed) {
             super(source, processed);
+        }
+    }
+
+    @VardeName("lasting-back")
+    private static final class LastingBackFeed extends BackFeed {
+        LastingBackFeed(MemoryFeed<String> source, List<String> processed) {
+            super(source, processed);
+        }
+
+        @Override
+        public void configure(FeedOptions.Builder options) {
+            options.pageSize(10).dedupScope(DedupScope.PERSISTENT);
         }
     }
 

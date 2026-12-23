@@ -12,6 +12,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +36,7 @@ import io.github.khopland.varde.extension.TopicExtension;
 
 import com.zaxxer.hikari.HikariDataSource;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -41,7 +46,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 /**
  * Starting, staying alive and shutting down: the self-fencing limit at the shortest allowed lease, completions
  * that race with a graceful drain, claim gate permits of released tasks, concurrent {@code close()} calls, forced
- * shutdown, and what a failed {@code start()} leaves behind.
+ * shutdown, what a failed {@code start()} leaves behind, and nodes that start together.
  */
 class EngineLifecycleSafetyTest {
 
@@ -376,6 +381,31 @@ class EngineLifecycleSafetyTest {
         public void onBatchFinished(int count) {
             finished.addAndGet(count);
         }
+    }
+
+    /** Each locks its topics, and the other ones that a node has change the order of a hash map. */
+    @Test
+    void nodesWithDifferentTopicsCanStartAtTheSameTime() throws Exception {
+        List<String> shared = List.of("orders", "payments", "invoices", "emails", "shipping", "refunds", "audit", "search-index");
+        List<String> more = Stream.concat(shared.stream(), IntStream.range(0, 6).mapToObj(i -> "own-topic-" + i)).toList();
+        for (int round = 0; round < 5; round++) {
+            CyclicBarrier together = new CyclicBarrier(2);
+            try (ExecutorService nodes = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (Future<?> start : List.of(nodes.submit(() -> startNode(shared, together)), nodes.submit(() -> startNode(more, together)))) {
+                    start.get();
+                }
+            }
+        }
+    }
+
+    private static Void startNode(List<String> topics, CyclicBarrier together) throws Exception {
+        Varde.Builder node = builder("node-of-" + topics.size()).processingEnabled(false);
+        topics.forEach(topic -> node.internalTopic(InternalTopic.producerOnly(topic, TypeRef.of(String.class), options(Ordering.FIFO, 1))));
+        try (Varde varde = node.build()) {
+            together.await();
+            varde.start();
+        }
+        return null;
     }
 
     private static TopicExtension gateExtension(ClaimGate gate) {

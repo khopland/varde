@@ -242,7 +242,15 @@ API is smaller, and the sections below say what replaces what is gone.
 - `mapParallel` keeps the results it has when a run is retried, and loop items that run at the same time no longer mix up
   their values.
 - A child step in a workflow that uses `continueAsNew` starts a new child in each round.
+- Expired workflow runs are all deleted. Each node deleted at most 1,000 per `runPruneInterval`, an hour by default, so the
+  table grew without end when more than that finished.
+- `varde-core`: nodes that share some topics and start at the same time could deadlock, and one of them failed to start.
+- `varde-core`: a node noticed only by chance that a firewall or NAT had silently dropped its `LISTEN` connection, and until
+  then started tasks from other nodes up to `listeningPollInterval` late. It now checks a connection that has been silent
+  for 30 seconds, which also keeps it from being dropped as idle.
 - The dashboard draws the steps of a workflow as a chain instead of a star.
+- The dashboard shows how much of each index is estimated to be bloat. Its table sizes and ratios were wrong. It no longer
+  shows a highest number of attempts, which it doesn't know and made up.
 - `varde-feed`: the document of a published feed, and `latest`, showed old events as the newest when more than 1,000 had
   been appended since they were last read. A feed without sinks that got more events than that a minute never reached the
   end of its retention.

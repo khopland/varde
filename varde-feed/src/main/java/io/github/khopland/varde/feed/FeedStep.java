@@ -20,7 +20,7 @@ import org.jspecify.annotations.Nullable;
  * @param more      go on at once, rather than after the poll interval
  * @param idle      nothing was read and nothing moves
  * @param runEnded  a pass or burst that has keys of its own ({@link DedupScope#RUN}) in the database ended
- * @param keepsKeys keys of this run are needed after this page
+ * @param keepsKeys the keys of this page are needed after it: always, unless they are only for a run that is this page
  */
 record FeedStep<E>(
     List<E> entries,
@@ -96,7 +96,7 @@ record FeedStep<E>(
         }
         boolean run = feed.deduplicates() && feed.options().dedupScope() == DedupScope.RUN;
         return new FeedStep<>(entries, next, bursts ? (ended ? next : lower) : null, ended ? null : upper, scanned, completed,
-            bursts ? !ended : page.more() || scanned, false, run && ended, !(newBurst && ended));
+            bursts ? !ended : page.more() || scanned, false, run && ended, !(run && newBurst && ended));
     }
 
     private static <E, C> FeedStep<E> replay(Feed<E> feed, CursorSource<E, C> source, Bounded<E, C> order, FeedRow row)

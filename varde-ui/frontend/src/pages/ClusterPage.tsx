@@ -93,7 +93,7 @@ export function ClusterPage() {
           <Database className="h-4 w-4 text-primary" />
           <div>
             <CardTitle>Postgres indexes ({indexStats.length})</CardTitle>
-            <CardDescription>Index size vs. table size for detecting run-queue B-tree bloat</CardDescription>
+            <CardDescription>Indexes of the run queue, and how much of each is estimated to be empty space</CardDescription>
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -101,44 +101,37 @@ export function ClusterPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Index</TableHead>
-                <TableHead>Table</TableHead>
                 <TableHead>Validity</TableHead>
-                <TableHead className="text-right">Index size</TableHead>
-                <TableHead className="text-right">Table size</TableHead>
-                <TableHead className="text-right">Ratio</TableHead>
+                <TableHead className="text-right">Size</TableHead>
+                <TableHead className="text-right">Estimated bloat</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {indexLoading ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
                     Loading index stats...
                   </TableCell>
                 </TableRow>
               ) : indexStats.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
                     No index stats reported.
                   </TableCell>
                 </TableRow>
               ) : (
-                indexStats.map((idx) => {
-                  const ratio = idx.tableBytes > 0 ? ((idx.indexBytes / idx.tableBytes) * 100).toFixed(1) : '0.0';
-                  return (
-                    <TableRow key={`${idx.tableName}.${idx.indexName}`}>
-                      <TableCell className="font-mono font-medium">{idx.indexName}</TableCell>
-                      <TableCell className="font-mono text-muted-foreground">{idx.tableName}</TableCell>
-                      <TableCell>
-                        <StatusBadge state={idx.valid ? 'OK' : 'INVALID'} />
-                      </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{formatBytes(idx.indexBytes)}</TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                        {formatBytes(idx.tableBytes)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">{ratio}%</TableCell>
-                    </TableRow>
-                  );
-                })
+                indexStats.map((idx) => (
+                  <TableRow key={idx.indexName}>
+                    <TableCell className="font-mono font-medium">{idx.indexName}</TableCell>
+                    <TableCell>
+                      <StatusBadge state={idx.valid ? 'OK' : 'INVALID'} />
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">{formatBytes(idx.indexBytes)}</TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {(idx.estimatedBloat * 100).toFixed(1)}%
+                    </TableCell>
+                  </TableRow>
+                ))
               )}
             </TableBody>
           </Table>

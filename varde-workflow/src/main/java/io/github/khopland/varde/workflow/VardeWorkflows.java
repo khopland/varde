@@ -177,7 +177,7 @@ public final class VardeWorkflows extends WorkflowOperations implements Consumer
 
         private Builder() {}
 
-        /** How often a node deletes finished runs whose retention is over. */
+        /** How often a node looks for finished runs whose retention is over, and deletes them all, some at a time. */
         public Builder runPruneInterval(Duration interval) {
             pruneInterval = Checks.positive(interval, "runPruneInterval");
             return this;

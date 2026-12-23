@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -141,7 +142,8 @@ final class EngineLifecycle {
         }
         engine.topicIds.putAll(engine.tx.<Map<String, Integer>>tx(conn -> {
             Map<String, Integer> ids = new HashMap<>();
-            for (InternalTopic<?> topic : engine.topics.values()) {
+            // In the same order on every node, as this locks them: nodes with other topics may start at the same time
+            for (InternalTopic<?> topic : new TreeMap<>(engine.topics).values()) {
                 TopicOptions options = topic.options();
                 ids.put(topic.name(), options != null ? engine.topicStore.ensure(conn, topic.name(), options)
                     : engine.topicStore.idOf(conn, topic.name(), null));
@@ -157,7 +159,7 @@ final class EngineLifecycle {
         timers.setRemoveOnCancelPolicy(true);
         scheduler = timers;
         bus = new WakeUpBus(config.dataSource(), config.schema().notifyChannel(), id, config.listenNotifications(),
-            config.processingEnabled() && config.listenNotifications(), timers, engine::wake,
+            config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
             () -> engine.workers.values().forEach(TopicWorker::wake));
         startExtensions();
         if (!config.processingEnabled()) {

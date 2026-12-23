@@ -275,15 +275,32 @@ final class FeedSeekReplayAndDedupTest {
         }
         assertThat(received()).isEmpty();
 
-        Instant deadline = Instant.now().plusSeconds(30);
-        while (seenKeys().size() > 1 && Instant.now().isBefore(deadline)) {
-            Thread.onSpinWait(); // the keeper runs every 25 ms
-        }
+        awaitSeenKeys(1);
         assertThat(seenKeys()).containsExactly("stays");
 
         dedupSource.append(List.of("stays", "gone"));
         poll("dedup");
         assertThat(received()).containsExactly("gone");
+    }
+
+    @Test
+    void theKeeperGetsThroughTheKeysOfManyPartitions() {
+        for (int i = 0; i < 60; i++) {
+            String partition = "p" + i;
+            dedupSource.addPartition(partition).appendTo(partition, List.of("entry of " + partition));
+        }
+        poll("dedup");
+        assertThat(seenKeys()).hasSize(60);
+        ext.tester().advanceClock(Duration.ofDays(11));
+        awaitSeenKeys(0);
+        assertThat(seenKeys()).isEmpty();
+    }
+
+    private void awaitSeenKeys(int count) {
+        Instant deadline = Instant.now().plusSeconds(30);
+        while (seenKeys().size() > count && Instant.now().isBefore(deadline)) {
+            Thread.onSpinWait(); // the keeper runs every 25 ms
+        }
     }
 
     @Test

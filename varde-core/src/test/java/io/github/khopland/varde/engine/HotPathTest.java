@@ -194,6 +194,49 @@ class HotPathTest {
         }
     }
 
+    @Test
+    void aClaimThatGetsLostWhileTheNodeLooksForLostOnesIsPutBack() throws Exception {
+        assertThat(heartbeatsUntilALostClaimIsPutBack("lost-meanwhile")).as("one that misses it, and two that see it").isEqualTo(3);
+    }
+
+    @Test
+    void aLostClaimIsPutBackLaterIfThatFails() throws Exception {
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        probe.before = sql -> {
+            if (sql.contains("picked") && failOnce.getAndSet(false)) {
+                throw new SQLException("connection reset", "08006");
+            }
+        };
+        assertThat(heartbeatsUntilALostClaimIsPutBack("lost-twice")).isEqualTo(5);
+        assertThat(failOnce).isFalse();
+    }
+
+    /** Loses a claim right after a heartbeat has looked for lost ones for the first time. */
+    private int heartbeatsUntilALostClaimIsPutBack(String topic) throws Exception {
+        try (Varde varde = Varde.builder(ds).nodeName(topic).migrateSchema(false).listenNotifications(false)
+                .heartbeatDataSource(probe.wrap(ds)).heartbeatInterval(Duration.ofMinutes(5)).nodeLease(Duration.ofMinutes(20))
+                .internalTopic(InternalTopic.of(topic, String.class, options(1, 1).build(), _ -> Decision.success())).build()) {
+            varde.start();
+            NodeLease lease = ((VardeEngine) varde).lease;
+            long task = varde.push(TaskDraft.builderInternal(topic, TestDb.STRING, "k").delay(Duration.ofHours(1)).build()).taskId();
+            AtomicBoolean loseOnce = new AtomicBoolean(true);
+            probe.after = sql -> {
+                if (sql.contains("<> ALL") && loseOnce.getAndSet(false)) {
+                    TestDb.update(ds, "UPDATE varde.run_queue SET stage = 0, claims = 1, node_id = " + lease.id + " WHERE task_id = " + task);
+                    lease.suspectLost = true;
+                }
+            };
+            lease.suspectLost = true; // so that it looks
+            for (int heartbeats = 1; heartbeats <= 10; heartbeats++) {
+                lease.heartbeat();
+                if (TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE node_id = " + lease.id) == 0) {
+                    return heartbeats;
+                }
+            }
+            return Integer.MAX_VALUE;
+        }
+    }
+
     private Varde engine(String topic, TopicOptions options, TaskHandler<String> handler) {
         return Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
             .internalTopic(InternalTopic.of(topic, String.class, options, handler)).build();

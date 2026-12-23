@@ -111,7 +111,7 @@ export function TaskDetailDrawer() {
           </div>
           <SheetDescription className="font-mono">
             {task
-              ? `${task.topic} · attempt ${task.attempt}/${task.maxAttempts}`
+              ? `${task.topic} · attempt ${task.attempt}`
               : isError
                 ? 'Failed to load task'
                 : 'Loading task details...'}

@@ -54,7 +54,7 @@ export function DagsPage() {
       position: { x: 0, y: 0 },
       data: {
         title: `#${t.id} · ${t.topic}`,
-        subtitle: t.dedupKey ?? `attempt ${t.attempt}/${t.maxAttempts}`,
+        subtitle: t.dedupKey ?? `attempt ${t.attempt}`,
         state: t.state,
         meta: t.lockedBy ? `worker: ${t.lockedBy}` : formatRelativeTime(t.updatedAt),
         error: t.lastError,

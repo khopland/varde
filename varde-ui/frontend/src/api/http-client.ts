@@ -155,7 +155,6 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
     topic: r.topic,
     state: mapBackendState(r.state),
     attempt: Math.max(r.claims, r.failures),
-    maxAttempts: Math.max(r.claims, r.failures, 1),
     priority: 0,
     dedupKey: r.identifier || null,
     runAt: r.createdAt,
@@ -282,9 +281,8 @@ export const httpClient = {
     >('/api/index-stats');
     return raw.map((s) => ({
       indexName: s.name,
-      tableName: 'varde.run_queue',
       indexBytes: s.sizeBytes,
-      tableBytes: Math.max(s.sizeBytes, s.estimatedBloat),
+      estimatedBloat: s.estimatedBloat,
       valid: s.valid,
     }));
   },
@@ -343,7 +341,6 @@ export const httpClient = {
             topic: topicName,
             state: 'FAILED',
             attempt: d.failures,
-            maxAttempts: d.failures,
             priority: 0,
             dedupKey: d.identifier || null,
             runAt: d.deadAt,
@@ -382,7 +379,6 @@ export const httpClient = {
             topic: topicName,
             state: mapped,
             attempt: o.failures,
-            maxAttempts: Math.max(o.failures, 1),
             priority: 0,
             dedupKey: o.identifier || null,
             runAt: o.completedAt,
@@ -414,7 +410,6 @@ export const httpClient = {
             topic: topicName,
             state: mapBackendState(q.state),
             attempt: q.claims,
-            maxAttempts: Math.max(q.claims, q.failures, 1),
             priority: q.priority,
             dedupKey: q.identifier || null,
             runAt: q.runAt,

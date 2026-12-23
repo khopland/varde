@@ -90,6 +90,21 @@ describe('suspended tasks', () => {
   });
 });
 
+describe('index stats', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the bloat that the server estimates', async () => {
+    const stats = [{ name: 'run_queue_pkey', sizeBytes: 81_920, estimatedBloat: 0.25, valid: true }];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(stats), { status: 200 })));
+
+    expect(await api.indexStats()).toEqual([
+      { indexName: 'run_queue_pkey', indexBytes: 81_920, estimatedBloat: 0.25, valid: true },
+    ]);
+  });
+});
+
 describe('finished tasks', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

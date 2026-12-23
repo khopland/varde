@@ -329,6 +329,8 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Fixed
 
+- An application with a `PublishedFeed` keeps its other metrics. With the starter, the feed made Spring create the meter registry
+  too early, so metrics of the JVM and the connection pool, common tags and meter filters were all missing.
 - Projects that use `varde-junit` test on Postgres 17, as its guide says. They got Postgres 14, which Varde does not support,
   and none at all on Linux on ARM. [Testing](docs/testing.md) shows how to choose another version.
 - A workflow run that waits with a timeout goes on when its signal, child result or cancellation comes. It used to notice

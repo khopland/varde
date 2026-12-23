@@ -70,6 +70,8 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
     private static RootBeanDefinition definition(Class<?> feed) {
         RootBeanDefinition definition = new RootBeanDefinition(PublisherFactory.class);
         definition.setTargetType(ResolvableType.forClassWithGenerics(PublisherFactory.class, feed));
+        // Without this, Spring creates the bean, and VardeFeeds with its metrics, as soon as it looks for beans of any type
+        definition.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, feed);
         definition.getConstructorArgumentValues().addIndexedArgumentValue(0, feed);
         definition.getConstructorArgumentValues().addIndexedArgumentValue(1, new RuntimeBeanReference(VardeFeeds.class));
         definition.setLazyInit(true); // a feed that nothing here appends to needs no FeedPublication

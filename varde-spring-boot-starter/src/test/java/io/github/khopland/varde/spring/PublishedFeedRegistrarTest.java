@@ -35,6 +35,18 @@ class PublishedFeedRegistrarTest {
         }
     }
 
+    /** Spring looks for beans of a type before it has set up metrics. What is created that early has none. */
+    @Test
+    void isFoundByTypeWithoutCreatingAnything() {
+        try (AnnotationConfigApplicationContext ctx = context()) {
+            ctx.addBeanFactoryPostProcessor(beans -> {
+                assertThat(beans.getBeanNamesForType(Scanned.class)).hasSize(1);
+                assertThat(beans.containsSingleton("feeds")).isFalse();
+            });
+            ctx.refresh();
+        }
+    }
+
     @Test
     void worksAheadOfTime() {
         try (AnnotationConfigApplicationContext ctx = context()) {

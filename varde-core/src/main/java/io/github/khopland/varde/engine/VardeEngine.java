@@ -56,6 +56,7 @@ public final class VardeEngine implements Varde {
     final EngineTx tx;
     final PushPath pushes;
     final NodeLease lease;
+    final DatabaseClock databaseClock = new DatabaseClock();
     final Housekeeper housekeeper;
     final IdlePoll idlePoll;
     final EngineTestHooks testHooks;
@@ -253,9 +254,9 @@ public final class VardeEngine implements Varde {
         return offset != null ? offset : Duration.ZERO;
     }
 
-    /** This node's clock, moved by the test clock's offset. */
+    /** The database's clock, moved by the test clock's offset. */
     Instant now() {
-        return Instant.now().plus(clockOffset());
+        return databaseClock.now().plus(clockOffset());
     }
 
     // ---- pushes ----

@@ -45,8 +45,6 @@ final class Housekeeper {
     private final Condition sooner = lock.newCondition();
     /** When the loop looks again, as nanoTime; guarded by lock. */
     private long wakeAt = System.nanoTime();
-    /** The database clock minus this node's, as of the last tick. */
-    private volatile Duration skew = Duration.ZERO;
     private long sweepAt = System.nanoTime();
     private boolean swept;
 
@@ -60,14 +58,13 @@ final class Housekeeper {
         }
     }
 
-    /** Something is due at {@code runAt} by the database clock. */
+    /** Something is due at {@code runAt}. */
     void dueAt(Instant runAt) {
         dueIn(until(runAt));
     }
 
-    /** How long it is until {@code runAt} by the database clock. */
     Duration until(Instant runAt) {
-        return Duration.between(engine.now().plus(skew), runAt);
+        return Duration.between(engine.now(), runAt);
     }
 
     void dueIn(Duration delay) {
@@ -159,7 +156,6 @@ final class Housekeeper {
                         Db.time(rs, "now"), Db.instant(rs, "wake_at"))).getFirst();
                 }
             });
-            skew = Duration.between(engine.now(), tick.now);
             effects.forEach(engine::afterEffect);
             engine.afterSettled(settled);
             if (tick.promoted + tick.expired + tick.requeued > 0) {

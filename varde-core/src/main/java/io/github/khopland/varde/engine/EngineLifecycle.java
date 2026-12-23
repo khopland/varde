@@ -209,10 +209,11 @@ final class EngineLifecycle {
                 engine.workers.values().forEach(TopicWorker::wake);
             });
         startExtensions();
+        long heartbeatMs = config.heartbeatInterval().toMillis();
         if (!config.processingEnabled()) {
+            var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
             return;
         }
-        long heartbeatMs = config.heartbeatInterval().toMillis();
         var _ = timers.scheduleAtFixedRate(engine.lease::heartbeat, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
         long deadlineMs = workerTopics.values().stream()
             .mapToLong(o -> Math.clamp(o.batchDeadline().toMillis() / 20, 5L, 250L)).min().orElse(250L);

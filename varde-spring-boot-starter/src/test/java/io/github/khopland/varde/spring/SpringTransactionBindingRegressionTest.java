@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
@@ -17,15 +18,28 @@ import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -195,6 +209,117 @@ class SpringTransactionBindingRegressionTest {
                 assertThat(followUpPushed).isTrue();
                 // Both tasks MUST be persisted (the second ran on a fresh transaction, not the already-committed one)
                 assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(2L);
+            }
+        }
+    }
+
+    /** Registers a callback of the application that pushes a task after the commit of the current transaction. */
+    private static void pushAfterCommit(Varde varde, String identifier) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                varde.push(TaskDraft.of(TxDemoTopic.class, identifier, "v"));
+            }
+        });
+    }
+
+    private static HikariDataSource pool(EmbeddedVardePostgres.TestDatabase db, boolean autoCommit) {
+        HikariDataSource pool = new HikariDataSource();
+        pool.setJdbcUrl(db.dataSource().getJdbcUrl());
+        pool.setUsername(db.dataSource().getUsername());
+        pool.setPassword(db.dataSource().getPassword());
+        pool.setMaximumPoolSize(4);
+        pool.setAutoCommit(autoCommit);
+        return pool;
+    }
+
+    @ParameterizedTest(name = "auto-commit {0}, another push {1}")
+    @CsvSource({ "true, never", "true, before", "true, after", "false, never", "false, before", "false, after" })
+    void aPushFromAnAfterCommitCallbackCommitsByItself(boolean autoCommit, String otherPush) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase(); HikariDataSource ds = pool(db, autoCommit)) {
+            DataSourceTransactionManager manager = new DataSourceTransactionManager(ds);
+            SpringTransactionBinding.watch(manager);
+            TransactionTemplate tx = new TransactionTemplate(manager);
+            TransactionTemplate inner = new TransactionTemplate(manager);
+            inner.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            AtomicInteger mistaken = new AtomicInteger();
+            SpringTransactionBinding binding = new SpringTransactionBinding(ds);
+            try (Varde varde = Varde.builder(ds)
+                .migrateSchema(false)
+                .processingEnabled(false)
+                .transactionBinding(binding)
+                .handler(new TxDemoTopic())
+                .build()) {
+                varde.start();
+                tx.executeWithoutResult(_ -> {
+                    if (otherPush.equals("before")) {
+                        varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                    }
+                    pushAfterCommit(varde, "outer");
+                    inner.executeWithoutResult(_ -> pushAfterCommit(varde, "inner"));
+                    if (otherPush.equals("after")) {
+                        varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                    }
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            mistaken.addAndGet(binding.current().isPresent() ? 1 : 0);
+                        }
+                    });
+                });
+                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
+                assertThat(mistaken).as("callbacks that took the transaction for an open one").hasValue(0);
+
+                tx.executeWithoutResult(status -> {
+                    pushAfterCommit(varde, "rolled back");
+                    varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                    status.setRollbackOnly();
+                });
+                assertThat(varde.admin().searchByIdentifier("rolled back", 10)).isEmpty();
+                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "the application''s own transaction manager: {0}")
+    @ValueSource(booleans = { false, true })
+    void theAutoConfigurationWatchesTheTransactionManager(boolean ownManager) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase(); HikariDataSource ds = pool(db, false)) {
+            ApplicationContextRunner runner = new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(DataSourceTransactionManagerAutoConfiguration.class, VardeAutoConfiguration.class))
+                .withBean(DataSource.class, () -> ds)
+                .withBean(TxDemoTopic.class)
+                .withPropertyValues("varde.migrate-schema=false", "varde.processing.enabled=false");
+            if (ownManager) {
+                runner = runner.withBean("txManager", PlatformTransactionManager.class, () -> new DataSourceTransactionManager(ds));
+            }
+            runner.run(ctx -> {
+                assertThat(ctx).hasNotFailed().hasSingleBean(PlatformTransactionManager.class);
+                Varde varde = ctx.getBean(Varde.class);
+                new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class))
+                    .executeWithoutResult(_ -> pushAfterCommit(varde, "k"));
+                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(1);
+            });
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aPushThatMayBeLostIsLogged(CapturedOutput output) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            DataSource ds = db.dataSource();
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds)); // not watched
+            try (Varde varde = Varde.builder(ds)
+                .migrateSchema(false)
+                .processingEnabled(false)
+                .transactionBinding(new SpringTransactionBinding(ds))
+                .handler(new TxDemoTopic())
+                .build()) {
+                varde.start();
+                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "k", "v")));
+                assertThat(output).doesNotContain("SpringTransactionBinding.watch");
+                tx.executeWithoutResult(_ -> pushAfterCommit(varde, "late"));
+                assertThat(output).contains("SpringTransactionBinding.watch(transactionManager)");
             }
         }
     }

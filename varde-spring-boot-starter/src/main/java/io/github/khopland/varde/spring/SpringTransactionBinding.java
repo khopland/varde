@@ -16,6 +16,9 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.transaction.ConfigurableTransactionManager;
+import org.springframework.transaction.TransactionExecution;
+import org.springframework.transaction.TransactionExecutionListener;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -24,6 +27,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * (including wrapped or JPA-managed DataSources such as {@code LazyConnectionDataSourceProxy},
  * {@code DelegatingDataSource}, and {@code TransactionAwareDataSourceProxy}), properly releasing
  * {@link DataSourceUtils} connection references and firing wake-up notifications only after commit.
+ *
+ * <p>A push from an {@code afterCommit} callback commits by itself, since the transaction is over by then. To tell, the
+ * binding must know of the transaction before it commits: see {@link #watch}.
  */
 public final class SpringTransactionBinding implements TransactionBinding {
 
@@ -33,18 +39,27 @@ public final class SpringTransactionBinding implements TransactionBinding {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
     }
 
+    /**
+     * Lets pushes from the {@code afterCommit} callbacks of this manager's transactions tell that those have committed. The
+     * auto-configuration calls this for every transaction manager that is a Spring bean; call it for any other. Without it,
+     * such a push is lost, unless something was pushed in the same transaction before it committed.
+     */
+    public static void watch(ConfigurableTransactionManager transactionManager) {
+        transactionManager.addListener(new TransactionExecutionListener() {
+            @Override
+            public void afterBegin(TransactionExecution transaction, @Nullable Throwable failure) {
+                if (failure == null && TransactionSynchronizationManager.isSynchronizationActive()) {
+                    CommitMark.current();
+                }
+            }
+        });
+    }
+
     @Override
     public Optional<ActiveTransaction> current() {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()
-            || !TransactionSynchronizationManager.isActualTransactionActive()) {
-            return Optional.empty();
-        }
-        AfterCommitActions existing = findAfterCommitActions();
-        if (existing != null && existing.postCommit) {
-            // Already inside afterCommit/afterCompletion of this transaction; pushes must run on a fresh tx
-            return Optional.empty();
-        }
-        return Optional.of(new SpringActiveTransaction());
+        return TransactionSynchronizationManager.isSynchronizationActive()
+            && TransactionSynchronizationManager.isActualTransactionActive() && CommitMark.current().join()
+            ? Optional.of(new SpringActiveTransaction()) : Optional.empty();
     }
 
     private @Nullable AfterCommitActions findAfterCommitActions() {
@@ -190,7 +205,6 @@ public final class SpringTransactionBinding implements TransactionBinding {
         private final SpringTransactionBinding owner;
         private final List<Runnable> actions = new ArrayList<>();
         private final List<Consumer<Boolean>> completionActions = new ArrayList<>();
-        private boolean postCommit;
         private boolean commitFinished;
         private boolean completionFinished;
         private boolean committedOutcome;
@@ -217,7 +231,6 @@ public final class SpringTransactionBinding implements TransactionBinding {
 
         @Override
         public void afterCommit() {
-            postCommit = true;
             RuntimeException failure = null;
             try {
                 while (!actions.isEmpty()) {
@@ -245,7 +258,6 @@ public final class SpringTransactionBinding implements TransactionBinding {
 
         @Override
         public void afterCompletion(int status) {
-            postCommit = true;
             commitFinished = true;
             committedOutcome = status == STATUS_COMMITTED;
             actions.clear();

@@ -16,12 +16,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -46,6 +49,9 @@ import org.jspecify.annotations.Nullable;
  * and Postgres crashes. Faults of different nodes and of Postgres overlap. {@code --faults=<kinds>} breaks only these things,
  * by the names in {@link Kind}. {@code --other-version=<jars>} runs every second node with other versions of the modules, as
  * during a rolling deploy. {@code --pooler=pgbouncer} puts that program between the nodes and Postgres, in transaction mode.
+ *
+ * <p>{@code --standby=async} or {@code --standby=sync} gives Postgres a standby that takes over at times. The lab and the nodes
+ * write down what they were told is committed. None of it may be gone, except what an asynchronous standby had not received.
  */
 public final class FailureLab {
 
@@ -58,14 +64,14 @@ public final class FailureLab {
     /** What can break. */
     enum Kind {
         KILLED, STOPPED, FROZEN, NETWORK_SILENT, NETWORK_SLOW, NETWORK_CUT, ANSWERS_LOST, LISTEN_SILENT, LISTEN_CUT, POOL_TAKEN,
-        CLOCK_SET, POSTGRES_CRASHED;
+        CLOCK_SET, POSTGRES_CRASHED, POSTGRES_FAILED_OVER;
 
         static Kind of(String name) {
             return valueOf(name.strip().replace(' ', '_').toUpperCase(Locale.ROOT));
         }
 
         boolean ofNodes() {
-            return this != POSTGRES_CRASHED;
+            return this != POSTGRES_CRASHED && this != POSTGRES_FAILED_OVER;
         }
 
         @Override
@@ -75,7 +81,8 @@ public final class FailureLab {
     }
 
     private record Options(
-        Duration duration, int nodes, long seed, Set<Kind> faults, @Nullable String otherVersion, @Nullable String pooler, Path dir
+        Duration duration, int nodes, long seed, Set<Kind> faults, @Nullable String otherVersion, @Nullable String pooler,
+        LabPostgres.Standby standby, Path dir
     ) {
         static Options parse(String... args) throws IOException {
             Duration duration = Duration.ofMinutes(1);
@@ -84,6 +91,7 @@ public final class FailureLab {
             Set<Kind> faults = EnumSet.allOf(Kind.class);
             String otherVersion = null;
             String pooler = null;
+            LabPostgres.Standby standby = LabPostgres.Standby.NONE;
             Path dir = null;
             for (String arg : args) {
                 String value = arg.substring(arg.indexOf('=') + 1);
@@ -94,19 +102,26 @@ public final class FailureLab {
                     case "--faults=" -> faults = EnumSet.copyOf(Arrays.stream(value.split(",")).map(Kind::of).toList());
                     case "--other-version=" -> otherVersion = value;
                     case "--pooler=" -> pooler = value;
+                    case "--standby=" -> standby = LabPostgres.Standby.valueOf(value.toUpperCase(Locale.ROOT));
                     case "--dir=" -> dir = Files.createDirectories(Path.of(value)).toAbsolutePath();
                     default -> throw new IllegalArgumentException("Unknown option " + arg);
                 }
             }
-            return new Options(duration, nodes, seed, faults, otherVersion, pooler, dir != null ? dir : Files.createTempDirectory("varde-lab"));
+            if (standby == LabPostgres.Standby.NONE) {
+                faults.remove(Kind.POSTGRES_FAILED_OVER);
+            }
+            return new Options(duration, nodes, seed, faults, otherVersion, pooler, standby, dir != null ? dir : Files.createTempDirectory("varde-lab"));
         }
     }
 
     /** What was broken, and from when to when. {@code happened}: whether the lab saw that it really broke. */
     private record Fault(Kind kind, String target, Instant from, Instant to, boolean happened) {}
 
-    /** How a run went. {@code faults} are those that really happened. */
-    public record Result(Map<Kind, Long> faults, long tasks, List<String> problems, String report) {}
+    /**
+     * How a run went. {@code faults} are those that really happened. {@code lost} counts pushes that were committed until an
+     * asynchronous standby took over.
+     */
+    public record Result(Map<Kind, Long> faults, long tasks, long lost, List<String> problems, String report) {}
 
     @FunctionalInterface
     private interface Step {
@@ -121,6 +136,8 @@ public final class FailureLab {
 
     private final Options options;
     private final Instant started = Instant.now();
+    /** The pushes that are committed, as far as the producer was told, and since when. */
+    private final Map<Long, Instant> acknowledged = new ConcurrentHashMap<>();
     private final List<Fault> faults = Collections.synchronizedList(new ArrayList<>());
     private final List<String> problems = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean breaking = true;
@@ -143,7 +160,7 @@ public final class FailureLab {
 
     private Result run() throws Exception {
         say("Seed " + options.seed() + ", " + options.nodes() + " nodes, " + options.duration() + ", files in " + options.dir());
-        try (LabPostgres postgres = LabPostgres.start(options.dir());
+        try (LabPostgres postgres = LabPostgres.start(options.dir(), options.standby());
              LabPooler pooler = options.pooler() == null ? null
                  : LabPooler.start(options.pooler(), options.dir(), postgres.port())) {
             prepare(postgres);
@@ -166,9 +183,10 @@ public final class FailureLab {
                     threads.add(thread("faults of " + node.name, () -> breakNode(node, postgres, random, own)));
                     Collections.rotate(kinds, -1); // so that the nodes together soon had all
                 }
-                if (options.faults().contains(Kind.POSTGRES_CRASHED)) {
+                List<Kind> ofPostgres = new ArrayList<>(options.faults().stream().filter(kind -> !kind.ofNodes()).toList());
+                if (!ofPostgres.isEmpty()) {
                     Random random = new Random(seeds.nextLong());
-                    threads.add(thread("faults of postgres", () -> breakPostgres(postgres, random)));
+                    threads.add(thread("faults of postgres", () -> breakPostgres(postgres, random, ofPostgres)));
                 }
                 Thread.sleep(options.duration().toMillis());
                 breaking = false;
@@ -183,12 +201,13 @@ public final class FailureLab {
                 say("No more work is coming; waiting until all is done");
                 drain(postgres);
                 check(postgres, nodes);
+                Losses losses = checkBooks(postgres, nodes);
                 if (pooler != null && !pooler.isUp()) {
                     problems.add("The pooler has stopped; see pgbouncer.log");
                 }
                 return new Result(faults.stream().filter(Fault::happened).collect(Collectors.groupingBy(Fault::kind, TreeMap::new,
-                    Collectors.counting())), number(postgres, "SELECT count(*) FROM lab.effect"), List.copyOf(problems),
-                    report(postgres));
+                    Collectors.counting())), number(postgres, "SELECT count(*) FROM lab.effect"), losses.pushes(), List.copyOf(problems),
+                    report(postgres, losses));
             } finally {
                 for (Node node : nodes) {
                     node.end();
@@ -203,6 +222,7 @@ public final class FailureLab {
         }
         update(postgres, """
             CREATE SCHEMA lab;
+            CREATE TABLE lab.round (round bigint PRIMARY KEY);
             CREATE TABLE lab.pushed (task_id bigint PRIMARY KEY, topic text, lane text, seq bigint, batch text);
             CREATE TABLE lab.flow (key text PRIMARY KEY, input text);
             CREATE TABLE lab.effect (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, topic text, task_id bigint, lane text,
@@ -239,6 +259,7 @@ public final class FailureLab {
                         conn.setAutoCommit(false);
                         push(conn, varde, workflows);
                         conn.commit();
+                        acknowledged.put(rounds, Instant.now());
                     } catch (SQLException | RuntimeException e) {
                         if (postgres.isUp() && failures++ < 5) {
                             say("A push failed: " + e);
@@ -255,6 +276,9 @@ public final class FailureLab {
         }
 
         private void push(Connection conn, Varde varde, VardeWorkflows workflows) throws SQLException {
+            try (Statement st = conn.createStatement()) {
+                st.executeUpdate("INSERT INTO lab.round VALUES (" + rounds + ")");
+            }
             List<TaskDraft<String>> drafts = new ArrayList<>();
             for (int i = 0; i < 2; i++) {
                 int lane = random.nextInt(LANES);
@@ -332,9 +356,14 @@ public final class FailureLab {
             command.addAll(List.of(LabClock.arguments(options.dir(), clockAheadMs)));
             command.addAll(List.of("-cp", otherVersion != null ? otherVersion + File.pathSeparator + classes : classes,
                 LabNode.class.getName(), name, postgres.url(network.port()),
-                listenNetwork != null ? postgres.url(listenNetwork.port()) : ""));
+                listenNetwork != null ? postgres.url(listenNetwork.port()) : "", book().toString()));
             process = new ProcessBuilder(command)
                 .redirectError(ProcessBuilder.Redirect.appendTo(options.dir().resolve(name + ".log").toFile())).start();
+        }
+
+        /** Where it writes what it finished. */
+        Path book() {
+            return options.dir().resolve(name + "-finished.txt");
         }
 
         /** Tells the node to break something of its own. Returns what it says to that, or null if it has died. */
@@ -423,7 +452,7 @@ public final class FailureLab {
                     during(kind, node.name, 0, did(() -> node.setClock(ahead)), () -> { });
                     say(node.name + ": its clock is " + ahead / 1e3 + " s ahead now");
                 }
-                case POSTGRES_CRASHED -> throw new IllegalArgumentException(kind + " does not happen to a node");
+                case POSTGRES_CRASHED, POSTGRES_FAILED_OVER -> throw new IllegalArgumentException(kind + " does not happen to a node");
             }
         }
     }
@@ -435,9 +464,20 @@ public final class FailureLab {
         };
     }
 
-    private void breakPostgres(LabPostgres postgres, Random random) throws Exception {
-        while (rest(random, 8_000, 20_000)) {
-            during(Kind.POSTGRES_CRASHED, "all", random.nextInt(0, (int) LabNode.LEASE.toMillis() * 2), did(postgres::crash), postgres::startAgain);
+    private void breakPostgres(LabPostgres postgres, Random random, List<Kind> kinds) throws Exception {
+        for (int i = 0; rest(random, i == 0 ? 2_000 : 8_000, i == 0 ? 6_000 : 20_000); i++) {
+            if (i % kinds.size() == 0) {
+                Collections.shuffle(kinds, random);
+            }
+            Kind kind = kinds.get(i % kinds.size());
+            if (kind == Kind.POSTGRES_CRASHED) {
+                during(kind, "all", random.nextInt(0, (int) LabNode.LEASE.toMillis() * 2), did(postgres::crash), postgres::startAgain);
+            } else {
+                long quietMs = random.nextInt(200, 1_000);
+                long readOnlyMs = random.nextInt(0, (int) LabNode.LEASE.toMillis() * 2);
+                during(kind, "all", 0, did(() -> postgres.failOver(quietMs, readOnlyMs)), () -> { });
+                postgres.addStandby();
+            }
         }
     }
 
@@ -562,6 +602,42 @@ public final class FailureLab {
         }
     }
 
+    /** What was committed and is gone, because an asynchronous standby took over without it. */
+    private record Losses(int pushes, int finished) {}
+
+    /** Compares the database with what the lab and the nodes wrote down when they were told that it was committed. */
+    private Losses checkBooks(LabPostgres postgres, List<Node> nodes) throws SQLException, IOException {
+        Set<Long> kept = new HashSet<>();
+        try (Connection conn = postgres.connect(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT round FROM lab.round")) {
+            while (rs.next()) {
+                kept.add(rs.getLong(1));
+            }
+        }
+        List<Instant> pushes = acknowledged.entrySet().stream().filter(push -> !kept.contains(push.getKey())).map(Map.Entry::getValue).toList();
+        // A task that is finished twice was not finished any more after the first time
+        Map<String, List<Instant>> finished = new HashMap<>();
+        for (Node node : nodes) {
+            for (String line : Files.exists(node.book()) ? Files.readAllLines(node.book()) : List.<String>of()) {
+                int tab = line.indexOf('\t');
+                finished.computeIfAbsent(line.substring(0, tab), _ -> new ArrayList<>()).add(Instant.parse(line.substring(tab + 1)));
+            }
+        }
+        List<Instant> undone = finished.values().stream().flatMap(times -> times.stream().sorted().limit(times.size() - 1)).toList();
+        explain(postgres, "pushes were committed and are gone", pushes);
+        explain(postgres, "tasks were finished and ran again", undone);
+        return new Losses(pushes.size(), undone.size());
+    }
+
+    /** What was committed may only be gone if the standby that took over next was asynchronous and had lost touch by then. */
+    private void explain(LabPostgres postgres, String problem, List<Instant> gone) {
+        List<Instant> unexplained = gone.stream().filter(time -> options.standby() != LabPostgres.Standby.ASYNC
+            || postgres.failovers().stream().noneMatch(f -> time.isAfter(f.quietFrom().minusMillis(200)) && time.isBefore(f.crashed().plusMillis(200)))).toList();
+        if (!unexplained.isEmpty()) {
+            problems.add(unexplained.size() + " " + problem + ", such as one of " + seconds(unexplained.getFirst()) + " s");
+        }
+    }
+
     private void none(LabPostgres postgres, String problem, String sql) throws SQLException {
         long count = number(postgres, "SELECT count(*) FROM (" + sql + ") bad");
         if (count > 0) {
@@ -570,7 +646,7 @@ public final class FailureLab {
     }
 
     /** How long it took from the end of each kind of fault until the node, or any for one of Postgres, got something done. */
-    private String report(LabPostgres postgres) throws SQLException {
+    private String report(LabPostgres postgres, Losses losses) throws SQLException {
         Map<Kind, List<Long>> recoveries = new TreeMap<>();
         List<Fault> all = faults.stream().filter(Fault::happened).toList();
         StringBuilder slow = new StringBuilder();
@@ -585,15 +661,20 @@ public final class FailureLab {
                 slow.append(String.format(Locale.ROOT, "- %s, %s until %.1f s: %d ms%n", fault.target(), fault.kind(), seconds(fault.to()), ms));
             }
         }
-        StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%nSeed %d: %d faults, %d tasks and %d workflow runs%n%n%-18s %6s %12s %12s%n",
+        StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%nSeed %d: %d faults, %d tasks and %d workflow runs%n%n%-20s %6s %12s %12s%n",
             options.seed(), all.size(), number(postgres, "SELECT count(*) FROM lab.effect WHERE topic NOT LIKE 'flow%'"),
             number(postgres, "SELECT count(*) FROM lab.flow"), "fault", "times", "median (ms)", "longest (ms)"));
         recoveries.forEach((kind, times) -> {
             List<Long> sorted = times.stream().filter(ms -> ms >= 0).sorted().toList();
-            out.append(String.format(Locale.ROOT, "%-18s %6d %12s %12s%n", kind, times.size(),
+            out.append(String.format(Locale.ROOT, "%-20s %6d %12s %12s%n", kind, times.size(),
                 sorted.isEmpty() ? "-" : sorted.get(sorted.size() / 2), sorted.isEmpty() ? "-" : sorted.getLast()));
         });
         out.append("The times are from the end of a fault until the node got something done, without those that another fault delayed.\n\n");
+        if (options.standby() == LabPostgres.Standby.ASYNC) {
+            out.append(String.format(Locale.ROOT, "The standby took over without %d of %d pushes that were committed, and %d finished tasks"
+                + " ran again.%nThat is right for those of the last second before a crash. Any others are among the problems.%n%n",
+                losses.pushes(), acknowledged.size(), losses.finished()));
+        }
         if (!slow.isEmpty()) {
             out.append("Slow:\n").append(slow).append('\n');
         }

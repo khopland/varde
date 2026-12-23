@@ -1,123 +1,167 @@
 package io.github.khopland.varde.bench.lab;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.Socket;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 
-/** A Postgres of the lab's own, on the binaries that the tests use, that can crash and start again. */
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A Postgres of the lab's own, on the binaries that the tests use, that can crash and start again. It may have a standby, which
+ * then can take over. Whoever connects goes through one port that leads to the server that takes writes.
+ */
 final class LabPostgres implements AutoCloseable {
 
-    private static final Pattern QUOTED = Pattern.compile("\"([^\"]*)\"");
+    /** Whether there is a standby, and whether a commit waits for it. */
+    enum Standby {
+        NONE, ASYNC, SYNC;
 
-    private final Path data;
-    private final Path log;
-    private final EmbeddedPostgres postgres;
-    /** What started it the first time, so that it starts again in the same way. */
-    private final List<String> command;
-    private final int port;
-    private volatile boolean up = true;
-
-    private LabPostgres(Path data, Path log, EmbeddedPostgres postgres) throws IOException {
-        this.data = data;
-        this.log = log;
-        this.postgres = postgres;
-        this.port = postgres.getPort();
-        String options = Files.readString(data.resolve("postmaster.opts")).strip();
-        List<String> words = new ArrayList<>(List.of(options.substring(0, options.indexOf(" \"")).strip()));
-        for (Matcher argument = QUOTED.matcher(options); argument.find(); ) {
-            words.add(argument.group(1));
+        @Override
+        public String toString() {
+            return name().toLowerCase(Locale.ROOT);
         }
-        this.command = List.copyOf(words);
     }
 
-    static LabPostgres start(Path dir) throws IOException {
+    /** When the standby no longer heard from the server that then crashed. It has taken over without what came in between. */
+    record Failover(Instant quietFrom, Instant crashed) {}
+
+    private final Path dir;
+    private final EmbeddedPostgres embedded;
+    private final Standby mode;
+    private final LabNetwork front;
+    /** What the standby follows the other server through. */
+    private final LabNetwork replication;
+    private final LabServer first;
+    private final List<Failover> failovers = Collections.synchronizedList(new ArrayList<>());
+    private volatile LabServer primary;
+    private volatile @Nullable LabServer standby;
+    private int copies;
+    private volatile boolean up = true;
+
+    private LabPostgres(Path dir, EmbeddedPostgres embedded, LabServer first, Standby mode) throws IOException {
+        this.dir = dir;
+        this.embedded = embedded;
+        this.first = first;
+        this.primary = first;
+        this.mode = mode;
+        this.front = new LabNetwork(first.port());
+        this.replication = new LabNetwork(first.port());
+    }
+
+    static LabPostgres start(Path dir, Standby mode) throws IOException, SQLException, InterruptedException {
         Path data = dir.resolve("postgres");
-        EmbeddedPostgres postgres = EmbeddedPostgres.builder()
+        EmbeddedPostgres embedded = EmbeddedPostgres.builder()
             .setDataDirectory(data)
             .setCleanDataDirectory(false)
             .setServerConfig("max_connections", "200")
             .setServerConfig("fsync", "off") // it is Postgres that crashes here, not the machine
             .setServerConfig("synchronous_commit", "on")
+            .setServerConfig("wal_keep_size", "1GB") // so that a new standby finds what was written while it was made
             .start();
-        return new LabPostgres(data, dir.resolve("postgres.log"), postgres);
+        LabPostgres postgres = new LabPostgres(dir, embedded,
+            LabServer.running(data, dir.resolve("postgres.log"), embedded.getPort()), mode);
+        postgres.addStandby();
+        return postgres;
     }
 
     int port() {
-        return port;
+        return front.port();
     }
 
     boolean isUp() {
         return up;
     }
 
+    List<Failover> failovers() {
+        return List.copyOf(failovers);
+    }
+
     String url(int throughPort) {
-        return "jdbc:postgresql://127.0.0.1:" + throughPort + "/postgres?user=postgres&ApplicationName=varde-lab";
+        return LabServer.url(throughPort);
     }
 
     Connection connect() throws SQLException {
-        return DriverManager.getConnection(url(port));
+        return DriverManager.getConnection(url(port()));
     }
 
-    /** Ends every process of the server at once. What has been committed is recovered from the WAL. */
     void crash() throws IOException, InterruptedException {
-        long pid = Long.parseLong(Files.readAllLines(data.resolve("postmaster.pid")).getFirst().strip());
         up = false;
-        Signals.send("QUIT", pid);
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (listens()) { // Not whether the process lives: one that has died stays in the list until its parent has asked
-            if (System.nanoTime() > end) {
-                throw new IllegalStateException("Postgres did not crash");
-            }
-            Thread.sleep(5);
-        }
-        Files.deleteIfExists(data.resolve("postmaster.pid"));
-    }
-
-    private boolean listens() {
-        try (Socket ignored = new Socket(InetAddress.getLoopbackAddress(), port)) {
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
+        primary.crash();
     }
 
     void startAgain() throws IOException, InterruptedException {
-        new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
-        awaitReady(Duration.ofSeconds(60));
+        primary.start();
         up = true;
     }
 
-    private void awaitReady(Duration limit) throws InterruptedException {
-        long end = System.nanoTime() + limit.toNanos();
-        while (true) {
-            try (Connection conn = connect()) {
-                if (conn.isValid(5)) {
-                    return;
-                }
-            } catch (SQLException e) {
-                if (System.nanoTime() > end) {
-                    throw new IllegalStateException("Postgres did not come back, see " + log, e);
-                }
-            }
-            Thread.sleep(20);
+    /**
+     * The standby loses touch for a moment, the server crashes, and the standby takes over. Clients get to it from the start, as
+     * behind a name that already leads there, so for {@code readOnlyMs} it refuses what they write.
+     */
+    void failOver(long quietMs, long readOnlyMs) throws IOException, SQLException, InterruptedException {
+        LabServer next = standby;
+        if (next == null) {
+            throw new IllegalStateException("There is no standby");
         }
+        Instant quietFrom = Instant.now();
+        replication.silent(true);
+        Thread.sleep(quietMs);
+        crash();
+        failovers.add(new Failover(quietFrom, Instant.now()));
+        replication.cut(); // and with it what was on its way
+        replication.heal();
+        front.to(next.port());
+        Thread.sleep(readOnlyMs);
+        next.execute("SELECT pg_promote()");
+        next.await("NOT pg_is_in_recovery()");
+        LabServer before = primary;
+        primary = next;
+        standby = null;
+        up = true;
+        if (before != first) {
+            before.delete();
+        }
+    }
+
+    /** Waits until the standby has all. With a synchronous one, commits wait for it from then on. */
+    void addStandby() throws IOException, SQLException, InterruptedException {
+        if (mode == Standby.NONE || standby != null) {
+            return;
+        }
+        replication.to(primary.port());
+        standby = primary.standby(dir.resolve("standby-" + ++copies), replication.port());
+        if (mode == Standby.SYNC) {
+            primary.execute("ALTER SYSTEM SET synchronous_standby_names = '" + LabServer.STANDBY + "'");
+            primary.execute("SELECT pg_reload_conf()");
+        }
+        primary.await("count(*) = 1 FROM pg_stat_replication WHERE application_name = '" + LabServer.STANDBY + "' AND sync_state = '" + mode
+            + "' AND state = 'streaming' AND pg_wal_lsn_diff(pg_current_wal_lsn(), flush_lsn) < 1000000");
     }
 
     @Override
     public void close() throws IOException {
-        postgres.close();
+        front.close();
+        replication.close();
+        try {
+            for (LabServer server : new @Nullable LabServer[] {standby, primary}) {
+                if (server != null && server != first && server.listens()) {
+                    server.crash();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (first.listens()) {
+            embedded.close();
+        }
     }
 }

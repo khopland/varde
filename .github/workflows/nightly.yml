@@ -64,6 +64,11 @@ jobs:
             with: release
           - nodes: 2
             with: pgbouncer
+          # A standby takes over: one that may lack the last commits, and one that may not
+          - nodes: 3
+            with: async-standby
+          - nodes: 3
+            with: sync-standby
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-maven
@@ -90,6 +95,11 @@ jobs:
           sudo systemctl disable --now pgbouncer || true
           pgbouncer --version | tee -a "$GITHUB_STEP_SUMMARY"
           echo "OTHER=--pooler=$(command -v pgbouncer)" >> "$GITHUB_ENV"
+      - name: Add a standby
+        if: endsWith(matrix.with, '-standby')
+        env:
+          KIND: ${{ matrix.with }}
+        run: echo "OTHER=--standby=${KIND%-standby}" >> "$GITHUB_ENV"
       - name: Break things at random
         if: matrix.with != 'release' || env.OTHER != ''
         env:
@@ -111,6 +121,7 @@ jobs:
           path: |
             lab.txt
             ${{ runner.temp }}/lab/*.log
+            ${{ runner.temp }}/lab/*-finished.txt
           retention-days: 14
 
   # Makes an image of examples/shop, and uses it. A hint that is missing in the starter shows nowhere else

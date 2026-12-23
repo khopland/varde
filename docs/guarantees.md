@@ -80,7 +80,7 @@ time it takes to claim them, usually some milliseconds. If a schedule was due se
 |---|---|
 | [`SqlStateMachineRandomTest`](../varde-junit/src/test/java/io/github/khopland/varde/engine/SqlStateMachineRandomTest.java) | Runs random operations and compares every row with a small model in memory |
 | [TLA+ model](../model/README.md) | Goes through every order in which concurrent claims, crashes and lost leases can happen, for small queues |
-| [Failure lab](development.md#the-failure-lab) | Kills and freezes nodes, cuts their network and restarts Postgres, also with PgBouncer in between, and then counts lost and doubled tasks |
+| [Failure lab](development.md#the-failure-lab) | Kills and freezes nodes, sets their clocks, cuts their network, restarts Postgres and lets a standby take over, also with PgBouncer in between, and then counts lost and doubled tasks |
 | The same with two versions | Every second node runs the last release |
 | Compatibility tests | An older node on newer tables, and what changed in the API |
 

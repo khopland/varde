@@ -259,6 +259,22 @@ API is smaller, and the sections below say what replaces what is gone.
   for the lags, and show those they didn't get as unknown.
 - `varde-feed-kafka`: a backward read that timed out after some of its records skipped the rest of them. It now fails and is
   tried again.
+- An `Error`, such as a missing class, in a `RetentionPurgeCallback`, a feed source's `partitions()` or a
+  `SchedulerObserver` stopped housekeeping, the search for new partitions or the schedules of that node until it was
+  restarted, while its health was still `UP`. It is now handled like an exception, and they go on.
+- A feed handler that throws an `Error` shows as failing, with its message, and counts towards `poisonPolicy` and
+  `maxConsecutiveFailures`. The entry used to be tried over and over without a trace in the feed's status.
+- An observer of feeds, schedules or workflows that throws no longer disturbs what it observes, as was already so for
+  `VardeObserver`. A `FeedObserver` made each poll fail and wait for its retry, and a `SchedulerObserver` made `triggerNow`
+  throw though the task had been pushed.
+- `varde-spring-boot-starter`: a push from an `afterCommit` callback of a Spring transaction was lost without an error if the
+  connection pool has auto-commit off, and otherwise waited for the next poll, unless something had been pushed earlier in the
+  same transaction. It now commits by itself and wakes a worker. If you create the transaction manager yourself and it isn't a
+  bean, call `SpringTransactionBinding.watch(transactionManager)`. See [tasks](docs/tasks.md#pushing).
+- `varde-feed-web`: a server that began its answer and then went silent held up its feed without end, and `Varde.start()` too.
+  The timeout now covers the whole answer instead of only its start, so a large document that takes more than 30 seconds
+  to download needs a longer `HttpOption.timeout`.
+- `varde-feed-web`: a `PublishedFeedSource` with a `pageSize` over 1,000 failed each time. It now asks for 1,000 events at a time.
 
 ### Schema
 

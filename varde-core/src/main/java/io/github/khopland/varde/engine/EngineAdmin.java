@@ -96,7 +96,7 @@ final class EngineAdmin implements VardeAdmin {
         + " AND q.priority <> :priority::smallint AND NOT EXISTS (SELECT 1 FROM varde.topic s WHERE s.id = q.topic_id AND s.ordering = 1)");
     private static final Op REQUEST_CANCEL = new Op(requestCancel("", ""),
         requestCancel("SKIP LOCKED", "(q.node_id IS NULL OR q.cancel_requested_at IS NULL) AND "));
-    private static final Sql CANCEL_WAITING = TaskStore.finish("2", "q.task_id = ANY (:ids::bigint[])", "q.task_id", "");
+    private static final Sql CANCEL_WAITING = TaskStore.finish("2", "q.task_id = ANY (:ids::bigint[])", TaskStore.BY_ID, "");
 
     private static final Op DISCARD = Op.dead("admin/discard");
     private static final Op REVIVE = Op.dead("task/copy", "source", "{{> task/dead_source}}",

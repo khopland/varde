@@ -56,7 +56,8 @@ API is smaller, and the sections below say what replaces what is gone.
 - `WorkflowAdmin.details(runId)` returns a run with its journal, signals and state.
 - `ChildOptions`, `StartOptions` and `WorkflowAdmin.RunQuery` are changed one part at a time:
   `StartOptions.defaults().delay(Duration.ofMinutes(5))`.
-- The benchmark scenario `workflow` measures runs per second and database work per run for typical workflows.
+- The benchmark scenario `workflow` measures runs per second and database work per run for typical workflows, and
+  `old-transaction` what a long-running transaction elsewhere in the database does to the queue.
 - The builders from `Topic.draft(...)` take every option of `TaskDraft.Builder`, now also `batch`, `fairnessKey`,
   `dedupKey(key, window)` and `payload`.
 - Failed tasks are logged without any code of yours: a warning for each failed attempt, and an error with the stack trace for
@@ -269,6 +270,11 @@ API is smaller, and the sections below say what replaces what is gone.
 - `varde-core`: a node noticed only by chance that a firewall or NAT had silently dropped its `LISTEN` connection, and until
   then started tasks from other nodes up to `listeningPollInterval` late. It now checks a connection that has been silent
   for 30 seconds, which also keeps it from being dropped as idle.
+- A transaction that stayed open for long, anywhere in the database, could bring the queue almost to a halt. It keeps vacuum
+  from removing finished tasks. If a vacuum then came by while no task was waiting, Postgres took the queue for empty and read
+  all of its primary key for each task that finished. Postgres 15 and 16 also read all of a topic for each push with
+  `Insertion.REPLACE`. The statements of the queue, of workflows and of published feeds no longer leave it that choice. See
+  [operations](docs/operations.md#long-transactions).
 - The dashboard draws the steps of a workflow as a chain instead of a star.
 - The dashboard shows how much of each index is estimated to be bloat. Its table sizes and ratios were wrong. It no longer
   shows a highest number of attempts, which it doesn't know and made up.

@@ -6,6 +6,8 @@ WITH RECURSIVE search(low, high) AS (
     SELECT CASE WHEN e.published_at < :time::timestamptz THEN s.middle ELSE s.low END,
            CASE WHEN e.published_at < :time::timestamptz THEN s.high ELSE s.middle - 1 END
     FROM (SELECT s.low, s.high, (s.low + s.high + 1) / 2 AS middle FROM search s WHERE s.low < s.high) s
-    LEFT JOIN varde.feed_event e ON e.log = :log::bigint AND e.position = s.middle
+    LEFT JOIN LATERAL (
+        SELECT v.published_at FROM varde.feed_event v WHERE v.log = :log::bigint AND v.position = s.middle LIMIT 1
+    ) e ON true
 )
 SELECT min(s.low) FROM search s WHERE s.low = s.high

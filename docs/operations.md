@@ -246,6 +246,28 @@ Varde does not rebuild its indexes. After a large backlog has drained, those on 
 Postgres reuses the space, which costs disk but hardly any speed. If `varde.index.bloat.ratio` stays high and you want
 the disk back, run `REINDEX TABLE CONCURRENTLY varde.run_queue` when little else is going on.
 
+## Long transactions
+
+A transaction that stays open keeps vacuum from removing the rows of tasks that finished after it began, whatever it does and
+whichever tables it uses. A forgotten session in a SQL client is enough, and so is a long report, a dump, or a replica with
+`hot_standby_feedback`. Varde goes on, but each claim has to pass those rows, so tasks start later the longer it lasts. In a
+[benchmark](benchmarks.md#recorded-results) with 1,000 tasks a second, 99% of them started within 0.02 seconds before, 0.3 seconds
+after the transaction had been open for 5 minutes, and 2 seconds after 12 minutes. When it ended, all was as before within half a
+minute.
+
+This finds the oldest ones:
+
+```sql
+SELECT pid, usename, application_name, state, now() - xact_start AS open_for, left(query, 80) AS query
+FROM pg_stat_activity
+WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()
+ORDER BY xact_start
+LIMIT 5;
+```
+
+To prevent them, set `idle_in_transaction_session_timeout` for your applications' and your own users, and on Postgres 17 or
+later `transaction_timeout`. Run long reports on a replica without `hot_standby_feedback`.
+
 ## Looking with SQL
 
 `varde.task_view` has one row per task, wherever it is stored:

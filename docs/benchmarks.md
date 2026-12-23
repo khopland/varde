@@ -21,6 +21,7 @@ java -jar varde-bench/target/varde-bench.jar --scenario=cost
 | `backlog-live` | Drain 2M seeded tasks while 500/s more arrive |
 | `retry-heavy` | An hour with 20% of tasks failing at first and 1% ending in dead letters |
 | `contention` | 10 min at 1,000/s; repeat with `--nodes=2`, `4` and `8` |
+| `old-transaction` | 20 min at 1,000/s, 12 of them while a transaction stays open, so that vacuum can't remove the rows of finished tasks. The time series shows what the dead rows do to latency |
 | `rtt` | 15 min with 1 ms added to every round trip; repeat with `--simulated-rtt-ms=0` and `5` |
 
 Latency is measured from when a push was due, so a stalled producer doesn't hide delay. `--out=<dir>` writes a bundle with the
@@ -102,6 +103,23 @@ are shorter than their presets so the set fits in one evening:
 | `singular-sweep` | The preset | With 64 running: 35k–39k tasks/s over 1k–100k keys, 16k on 100 keys. With 10k running: 13k–18k over 1k–100k keys, 1,260/s on 100 keys |
 
 All runs executed every task they pushed, with no `SINGULAR` overlaps.
+
+`old-transaction` is newer. It ran on 23 December 2026 on the code that becomes 0.3.0, on the same machine and Postgres settings, but
+with no limit on what the container could use. It pushed 1,000 tasks a second to 2 nodes, and kept a transaction open for 12
+of the 20 minutes:
+
+| The transaction has been open for | p50 | p99 | Rows of finished tasks left |
+|---|---:|---:|---:|
+| Not yet | 7 ms | 17 ms | 70,000 |
+| 2 to 3 min | 10 ms | 71 ms | 350,000 |
+| 5 to 6 min | 11 ms | 284 ms | 720,000 |
+| 8 to 9 min | 13 ms | 648 ms | 1,090,000 |
+| 10 to 12 min | 139 ms | 1,730 ms | 1,480,000 |
+| 10 s after its end | 7 ms | 18 ms | |
+
+It kept up all along, with at most 979 tasks waiting. The same run on the code before it fell to 310 tasks a second after 7
+minutes, with 39,700 waiting, because Postgres had begun to read all of the primary key for every commit. The changelog of 0.3.0
+has more.
 
 A few things to know when reading them:
 

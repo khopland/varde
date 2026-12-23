@@ -39,6 +39,7 @@ final class TaskStore {
         picked AS (SELECT q.task_id, q.claims, -4 AS kind, NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us
             FROM varde.run_queue q
             WHERE (SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d)))""");
+    private static final Sql JIT_OFF = Sql.load("housekeeping/jit_off");
     private static final Sql SETTLE_NODELESS = Sql.load("task/settle", "pick", """
         picked AS (SELECT q.task_id, q.claims, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
             NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us FROM varde.run_queue q
@@ -69,6 +70,9 @@ final class TaskStore {
     static final Sql EXPIRE = finish("3", "q.expires_at IS NOT NULL AND q.stage IN (0, 2) AND q.expires_at <= :now",
         "q.expires_at", "SKIP LOCKED");
 
+    /** By id, but without reading the whole primary key for it, which Postgres would rather do than sort. */
+    static final String BY_ID = "q.task_id + 0";
+
     private static Sql push(String coalescable, String conflict) {
         return Sql.load("task/push", "before", "", "coalescable", coalescable, "conflict", conflict,
             "after", "RETURNING q.task_id, q.identifier, q.xmax = 0 AS inserted");
@@ -76,12 +80,12 @@ final class TaskStore {
 
     private static Sql cancelPending(String filter) {
         return finish("2", "q.topic_id = :topic::int AND q.identifier = :identifier::text AND q.claims = 0 "
-            + "AND q.stage IN (0, 2)" + filter, "q.task_id", "");
+            + "AND q.stage IN (0, 2)" + filter, BY_ID, "");
     }
 
+    /** Finds the tasks of one identifier at a time. With an array of them, Postgres could read all tasks of the topic. */
     private static Sql supersede(String stages) {
-        return finish("2", "q.topic_id = :topic::int AND q.identifier = ANY (:identifiers::text[]) AND q.replaceable "
-            + "AND q.stage IN (" + stages + ")", "q.task_id", "");
+        return finish("2", "q.stage IN (" + stages + ") AND q.task_id = ANY (ARRAY({{> task/replaceable}}))", BY_ID, "");
     }
 
     /** Finishes tasks that match {@code where} and do not run with {@code outcome}. */
@@ -363,7 +367,8 @@ final class TaskStore {
     /** Commits decisions and claims the next tasks in one round trip, which is one transaction in auto-commit mode. */
     Committed commit(Connection conn, List<Decided> decisions, @Nullable Claim claim, boolean synchronousCommit)
             throws SQLException {
-        List<Decided> lean = decisions.stream().filter(Decided::lean).sorted(Comparator.comparingLong(Decided::taskId)).toList();
+        List<Decided> lean = decisions.stream().filter(Decided::lean)
+            .sorted(Comparator.comparingLong(Decided::taskId).thenComparingInt(Decided::claims)).toList();
         List<Decided> others = decisions.stream().filter(d -> !d.lean).toList();
         List<Db.Call> calls = new ArrayList<>();
         if (conn.getAutoCommit()) {
@@ -449,7 +454,10 @@ final class TaskStore {
      * or -1 to look only when a node stopped lately, because this reads the whole queue.
      */
     List<Settled> settleNodeless(Connection conn, long node) throws SQLException {
-        return db.sql(SETTLE_NODELESS).set("node", node).list(conn, Settled::read);
+        try (Db.Results rs = db.run(conn, List.of(db.sql(JIT_OFF), db.sql(SETTLE_NODELESS).set("node", node)))) {
+            rs.skip();
+            return rs.list(Settled::read);
+        }
     }
 
     /** Puts back tasks of this node that it does not know of. */

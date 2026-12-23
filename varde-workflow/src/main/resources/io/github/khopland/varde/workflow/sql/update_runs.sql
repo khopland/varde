@@ -1,5 +1,6 @@
 -- Writes what each run did since its last update. Someone else has updated a run whose revision is gone: that is an
--- error, so that nothing in this transaction is committed.
+-- error, so that nothing in this transaction is committed. r.id = ANY keeps Postgres from reading the whole primary key,
+-- which looks cheap to it when its statistics say that the table is empty.
 WITH written AS (
     UPDATE varde.workflow_run r
        SET revision = r.revision + 1,
@@ -30,7 +31,7 @@ WITH written AS (
                   :outputs::bytea[], :chunks::bytea[], :parts::int[])
            AS c (id, revision, generation, status, outcome, failures, updated_at, expires_at, cancel_requested,
                  cancel_reason, error, input_type, input, output_type, output, chunk, part)
-     WHERE r.id = c.id AND r.revision = c.revision
+     WHERE r.id = ANY(:ids::uuid[]) AND r.id = c.id AND r.revision = c.revision
     RETURNING r.id
 )
 SELECT CASE WHEN count(*) < :expected::int THEN (count(*) || ' runs kept their revision')::int ELSE 0 END FROM written

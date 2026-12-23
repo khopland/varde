@@ -60,6 +60,8 @@ final class EngineLifecycle {
     volatile boolean started;
     /** Workers finish what they run, and claim nothing more. */
     volatile boolean draining;
+    /** The drain took too long, and the handlers that still run are interrupted. */
+    volatile boolean forcedStop;
     volatile @Nullable WakeUpBus bus;
     private @Nullable ScheduledExecutorService scheduler;
     private @Nullable ExecutorService slots;
@@ -107,6 +109,7 @@ final class EngineLifecycle {
             }
             started = true;
             draining = false;
+            forcedStop = false;
             engine.closed = false;
             try {
                 startNode();
@@ -233,7 +236,7 @@ final class EngineLifecycle {
     }
 
     /** Lets slots finish until the timeout or an interrupt, then interrupts the handlers that still run. */
-    private static void stopSlots(ExecutorService slots, Duration timeout) {
+    private void stopSlots(ExecutorService slots, Duration timeout) {
         slots.shutdown();
         boolean interrupted = Thread.interrupted();
         boolean stopped = false;
@@ -243,6 +246,7 @@ final class EngineLifecycle {
             interrupted = true;
         }
         if (!stopped) {
+            forcedStop = true; // first, so that every failure from here on is known to come from it
             slots.shutdownNow();
             try {
                 if (!slots.awaitTermination(FORCED_STOP_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {

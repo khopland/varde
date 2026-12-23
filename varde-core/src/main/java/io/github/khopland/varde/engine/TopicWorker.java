@@ -42,6 +42,8 @@ final class TopicWorker<T> {
     /** How long a slot waits for the rest of a claim to finish, so that one round trip commits them together. */
     private static final long GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
+    private static final String FORCED_STOP = "This node stopped before the handler was done";
+
     private final VardeEngine engine;
     final int topicId;
     final String topic;
@@ -191,7 +193,20 @@ final class TopicWorker<T> {
         };
     }
 
-    /** What an exception makes of a task. An interrupt counts as the cancel request or deadline that caused it. */
+    /** What a failure makes of a task, unless this node interrupted it to stop: then it runs again as if it never had. */
+    private Decision classifyUnlessStopped(Throwable cause) {
+        return engine.lifecycle.forcedStop ? Decision.retryUncounted(Duration.ZERO, new VardeException(FORCED_STOP, cause)) : classify(cause);
+    }
+
+    /** What a handler returned, where a retry may be its way to pass on the interrupt of a forced stop. */
+    private Decision returned(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Decision decision) {
+        if (!engine.lifecycle.forcedStop || !(decision instanceof Decision.Retry r) || !r.counted()) {
+            return decision;
+        }
+        return r.retryAfter() != null ? Decision.retryUncounted(r.retryAfter(), r.cause()) : failure(task, deadline, r.cause());
+    }
+
+    /** What an exception makes of a task. An interrupt counts as the cancel request, deadline or stop that caused it. */
     private Decision failure(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Throwable t) {
         if (t instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
             if (task != null && task.isCancelRequested()) {
@@ -201,7 +216,7 @@ final class TopicWorker<T> {
                 return classify(new VardeException(deadline.exceededMessage(), t));
             }
         }
-        return classify(t);
+        return classifyUnlessStopped(t);
     }
 
     /** What a slot waits for besides its running tasks. */
@@ -526,7 +541,7 @@ final class TopicWorker<T> {
             Thread current = Thread.currentThread();
             done.forEach(task -> task.attach(current, false));
             try {
-                open.apply(TopicWorker.this::classify);
+                open.apply(override -> classify(returned(null, deadline, override)));
             } catch (Throwable t) {
                 Decision failure = failure(null, deadline, t);
                 done.forEach(task -> task.decision = Decision.merge(Objects.requireNonNull(task.decision), failure));
@@ -546,6 +561,7 @@ final class TopicWorker<T> {
             try {
                 decision = TopicScope.call(engine, task, () ->
                     Objects.requireNonNull(Objects.requireNonNull(handler).handle(task), "handler returned null Decision"));
+                decision = returned(task, task.deadline, decision);
                 Throwable cause = decision instanceof Decision.Retry r ? r.cause()
                     : decision instanceof Decision.DeadLetter d ? d.cause() : null;
                 if (cause != null) {
@@ -584,7 +600,7 @@ final class TopicWorker<T> {
                     && r.cause() instanceof InterruptedException && (task.isCancelRequested() || deadline.isPassed()) ? r.cause() : null;
                 task.durationNanos = duration;
                 finish(List.of(task), cause != null ? failure(task, deadline, cause)
-                    : decision != null ? decision : Decision.success(), error);
+                    : decision != null ? returned(task, deadline, decision) : Decision.success(), error);
             }
             tasks.forEach(ActiveTaskHandle::detach);
         }

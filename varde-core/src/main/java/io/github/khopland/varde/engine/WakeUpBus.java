@@ -120,7 +120,7 @@ final class WakeUpBus implements AutoCloseable {
         }
         payloads.add(payload.toString());
         try {
-            EngineTx.<@Nullable Void>run(dataSource, true, new boolean[1], conn -> {
+            EngineTx.<@Nullable Void>run(dataSource, true, new EngineTx.Attempt(), conn -> {
                 try (PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, p) FROM unnest(?::text[]) p WHERE p <> ''")) {
                     ps.setString(1, channel);
                     ps.setArray(2, conn.createArrayOf("text", payloads.toArray()));

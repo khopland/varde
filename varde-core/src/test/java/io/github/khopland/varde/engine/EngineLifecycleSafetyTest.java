@@ -25,6 +25,7 @@ import java.util.function.BooleanSupplier;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Starting, staying alive and shutting down: the self-fencing limit at the shortest allowed lease, completions
@@ -314,6 +316,74 @@ class EngineLifecycleSafetyTest {
         assertThat(committed).isTrue();
         assertThat(query("SELECT count(*) FROM varde.run_queue WHERE task_id = " + id)).isZero();
         assertThat(query("SELECT count(*) FROM varde.node WHERE stopped_at IS NOT NULL AND id = " + node)).isEqualTo(1);
+    }
+
+    /** How a handler may pass on the interrupt of a forced stop. */
+    enum Reaction { THROWS, WRAPS, RETURNS_RETRY, SWALLOWS_THEN_FAILS }
+
+    @ParameterizedTest
+    @EnumSource
+    void aForcedShutdownDoesNotUseUpAnAttempt(Reaction reaction) throws Exception {
+        String topic = "life-forced-" + reaction.name().toLowerCase(java.util.Locale.ROOT);
+        CountDownLatch running = new CountDownLatch(1);
+        TaskHandler<String> handler = _ -> {
+            running.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                switch (reaction) {
+                    case THROWS -> throw e;
+                    case WRAPS -> throw new IllegalStateException("wrapped", e);
+                    case RETURNS_RETRY -> {
+                        return Decision.retry(e);
+                    }
+                    case SWALLOWS_THEN_FAILS -> throw new IllegalStateException("closed");
+                }
+            }
+            return Decision.success();
+        };
+        assertRunsAgain(topic, running, InternalTopic.of(topic, String.class, onlyAttempt(), handler));
+    }
+
+    @Test
+    void aForcedShutdownDoesNotUseUpAnAttemptOfABatch() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        assertRunsAgain("life-forced-batch", running, InternalTopic.batch("life-forced-batch", TestDb.STRING, onlyAttempt(), _ -> {
+            running.countDown();
+            Thread.sleep(60_000);
+            return java.util.Map.of();
+        }));
+    }
+
+    @Test
+    void aFailureBeforeTheForcedShutdownStillCounts() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        AtomicReference<Varde> ref = new AtomicReference<>();
+        Varde varde = builder("life-drain-fails").internalTopic(InternalTopic.of("life-drain-fails", String.class, onlyAttempt(), _ -> {
+            running.countDown();
+            await(() -> engine(ref.get()).lifecycle.draining);
+            throw new IllegalStateException("fails while the node drains");
+        })).build();
+        ref.set(varde);
+        varde.start();
+        long id = push(varde, "life-drain-fails", "k");
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(query("SELECT outcome FROM varde.task_outcome WHERE task_id = " + id)).isEqualTo(6);
+    }
+
+    private static TopicOptions onlyAttempt() {
+        return TopicOptions.builder().concurrency(1).batchSize(1).retryPolicy(RetryPolicy.none()).build();
+    }
+
+    private static void assertRunsAgain(String node, CountDownLatch running, InternalTopic<String> topic) throws Exception {
+        Varde varde = builder(node).shutdownDrainTimeout(Duration.ofMillis(100)).internalTopic(topic).build();
+        varde.start();
+        long id = push(varde, node, "k");
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(query("SELECT count(*) FROM varde.run_queue WHERE stage = 0 AND node_id IS NULL AND failures = 0 AND task_id = " + id))
+            .as("ready for another node, with all its attempts left").isEqualTo(1);
     }
 
     // -----------------------------------------------------------------------

@@ -271,6 +271,12 @@ API is smaller, and the sections below say what replaces what is gone.
   connection pool has auto-commit off, and otherwise waited for the next poll, unless something had been pushed earlier in the
   same transaction. It now commits by itself and wakes a worker. If you create the transaction manager yourself and it isn't a
   bean, call `SpringTransactionBinding.watch(transactionManager)`. See [tasks](docs/tasks.md#pushing).
+- A handler that a shutdown interrupts, because it still runs after `shutdownDrainTimeout`, no longer uses up an attempt. A
+  deploy could make a dead letter of a long task that had failed before, or whose topic allows only one attempt. It is now
+  ready for another node at once, whatever exception the interrupt turned into.
+- A task whose handler finishes while the database is out of reach is committed when the database is back, as long as the node
+  has its lease. After an outage of a few seconds, such tasks used to run again. See
+  [tasks](docs/tasks.md#shutdowns-and-outages).
 - `varde-feed-web`: a server that began its answer and then went silent held up its feed without end, and `Varde.start()` too.
   The timeout now covers the whole answer instead of only its start, so a large document that takes more than 30 seconds
   to download needs a longer `HttpOption.timeout`.

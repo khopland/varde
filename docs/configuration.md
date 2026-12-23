@@ -25,7 +25,7 @@ properties are applied, in `@Order`.
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
-| `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers |
+| `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers before it [interrupts them](tasks.md#shutdowns-and-outages) |
 | `varde.health.max-total-queue-size` | unset | Maximum total live tasks (`ready + active + scheduled + suspended`) across all topics before `Varde.health()` reports `DEGRADED` |
 
 ## Topics

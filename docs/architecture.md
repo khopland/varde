@@ -83,6 +83,9 @@ finishes on a topic is collected by its `Committer`: while up to four round trip
 free slots gather, and the next round trip commits all of them and claims the next tasks. The busier the topic, the more
 tasks share a round trip.
 
+When the connection breaks or there is none to be had, the commit is tried again for as long as the node has its lease, at most
+for the length of one. If an attempt had gone through without an answer, the next one finds the claim gone and changes nothing.
+
 A claim that commits nothing else is not flushed to disk on a `FIFO` topic, or a `FAIR` one without a limit: if Postgres
 crashes right then, the task is ready again when it comes back.
 

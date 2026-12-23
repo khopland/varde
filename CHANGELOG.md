@@ -93,6 +93,8 @@ API is smaller, and the sections below say what replaces what is gone.
   Grafana, started by one command.
 - Three small examples: `examples/fair-queue` shares workers between customers, `examples/import` imports a file as a batch
   with a task at the end, and `examples/plain-java` uses Varde without Spring.
+- The Spring Boot starter registers the payloads of your handlers, workflows and feeds for GraalVM native images, and every night
+  an image is built and tried. See [configuration](docs/configuration.md#native-images) for what is left to register.
 - Guides to move from [db-scheduler](docs/from-db-scheduler.md), [JobRunr](docs/from-jobrunr.md) and
   [Quartz](docs/from-quartz.md).
 - Failed tasks are logged without any code of yours: a warning for each failed attempt, and an error with the stack trace for
@@ -331,6 +333,7 @@ API is smaller, and the sections below say what replaces what is gone.
 
 - An application with a `PublishedFeed` keeps its other metrics. With the starter, the feed made Spring create the meter registry
   too early, so metrics of the JVM and the connection pool, common tags and meter filters were all missing.
+- An application with a feed starts as a native image. It stopped with "must override onEntry", whatever its handler had.
 - Projects that use `varde-junit` test on Postgres 17, as its guide says. They got Postgres 14, which Varde does not support,
   and none at all on Linux on ARM. [Testing](docs/testing.md) shows how to choose another version.
 - A workflow run that waits with a timeout goes on when its signal, child result or cancellation comes. It used to notice

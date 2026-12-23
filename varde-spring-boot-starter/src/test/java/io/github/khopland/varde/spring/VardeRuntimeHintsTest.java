@@ -109,6 +109,15 @@ class VardeRuntimeHintsTest {
     }
 
     @Test
+    void letsAFeedSeeTheMethodsOfVardesOwnHandler() throws ClassNotFoundException {
+        RuntimeHints hints = registerHints();
+
+        for (String name : List.of("io.github.khopland.varde.feed.FeedHandler", "io.github.khopland.varde.feed.RelayHandler")) {
+            assertThat(RuntimeHintsPredicates.reflection().onType(Class.forName(name))).accepts(hints);
+        }
+    }
+
+    @Test
     void registersWorkflowAdminDtoReflectionHintsForClassesThatExist() throws ClassNotFoundException {
         RuntimeHints hints = registerHints();
 
@@ -131,10 +140,10 @@ class VardeRuntimeHintsTest {
 
     /**
      * Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count, and
-     * the records of the core that the dashboard server writes as they are.
+     * the records of the core that the dashboard server writes as they are. Those of served feeds are listed.
      */
     @Test
-    void registersEveryJsonRecordOfTheAdminControllersAndTheDashboard() throws ClassNotFoundException {
+    void registersEveryJsonRecordOfTheAdminControllersTheDashboardAndServedFeeds() throws ClassNotFoundException {
         RuntimeHints hints = registerHints();
         List<Class<?>> owners = List.of(
             VardeAdminController.class,
@@ -168,7 +177,10 @@ class VardeRuntimeHintsTest {
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities",
             "io.github.khopland.varde.ui.FlowsUiHandler$RunDto");
+        records.add("io.github.khopland.varde.feed.web.SequenceJsonFormat$Document");
+        records.add("io.github.khopland.varde.feed.web.PublishedEntry");
         for (String name : records) {
+            Class.forName(name, false, getClass().getClassLoader());
             assertThat(RuntimeHintsPredicates.reflection()
                 .onType(TypeReference.of(name))
                 .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))

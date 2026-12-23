@@ -7,16 +7,19 @@ import java.time.Duration;
 
 import com.example.shop.OrderFlow.Order;
 import com.example.shop.OrderFlow.Packed;
+import com.example.shop.ShippedOrders.Shipped;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.workflow.Workflow;
 import io.github.khopland.varde.workflow.WorkflowDecision;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 @Configuration
+@RegisterReflectionForBinding({Packed.class, Payments.Receipt.class}) // what only the steps know, for a native image
 class OrderFlowConfiguration {
 
     /** Trying again does not help. */
@@ -33,7 +36,7 @@ class OrderFlowConfiguration {
      * the steps before it have done is undone, the last one first.
      */
     @Bean
-    WorkflowHandler<Order, String> orderFlow(Payments payments, JdbcTemplate jdbc) {
+    WorkflowHandler<Order, String> orderFlow(Payments payments, JdbcTemplate jdbc, ShippedOrders shippedOrders) {
         return Workflow.forSpec(OrderFlow.class)
             // SQL in the transaction that records the step, so the piece is taken exactly once
             .transactVoid("reserve", (conn, run, _) -> {
@@ -66,7 +69,12 @@ class OrderFlowConfiguration {
                 .timeout(Duration.ofDays(2))
                 .onTimeout((_, _) -> WorkflowDecision.fail("The warehouse never packed it"))
 
-            .transactVoid("ship", (conn, run, _) -> status(conn, run.input(), "SHIPPED"))
+            // Published if and only if this step commits
+            .transactVoid("ship", (conn, run, ctx) -> {
+                status(conn, run.input(), "SHIPPED");
+                shippedOrders.on(conn).append(run.input().id(),
+                    new Shipped(run.input().product(), run.input().cents(), ctx.require(run, Packed.class).parcel()));
+            })
             .sameKey("tell-customer", CustomerMail.class, (run, ctx) ->
                 new CustomerMail.Mail(run.input().email(), "Your parcel " + ctx.require(run, Packed.class).parcel() + " is on its way"))
             .returns((run, ctx) -> ctx.require(run, Packed.class).parcel());

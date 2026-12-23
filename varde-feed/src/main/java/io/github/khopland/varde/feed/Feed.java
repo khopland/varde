@@ -20,6 +20,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Bounded;
@@ -101,7 +102,10 @@ public final class Feed<E> {
         try {
             return !Proxy.isProxyClass(type) && type.getMethod(method, parameters).getDeclaringClass() != FeedHandler.class;
         } catch (NoSuchMethodException e) {
-            return false;
+            // Every handler has the methods of FeedHandler, so this is a native image that was not told to keep them
+            throw new VardeSetupException("This native image can't see which methods " + type.getName() + " has.",
+                "Register the class for reflection, for example with @RegisterReflection. A FeedHandler that is a bean of its own"
+                    + " type needs nothing.", e);
         }
     }
 

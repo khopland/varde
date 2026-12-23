@@ -1,9 +1,12 @@
 package com.example.shop;
 
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 import io.github.khopland.varde.workflow.RunHandle;
@@ -18,6 +21,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(properties = "varde.ui.enabled=false")
 @VardeTest
@@ -32,6 +36,9 @@ class ShopTest {
 
     @Autowired
     WorkflowTester runs;
+
+    @Autowired
+    VardeFeeds feeds;
 
     @Autowired
     VardeTester varde;
@@ -53,6 +60,7 @@ class ShopTest {
         assertThat(status(id)).isEqualTo("SHIPPED");
         assertThat(pieces("kettle")).isEqualTo(before - 1);
         assertThat(payments.charged()).isEqualTo(charged + 1);
+        await().untilAsserted(() -> assertThat(shippedOrders()).contains(id));
     }
 
     @Test
@@ -64,6 +72,7 @@ class ShopTest {
         assertThat(status(id)).isEqualTo("REFUSED");
         assertThat(pieces("kettle")).isEqualTo(before);
         varde.assertNothingPushed(CustomerMail.class);
+        assertThat(shippedOrders()).doesNotContain(id);
     }
 
     @Test
@@ -84,6 +93,11 @@ class ShopTest {
             varde.advanceClock(Duration.ofSeconds(10));
         }
         return run.status();
+    }
+
+    private String shippedOrders() {
+        URI address = URI.create("http://localhost/feeds/shipped-orders");
+        return new String(feeds.serve(address.getPath(), address, null).orElseThrow().body(), StandardCharsets.UTF_8);
     }
 
     private String status(String order) {

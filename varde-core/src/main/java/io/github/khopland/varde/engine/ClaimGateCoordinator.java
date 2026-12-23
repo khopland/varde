@@ -118,9 +118,6 @@ final class ClaimGateCoordinator {
     }
 
     private void callbackFailed(String callback, Throwable t) {
-        if (EngineSupport.isFatalError(t)) {
-            throw (Error) t;
-        }
-        VardeEngine.log.warn("ClaimGate.{} failed on topic {}: {}", callback, topicName, t.getMessage());
+        VardeEngine.log.warn("ClaimGate.{} failed on topic {}: {}", callback, topicName, t.toString());
     }
 }

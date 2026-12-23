@@ -25,7 +25,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * VardeWorkflows workflows = VardeWorkflows.of(new OrderFlow());
- * Varde varde = Varde.builder(dataSource).configure(workflows).start();
+ * Varde varde = Varde.builder(dataSource).configure(workflows).build();
+ * varde.start();
  * workflows.start(OrderFlow.class, "order-1", order);
  * }</pre>
  */

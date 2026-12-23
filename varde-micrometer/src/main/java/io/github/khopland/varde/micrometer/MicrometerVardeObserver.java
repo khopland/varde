@@ -36,6 +36,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
     private final Counter promotedCounter;
     private final Counter expiredTtlCounter;
     private final Counter requeuedCounter;
+    private final Counter rejoinCounter;
     private final Timer heartbeatAliveTimer;
     private final Timer heartbeatFailedTimer;
 
@@ -44,6 +45,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
         this.promotedCounter = registry.counter("varde.housekeep.promoted");
         this.expiredTtlCounter = registry.counter("varde.housekeep.expired_ttl");
         this.requeuedCounter = registry.counter("varde.housekeep.requeued");
+        this.rejoinCounter = registry.counter("varde.node.rejoins");
         this.heartbeatAliveTimer = Timer.builder("varde.heartbeat.duration").tag("alive", "true").register(registry);
         this.heartbeatFailedTimer = Timer.builder("varde.heartbeat.duration").tag("alive", "false").register(registry);
     }
@@ -172,6 +174,11 @@ public final class MicrometerVardeObserver implements VardeObserver {
     @Override
     public void onHeartbeat(boolean alive, Duration duration) {
         (alive ? heartbeatAliveTimer : heartbeatFailedTimer).record(duration);
+    }
+
+    @Override
+    public void onRejoin(long lostNodeId, long nodeId) {
+        rejoinCounter.increment();
     }
 
     @Override

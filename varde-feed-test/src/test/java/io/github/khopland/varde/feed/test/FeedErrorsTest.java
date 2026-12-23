@@ -137,7 +137,7 @@ final class FeedErrorsTest {
         }
     }
 
-    /** Lists a second partition only after an error. */
+    /** Lists a second partition only after an error of the JVM's and one of its own. */
     private static final class Growing implements CursorSource<String, Long> {
         private final AtomicInteger listed = new AtomicInteger();
 
@@ -145,6 +145,9 @@ final class FeedErrorsTest {
         public List<String> partitions() {
             int time = listed.incrementAndGet();
             if (time == 2) {
+                throw new InternalError("simulated");
+            }
+            if (time == 3) {
                 throw new NoClassDefFoundError("com/example/Missing");
             }
             return time < 2 ? List.of("0") : List.of("0", "1");

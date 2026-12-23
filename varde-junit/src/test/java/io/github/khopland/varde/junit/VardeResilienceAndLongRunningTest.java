@@ -129,17 +129,21 @@ class VardeResilienceAndLongRunningTest {
     }
 
     @Test
-    void expiredLeaseSelfFencesNodeOnNextHeartbeat() throws Exception {
-        assertThat(ext.varde().isHealthy()).isTrue();
-        // Advance clock past 800ms lease without extending the node's lease
-        ext.advanceClockWithoutHeartbeat(Duration.ofSeconds(5));
+    void aNodeThatLostItsLeaseInterruptsItsTasksAndRunsThemAgainAsANewNode() throws Exception {
+        PushResult task = ext.varde().push(TaskDraft.of(LongJobTopic.class, "lease-1", "payload"));
+        assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
+        ext.simulateLeaseLoss();
+
+        // The first attempt returned success after its interrupt, which must not count
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline && ext.varde().isHealthy()) {
-            Thread.sleep(20);
+        while (ext.varde().admin().find(task.taskId()).orElseThrow().claims() < 2) {
+            assertThat(System.nanoTime()).isLessThan(deadline);
+            Thread.sleep(10);
         }
-        assertThat(ext.varde().isHealthy()).isFalse();
-        assertThat(ext.varde().isRunning()).isFalse();
+        assertThat(ext.varde().admin().tasks(task.taskId()).cancel()).isEqualTo(1);
+        ext.awaitIdle(LongJobTopic.class, Duration.ofSeconds(10));
+        assertThat(ext.varde().admin().find(task.taskId()).orElseThrow().claims()).isEqualTo(2);
     }
 
     @Test

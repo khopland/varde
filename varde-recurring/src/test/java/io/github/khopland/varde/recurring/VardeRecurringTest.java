@@ -68,14 +68,14 @@ class VardeRecurringTest {
         assertThat(weekday.nextAfter(friMorning, oslo).atZone(oslo))
             .isEqualTo(ZonedDateTime.of(2026, 12, 14, 6, 30, 0, 0, oslo));
 
-        // 2) M-3: Standard Vixie OR semantics when BOTH DOM and DOW are restricted
+        // 2) Standard Vixie OR semantics when BOTH DOM and DOW are restricted
         CronExpression domOrDow = CronExpression.parse("0 0 1 * 1");
         Instant dec1 = ZonedDateTime.of(2026, 12, 1, 0, 0, 0, 0, ZoneOffset.UTC).toInstant();
         // 2026-12-07 is Monday -> matches DOW=1 instead of jumping to 2027-02-01
         assertThat(domOrDow.nextAfter(dec1, ZoneOffset.UTC).atZone(ZoneOffset.UTC))
             .isEqualTo(ZonedDateTime.of(2026, 12, 7, 0, 0, 0, 0, ZoneOffset.UTC));
 
-        // 3) M-4: Europe/Oslo DST fall-back (2026-10-25 02:30 occurs twice: +02:00 then +01:00 -> fires ONCE!)
+        // 3) Europe/Oslo DST fall-back (2026-10-25 02:30 occurs twice: +02:00 then +01:00 -> fires ONCE!)
         CronExpression twoThirty = CronExpression.parse("30 2 * * *");
         Instant beforeFallBack = ZonedDateTime.of(2026, 10, 25, 1, 59, 0, 0, oslo).toInstant();
         Instant firstFire = twoThirty.nextAfter(beforeFallBack, oslo);
@@ -84,7 +84,7 @@ class VardeRecurringTest {
         Instant afterFirstFire = twoThirty.nextAfter(firstFire, oslo);
         assertThat(afterFirstFire.atZone(oslo)).isEqualTo(ZonedDateTime.of(2026, 10, 26, 2, 30, 0, 0, oslo));
 
-        // 4) M-4: Europe/Oslo DST spring-forward (2026-03-29 02:00 -> 03:00 gap -> fires once at 03:00+02:00!)
+        // 4) Europe/Oslo DST spring-forward (2026-03-29 02:00 -> 03:00 gap -> fires once at 03:00+02:00!)
         Instant beforeSpringForward = ZonedDateTime.of(2026, 3, 29, 1, 59, 0, 0, oslo).toInstant();
         Instant gapFire = twoThirty.nextAfter(beforeSpringForward, oslo);
         assertThat(gapFire.atZone(oslo)).isEqualTo(ZonedDateTime.of(2026, 3, 29, 3, 0, 0, 0, oslo));
@@ -104,12 +104,12 @@ class VardeRecurringTest {
              VardeScheduler s2 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset);
              VardeScheduler s3 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset)) {
 
-            // H-E: Register schedule with custom headers
+            // Register schedule with custom headers
             s1.register(RecurringSchedule.fixedRate("hourly-report", DailyDigestTopic.class, "report-key", "run-digest", Duration.ofHours(1))
                 .withHeaders(Map.of("tenant", "acme", "trace", "sched-1")));
             assertThat(s1.fireDueOnce()).isZero();
 
-            // M-5: Inject a corrupt schedule row with an invalid timezone due BEFORE hourly-report -> must NOT block healthy sibling!
+            // Inject a corrupt schedule row with an invalid timezone due BEFORE hourly-report -> must NOT block healthy sibling!
             try (Connection conn = ext.dataSource().getConnection();
                  Statement st = conn.createStatement()) {
                 st.execute("""
@@ -152,7 +152,7 @@ class VardeRecurringTest {
             assertThat(handledHeaders).hasSize(1);
             assertThat(handledHeaders.getFirst()).containsEntry("tenant", "acme").containsEntry("trace", "sched-1");
 
-            // M-7: Prune removes corrupt-sched while keeping hourly-report
+            // Prune removes corrupt-sched while keeping hourly-report
             assertThat(s1.pruneExcept(List.of("hourly-report"))).isEqualTo(1);
 
             // Pause prevents firing even when overdue

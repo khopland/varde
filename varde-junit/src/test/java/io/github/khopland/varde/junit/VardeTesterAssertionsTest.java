@@ -214,12 +214,13 @@ class VardeTesterAssertionsTest {
     }
 
     @Test
-    void simulateLeaseLossFencesTheNode() {
-        assertThat(ext.varde().isHealthy()).isTrue();
+    void simulateLeaseLossMakesTheNodeGoOnAsANewOne() {
+        long node = ext.varde().health().nodeId();
 
         ext.simulateLeaseLoss();
 
-        assertThat(ext.varde().isHealthy()).isFalse();
+        assertThat(ext.varde().isHealthy()).isTrue();
+        assertThat(ext.varde().health().nodeId()).isGreaterThan(node);
     }
 
     @Test

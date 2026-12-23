@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -43,6 +44,11 @@ final class WorkflowEdgeCasesTest {
     interface AsyncChildParentFlow extends WorkflowSpec<String, String> {}
     interface SlowChildFlow extends WorkflowSpec<String, String> {}
     interface FeedBridgeFlow extends WorkflowSpec<String, String> {}
+    interface StatefulFlow extends WorkflowSpec<String, String> {}
+
+    record Progress(int percent) {}
+
+    record Lock(String owner) {}
 
     private static final Workflow.Key<String> ITEM = Workflow.Key.of("item", String.class);
     private static final Workflow.Key<List<String>> MAPPED =
@@ -134,6 +140,11 @@ final class WorkflowEdgeCasesTest {
             .returns(String.class),
 
         // 8. PublishedFeed refusal outside transact + exact-once inside transact
+        Workflow.forSpec(StatefulFlow.class)
+            .publish("lock", (_, _) -> new Lock("me"))
+            .publish("half", (_, _) -> new Progress(50))
+            .clearState(Lock.class)
+            .returns((_, _) -> "done"),
         Workflow.forSpec(FeedBridgeFlow.class)
             .doStep("refuse-check", (_, _) -> {
                 try {
@@ -230,6 +241,57 @@ final class WorkflowEdgeCasesTest {
         tester.driveAll();
         assertThat(parent.status()).isEqualTo(RunStatus.CANCELLED);
         assertThat(workflows.admin().run(kids.getFirst().id()).orElseThrow().status()).isEqualTo(RunStatus.CANCELLED);
+    }
+
+    @Test
+    void aParentHearsThatItsChildWasTerminated() {
+        WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
+        RunHandle<String> parent = tester.start(AsyncChildParentFlow.class, "p-2", "in");
+        assertThat(tester.drive(parent)).isEqualTo(RunStatus.WAITING);
+        WorkflowAdmin.RunInfo child = workflows.admin().children(parent.id()).getFirst();
+
+        assertThat(workflows.admin().terminate(child.id(), "stuck supplier")).isTrue();
+        assertThat(workflows.admin().terminate(child.id(), "again")).as("a finished run").isFalse();
+        tester.driveAll();
+        assertThat(parent.outcome().orElseThrow()).isInstanceOfSatisfying(RunOutcome.Failed.class,
+            failed -> assertThat(failed.error().message()).contains("stuck supplier"));
+    }
+
+    @Test
+    void theDetailsOfARunHaveItsStateAndOutput() {
+        WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
+        RunHandle<String> run = tester.start(StatefulFlow.class, "s-1", "in");
+        tester.runToEnd(run);
+
+        WorkflowAdmin.RunDetails details = workflows.admin().details(run.id()).orElseThrow();
+        assertThat(details.state()).extracting(WorkflowAdmin.StateEntry::stateKey)
+            .as("what was cleared again is not shown").containsExactly("progress");
+        assertThat(details.payloads()).containsKeys("input", "output", "state/progress");
+        assertThat(new String(details.payloads().get("output"), StandardCharsets.UTF_8)).isEqualTo("\"done\"");
+    }
+
+    @Test
+    void aRunThatDoesNotExistCannotBeShownOrChanged() {
+        WorkflowAdmin admin = workflows.admin();
+        UUID nobody = new UUID(0, 1);
+        assertThat(admin.run(nobody)).isEmpty();
+        assertThat(admin.details(nobody)).isEmpty();
+        assertThat(admin.cancel(nobody, null)).isFalse();
+        assertThat(admin.terminate(nobody, null)).isFalse();
+        assertThat(admin.revive(nobody)).isFalse();
+        assertThat(admin.retryFromFailure(nobody)).isFalse();
+        assertThat(admin.rerunFromStart(nobody)).isFalse();
+        assertThat(admin.resetToStep(nobody, "step")).isFalse();
+    }
+
+    @Test
+    void aRunIsNotResetToAStepThatItNeverReached() {
+        WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
+        RunHandle<String> run = tester.start(StatefulFlow.class, "s-2", "in");
+        tester.runToEnd(run);
+        WorkflowAdmin.RunInfo before = workflows.admin().run(run.id()).orElseThrow();
+        assertThat(workflows.admin().resetToStep(run.id(), "no-such-step")).isFalse();
+        assertThat(workflows.admin().run(run.id())).contains(before);
     }
 
     @Test

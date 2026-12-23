@@ -106,15 +106,17 @@ public final class FeedClient<E> {
 
     /**
      * Starts over as if new: forgets the deduplication keys, calls {@link FeedHandler#onReset(String)}, and resumes what is
-     * paused.
+     * paused, each partition too when the whole feed is reset.
      */
     public void reset() {
         List<String> partitions = partitions();
         move(partitions.stream().map(feed::start).toList(), true, "RESET", feed.direction().startsBackward() ? "latest" : "beginning");
         partitions.forEach(feed::onReset);
-        FeedRow row = store.row(feed.name(), Objects.requireNonNullElse(partition, ""));
-        if (row != null && row.pausedAt() != null) {
-            resume();
+        List<FeedRow> paused = store.rows(List.of(feed.name())).stream()
+            .filter(row -> row.pausedAt() != null && !row.isReplay() && (partition == null || partition.equals(row.partition()))).toList();
+        paused.forEach(row -> store.pause(feed.name(), row.isPartition() ? row.partition() : null, false, null, null));
+        if (!paused.isEmpty()) {
+            pollNow();
         }
     }
 

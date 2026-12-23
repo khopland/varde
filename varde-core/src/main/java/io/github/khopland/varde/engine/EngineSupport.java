@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.event.Level;
 
 /** Small helpers shared by the engine classes, and where they are public by Varde's other modules. */
 public final class EngineSupport {
@@ -14,7 +15,10 @@ public final class EngineSupport {
 
     private EngineSupport() {}
 
-    /** Whether the JVM cannot go on; every other failure is a task's or a callback's own, also if it is an {@link Error}. */
+    /**
+     * Whether the JVM itself fails, such as when it is out of memory, which says nothing of the task or callback it hit. Every
+     * other failure is their own, also if it is an {@link Error}. No failure ends a loop that the node needs.
+     */
     static boolean isFatalError(Throwable t) {
         return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
     }
@@ -31,13 +35,12 @@ public final class EngineSupport {
         return t instanceof Exception e ? e : new VardeException(t.toString(), t);
     }
 
-    /** Calls an observer, which never fails what it observes. */
+    /** Calls an observer, which never fails what it observes: a push that threw after it committed would be done twice. */
     public static <R extends @Nullable Object> R observed(R fallback, Supplier<R> callback) {
         try {
             return callback.get();
         } catch (Throwable t) {
-            rethrowFatal(t);
-            VardeEngine.log.debug("Observer callback failed: {}", t.toString());
+            VardeEngine.log.atLevel(isFatalError(t) ? Level.ERROR : Level.DEBUG).log("Observer callback failed: {}", t.toString());
             return fallback;
         }
     }

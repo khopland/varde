@@ -9,8 +9,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
 
 /**
- * This node's row in {@code varde.node}. Its heartbeats keep the lease that lets it claim; when they stop, the node is
- * fenced: it claims and commits nothing more, because other nodes may run its tasks again.
+ * This node's row in {@code varde.node}. Its heartbeats keep the lease that lets it claim. When they stop, the node is
+ * fenced: it claims and commits nothing, because other nodes may run its tasks again. It tries again with every heartbeat,
+ * and goes on as a new node if its lease has run out.
  */
 final class NodeLease {
 
@@ -40,11 +41,13 @@ final class NodeLease {
     /** A node that runs no tasks has no lease to lose; it gets id 0. */
     void register(boolean processes) {
         long start = System.nanoTime();
-        id = !processes ? 0 : engine.tx.auto(conn -> engine.db.sql(REGISTER).set("name", engine.config.nodeName())
+        long registered = !processes ? 0 : engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
+            .set("name", engine.config.nodeName())
             .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
             .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> rs.getLong(1))).getFirst();
+        renewed(start); // first, or the new id would be fenced for the silence of the old one
+        id = registered;
         fenced = false;
-        renewed(start);
     }
 
     void renewed(long startNanos) {
@@ -53,7 +56,7 @@ final class NodeLease {
         healthy = true;
     }
 
-    /** Whether this node must not touch its tasks any more: it lost its lease, or may have. */
+    /** Whether this node must not touch its tasks now: it lost its lease, or may have. */
     boolean isFenced() {
         if (!fenced && id > 0 && !engine.closed
                 && System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {
@@ -76,7 +79,8 @@ final class NodeLease {
             fenced = true;
         }
         healthy = false;
-        VardeEngine.log.error("Varde node {} is FENCED and stops working: {}", id, reason);
+        VardeEngine.log.error("Varde node {} is FENCED and does nothing until it can renew its lease or get a new one: {}",
+            id, reason);
         engine.wakeAll();
     }
 
@@ -84,9 +88,10 @@ final class NodeLease {
         long start = System.nanoTime();
         lock.lock();
         try {
-            if (engine.closed || id <= 0 || isFenced()) {
+            if (engine.closed || id <= 0) {
                 return;
             }
+            boolean wasFenced = isFenced();
             boolean alive = engine.tx.heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
                 try (Db.Results results = engine.db.run(conn, List.of(
@@ -114,18 +119,48 @@ final class NodeLease {
             observe(alive, start);
             if (!alive) {
                 fence("its lease expired or another node stopped it");
+                if (!engine.isStopping()) {
+                    rejoin();
+                }
                 return;
             }
             renewed(start);
+            if (wasFenced) { // too early: no other node had taken anything
+                suspectLost = true; // what finished meanwhile was not committed
+                fenced = false;
+                VardeEngine.log.info("Varde node {} renewed its lease in time and goes on", id);
+                engine.wakeAll();
+            }
             requeueLost();
-        } catch (Throwable t) {
-            EngineSupport.rethrowFatal(t);
+        } catch (Throwable e) { // the timer would not run a heartbeat that throws again
             healthy = false;
             observe(false, start);
-            VardeEngine.log.warn("Varde heartbeat failed for node {}: {}", id, t.toString());
+            VardeEngine.log.warn("Varde heartbeat failed for node {}: {}", id, e.toString());
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Goes on as a new node. What still runs here belongs to the old one: it is interrupted, and housekeeping puts it back
+     * like the tasks of any node that died.
+     */
+    private void rejoin() {
+        long before = id;
+        register(true);
+        lost = Map.of();
+        suspectLost = false;
+        int interrupted = 0;
+        for (ActiveTaskHandle<?> task : List.copyOf(engine.activeTasks.values())) {
+            if (task.node != id && engine.activeTasks.remove(task.id(), task)) {
+                task.interrupt();
+                interrupted++;
+            }
+        }
+        VardeEngine.log.warn("Varde node {} lost its lease and goes on as node {}; the {} task(s) that it was running run again",
+            before, id, interrupted);
+        engine.wakeAll();
+        engine.observe(() -> engine.config.observer().onRejoin(before, id));
     }
 
     private void observe(boolean alive, long startNanos) {
@@ -166,7 +201,7 @@ final class NodeLease {
     void stop() {
         lock.lock();
         try {
-            if (id > 0 && !fenced) {
+            if (id > 0) {
                 engine.afterSettled(engine.tx.heartbeat(conn -> {
                     engine.db.sql(STOP).set("node", id).update(conn);
                     return engine.tasks.settleNodeless(conn, id);

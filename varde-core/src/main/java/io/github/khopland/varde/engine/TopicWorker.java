@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -56,7 +57,6 @@ final class TopicWorker<T> {
     /** Tasks from their claim until their commit. */
     final AtomicInteger inFlight = new AtomicInteger();
     final AtomicLong claims = new AtomicLong();
-    volatile boolean paused;
     private volatile boolean stopping;
 
     private final @Nullable TaskHandler<T> handler;
@@ -114,9 +114,8 @@ final class TopicWorker<T> {
         return stopping || engine.isStopping();
     }
 
-    void setPaused(boolean paused) {
-        this.paused = paused;
-        wakeAll();
+    boolean mayClaim() {
+        return !stopping && engine.mayClaim();
     }
 
     boolean takesBatches() {
@@ -241,7 +240,6 @@ final class TopicWorker<T> {
         private boolean parked;
         private boolean exited;
         private @Nullable Instant gatedUntil;
-        private volatile @Nullable Error fatal;
 
         Slot(int capacity) {
             this.capacity = capacity;
@@ -260,11 +258,10 @@ final class TopicWorker<T> {
             while (going) {
                 try {
                     going = turn();
-                } catch (Throwable t) {
+                } catch (Throwable e) { // whatever it is, a slot that ends would leave the topic with less room for good
                     engine.lease.suspectLost = true;
-                    EngineSupport.rethrowFatal(t);
                     if (!isStopping()) {
-                        VardeEngine.log.warn("Worker on topic {} failed: {}", topic, t.toString());
+                        VardeEngine.log.warn("Worker on topic {} failed: {}", topic, e.toString());
                         EngineSupport.sleepQuietly(Math.min(options.pollInterval().toMillis(), 500L));
                     }
                 }
@@ -284,7 +281,6 @@ final class TopicWorker<T> {
             int free;
             long wakeUpsSeen;
             long gateWakeUpsSeen;
-            Error error;
             lock.lock();
             try {
                 boolean takes = contexts.isEmpty() || running.isEmpty(); // contexts see their whole batch at once
@@ -294,15 +290,10 @@ final class TopicWorker<T> {
                 wakeUpsSeen = wakeUps;
                 gateWakeUpsSeen = gateWakeUps;
                 gatedUntil = null;
-                error = fatal;
             } finally {
                 lock.unlock();
             }
-            boolean claiming = !isStopping() && error == null;
-            if (!claiming && done.isEmpty() && free == capacity) {
-                if (error != null) {
-                    throw error;
-                }
+            if (isStopping() && done.isEmpty() && free == capacity) {
                 return false;
             }
             if (!done.isEmpty()) {
@@ -314,8 +305,9 @@ final class TopicWorker<T> {
             Duration timeout = Duration.ZERO;
             ClaimGateCoordinator.Grant grant = null;
             int limit = 0;
-            if (claiming && free > 0 && (contexts.isEmpty() || free == capacity)) {
-                if (paused || engine.testHooks.holdsClaim(topic)) {
+            long node = engine.lease.id;
+            if (!isStopping() && free > 0 && (contexts.isEmpty() || free == capacity)) {
+                if (!mayClaim() || engine.testHooks.holdsClaim(topic)) {
                     wait = Wait.GATE_OR_TIMEOUT;
                     timeout = options.pollInterval();
                 } else {
@@ -332,8 +324,9 @@ final class TopicWorker<T> {
 
             Committer.Turn turn = new Committer.Turn(List.of(), true, false);
             try {
-                if (engine.mayCommit()) {
-                    turn = committer.turn(done, batchContexts, limit);
+                List<ActiveTaskHandle<T>> ours = stillOurs(done, node);
+                if (limit > 0 || !ours.isEmpty()) {
+                    turn = committer.turn(ours, batchContexts, limit);
                 }
             } finally {
                 if (grant != null) {
@@ -345,8 +338,7 @@ final class TopicWorker<T> {
                 timeout = Duration.ofNanos(FifoCursor.START_OVER_NANOS);
             }
             if (isStopping() && !turn.claimed().isEmpty()) {
-                committer.giveBack(turn.claimed());
-                gates.batchFinished(turn.claimed().size());
+                giveBack(turn.claimed());
                 return true;
             }
             boolean more = limit > 0 && !turn.drained();
@@ -361,7 +353,7 @@ final class TopicWorker<T> {
             }
             // The claim got to less than there is, or a gate allowed less than there is room for
             boolean again = more && turn.claimed().size() < free;
-            start(turn.claimed()); // may run the handler, so nothing after this may hold on to the encoded payloads
+            start(turn.claimed(), node); // may run the handler, so nothing after this may hold on to the encoded payloads
             if (again) {
                 return true;
             }
@@ -369,12 +361,31 @@ final class TopicWorker<T> {
             return true;
         }
 
+        /** Leaves out what this node claimed before it lost its lease, since that runs again. */
+        private List<ActiveTaskHandle<T>> stillOurs(List<ActiveTaskHandle<T>> done, long node) {
+            boolean mayCommit = engine.mayCommit();
+            if (mayCommit && done.stream().allMatch(task -> task.node == node)) {
+                return done;
+            }
+            Map<Boolean, List<ActiveTaskHandle<T>>> ours =
+                done.stream().collect(Collectors.partitioningBy(task -> mayCommit && task.node == node));
+            committer.abandon(Objects.requireNonNull(ours.get(false)));
+            return Objects.requireNonNull(ours.get(true));
+        }
+
+        private void giveBack(List<ClaimedRow> claimed) {
+            try {
+                committer.giveBack(claimed);
+            } finally {
+                gates.batchFinished(claimed.size());
+            }
+        }
+
         private ClaimGateCoordinator.Grant acquire(int free) {
             try {
                 return gates.acquire(free);
-            } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
-                VardeEngine.log.warn("ClaimGate failed on topic {}: {}", topic, t.toString());
+            } catch (Throwable e) {
+                VardeEngine.log.warn("ClaimGate failed on topic {}: {}", topic, e.toString());
                 return gates.refused(Duration.ofMillis(500));
             }
         }
@@ -388,7 +399,7 @@ final class TopicWorker<T> {
                 if (task.needsTransaction()) {
                     task.closeStaged(new VardeException("Staged push was not committed"));
                 }
-                engine.activeTasks.remove(task.id());
+                engine.activeTasks.remove(task.id(), task); // not a later attempt, which this node may have claimed too
             }
             inFlight.addAndGet(-done.size());
             TaskContexts<T> open = batchContexts;
@@ -447,15 +458,21 @@ final class TopicWorker<T> {
             }
         }
 
-        private void start(List<ClaimedRow> rows) {
+        /** Runs what this node claimed under the id {@code node}, or a newer one. */
+        private void start(List<ClaimedRow> rows, long node) {
             if (rows.isEmpty()) {
                 return;
             }
             BatchDeadline deadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
             Instant claimedAt = Instant.now();
             List<ActiveTaskHandle<T>> tasks = rows.stream()
-                .map(row -> new ActiveTaskHandle<T>(engine, topic, row, run(row, claimedAt), deadline)).toList();
+                .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();
             tasks.forEach(task -> engine.activeTasks.put(task.id(), task));
+            if (engine.lease.id != node) { // the lease got lost meanwhile, so these may run elsewhere
+                tasks.forEach(task -> engine.activeTasks.remove(task.id(), task));
+                giveBack(rows);
+                return;
+            }
             claims.addAndGet(tasks.size());
             inFlight.addAndGet(tasks.size());
             lock.lock();
@@ -505,14 +522,14 @@ final class TopicWorker<T> {
         private boolean decode(ActiveTaskHandle<T> task, ClaimedRow row) {
             Throwable injected = engine.testHooks.injectedFailure(topic);
             if (injected != null) {
-                finish(List.of(task), Decision.retry(injected), null);
+                finish(List.of(task), Decision.retry(injected));
                 return false;
             }
             try {
                 task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;
                 return true;
             } catch (Throwable t) {
-                finish(List.of(task), EngineSupport.isFatalError(t) ? Decision.retryUncounted(t) : Decision.deadLetter(t), t);
+                finish(List.of(task), EngineSupport.isFatalError(t) ? Decision.retryUncounted(t) : Decision.deadLetter(t));
                 return false;
             }
         }
@@ -529,7 +546,7 @@ final class TopicWorker<T> {
                 opened.open(contexts);
                 return true;
             } catch (Throwable t) {
-                finish(tasks, failure(null, deadline, t), t);
+                finish(tasks, failure(null, deadline, t));
                 return false;
             } finally {
                 tasks.forEach(ActiveTaskHandle::detach);
@@ -549,7 +566,6 @@ final class TopicWorker<T> {
             } catch (Throwable t) {
                 Decision failure = failure(null, deadline, t);
                 done.forEach(task -> task.decision = Decision.merge(Objects.requireNonNull(task.decision), failure));
-                setFatal(t);
             } finally {
                 done.forEach(ActiveTaskHandle::detach);
                 clearInterrupt();
@@ -561,7 +577,6 @@ final class TopicWorker<T> {
             task.attach(Thread.currentThread(), true);
             VardeObserver.Scope scope = task.openScope();
             Decision decision;
-            Throwable failure = null;
             try {
                 decision = TopicScope.call(engine, task, () ->
                     Objects.requireNonNull(Objects.requireNonNull(handler).handle(task), "handler returned null Decision"));
@@ -574,12 +589,11 @@ final class TopicWorker<T> {
             } catch (Throwable t) {
                 engine.observe(() -> scope.onError(t));
                 decision = failure(task, task.deadline, t);
-                failure = t;
             }
             engine.observe(scope::close);
             task.detach();
             task.durationNanos = System.nanoTime() - start;
-            finish(List.of(task), decision, failure);
+            finish(List.of(task), decision);
         }
 
         private void runBatch(BatchHandler<T> batch, List<ActiveTaskHandle<T>> tasks, BatchDeadline deadline) {
@@ -604,7 +618,7 @@ final class TopicWorker<T> {
                     && r.cause() instanceof InterruptedException && (task.isCancelRequested() || deadline.isPassed()) ? r.cause() : null;
                 task.durationNanos = duration;
                 finish(List.of(task), cause != null ? failure(task, deadline, cause)
-                    : decision != null ? returned(task, deadline, decision) : Decision.success(), error);
+                    : decision != null ? returned(task, deadline, decision) : Decision.success());
             }
             tasks.forEach(ActiveTaskHandle::detach);
         }
@@ -618,7 +632,7 @@ final class TopicWorker<T> {
                     topic, List.copyOf(tasks), tasks.stream().map(ActiveTaskHandle::systemMeta).toList()));
         }
 
-        private void finish(List<ActiveTaskHandle<T>> tasks, Decision decision, @Nullable Throwable cause) {
+        private void finish(List<ActiveTaskHandle<T>> tasks, Decision decision) {
             Decision classified = classify(decision);
             lock.lock();
             try {
@@ -627,21 +641,11 @@ final class TopicWorker<T> {
                     running.remove(task);
                     finished.add(task);
                 }
-                if (cause != null) {
-                    setFatal(cause);
-                }
                 if (running.isEmpty() || finished.size() == tasks.size() || System.nanoTime() - graceUntil >= 0) {
                     changed.signal();
                 }
             } finally {
                 lock.unlock();
-            }
-        }
-
-        /** An error that the JVM will not get over ends the slot, once its tasks are committed. */
-        private void setFatal(Throwable t) {
-            if (EngineSupport.isFatalError(t)) {
-                fatal = (Error) t;
             }
         }
     }

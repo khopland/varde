@@ -166,6 +166,12 @@ delete the topic. A paused topic is left out.
   `topicIssues`.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
 
+A node that is `DOWN` because it lost its database gets well by itself. Once a heartbeat gets through, it renews its lease,
+or joins under a new node id if other nodes have taken over its tasks. It then interrupts the handlers that still run those
+tasks, and their results aren't committed. So a liveness probe should not include Varde: a restart only makes the outage
+longer. `varde.node.rejoins` and `VardeObserver.onRejoin` tell how often it happened. HikariCP waits up to 5
+seconds between its attempts to connect once an outage has lasted a while, so it may take that long before work goes on.
+
 To flag silent stalls, elevated failure rates, or queue backlogs per topic, attach a `TopicHealthPolicy` in
 `configure(TopicOptions.Builder)` or set `varde.defaults.health.*` / `varde.topics.<name>.health.*`:
 
@@ -235,6 +241,7 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 | `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
 | `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |
 | `varde.heartbeat.duration` | Heartbeats, tagged `alive=false` when one failed |
+| `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
 | `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
@@ -248,6 +255,9 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 `varde.flow.step` observations for workflow activations and live steps.
 
 An observer of your own can't disturb what it observes: what it throws is logged at debug level and otherwise ignored.
+
+`Varde.close()` can be followed by `start()`, and so can a Spring context's `stop()`, such as when CRaC takes a checkpoint: the
+node then starts again under a new id, with its feeds, schedules, workflows and dashboard.
 
 ## Indexes
 

@@ -61,8 +61,9 @@ final class EngineLifecycle {
     private final Map<String, String> registeredBy = new HashMap<>();
     private final List<TopicExtension> extensions = new CopyOnWriteArrayList<>();
     volatile Map<String, TopicOptions> workerTopics = Map.of();
+    /** From the first start on; {@link #draining} tells whether the node has stopped since. */
     volatile boolean started;
-    /** Workers finish what they run, and claim nothing more. */
+    /** Workers finish what they run, and claim nothing more. Stays set when the node has stopped. */
     volatile boolean draining;
     /** The drain took too long, and the handlers that still run are interrupted. */
     volatile boolean forcedStop;
@@ -112,9 +113,10 @@ final class EngineLifecycle {
     void start() {
         lock.lock();
         try {
-            if (started) {
+            if (started && !draining) {
                 return;
             }
+            forget();
             started = true;
             draining = false;
             forcedStop = false;
@@ -128,11 +130,7 @@ final class EngineLifecycle {
                 } catch (RuntimeException e) {
                     t.addSuppressed(e);
                 }
-                engine.topics.clear();
-                engine.topicIds.clear();
-                engine.workers.clear();
-                workerTopics = Map.of();
-                engine.lease.id = -1;
+                forget();
                 started = false;
                 SQLException unreachable = TransientSql.unreachable(t);
                 if (unreachable != null) {
@@ -145,6 +143,17 @@ final class EngineLifecycle {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Clears what the last run left behind, so that the node can start afresh. */
+    private void forget() {
+        engine.workers.values().forEach(TopicWorker::stop); // a handler that ignored its interrupt may still run in one
+        engine.workers.clear();
+        engine.activeTasks.clear();
+        engine.topics.clear();
+        engine.topicIds.clear();
+        workerTopics = Map.of();
+        engine.lease.id = -1;
     }
 
     /** Logs what this node runs, and what no node does. */
@@ -247,8 +256,7 @@ final class EngineLifecycle {
             try {
                 extension.onClose();
             } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
-                VardeEngine.log.warn("Extension '{}' onClose() failed: {}", extension.name(), t.getMessage());
+                VardeEngine.log.warn("Extension '{}' onClose() failed", extension.name(), t);
             }
         }
         extensions.clear();
@@ -260,9 +268,19 @@ final class EngineLifecycle {
             scheduler.shutdownNow();
         }
         if (housekeeper != null) {
-            housekeeper.interrupt();
+            stopLoop(housekeeper);
         }
         engine.lease.stop();
+    }
+
+    /** Lets it finish what it does, since an interrupt breaks the connection that it uses. */
+    private static void stopLoop(Thread loop) {
+        try {
+            loop.join(Duration.ofSeconds(1));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        loop.interrupt();
     }
 
     /** Lets slots finish until the timeout or an interrupt, then interrupts the handlers that still run. */

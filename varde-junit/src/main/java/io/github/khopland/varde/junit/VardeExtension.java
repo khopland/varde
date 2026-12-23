@@ -179,18 +179,19 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
 
     /**
      * Simulates this node losing its lease, as after a long GC pause or a network partition: moves the
-     * clock past the node lease without renewing it and waits (up to 10 s) until the node has fenced
-     * itself. Its active tasks are then requeued by any surviving node's housekeeping.
+     * clock past the node lease without renewing it and waits (up to 10 s) until the node has noticed and
+     * goes on as a new node. What it was running is interrupted, isn't committed, and runs again.
      */
     public void simulateLeaseLoss() {
         if (!(varde() instanceof VardeEngine engine)) {
             throw new IllegalStateException("simulateLeaseLoss needs a VardeEngine");
         }
+        long node = engine.nodeId();
         clock.advanceWithoutHeartbeat(engine.testHooks().nodeLease().plusSeconds(1));
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (engine.isHealthy()) {
+        while (engine.nodeId() == node || !engine.isHealthy()) {
             if (System.nanoTime() > deadline) {
-                throw new AssertionError("Node did not fence itself after its lease expired");
+                throw new AssertionError("Node did not notice that its lease expired");
             }
             try {
                 Thread.sleep(10);

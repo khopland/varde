@@ -202,7 +202,8 @@ feeds.of(ReleasesFeed.class).partition("eu").seek(Position.at(yesterday));
 `feeds.admin().statuses()` reads the status of every feed.
 
 After a seek or a reset, a `BACKWARD_THEN_FORWARD` feed reads forward from the new position; only `reset` makes it
-scan backward again. A replay waits while its feed or partition is paused, and
+scan backward again. `reset` also resumes what is paused: the feed, and each of its partitions, whether you paused it or it
+stopped after an error. A replay waits while its feed or partition is paused, and
 is listed for 30 days after it ended.
 
 `feeds.admin().withQueryTimeout(Duration.ofSeconds(5))` limits how long each of its statements may run, for callers such as

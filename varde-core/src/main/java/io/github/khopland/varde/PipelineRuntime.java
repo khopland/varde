@@ -101,7 +101,7 @@ final class PipelineRuntime {
             for (BatchContext context : open) {
                 try {
                     context.close();
-                } catch (Exception _) {
+                } catch (Throwable _) {
                     // The decisions stand, as they do in the engine
                 }
             }

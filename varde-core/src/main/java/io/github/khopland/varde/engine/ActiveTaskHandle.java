@@ -29,6 +29,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private final VardeEngine engine;
     private final String topic;
     final ClaimedRow row;
+    /** The node id that claimed it; this node may have got a new one since. */
+    final long node;
     final TaskEvent.@Nullable Run run;
     final BatchDeadline deadline;
     /** Set by the worker before the handler runs. */
@@ -51,10 +53,13 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /** Threads that have the execution scope open; it opens once per thread. */
     private final Set<Thread> scopeThreads;
 
-    ActiveTaskHandle(VardeEngine engine, String topic, ClaimedRow row, TaskEvent.@Nullable Run run, BatchDeadline deadline) {
+    ActiveTaskHandle(
+        VardeEngine engine, String topic, ClaimedRow row, long node, TaskEvent.@Nullable Run run, BatchDeadline deadline
+    ) {
         this.engine = engine;
         this.topic = topic;
         this.row = row.withoutPayload();
+        this.node = node;
         this.run = run;
         this.deadline = deadline;
         this.scopeThreads = engine.eventsEnabled ? ConcurrentHashMap.newKeySet(1) : Set.of();

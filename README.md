@@ -72,9 +72,7 @@ public void placeOrder(OrderPlaced order) {
 }
 ```
 
-Varde creates its tables in the `varde` schema on startup. [`examples/quickstart`](examples/quickstart) is this application
-with tests. [`examples/shop`](examples/shop) is a larger one to run and break: orders as workflows, with the dashboard,
-Prometheus and Grafana, started by one command.
+Varde creates its tables in the `varde` schema on startup.
 
 ### Without Spring
 
@@ -88,6 +86,18 @@ varde.start();
 varde.push(OrdersHandler.class, "order-42", order);
 varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order)); // in your JDBC transaction
 ```
+
+Varde runs on virtual threads, which don't keep a program alive, so `main` must not return while tasks should run.
+
+### Examples
+
+| Example | What it shows |
+|---|---|
+| [`quickstart`](examples/quickstart) | The application above, with tests |
+| [`shop`](examples/shop) | A larger one to run and break: orders as workflows, with the dashboard, Prometheus and Grafana |
+| [`fair-queue`](examples/fair-queue) | Many customers, of which one orders hundreds of reports and the others don't wait |
+| [`import`](examples/import) | A file with 100,000 lines as a batch, and one task when all of them have finished |
+| [`plain-java`](examples/plain-java) | A `main` method, JDBC transactions and a proper shutdown, without Spring |
 
 ## Documentation
 

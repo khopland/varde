@@ -138,7 +138,8 @@ member is pending. An empty batch completes when it is sealed. Its handler reads
 @Override
 public Decision handle(Task<ImportDone> task) {
     BatchSummary summary = task.batchSummary(); // total, succeeded, deadLettered, cancelled, filtered, expired
-    return summary.allSucceeded() ? Decision.success() : Decision.deadLetter("import incomplete: " + summary);
+    return summary.allSucceeded() ? Decision.success()
+        : Decision.deadLetter(new IllegalStateException("import incomplete: " + summary));
 }
 ```
 
@@ -155,7 +156,7 @@ public Decision handle(Task<ImportDone> task) {
 - `get(id)` returns a `BatchInfo` with its state (`OPEN`, `SEALED`, `COMPLETED`, `CANCELLED`) and counts. Maintenance
   deletes finished batches after `Varde.Builder.batchRetention(...)` (30 days by default, `varde.batch-retention`).
 
-Tasks that are not in a batch never touch the batch table.
+Tasks that are not in a batch never touch the batch table. [`examples/import`](../examples/import) imports a file this way.
 
 ## Decisions
 
@@ -272,7 +273,7 @@ such as all of a tenant's reports. The key stays with the task when it is retrie
 `maxConcurrencyPerKey` a key may take every free worker while no other key has work; with it, a key's further tasks
 wait for one of its running tasks to finish, and the other keys use the free workers. Within a key, tasks start in
 priority order, then push order, but several may run at once and finish in any order. For strictly one task per key in
-order, use `SINGULAR`.
+order, use `SINGULAR`. [`examples/fair-queue`](../examples/fair-queue) lets you see the difference.
 
 `FAIR` and `SINGULAR` topics visit their waiting keys in key order, each claim going on where the last one ended, and
 serve keys of tasks with a `priority` above 0 first. A claim does one index lookup per key it visits, however long the

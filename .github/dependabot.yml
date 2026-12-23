@@ -36,7 +36,7 @@ updates:
           - patch
 
   - package-ecosystem: maven
-    directories: [/examples/quickstart, /examples/shop]
+    directories: ['/examples/*']
     schedule:
       interval: weekly
       day: monday

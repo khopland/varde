@@ -36,13 +36,13 @@ updates:
           - patch
 
   - package-ecosystem: maven
-    directory: /examples/quickstart
+    directories: [/examples/quickstart, /examples/shop]
     schedule:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
     groups:
-      quickstart-minor-and-patch:
+      examples-minor-and-patch:
         update-types:
           - minor
           - patch

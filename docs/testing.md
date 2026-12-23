@@ -3,6 +3,22 @@
 Add `varde-junit` in `test` scope. Tests run against a real embedded Postgres 17, so they need no Docker. Each test
 database is cloned from a migrated template in milliseconds.
 
+To test on the version that you run in production, 15 or later, import its binaries:
+
+```xml
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-bom</artifactId>
+      <version>16.16.0</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+```
+
 ## JUnit
 
 `VardeExtension` starts an engine on a fresh database for every test method:

@@ -2,8 +2,8 @@
 
 Releases go to Maven Central through the [Central Portal](https://central.sonatype.com). Publishing a
 GitHub release tagged `v<version>` starts [`.github/workflows/release.yml`](.github/workflows/release.yml),
-which sets the poms to that version, runs every test, signs every artifact and uploads one bundle. The
-portal publishes it as soon as it validates, so publishing the GitHub release is the only approval.
+which sets the poms to that version, runs every test, signs every artifact, uploads one bundle and attests where it was
+built. The portal publishes it as soon as it validates, so publishing the GitHub release is the only approval.
 The poms on `main` always carry the next snapshot.
 
 ## One-time setup
@@ -63,10 +63,21 @@ The poms on `main` always carry the next snapshot.
      mvn versions:set -DnewVersion=0.3.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
      ```
 
+   - set `varde.api.baseline` in `pom.xml` to the release, which CI compares the API with, and which the nightly failure
+     lab runs next to `main`;
+   - if the release has new schema scripts, add them to `released-scripts.txt`, so that a test fails if one changes later:
+
+     ```sh
+     for db in varde-*/src/main/resources/io/github/khopland/varde/db; do (cd "$db" && shasum -a 256 V*.sql); done |
+       sort -k2 | grep -vxFf varde-spring-boot-starter/src/test/resources/released-scripts.txt \
+       >> varde-spring-boot-starter/src/test/resources/released-scripts.txt
+     ```
+
    - in `README.md`, point the BOM snippet at the release and drop the note about the unreleased
      version. Bring the note back when `main` breaks the released API;
-   - point `varde.version` in `examples/quickstart/pom.xml` at the release. When `main` breaks the API,
-     it goes back to the snapshot.
+   - point `varde.version` in `examples/*/pom.xml` at the release. When `main` breaks the API, it goes back to the snapshot.
+     `examples/shop` still has the snapshot, as it uses what 0.2.0 does not have; from then on its `README.md` need not ask
+     for `mvn install`.
 
 **If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
 release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven

@@ -51,8 +51,10 @@ if [ "$use_docker" = "true" ]; then
     exit 1
   fi
   echo "=== Running CI checks in 2-CPU Linux JDK 25 container ==="
-  exec docker run --rm \
+  # Postgres does not run as root. The embedded one leaves root with `unshare`, which Docker's seccomp profile forbids.
+  exec docker run --rm --init \
     --cpus=2 \
+    --security-opt seccomp=unconfined \
     -v "$repo_root:/workspace" \
     -v "${HOME}/.m2:/root/.m2" \
     -w /workspace \

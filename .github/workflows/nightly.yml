@@ -13,6 +13,10 @@ on:
         description: 'Operations per seed'
         type: string
         default: '2000'
+      lab_duration:
+        description: 'How long each run of the failure lab breaks things'
+        type: string
+        default: '10m'
 
 permissions:
   contents: read
@@ -26,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-maven
       - name: Build modules
         run: mvn -B -ntp -pl varde-junit -am install -DskipTests
@@ -40,8 +44,71 @@ jobs:
             "-Dvarde.random.seeds=$SEEDS" "-Dvarde.random.steps=$STEPS"
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: random-state-machine-reports
           path: varde-junit/target/surefire-reports/
+          retention-days: 14
+
+  failure-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nodes: 2
+          - nodes: 4
+          # Every second node runs the release before, as during a rolling deploy
+          - nodes: 4
+            with: release
+          - nodes: 2
+            with: pgbouncer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-maven
+      - name: Build modules
+        run: mvn -B -ntp -T 1C -Pfast-compile -pl varde-bench -am package -DskipTests
+      - name: Get the release before
+        if: matrix.with == 'release'
+        run: |
+          version=$(mvn -B -ntp help:evaluate -Dexpression=varde.api.baseline -q -DforceStdout)
+          case "$version" in
+            0.1.*|0.2.*) echo "Varde $version has other tables, so there is no release to run with yet" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+          esac
+          jars=()
+          for module in varde-core varde-workflow; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$module.jar" \
+              "https://repo1.maven.org/maven2/io/github/khopland/varde/$module/$version/$module-$version.jar"
+            jars+=("$RUNNER_TEMP/$module.jar")
+          done
+          echo "OTHER=--other-version=$(IFS=:; echo "${jars[*]}")" >> "$GITHUB_ENV"
+      - name: Install PgBouncer
+        if: matrix.with == 'pgbouncer'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends pgbouncer
+          sudo systemctl disable --now pgbouncer || true
+          pgbouncer --version | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "OTHER=--pooler=$(command -v pgbouncer)" >> "$GITHUB_ENV"
+      - name: Break things at random
+        if: matrix.with != 'release' || env.OTHER != ''
+        env:
+          DURATION: ${{ inputs.lab_duration || '10m' }}
+          NODES: ${{ matrix.nodes }}
+        run: |
+          failed=0
+          java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.FailureLab \
+            "--duration=$DURATION" "--nodes=$NODES" "--seed=$GITHUB_RUN_NUMBER" "--dir=$RUNNER_TEMP/lab" ${OTHER:+"$OTHER"} \
+            > lab.txt 2>&1 || failed=1
+          cat lab.txt
+          { echo '```'; sed -n '/^Seed/,$p' lab.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failure-lab-${{ matrix.nodes }}-nodes${{ matrix.with && format('-with-{0}', matrix.with) || '' }}
+          path: |
+            lab.txt
+            ${{ runner.temp }}/lab/*.log
           retention-days: 14

@@ -4,6 +4,17 @@
 
 Varde is pre-1.0. Security fixes go to `main` and to the next release; older releases are not patched.
 
+## Checking a release
+
+From 0.3.0 on, each artifact on Maven Central comes with a list of its dependencies (`varde-core-<version>-cyclonedx.json`), and
+GitHub attests which commit and workflow it was built from:
+
+```bash
+gh attestation verify varde-core-<version>.jar --repo khopland/varde
+```
+
+The JavaScript that the dashboard is built from is not in the list of `varde-ui`. It is in `varde-ui/frontend/package-lock.json`.
+
 ## Reporting a Vulnerability
 
 Please do not open a public issue for security problems. Report them privately through GitHub's

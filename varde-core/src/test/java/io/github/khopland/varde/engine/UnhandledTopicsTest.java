@@ -91,9 +91,9 @@ class UnhandledTopicsTest {
             age("61 seconds");
             assertThat(varde.health().topicIssues()).as("whoever paused it knows").isEmpty();
 
-            TestDb.update(ds, "UPDATE varde.topic SET paused_at = NULL");
-            TestDb.update(ds, "UPDATE varde.run_queue SET node_id = NULL, stage = 0");
+            // In this order, since a node that is alive runs the task as soon as the topic is not paused
             TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + handles.lease.id);
+            TestDb.update(ds, "UPDATE varde.topic SET paused_at = NULL");
             assertThat(varde.health().topicIssues()).extracting(TopicIssue::topic).containsExactly("topic");
         }
     }

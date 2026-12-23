@@ -130,9 +130,26 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `model` | Changes to `model/`, and weekly |
 | `nightly` | Every night: the random test, and the [failure lab](#the-failure-lab) |
 | `bench`, `flake-hunt` | By hand |
+| `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |
 
 ## Documentation
 
 Put anything a user notices under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md) in the same pull request, and update the
 guide it affects. New Spring properties go in [configuration.md](configuration.md).
+
+`docs/` is also a site, with one version for each release from 0.2 on, one for `main`, and a search. To build it:
+
+```bash
+java site/Build.java                                  # then open site/target/site/index.html
+```
+
+It uses the same files, and needs only JDK 25 and git. The first time, it downloads
+[mdBook](https://rust-lang.github.io/mdBook/).
+
+- **Write for GitHub.** Links between the files work on the site as they are. Links to other files, such as code, lead to
+  GitHub. The build fails if a link leads to a file or a heading that doesn't exist.
+- **The menu is the table under "Documentation" in the README.** So a new guide needs a row there, or the build fails.
+- **Every build makes all versions**, from their tags. A released version keeps its text, but gets the looks of today.
+- **It isn't published until Pages is turned on**, under *Settings → Pages → Source: GitHub Actions*. Then run the `docs`
+  workflow once by hand. From then on, it runs for every change on `main` and after every release.

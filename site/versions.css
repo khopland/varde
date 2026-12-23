@@ -1,0 +1,29 @@
+#versions {
+    height: 30px;
+    margin: 0 10px;
+    padding: 0 6px;
+    border: 1px solid var(--table-border-color);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 1.4rem;
+}
+
+#other-version {
+    padding: 8px 14px;
+    border-left: 4px solid var(--links);
+    background: var(--quote-bg);
+}
+
+/* Tables with code in them need the width more than the text needs short lines */
+:root {
+    --content-max-width: 900px;
+}
+
+/* There is no room for both on a phone */
+@media (max-width: 500px) {
+    .menu-title {
+        visibility: hidden;
+    }
+}

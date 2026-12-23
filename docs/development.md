@@ -22,10 +22,25 @@ Main code compiles with `-Werror`, Error Prone and NullAway. Packages are `@Null
 | Statements and internals | `varde-core/src/test` |
 | Engine behaviour through the public API | `varde-junit/src/test` (it can use both the engine and the test kit) |
 | A module's own behaviour | That module |
-| The dashboard | `varde-ui/frontend`: `npm test`, or `npm run dev:fixtures` to try it without a server |
+| The dashboard's own logic | `varde-ui/frontend`: `npm test`, or `npm run dev:fixtures` to try it without a server |
+| The dashboard against a server | [`varde-ui/src/browser-test`](#the-dashboard-in-a-browser) |
 
 A new statement goes in a file under `engine/sql/<family>`. `SqlResourcesTest` fails if a file is unused, and a hot
 statement belongs in `HotStatementPlanTest`.
+
+## The dashboard in a browser
+
+`DashboardBrowserTest` builds the dashboard and opens it in a headless Chromium, against a real server and database. As an
+operator it opens every page and changes things. As a viewer it presses every button that can be pressed, and fails if one of
+them changes anything or if a payload reaches the browser. It fails on every error in the browser's console too.
+
+```bash
+mvn verify -Pbrowser -pl varde-ui -am
+```
+
+The first run downloads Playwright and its browser, about 350 MB. The ordinary build leaves all of this out. Screenshots of
+every page end up in `varde-ui/target/browser`: the operator's are dark, the viewer's light. A new page goes in the test's
+`PAGES`.
 
 ## Schema changes
 
@@ -110,7 +125,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 
 | Workflow | When |
 |---|---|
-| `build` | Every pull request and push to `main`: all tests, Javadoc, examples, [what changed in the API](#the-public-api), and stress repeats on pull requests |
+| `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), and stress repeats on pull requests |
 | `bench-cost` | Pull requests that touch `varde-core` or `varde-bench`: [database cost](benchmarks.md#comparing-two-versions) against the base |
 | `model` | Changes to `model/`, and weekly |
 | `nightly` | Every night: the random test, and the [failure lab](#the-failure-lab) |

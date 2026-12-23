@@ -127,4 +127,69 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Not in the ordinary build, because Playwright's driver is 230 MB and its browser comes on top of that. -->
+    <profile>
+      <id>browser</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.microsoft.playwright</groupId>
+          <artifactId>playwright</artifactId>
+          <version>1.66.1</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <version>3.9.0</version>
+            <executions>
+              <execution>
+                <id>add-browser-tests</id>
+                <phase>generate-test-sources</phase>
+                <goals>
+                  <goal>add-test-source</goal>
+                </goals>
+                <configuration>
+                  <sources>
+                    <source>src/browser-test/java</source>
+                  </sources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>exec-maven-plugin</artifactId>
+            <executions>
+              <!-- Does nothing when the browser is there already -->
+              <execution>
+                <id>install-browser</id>
+                <phase>process-test-classes</phase>
+                <goals>
+                  <goal>exec</goal>
+                </goals>
+                <configuration>
+                  <skip>false</skip>
+                  <executable>java</executable>
+                  <classpathScope>test</classpathScope>
+                  <arguments>
+                    <argument>-cp</argument>
+                    <classpath />
+                    <argument>com.microsoft.playwright.CLI</argument>
+                    <argument>install</argument>
+                    <argument>--only-shell</argument>
+                    <argument>chromium</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

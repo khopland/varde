@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Runs the full local equivalent of GitHub Actions CI before pushing:
 #   1. mvn install (tests run with -XX:ActiveProcessorCount=2 by default to match CI)
-#   2. Standalone examples/* verification against the installed snapshot
-#   3. 1-CPU stress repeats (scripts/flake-hunt.sh) on changed tests + affected harness tests
-#   4. Extended SqlStateMachineRandomTest soak when varde-core/src/main or the random test changed
+#   2. The dashboard in a browser (not with --docker, which has none of the libraries that Chromium needs)
+#   3. Standalone examples/* verification against the installed snapshot
+#   4. 1-CPU stress repeats (scripts/flake-hunt.sh) on changed tests + affected harness tests
+#   5. Extended SqlStateMachineRandomTest soak when varde-core/src/main or the random test changed
 #
 # Usage:
 #   scripts/ci-local.sh [--base origin/main] [--runs 5] [--hogs 0] [--docker]
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
     --docker)
       use_docker=true; shift ;;
     -h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *)
       echo "Unknown argument: $1" >&2
@@ -71,10 +72,17 @@ if ! git rev-parse --verify --quiet "$base_ref" >/dev/null; then
   fi
 fi
 
-echo "=== [1/4] Build, test, and install all modules (ActiveProcessorCount=2) ==="
+echo "=== [1/5] Build, test, and install all modules (ActiveProcessorCount=2) ==="
 mvn -B -ntp install
 
-echo "=== [2/4] Test standalone examples against installed snapshot ==="
+echo "=== [2/5] Test the dashboard in a browser ==="
+if [ -f /.dockerenv ]; then
+  echo "Skipped (in a container)."
+else
+  mvn -B -ntp verify -Pbrowser -pl varde-ui -am
+fi
+
+echo "=== [3/5] Test standalone examples against installed snapshot ==="
 version="$(mvn -B -ntp help:evaluate -Dexpression=project.version -q -DforceStdout)"
 for example in examples/*/; do
   [ -f "$example/pom.xml" ] || continue
@@ -93,7 +101,7 @@ while IFS='=' read -r k v; do
   esac
 done < <(scripts/stress-targets.sh "$base_ref" --include-working-tree)
 
-echo "=== [3/4] 1-CPU stress repeats (base=$base_ref, runs=$runs, hogs=$hogs) ==="
+echo "=== [4/5] 1-CPU stress repeats (base=$base_ref, runs=$runs, hogs=$hogs) ==="
 if [ -n "$classes" ] && [ "$runs" -gt 0 ]; then
   echo "Stress modules: $modules"
   echo "Stress classes: $classes"
@@ -102,7 +110,7 @@ else
   echo "No changed or affected test classes to stress-repeat."
 fi
 
-echo "=== [4/4] Extended SqlStateMachineRandomTest soak ==="
+echo "=== [5/5] Extended SqlStateMachineRandomTest soak ==="
 if [ "$run_random_soak" = "true" ]; then
   echo "Running SqlStateMachineRandomTest ($random_seeds, $random_steps steps)..."
   mvn -B -ntp -pl varde-junit test -Dtest=SqlStateMachineRandomTest \

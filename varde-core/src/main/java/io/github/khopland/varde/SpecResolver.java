@@ -218,6 +218,11 @@ public final class SpecResolver {
             throw new IllegalArgumentException(
                 "Cannot use SPI base interface " + unwrapped.getSimpleName() + " directly as a topic spec");
         }
+        if (unwrapped.isHidden() && resolveCanonicalType(unwrapped, TopicSpec.class, CORE_TOPIC_SPI_BASES) == unwrapped) {
+            throw new VardeSetupException("A lambda in " + unwrapped.getName().replaceFirst("\\$\\$Lambda.*", "") + " is registered "
+                + "as a handler, but a lambda has no class name to name a topic after, and does not know the type of its payload.",
+                "Write the handler as a class of its own, or say which topic it is for: TopicHandler.forTopic(MyTopic.class, task -> ...).");
+        }
         String name = resolveName(unwrapped, TopicSpec.class, CORE_TOPIC_SPI_BASES);
         Type payloadType = resolveTypeArgument(unwrapped, TopicSpec.class, 0);
         return new TopicDescriptor<>(name, TypeRef.ofType(payloadType));

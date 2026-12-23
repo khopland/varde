@@ -1,4 +1,4 @@
--- Commits how attempts ended. picked holds (task_id, claims, kind, detail, delay_us). A kind above 0 is the outcome to
+-- Commits how attempts ended. picked holds (task_id, claims, kind, detail, trace, delay_us). A kind above 0 is the outcome to
 -- finish the task with. The others put it back on the queue, unless a limit or a cancel request finishes it:
 -- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped.
 -- A task that this claim no longer holds returns no row.
@@ -12,9 +12,13 @@ done AS MATERIALIZED (
                LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
                * (1 + r.jitter * (2 * random() - 1)))) AS run_at,
            CASE WHEN p.kind IN (0, -1, 6) THEN
-               (CASE WHEN jsonb_array_length(q.errors) >= 20 THEN q.errors - 0 ELSE COALESCE(q.errors, '[]') END)
-               || jsonb_build_object('attempt', q.claims, 'kind', CASE p.kind WHEN 6 THEN 2 ELSE -p.kind END,
-                                     'node', q.node_id, 'at', :now, 'error', p.detail)
+               -- Only the latest attempt keeps its stack trace, and only when the task has failed before or gives up: most
+               -- tasks that fail do so once, and then pay nothing for it
+               (CASE WHEN jsonb_array_length(q.errors) >= 20 THEN q.errors - 0 ELSE COALESCE(q.errors, '[]') END) #- '{-1,trace}'
+               || (jsonb_build_object('attempt', q.claims, 'kind', CASE p.kind WHEN 6 THEN 2 ELSE -p.kind END,
+                                      'node', q.node_id, 'at', :now, 'error', p.detail)
+                   || CASE WHEN p.trace IS NOT NULL AND (q.errors IS NOT NULL OR x.outcome = 6)
+                           THEN jsonb_build_object('trace', p.trace) ELSE '{}' END)
                ELSE q.errors END AS errors
     FROM picked p
     JOIN varde.run_queue q ON q.task_id = p.task_id AND q.claims = p.claims AND q.node_id IS NOT NULL

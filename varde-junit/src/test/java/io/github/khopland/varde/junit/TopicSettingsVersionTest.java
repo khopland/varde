@@ -3,7 +3,6 @@ package io.github.khopland.varde.junit;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
@@ -18,7 +17,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 
@@ -246,15 +245,11 @@ class TopicSettingsVersionTest {
             nodeA.start();
             try {
                 assertThatThrownBy(nodeB::start)
-                    .isInstanceOf(VardeException.class)
-                    .hasMessageContaining(ORDERS_NAME)
-                    .hasMessageContaining("settings_version 1")
-                    .hasMessageContaining("ordering")
-                    .hasMessageContaining("succeeded_retention_days")
-                    .cause()
-                    .isInstanceOf(SQLException.class)
-                    .extracting(e -> ((SQLException) e).getSQLState())
-                    .isEqualTo("P0412");
+                    .isInstanceOfSatisfying(VardeSetupException.class, e -> {
+                        assertThat(e.problem()).contains(ORDERS_NAME, "settingsVersion 1", "ordering (local=FIFO, db=SINGULAR)",
+                            "succeeded_retention_days (local=7, db=14)");
+                        assertThat(e.action()).contains("settingsVersion to 2", "varde.topics." + ORDERS_NAME + ".settings-version");
+                    });
 
                 // DB row still holds nodeA's settings
                 try (Connection conn = db.dataSource().getConnection();

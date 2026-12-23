@@ -1,5 +1,5 @@
 SELECT (e ->> 'attempt')::int AS attempt, (e ->> 'at')::timestamptz AS failed_at, n.name AS node, (e ->> 'kind')::smallint AS kind,
-       e ->> 'error' AS error
+       e ->> 'error' AS error, e ->> 'trace' AS trace
 FROM (
     SELECT q.errors FROM varde.run_queue q WHERE q.task_id = :task::bigint
     UNION ALL

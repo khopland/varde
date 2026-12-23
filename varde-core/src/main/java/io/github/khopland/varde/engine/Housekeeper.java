@@ -60,7 +60,12 @@ final class Housekeeper {
 
     /** Something is due at {@code runAt} by the database clock. */
     void dueAt(Instant runAt) {
-        dueIn(Duration.between(engine.now().plus(skew), runAt));
+        dueIn(until(runAt));
+    }
+
+    /** How long it is until {@code runAt} by the database clock. */
+    Duration until(Instant runAt) {
+        return Duration.between(engine.now().plus(skew), runAt);
     }
 
     void dueIn(Duration delay) {
@@ -185,6 +190,7 @@ final class Housekeeper {
         attempt("Reviving dead letters", this::autoRevive);
         attempt("Purging finished tasks", this::purge);
         attempt("Pruning nodes and batches", this::prune);
+        attempt("Looking for unhandled topics", () -> engine.unhandled.warn(true));
     }
 
     private static void attempt(String what, Runnable work) {

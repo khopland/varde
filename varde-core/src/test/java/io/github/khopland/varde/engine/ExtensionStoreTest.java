@@ -139,7 +139,7 @@ class ExtensionStoreTest {
             ExtensionStore joined = store.on(conn);
             assertThat(joined.isJoined()).isTrue();
             joined.write(List.of(register("x", 1)), List.of(joined.prepare(draft(TOPIC, "a"))), results -> results.list(rs -> 1));
-            assertThat(joined.<Long>one(joined.sql(REGISTER).set("name", "x").set("lease_ms", 1L), rs -> rs.getLong(1))).isNotNull();
+            assertThat(joined.<Long>one(joined.sql(REGISTER).set("name", "x").set("topics", null).set("lease_ms", 1L), rs -> rs.getLong(1))).isNotNull();
             assertThat(count("node", "name = 'x'")).isZero();
 
             conn.commit();
@@ -188,7 +188,7 @@ class ExtensionStoreTest {
     }
 
     private Db.Call register(String name, long leaseMs) {
-        return store.sql(REGISTER).set("name", name).set("lease_ms", leaseMs);
+        return store.sql(REGISTER).set("name", name).set("topics", null).set("lease_ms", leaseMs);
     }
 
     private static @Nullable Void skipTwo(Db.Results results) throws SQLException {

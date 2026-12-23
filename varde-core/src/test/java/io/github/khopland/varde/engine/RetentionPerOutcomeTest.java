@@ -5,6 +5,7 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.Outcome;
+import io.github.khopland.varde.VardeSetupException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -65,7 +66,7 @@ class RetentionPerOutcomeTest {
                 finished(ds, 8, second, TaskStore.DEAD, 400);
 
                 assertThatThrownBy(() -> engine.topicStore.ensure(conn, "first", options(days2)))
-                    .as("a change needs a higher settings version").isInstanceOf(SQLException.class).hasMessageContaining("retention");
+                    .as("a change needs a higher settings version").isInstanceOf(VardeSetupException.class).hasMessageContaining("retention");
             }
             assertThat(engine.purgeOnce()).isEqualTo(3);
             assertThat(TestDb.query(ds, "SELECT count(*) FILTER (WHERE task_id IN (2, 3, 6, 7, 8)) * 10 + count(*) FROM varde.task_outcome"))

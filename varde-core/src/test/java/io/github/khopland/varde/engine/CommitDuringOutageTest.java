@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +46,8 @@ class CommitDuringOutageTest {
     private final AtomicInteger refused = new AtomicInteger();
     private final AtomicInteger runs = new AtomicInteger();
     private final List<TaskEvent> events = new CopyOnWriteArrayList<>();
+    private String refusal = "08001";
+    private @Nullable DataSource heartbeats;
 
     @BeforeAll
     static void createDatabase() throws Exception {
@@ -118,6 +121,26 @@ class CommitDuringOutageTest {
     }
 
     @Test
+    void anOutageThatOutlastsTheCommitIsNotTheTasksFailure() throws Exception {
+        update(ds, "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS "
+            + "$$BEGIN RAISE EXCEPTION 'not now' USING ERRCODE = 'serialization_failure'; END$$");
+        update(ds, "CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON written DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+            + "WHEN (NEW.task_id = -1) EXECUTE FUNCTION refuse()");
+        CommitHook hook = conn -> {
+            insert(conn, -1); // the commit itself fails, and then there is no connection for another try
+            down.set(true);
+        };
+        refusal = "57P03"; // as while Postgres starts
+        heartbeats = ds;
+        try (Varde varde = node("outage-long", hook, false, Duration.ofSeconds(2))) {
+            push(varde, "outage-long");
+            await(() -> events.stream().anyMatch(TaskEvent.LostClaim.class::isInstance));
+        }
+        assertThat(events).filteredOn(TaskEvent.LostClaim.class::isInstance).first()
+            .satisfies(e -> assertThat(((TaskEvent.LostClaim) e).intended()).isInstanceOf(Decision.Success.class));
+    }
+
+    @Test
     void aNodeThatLosesItsLeaseMeanwhileGivesUp() throws Exception {
         try (Varde varde = node("outage-fenced", conn -> insert(conn, 1), true, Duration.ofSeconds(2))) {
             long task = push(varde, "outage-fenced");
@@ -132,7 +155,7 @@ class CommitDuringOutageTest {
         TopicOptions options = TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20)).build();
         DataSource network = network();
         Varde varde = Varde.builder(network).nodeName(topic).migrateSchema(false).listenNotifications(false)
-            .heartbeatInterval(Duration.ofMillis(200)).nodeLease(lease).heartbeatDataSource(network)
+            .heartbeatInterval(Duration.ofMillis(200)).nodeLease(lease).heartbeatDataSource(heartbeats != null ? heartbeats : network)
             .observer(new VardeObserver() {
                 @Override
                 public void onEvent(TaskEvent event) {
@@ -160,7 +183,7 @@ class CommitDuringOutageTest {
                     if (Thread.currentThread().getName().startsWith("varde-outage")) {
                         refused.incrementAndGet();
                     }
-                    throw new SQLException("Connection refused", "08001");
+                    throw new SQLException("Connection refused", refusal);
                 }
                 try {
                     return method.invoke(ds, args);

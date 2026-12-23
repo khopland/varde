@@ -92,6 +92,7 @@ public interface Task<T> {
      * {@link Decision#success()}). Follow-up work may also be staged via {@link #push} /
      * {@link #pushAll} / {@link #coalesce} from inside the hook (e.g. conditional fan-in triggers);
      * hooks must be idempotent if the completion transaction is retried on a transient SQL error.
+     * A hook that throws makes this a failed attempt, as if the handler had thrown.
      */
     void onCommit(CommitHook hook);
 

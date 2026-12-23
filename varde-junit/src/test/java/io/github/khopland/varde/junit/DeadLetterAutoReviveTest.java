@@ -1,6 +1,5 @@
 package io.github.khopland.varde.junit;
 
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -14,7 +13,7 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -199,12 +198,8 @@ class DeadLetterAutoReviveTest {
             nodeA.start();
             try {
                 assertThatThrownBy(nodeB::start)
-                    .isInstanceOf(VardeException.class)
-                    .hasMessageContaining("dead_letter_auto_revive_ms")
-                    .cause()
-                    .isInstanceOf(SQLException.class)
-                    .extracting(e -> ((SQLException) e).getSQLState())
-                    .isEqualTo("P0412");
+                    .isInstanceOf(VardeSetupException.class)
+                    .hasMessageContaining("dead_letter_auto_revive_ms");
             } finally {
                 nodeA.close();
             }

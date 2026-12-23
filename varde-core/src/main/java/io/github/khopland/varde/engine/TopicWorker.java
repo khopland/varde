@@ -119,6 +119,10 @@ final class TopicWorker<T> {
         wakeAll();
     }
 
+    boolean takesBatches() {
+        return batchHandler != null;
+    }
+
     /** Tasks were put back on the queue, perhaps ahead of those that this node claimed last. */
     void startOver() {
         committer.fifoCursor.startOver();
@@ -207,7 +211,7 @@ final class TopicWorker<T> {
     }
 
     /** What an exception makes of a task. An interrupt counts as the cancel request, deadline or stop that caused it. */
-    private Decision failure(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Throwable t) {
+    Decision failure(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Throwable t) {
         if (t instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
             if (task != null && task.isCancelRequested()) {
                 return Decision.cancelled();

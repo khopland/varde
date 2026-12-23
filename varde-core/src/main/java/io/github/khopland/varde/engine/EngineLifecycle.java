@@ -12,11 +12,13 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -55,6 +57,8 @@ final class EngineLifecycle {
     /** Held while the node starts or stops, and to register topics. */
     private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, InternalTopic<?>> pending = new LinkedHashMap<>();
+    /** Who registered each topic, for the message when someone else does too. */
+    private final Map<String, String> registeredBy = new HashMap<>();
     private final List<TopicExtension> extensions = new CopyOnWriteArrayList<>();
     volatile Map<String, TopicOptions> workerTopics = Map.of();
     volatile boolean started;
@@ -71,22 +75,26 @@ final class EngineLifecycle {
         this.engine = engine;
     }
 
-    void register(InternalTopic<?> topic) {
+    void register(InternalTopic<?> topic, String by) {
         lock.lock();
         try {
             if (started) {
                 throw new IllegalStateException("Cannot register topic '" + topic.name() + "' after Varde has started");
             }
-            add(pending, topic);
+            add(pending, topic, by);
         } finally {
             lock.unlock();
         }
     }
 
-    private static void add(Map<String, InternalTopic<?>> topics, InternalTopic<?> topic) {
+    private void add(Map<String, InternalTopic<?>> topics, InternalTopic<?> topic, String by) {
         if (topics.putIfAbsent(topic.name(), topic) != null) {
-            throw new IllegalArgumentException("Duplicate topic registration: " + topic.name());
+            throw new VardeSetupException("The topic \"" + topic.name() + "\" is registered twice, by "
+                + registeredBy.getOrDefault(topic.name(), by) + " and by " + by + ".",
+                "Remove one of them, or give it a name of its own with @VardeName. With Spring, a handler that is a bean is "
+                + "registered by itself.");
         }
+        registeredBy.put(topic.name(), by);
     }
 
     List<String> topicNames() {
@@ -113,6 +121,7 @@ final class EngineLifecycle {
             engine.closed = false;
             try {
                 startNode();
+                announce();
             } catch (Throwable t) {
                 try {
                     stopNode(Duration.ZERO);
@@ -125,10 +134,28 @@ final class EngineLifecycle {
                 workerTopics = Map.of();
                 engine.lease.id = -1;
                 started = false;
+                SQLException unreachable = TransientSql.unreachable(t);
+                if (unreachable != null) {
+                    throw new VardeSetupException("Varde can't connect to its database. " + unreachable.getMessage(),
+                        "Check that Postgres is running and has room for more connections, and that the data source has the right "
+                        + "URL, user name and password.", t);
+                }
                 throw t;
             }
         } finally {
             lock.unlock();
+        }
+    }
+
+    /** Logs what this node runs, and what no node does. */
+    private void announce() {
+        try {
+            if (VardeEngine.log.isInfoEnabled()) {
+                VardeEngine.log.info("{}", new StartSummary(engine).text());
+            }
+            engine.unhandled.warn(false);
+        } catch (RuntimeException e) {
+            VardeEngine.log.warn("Varde is running, but could not look at its topics: {}", e.toString());
         }
     }
 
@@ -173,6 +200,8 @@ final class EngineLifecycle {
         long deadlineMs = workerTopics.values().stream()
             .mapToLong(o -> Math.clamp(o.batchDeadline().toMillis() / 20, 5L, 250L)).min().orElse(250L);
         var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
+        long flushMs = FailureLog.INTERVAL.toMillis();
+        var _ = timers.scheduleWithFixedDelay(engine.failures::flush, flushMs, flushMs, TimeUnit.MILLISECONDS);
         housekeeper = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::loop);
         List<TopicWorker<?>> workers = new ArrayList<>();
         for (String topic : workerTopics.keySet()) {
@@ -211,6 +240,7 @@ final class EngineLifecycle {
         engine.wakeAll();
         if (slots != null) {
             stopSlots(slots, drainTimeout);
+            engine.failures.flush();
         }
         engine.closed = true;
         for (TopicExtension extension : extensions.reversed()) {
@@ -266,19 +296,23 @@ final class EngineLifecycle {
     /** Fixes what the node's topics are and which of them it runs. */
     private void resolveTopics() {
         Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
-        pending.values().forEach(topic -> add(resolved, resolveOptions(topic)));
+        pending.values().forEach(topic -> resolved.put(topic.name(), resolveOptions(topic)));
         for (TopicExtension extension : engine.config.extensions()) {
-            extension.onBeforeStart(topic -> add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic"))));
+            extension.onBeforeStart(topic -> add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic")),
+                "the extension " + extension.name()));
         }
         engine.config.topicOverrides().forEach((name, overrides) -> {
             InternalTopic<?> topic = resolved.get(name);
             if (topic == null) {
-                throw new IllegalArgumentException("Cannot override options for unregistered topic '" + name
-                    + "' (registered: " + resolved.keySet() + ")");
+                throw new VardeSetupException("There are options for the topic \"" + name + "\", but this application has no such "
+                    + "topic. It has " + names(resolved.keySet()) + ".", "Correct the name, or remove the options. They come from "
+                    + "overrideTopicOptions(\"" + name + "\", ...), or with Spring from the properties varde.topics." + name + ".*.");
             }
             TopicOptions options = topic.options();
             if (options == null) {
-                throw new IllegalArgumentException("Cannot override options for non-owning producer topic '" + name + "'");
+                throw new VardeSetupException("There are options for the topic \"" + name + "\", but this application only pushes "
+                    + "to it, and leaves its options to the one that handles it.",
+                    "Remove the options here, or register the topic with registerProducer(topic, options).");
             }
             for (UnaryOperator<TopicOptions> override : overrides) {
                 options = Objects.requireNonNull(override.apply(options), "TopicOptions override returned null for " + name);
@@ -320,11 +354,16 @@ final class EngineLifecycle {
         return globs.stream().map(glob -> {
             Pattern pattern = Pattern.compile(Arrays.stream(glob.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*")));
             if (topics.stream().noneMatch(topic -> matches(List.of(pattern), topic))) {
-                throw new IllegalArgumentException("Topic processing " + kind + " pattern '" + glob
-                    + "' matched no registered topic (registered: " + topics + ")");
+                throw new VardeSetupException("This node is to " + kind + " topics like \"" + glob + "\", but this application has "
+                    + "none. It has " + names(topics) + ".", "Correct or remove the pattern. It comes from " + kind + "Topics(...), or "
+                    + "with Spring from the property varde.processing." + kind + ".");
             }
             return pattern;
         }).toList();
+    }
+
+    private static String names(Collection<String> topics) {
+        return topics.isEmpty() ? "no topics" : topics.stream().sorted().collect(Collectors.joining(", "));
     }
 
     // ---- extensions ----

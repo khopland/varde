@@ -271,6 +271,7 @@
             <archive>
               <manifestEntries>
                 <Automatic-Module-Name>${varde.module.name}</Automatic-Module-Name>
+                <Implementation-Version>${project.version}</Implementation-Version>
               </manifestEntries>
             </archive>
           </configuration>

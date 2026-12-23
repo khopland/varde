@@ -182,8 +182,7 @@ class ReviewRegressionTest {
 
         ext.varde().push(TaskDraft.of(HookRollbackTopic.class, "hk-1", "v1"));
 
-        // Attempt 1 throws RuntimeException inside CommitHook -> rolled back (not committed!),
-        // then live-node orphan reconciliation requeues it and attempt 2 succeeds cleanly!
+        // Attempt 1 throws in its CommitHook, so it is rolled back and counts as failed. Attempt 2 succeeds.
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && hookAttempts.get() < 2) {
             Thread.sleep(25);

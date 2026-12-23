@@ -59,6 +59,8 @@ public final class VardeEngine implements Varde {
     final Housekeeper housekeeper;
     final EngineTestHooks testHooks;
     final EngineLifecycle lifecycle;
+    final FailureLog failures;
+    final UnhandledTopics unhandled;
 
     /** Topics that this node declares, by name. Fixed once it has started. */
     final Map<String, InternalTopic<?>> topics = new ConcurrentHashMap<>();
@@ -84,6 +86,8 @@ public final class VardeEngine implements Varde {
         this.housekeeper = new Housekeeper(this);
         this.testHooks = new EngineTestHooks(this);
         this.lifecycle = new EngineLifecycle(this);
+        this.failures = new FailureLog(this);
+        this.unhandled = new UnhandledTopics(this);
     }
 
     // ---- topics ----
@@ -91,7 +95,7 @@ public final class VardeEngine implements Varde {
     @Override
     @SuppressWarnings({"unchecked", "rawtypes"})
     public void register(TopicSpec<?> handler) {
-        Objects.requireNonNull(handler, "handler");
+        Class<?> type = SpecResolver.unwrapProxy(handler.getClass());
         TaskHandler<?> single = null;
         BatchHandler<?> batch = null;
         Consumer<TopicOptions.Builder> configurer;
@@ -117,25 +121,30 @@ public final class VardeEngine implements Varde {
         }
         SpecResolver.TopicDescriptor<?> topic =
             SpecResolver.resolveTopicRaw(handler.topicSpec() != null ? handler.topicSpec() : handler.getClass());
-        registerInternal(new InternalTopic(topic.name(), topic.payloadType(), null, configurer, single, batch));
+        lifecycle.register(new InternalTopic(topic.name(), topic.payloadType(), null, configurer, single, batch),
+            handler.topicSpec() != null ? "a handler for " + handler.topicSpec().getName() : "the handler " + type.getName());
     }
 
     @Override
     public void registerProducer(Class<? extends TopicSpec<?>> topic) {
         SpecResolver.TopicDescriptor<?> resolved = SpecResolver.resolveTopicRaw(Objects.requireNonNull(topic, "topic"));
-        registerInternal(InternalTopic.producerOnly(resolved.name(), resolved.payloadType(), null));
+        lifecycle.register(InternalTopic.producerOnly(resolved.name(), resolved.payloadType(), null), producer(topic));
     }
 
     @Override
     public void registerProducer(Class<? extends TopicSpec<?>> topic, Consumer<TopicOptions.Builder> options) {
         Objects.requireNonNull(options, "options");
         SpecResolver.TopicDescriptor<?> resolved = SpecResolver.resolveTopicRaw(Objects.requireNonNull(topic, "topic"));
-        registerInternal(new InternalTopic<>(resolved.name(), resolved.payloadType(), null, options, null, null));
+        lifecycle.register(new InternalTopic<>(resolved.name(), resolved.payloadType(), null, options, null, null), producer(topic));
+    }
+
+    private static String producer(Class<?> topic) {
+        return "registerProducer(" + topic.getSimpleName() + ".class)";
     }
 
     @Override
     public <T> void registerInternal(InternalTopic<T> topic) {
-        lifecycle.register(Objects.requireNonNull(topic, "topic"));
+        lifecycle.register(Objects.requireNonNull(topic, "topic"), "registerInternal(...)");
     }
 
     public List<String> registeredTopicNames() {
@@ -398,6 +407,7 @@ public final class VardeEngine implements Varde {
     }
 
     void afterSettled(Collection<TaskStore.Settled> settled) {
+        settled.stream().filter(s -> s.outcome() == TaskStore.DEAD).forEach(failures::crashed);
         announce(settled.stream().map(TaskStore.Settled::topicId).toList());
         completeBatches(settled);
     }

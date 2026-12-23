@@ -28,7 +28,9 @@ final class UiQueries {
 
     private UiQueries() {}
 
-    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean writable, boolean feedAdmin) {}
+    /** What there is to show, and what the user may do. */
+    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean feedAdmin, boolean writable, boolean payloads,
+                        String user) {}
 
     record TaskPayload(
         String contentType,
@@ -54,7 +56,7 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
-    static Capabilities detectCapabilities(DataSource ds, String schema, boolean flow, boolean writable, boolean feedAdmin) {
+    static TasksUiHandler.Tables findTables(DataSource ds, String schema) {
         String sql = """
             SELECT
               to_regclass(? || '.feed') IS NOT NULL AS has_feed,
@@ -66,11 +68,8 @@ final class UiQueries {
             ps.setString(1, schema);
             ps.setString(2, schema);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return new Capabilities(flow, rs.getBoolean(1), rs.getBoolean(2), writable, feedAdmin);
-                }
+                return rs.next() ? new TasksUiHandler.Tables(rs.getBoolean(1), rs.getBoolean(2)) : new TasksUiHandler.Tables(false, false);
             }
-            return new Capabilities(flow, false, false, writable, feedAdmin);
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);
         }

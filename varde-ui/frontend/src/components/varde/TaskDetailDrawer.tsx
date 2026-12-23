@@ -6,7 +6,7 @@ import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
 import { taskActions } from '@/lib/task-actions';
-import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
+import { formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -32,6 +32,12 @@ export function TaskDetailDrawer() {
     enabled: selectedTaskId != null,
   });
 
+  const { data: reasons = [] } = useQuery({
+    queryKey: ['task-reasons', selectedTaskId],
+    queryFn: () => api.taskReasons(selectedTaskId!),
+    enabled: selectedTaskId != null,
+  });
+
   const { data: attempts = [] } = useQuery({
     queryKey: ['task-attempts', selectedTaskId],
     queryFn: () => api.taskAttempts(selectedTaskId!),
@@ -40,6 +46,7 @@ export function TaskDetailDrawer() {
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['task-detail', selectedTaskId] });
+    void queryClient.invalidateQueries({ queryKey: ['task-reasons', selectedTaskId] });
     void queryClient.invalidateQueries({ queryKey: ['task-attempts', selectedTaskId] });
     void queryClient.invalidateQueries({ queryKey: ['tasks'] });
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
@@ -228,14 +235,38 @@ export function TaskDetailDrawer() {
                 </div>
               )}
 
+              {task.completedAt == null && reasons.length > 0 && (
+                <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    What it waits for
+                  </div>
+                  <ul className="mt-1 space-y-1">
+                    {reasons.map((reason) => (
+                      <li key={reason.cause}>
+                        {reason.message}
+                        {reason.taskId != null && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTaskId(reason.taskId)}
+                            className="ml-1 font-mono text-primary hover:underline cursor-pointer"
+                          >
+                            #{reason.taskId}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/20 p-3 text-xs">
                 <div>
                   <dt className="text-[11px] text-muted-foreground">Priority</dt>
                   <dd className="font-mono">{task.priority}</dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted-foreground">Dedup key</dt>
-                  <dd className="truncate font-mono">{task.dedupKey ?? '—'}</dd>
+                  <dt className="text-[11px] text-muted-foreground">Identifier</dt>
+                  <dd className="truncate font-mono">{task.identifier ?? '—'}</dd>
                 </div>
                 <div>
                   <dt className="text-[11px] text-muted-foreground">Locked by</dt>
@@ -254,9 +285,9 @@ export function TaskDetailDrawer() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] text-muted-foreground">Updated</dt>
-                  <dd className="font-mono" title={formatTimestamp(task.updatedAt)}>
-                    {formatRelativeTime(task.updatedAt)}
+                  <dt className="text-[11px] text-muted-foreground">Finished</dt>
+                  <dd className="font-mono" title={task.completedAt ? formatTimestamp(task.completedAt) : undefined}>
+                    {task.completedAt ? formatRelativeTime(task.completedAt) : '—'}
                   </dd>
                 </div>
                 <div>
@@ -292,7 +323,7 @@ export function TaskDetailDrawer() {
               <Tabs defaultValue="payload">
                 <TabsList>
                   <TabsTrigger value="payload">Payload &amp; headers</TabsTrigger>
-                  <TabsTrigger value="attempts">Attempts ({attempts.length})</TabsTrigger>
+                  <TabsTrigger value="attempts">Failed attempts ({attempts.length})</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="payload" className="space-y-3">
@@ -313,14 +344,10 @@ export function TaskDetailDrawer() {
                 <TabsContent value="attempts" className="space-y-2">
                   {attempts.length === 0 ? (
                     <div className="rounded-md border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
-                      No execution attempts recorded yet.
+                      No failed attempts.
                     </div>
                   ) : (
                     attempts.map((a) => {
-                      const durationMs =
-                        a.finishedAt && a.startedAt
-                          ? new Date(a.finishedAt).getTime() - new Date(a.startedAt).getTime()
-                          : null;
                       return (
                         <div key={a.attempt} className="rounded-md border border-border bg-muted/20 p-3 text-xs">
                           <div className="flex items-center justify-between gap-2">
@@ -328,13 +355,10 @@ export function TaskDetailDrawer() {
                               <span className="font-mono font-semibold">Attempt #{a.attempt}</span>
                               <StatusBadge state={a.outcome} showDot={false} />
                             </div>
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              {durationMs != null ? formatDurationMs(durationMs) : 'in progress'}
-                            </span>
                           </div>
                           <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
                             <span>node: {a.nodeId}</span>
-                            <span title={formatTimestamp(a.startedAt)}>{formatRelativeTime(a.startedAt)}</span>
+                            <span title={formatTimestamp(a.failedAt)}>failed {formatRelativeTime(a.failedAt)}</span>
                           </div>
                           {a.error && (
                             <pre className="mt-2 whitespace-pre-wrap break-words rounded border border-red-500/20 bg-red-500/5 p-2 font-mono text-[11px] text-red-600 dark:text-red-400">

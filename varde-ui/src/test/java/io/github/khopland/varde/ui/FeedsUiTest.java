@@ -296,6 +296,19 @@ class FeedsUiTest {
         }
     }
 
+    @Test
+    void aViewerCannotPeek() throws Exception {
+        received();
+        try (VardeUiServer ui = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0).users(_ -> UiUser.viewer("bob")).feeds(feeds).build()) {
+            ui.start();
+            try (UiClient client = new UiClient(ui)) {
+                assertThat(client.get("/api/feeds/numbers").statusCode()).isEqualTo(200);
+                assertThat(client.get("/api/feeds/numbers/partitions/a/peek").statusCode()).isEqualTo(403);
+            }
+        }
+    }
+
     private void execute(String sql) throws Exception {
         try (var conn = ext.dataSource().getConnection(); var st = conn.createStatement()) {
             st.execute(sql);

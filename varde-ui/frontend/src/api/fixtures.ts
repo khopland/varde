@@ -18,6 +18,7 @@ import type {
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
+  TaskReason,
   TaskState,
   TaskSummary,
 } from './types';
@@ -31,6 +32,7 @@ export const fixtureCapabilities: Capabilities = {
   feedAdmin: true,
   schedules: true,
   canMutate: true,
+  seesPayloads: true,
 };
 
 const fixtureTasksData: TaskDetail[] = [
@@ -40,11 +42,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'DONE',
     attempt: 1,
     priority: 10,
-    dedupKey: 'order-2026-88412',
+    identifier: 'order-2026-88412',
     runAt: iso(-180),
     lockedBy: null,
     createdAt: iso(-185),
     updatedAt: iso(-174),
+    completedAt: iso(-174),
     parentId: null,
     rootId: 1001,
     lastError: null,
@@ -57,11 +60,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'DONE',
     attempt: 1,
     priority: 10,
-    dedupKey: 'pay-88412',
+    identifier: 'pay-88412',
     runAt: iso(-173),
     lockedBy: null,
     createdAt: iso(-174),
     updatedAt: iso(-168),
+    completedAt: iso(-168),
     parentId: 1001,
     rootId: 1001,
     lastError: null,
@@ -74,11 +78,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'RUNNING',
     attempt: 2,
     priority: 5,
-    dedupKey: 'inv-88412',
+    identifier: 'inv-88412',
     runAt: iso(-15),
     lockedBy: 'varde-worker-eu-01',
     createdAt: iso(-174),
     updatedAt: iso(-3),
+    completedAt: null,
     parentId: 1001,
     rootId: 1001,
     lastError: 'Temporary lock timeout on warehouse_oslo_02',
@@ -91,11 +96,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'RETRY',
     attempt: 3,
     priority: 0,
-    dedupKey: 'ship-88412',
+    identifier: 'ship-88412',
     runAt: iso(42),
     lockedBy: null,
     createdAt: iso(-174),
     updatedAt: iso(-20),
+    completedAt: null,
     parentId: 1001,
     rootId: 1001,
     lastError: 'HTTP 503 from carrier-gateway.bring.no (timeout after 5000ms)',
@@ -108,11 +114,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'FAILED',
     attempt: 5,
     priority: 0,
-    dedupKey: 'inv-pdf-88390',
+    identifier: 'inv-pdf-88390',
     runAt: iso(-600),
     lockedBy: null,
     createdAt: iso(-900),
     updatedAt: iso(-580),
+    completedAt: iso(-580),
     parentId: 1002,
     rootId: 1001,
     lastError: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
@@ -125,11 +132,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'READY',
     attempt: 0,
     priority: 0,
-    dedupKey: 'mail-88412',
+    identifier: 'mail-88412',
     runAt: iso(-4),
     lockedBy: null,
     createdAt: iso(-10),
     updatedAt: iso(-10),
+    completedAt: null,
     parentId: 1002,
     rootId: 1001,
     lastError: null,
@@ -142,11 +150,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'FAILED',
     attempt: 4,
     priority: 15,
-    dedupKey: 'reconcile-2026-04-20',
+    identifier: 'reconcile-2026-04-20',
     runAt: iso(-1200),
     lockedBy: null,
     createdAt: iso(-1500),
     updatedAt: iso(-1150),
+    completedAt: iso(-1150),
     parentId: null,
     rootId: 1007,
     lastError: 'Balance mismatch: expected 418920.00 NOK, actual 418915.50 NOK (delta -4.50)',
@@ -159,11 +168,12 @@ const fixtureTasksData: TaskDetail[] = [
     state: 'READY',
     attempt: 0,
     priority: 0,
-    dedupKey: null,
+    identifier: null,
     runAt: iso(-1),
     lockedBy: null,
     createdAt: iso(-5),
     updatedAt: iso(-5),
+    completedAt: null,
     parentId: null,
     rootId: 1008,
     lastError: null,
@@ -177,19 +187,9 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
     {
       attempt: 1,
       nodeId: 'varde-worker-eu-02',
-      startedAt: iso(-160),
-      finishedAt: iso(-155),
+      failedAt: iso(-155),
       outcome: 'RETRY',
       error: 'Temporary lock timeout on warehouse_oslo_02',
-      trace: null,
-    },
-    {
-      attempt: 2,
-      nodeId: 'varde-worker-eu-01',
-      startedAt: iso(-15),
-      finishedAt: null,
-      outcome: 'RUNNING',
-      error: null,
       trace: null,
     },
   ],
@@ -197,8 +197,7 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
     {
       attempt: 1,
       nodeId: 'varde-worker-eu-01',
-      startedAt: iso(-890),
-      finishedAt: iso(-889),
+      failedAt: iso(-889),
       outcome: 'RETRY',
       error: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
       trace: null,
@@ -206,8 +205,7 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
     {
       attempt: 5,
       nodeId: 'varde-worker-eu-02',
-      startedAt: iso(-581),
-      finishedAt: iso(-580),
+      failedAt: iso(-580),
       outcome: 'FAILED',
       error: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
       trace: [
@@ -456,17 +454,32 @@ export function getFixtureOverview(): Overview {
   };
 }
 
-export function getFixtureTasks(params: { topic?: string; state?: string; dedupKey?: string }): TaskSummary[] {
+export function getFixtureTasks(params: { topic?: string; state?: string; identifier?: string }): TaskSummary[] {
   return fixtureTasksData.filter((t) => {
     if (params.topic && t.topic !== params.topic) return false;
     if (params.state && t.state !== params.state) return false;
-    if (params.dedupKey && t.dedupKey !== params.dedupKey) return false;
+    if (params.identifier && t.identifier !== params.identifier) return false;
     return true;
   });
 }
 
 export function getFixtureTaskDetail(id: number): TaskDetail | null {
   return fixtureTasksData.find((t) => t.id === id) ?? null;
+}
+
+export function getFixtureReasons(id: number): TaskReason[] {
+  switch (fixtureTasksData.find((t) => t.id === id)?.state) {
+    case 'READY':
+      return [{ cause: 'KEY_RUNNING', message: 'Task 1003 of the same key runs on node varde-worker-eu-01', taskId: 1003 }];
+    case 'RETRY':
+      return [{ cause: 'SCHEDULED', message: 'It has failed 1 time, and is tried again in a minute', taskId: null }];
+    case 'RUNNING':
+      return [{ cause: 'RUNNING', message: 'Node varde-worker-eu-01 runs it, attempt 2', taskId: null }];
+    case 'SUSPENDED':
+      return [{ cause: 'SUSPENDED', message: 'It is suspended', taskId: null }];
+    default:
+      return [{ cause: 'FINISHED', message: 'It has finished', taskId: null }];
+  }
 }
 
 export function getFixtureAttempts(id: number): AttemptSummary[] {

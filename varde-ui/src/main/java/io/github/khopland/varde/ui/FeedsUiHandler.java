@@ -1,11 +1,9 @@
 package io.github.khopland.varde.ui;
 
-import com.sun.net.httpserver.HttpExchange;
 import io.github.khopland.varde.feed.FeedClient;
 import io.github.khopland.varde.feed.PeekPage;
 import io.github.khopland.varde.feed.Position;
 import io.github.khopland.varde.feed.VardeFeeds;
-import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
@@ -15,7 +13,7 @@ import tools.jackson.core.JacksonException;
  * Operates the feeds of a {@link VardeFeeds}. {@link VardeUiServer} pauses and resumes other feeds itself, so a
  * dashboard that runs on its own can do that too.
  */
-final class FeedsUiHandler implements FeedsUiEndpoint {
+final class FeedsUiHandler implements UiEndpoint {
 
     private final VardeFeeds feeds;
 
@@ -29,46 +27,49 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
     }
 
     @Override
-    public boolean handleGet(HttpExchange ex, FeedPath path) throws IOException {
-        if (path.partition() == null || !path.action().equals("peek")) {
-            return false;
+    public @Nullable UiAnswer get(UiCall call) {
+        FeedPath path = FeedPath.of(call.path());
+        if (path == null || path.partition() == null || !path.action().equals("peek")) {
+            return null;
         }
-        String query = ex.getRequestURI().getRawQuery();
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "payloads_hidden");
+        }
         try {
             FeedClient<?> feed = client(path);
-            Position from = Position.of(UiHttp.parseQueryParam(query, "cursor"), null,
-                Objects.requireNonNullElse(UiHttp.parseQueryParam(query, "from"), "current"));
-            int limit = UiHttp.parseQueryInt(query, "limit", 20);
-            boolean backward = Boolean.parseBoolean(UiHttp.parseQueryParam(query, "backward"));
-            UiHttp.sendJson(ex, 200, serializePeekPage(backward ? feed.peekBackward(from, limit) : feed.peek(from, limit)));
+            Position from = Position.of(call.param("cursor"), null, call.param("from", "current"));
+            int limit = call.limit(20);
+            boolean backward = Boolean.parseBoolean(call.param("backward"));
+            return UiAnswer.ok(serializePeekPage(backward ? feed.peekBackward(from, limit) : feed.peek(from, limit)));
         } catch (UnsupportedOperationException e) {
-            sendBadRequest(ex, e);
+            return unsupported(e);
         }
-        return true;
     }
 
     @Override
-    public boolean handlePost(HttpExchange ex, FeedPath path) throws IOException {
-        if ((path.action().equals("pause") || path.action().equals("resume")) && !feeds.isRegistered(path.feed())) {
-            return false;
+    public @Nullable UiAnswer post(UiCall call) {
+        FeedPath path = FeedPath.of(call.path());
+        if (path == null
+            || ((path.action().equals("pause") || path.action().equals("resume")) && !feeds.isRegistered(path.feed()))) {
+            return null;
         }
         try {
-            Map<String, ?> done = operate(client(path), path.action(), ex.getRequestURI().getRawQuery());
-            if (done == null) {
-                return false;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.write(done));
+            Map<String, ?> done = operate(client(path), path.action(), call);
+            return done == null ? null : UiAnswer.ok(UiJson.write(done));
         } catch (UnsupportedOperationException e) {
-            sendBadRequest(ex, e);
+            return unsupported(e);
         }
-        return true;
+    }
+
+    private static UiAnswer unsupported(UnsupportedOperationException e) {
+        return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "operation_not_supported"));
     }
 
     /** Returns what to answer, or null if there is no such action. */
-    private static @Nullable Map<String, ?> operate(FeedClient<?> feed, String action, @Nullable String query) {
+    private static @Nullable Map<String, ?> operate(FeedClient<?> feed, String action, UiCall call) {
         return switch (action) {
             case "pause" -> {
-                feed.pause(UiHttp.reason(query), UiFeeds.PAUSED_BY);
+                feed.pause(call.reason(), call.user().name());
                 yield Map.of("paused", true);
             }
             case "resume" -> {
@@ -88,19 +89,19 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
                 yield Map.of("completed", true);
             }
             case "seek" -> {
-                feed.seek(position(query, "cursor", "time"));
+                feed.seek(position(call, "cursor", "time"));
                 yield Map.of("sought", true);
             }
             case "skip-failing" -> {
-                int count = UiHttp.parseQueryInt(query, "count", 1);
+                int count = UiHttp.parseQueryInt(call.query(), "count", 1);
                 feed.skipFailing(count);
                 yield Map.of("skipped", count);
             }
             case "dedup/clear" -> Map.of("cleared", feed.clearDeduplicationKeys());
             case "replays" -> {
-                String partition = UiHttp.parseQueryParam(query, "partition");
+                String partition = call.param("partition");
                 yield Map.of("replayId", (partition != null ? feed.partition(partition) : feed)
-                    .replay(position(query, "fromCursor", "fromTime"), position(query, "toCursor", "toTime")));
+                    .replay(position(call, "fromCursor", "fromTime"), position(call, "toCursor", "toTime")));
             }
             default -> {
                 String replay = UiHttp.extractMiddle(action, "replays/", "/cancel");
@@ -109,9 +110,8 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
         };
     }
 
-    private static Position position(@Nullable String query, String cursor, String time) {
-        return Position.of(UiHttp.parseQueryParam(query, cursor), UiHttp.parseQueryInstant(query, time),
-            UiHttp.parseQueryParam(query, "position"));
+    private static Position position(UiCall call, String cursor, String time) {
+        return Position.of(call.param(cursor), call.instant(time), call.param("position"));
     }
 
     /** Serializes a peek page, falling back to each entry's {@code toString()} when Jackson can't write one. */
@@ -122,9 +122,5 @@ final class FeedsUiHandler implements FeedsUiEndpoint {
             return UiJson.write(new PeekPage<>(page.feed(), page.partition(), page.cursor(),
                 page.entries().stream().map(String::valueOf).toList(), page.nextCursor(), page.more()));
         }
-    }
-
-    private static void sendBadRequest(HttpExchange ex, RuntimeException e) throws IOException {
-        UiHttp.sendJson(ex, 400, UiJson.write(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "operation_not_supported"))));
     }
 }

@@ -167,12 +167,6 @@ final class UiHttp {
         return null;
     }
 
-    /** The optional {@code reason}, trimmed; null when absent or blank. */
-    static @Nullable String reason(@Nullable String query) {
-        String reason = parseQueryParam(query, "reason");
-        return reason == null || reason.isBlank() ? null : reason.strip();
-    }
-
     static @Nullable Instant parseQueryInstant(@Nullable String query, String key) {
         String v = parseQueryParam(query, key);
         if (v == null || v.isBlank()) {

@@ -99,6 +99,21 @@ class FlowsUiTest {
     }
 
     @Test
+    void aViewerSeesTheStepsOfARunButNotWhatTheyCarry() throws Exception {
+        RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-7", "secret");
+        WorkflowTester.of(flows, ext.tester()).drive(run);
+        try (VardeUiServer server = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0).users(_ -> UiUser.viewer("bob")).workflows(flows).build()) {
+            server.start();
+            try (UiClient client = new UiClient(server)) {
+                assertThat(client.get("/api/flows/runs/" + run.id()).body())
+                    .contains("\"name\":\"validate\"").doesNotContain("secret");
+                assertThat(client.post("/api/flows/runs/" + run.id() + "/cancel").statusCode()).isEqualTo(403);
+            }
+        }
+    }
+
+    @Test
     void countsEveryWorkflowAndListsFromTheFirstRun() throws Exception {
         RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-1", "1");
         WorkflowTester.of(flows, ext.tester()).drive(run);

@@ -59,7 +59,7 @@ class VardeUiTest {
 
     @Test
     void servesDashboardWithStrictCspEnforcesAuthOnReadsAndWritesCsrfOriginAndPathParsing() throws Exception {
-        // H-D: Refuses to start on non-loopback interface without an authorizer
+        // Refuses to start on non-loopback interface without an authorizer
         try (VardeUiServer unsafe = VardeUiServer.builder(ext.varde(), ext.dataSource())
             .host("0.0.0.0")
             .port(0)
@@ -77,7 +77,7 @@ class VardeUiTest {
             String base = "http://127.0.0.1:" + ui.port();
             HttpClient client = HttpClient.newHttpClient();
 
-            // 1) Dashboard HTML + external JS bundle with strict CSP and zero inline onclick handlers (H-C)
+            // 1) Dashboard HTML + external JS bundle with strict CSP and zero inline onclick handlers
             HttpResponse<String> html = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
@@ -105,7 +105,7 @@ class VardeUiTest {
                 .get().asString().contains("application/javascript");
             assertThat(js.body()).contains("X-Varde-Csrf");
 
-            // 2) H-D: Unauthenticated GET /api/health and cross-origin requests are rejected (403)
+            // 2) Unauthenticated GET /api/health and cross-origin requests are rejected (403)
             HttpResponse<String> unauthRead = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
@@ -400,6 +400,12 @@ class VardeUiTest {
             HttpResponse<String> lineage = get(client, base + "/api/tasks/" + pushed.taskId() + "/lineage");
             assertThat(lineage.statusCode()).isEqualTo(200);
             assertThat(lineage.body()).contains(String.valueOf(pushed.taskId()));
+
+            // Why the task does not run
+            HttpResponse<String> explanation = get(client, base + "/api/tasks/" + pushed.taskId() + "/explain");
+            assertThat(explanation.statusCode()).isEqualTo(200);
+            assertThat(explanation.body()).contains("\"cause\":\"SCHEDULED\"").contains("\"message\":\"It is due at ");
+            assertThat(get(client, base + "/api/tasks/999999999/explain").statusCode()).isEqualTo(404);
 
             // Bulk preview returns matching count + samples without mutating
             String encodedTopic = URLEncoder.encode(UI_TOPIC, StandardCharsets.UTF_8);

@@ -345,6 +345,7 @@ export function FeedsPage() {
                                         size="sm"
                                         variant="ghost"
                                         title="Peek entries"
+                                        disabled={!capabilities?.seesPayloads}
                                         onClick={() => {
                                           setPeekPartition(p.partitionKey);
                                         }}

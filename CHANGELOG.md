@@ -48,6 +48,13 @@ API is smaller, and the sections below say what replaces what is gone.
   stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
 - `VardeObserver.onRejoin(lostNodeId, nodeId)` and the counter `varde.node.rejoins` tell when a node lost its lease and came
   back under a new id.
+- `VardeAdmin.explain(taskId)` says why a task does not run: no node handles its topic, the topic is paused, another task of
+  its key runs or blocks the key, a rate limit holds it back, and so on. So do `GET /varde/admin/tasks/{id}/explain` and the
+  dashboard. See [operations](docs/operations.md#why-doesnt-this-task-run).
+- `varde-ui`: the dashboard can tell its users apart. `VardeUiServer.Builder.users(request -> UiUser)` says who a request is
+  from, and whether they may change things and see payloads. In Spring, `varde.ui.viewer-token` is a second token that only
+  looks and sees no payloads. Each change is logged with the user's name, which pauses, discards and rate limits keep too. See
+  [operations](docs/operations.md#who-may-do-what).
 - `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
   through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
 - `UnreadablePayloadException` is what a payload that can't be decoded fails with, for use in a `RetryPolicy`.
@@ -324,6 +331,8 @@ API is smaller, and the sections below say what replaces what is gone.
   `Insertion.REPLACE`. The statements of the queue, of workflows and of published feeds no longer leave it that choice. See
   [operations](docs/operations.md#long-transactions).
 - The dashboard draws the steps of a workflow as a chain instead of a star.
+- The dashboard showed an attempt as having taken 0 ms, though its duration isn't stored, and called a task's identifier its
+  deduplication key.
 - The dashboard shows how much of each index is estimated to be bloat. Its table sizes and ratios were wrong. It no longer
   shows a highest number of attempts, which it doesn't know and made up.
 - `varde-feed`: until Postgres had analyzed a table with many new rows, each page read from a published feed could read and

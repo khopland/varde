@@ -169,7 +169,7 @@ class RetentionPurgeCallbackTest {
             });
         assertThat(ordersBatches).hasSize(1);
         assertThat(auditIds()).isEmpty();
-        assertThat(ext.varde().admin().deadLetters(OrdersHandler.class, 10)).isEmpty();
+        assertThat(ext.varde().admin().topic(OrdersHandler.class).deadLetters(10)).isEmpty();
     }
 
     @Test

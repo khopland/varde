@@ -210,7 +210,7 @@ class CompleteAndClaimTest {
 
         ext.tester().drain(PlainTopic.class);
 
-        assertThat(ext.varde().admin().stats(PlainTopic.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(PlainTopic.class).stats().ready()).isZero();
     }
 
     @Test
@@ -222,14 +222,14 @@ class CompleteAndClaimTest {
 
         ext.tester().drain(HookedTopic.class);
 
-        assertThat(ext.varde().admin().stats(DownstreamTopic.class).ready()).isEqualTo(20);
+        assertThat(ext.varde().admin().topic(DownstreamTopic.class).stats().ready()).isEqualTo(20);
         try (Connection conn = ext.dataSource().getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT count(*) FROM hooked")) {
             rs.next();
             assertThat(rs.getInt(1)).isEqualTo(20);
         }
-        assertThat(ext.varde().admin().stats(HookedTopic.class).deadLetter()).isZero();
+        assertThat(ext.varde().admin().topic(HookedTopic.class).stats().deadLetter()).isZero();
     }
 
     @Test
@@ -238,7 +238,7 @@ class CompleteAndClaimTest {
 
         ext.tester().drain(LimitedTopic.class);
 
-        assertThat(ext.varde().admin().stats(LimitedTopic.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(LimitedTopic.class).stats().ready()).isZero();
         assertThat(maxRunning.get()).isBetween(1, 3);
         assertThat(limitInUse.get()).isZero();
     }
@@ -261,6 +261,6 @@ class CompleteAndClaimTest {
 
         ext.tester().drain(FailingTopic.class);
 
-        assertThat(ext.varde().admin().stats(FailingTopic.class).deadLetter()).isEqualTo(10);
+        assertThat(ext.varde().admin().topic(FailingTopic.class).stats().deadLetter()).isEqualTo(10);
     }
 }

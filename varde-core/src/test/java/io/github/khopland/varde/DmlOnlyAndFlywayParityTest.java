@@ -123,13 +123,13 @@ class DmlOnlyAndFlywayParityTest {
                 PushResult pushed = varde.push(DmlTopicHandler.class, "entity-1", "hello-dml");
                 // Wait for dead-letter
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-                while (System.nanoTime() < deadline && varde.admin().deadLetters(DmlTopicHandler.class, 10).isEmpty()) {
+                while (System.nanoTime() < deadline && varde.admin().topic(DmlTopicHandler.class).deadLetters(10).isEmpty()) {
                     Thread.sleep(20);
                 }
-                assertThat(varde.admin().deadLetters(DmlTopicHandler.class, 10)).hasSize(1);
+                assertThat(varde.admin().topic(DmlTopicHandler.class).deadLetters(10)).hasSize(1);
 
                 // Revive dead-letter and wait for success
-                assertThat(varde.admin().reviveDeadLetters(pushed.taskId())).isEqualTo(1);
+                assertThat(varde.admin().tasks(pushed.taskId()).revive()).isEqualTo(1);
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (System.nanoTime() < deadline && handled.isEmpty()) {
                     Thread.sleep(20);
@@ -139,10 +139,10 @@ class DmlOnlyAndFlywayParityTest {
                 // Replay succeeded outcome under DML-only role. The handler adds to `handled` before its
                 // completion commits, so wait for the SUCCEEDED row rather than reading it straight away.
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-                while (System.nanoTime() < deadline && varde.admin().recentOutcomes(DmlTopicHandler.class, 10).isEmpty()) {
+                while (System.nanoTime() < deadline && varde.admin().topic(DmlTopicHandler.class).recentOutcomes(10).isEmpty()) {
                     Thread.sleep(20);
                 }
-                List<VardeAdmin.CompletedTask> outcomes = varde.admin().recentOutcomes(DmlTopicHandler.class, 10);
+                List<VardeAdmin.CompletedTask> outcomes = varde.admin().topic(DmlTopicHandler.class).recentOutcomes(10);
                 assertThat(outcomes).hasSize(1);
                 assertThat(varde.admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt())).isPresent();
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();

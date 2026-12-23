@@ -197,7 +197,7 @@ class DedupWindowTest {
         ext.varde().push(TaskDraft.builder(RetiredTopic.class, "a").payload("a").dedupKey("k", WINDOW).build());
         assertThat(ext.varde().cancelPending(RetiredTopic.class, "a")).isEqualTo(1);
         assertThat(windowRows()).isEqualTo(1);
-        assertThat(ext.varde().admin().deleteTopic(RetiredTopic.class)).isPresent();
+        assertThat(ext.varde().admin().topic(RetiredTopic.class).delete()).isPresent();
         assertThat(windowRows()).isZero();
     }
 

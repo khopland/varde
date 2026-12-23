@@ -184,12 +184,12 @@ class FairOrderingTest {
             awaitTrue(() -> heavyRunning.get() == 2, "two heavy tasks running");
             // 40 light tasks went through 8 workers while heavy tasks waited: every one of those claims saw them
             assertThat(heavyMax.get()).isEqualTo(2);
-            assertThat(varde.admin().stats(TENANTS).ready()).isEqualTo(58);
+            assertThat(varde.admin().topic(TENANTS).stats().ready()).isEqualTo(58);
 
             release.countDown();
             node.tester().drain(TenantTopic.class, Duration.ofMinutes(1));
             assertThat(heavyMax.get()).isEqualTo(2);
-            assertThat(varde.admin().stats(TENANTS).ready()).isZero();
+            assertThat(varde.admin().topic(TENANTS).stats().ready()).isZero();
         } finally {
             release.countDown();
         }
@@ -239,7 +239,7 @@ class FairOrderingTest {
                 release.countDown();
                 VardeTester.of(nodes.toArray(Varde[]::new)).drain(TenantTopic.class, Duration.ofMinutes(1));
                 assertThat(heavyMax.get()).isEqualTo(3);
-                assertThat(varde.admin().stats(TENANTS).ready()).isZero();
+                assertThat(varde.admin().topic(TENANTS).stats().ready()).isZero();
             } finally {
                 release.countDown();
                 for (Varde node : nodes) {
@@ -420,10 +420,10 @@ class FairOrderingTest {
             varde.push(task("order-1", "tenant-a"));
             node.tester().drain(TenantTopic.class);
             VardeAdmin admin = varde.admin();
-            assertThat(admin.stats(TENANTS).deadLetter()).isEqualTo(1);
+            assertThat(admin.topic(TENANTS).stats().deadLetter()).isEqualTo(1);
 
             fail.set(false);
-            assertThat(admin.reviveDeadLetters(VardeAdmin.Selector.builder(TenantTopic.class).limit(10).build())).isEqualTo(1);
+            assertThat(admin.tasks(VardeAdmin.Selector.builder(TenantTopic.class).limit(10).build()).revive()).isEqualTo(1);
             assertThat(count(node.dataSource(),
                 "SELECT count(*) FROM varde.run_queue WHERE lane_key = 'tenant-a'")).isEqualTo(1);
             node.tester().drain(TenantTopic.class);

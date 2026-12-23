@@ -73,7 +73,7 @@ public class VardeAdminController {
 
     @GetMapping("/topics/{topic}/stats")
     public VardeAdmin.TopicStats stats(@PathVariable String topic) {
-        return admin.stats(topic);
+        return admin.topic(topic).stats();
     }
 
     @GetMapping("/topics/{topic}/dead-letters")
@@ -82,7 +82,7 @@ public class VardeAdminController {
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.deadLetters(topic, afterTaskId, limit);
+        return admin.topic(topic).deadLetters(afterTaskId, limit);
     }
 
     @GetMapping("/topics/{topic}/suspended")
@@ -91,7 +91,7 @@ public class VardeAdminController {
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.suspendedTasks(topic, afterTaskId, limit);
+        return admin.topic(topic).queuedTasks(VardeAdmin.QueueState.SUSPENDED, afterTaskId, limit);
     }
 
     @GetMapping("/topics/{topic}/active")
@@ -99,7 +99,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.activeTasks(topic, limit);
+        return admin.topic(topic).activeTasks(limit);
     }
 
     @PostMapping("/topics/{topic}/tasks")
@@ -129,7 +129,7 @@ public class VardeAdminController {
                 req.suspendReason()
             ));
         }
-        return Map.of("taskIds", admin.pushRaw(topic, tasks));
+        return Map.of("taskIds", admin.topic(topic).pushRaw(tasks));
     }
 
     @PostMapping("/topics/{topic}/pause")
@@ -138,14 +138,14 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable PauseRequest body
     ) {
         boolean paused = body != null
-            ? admin.pause(topic, body.reason(), body.pausedBy())
-            : admin.pause(topic);
+            ? admin.topic(topic).pause(body.reason(), body.pausedBy())
+            : admin.topic(topic).pause();
         return Map.of("paused", paused);
     }
 
     @PostMapping("/topics/{topic}/resume")
     public Map<String, Boolean> resume(@PathVariable String topic) {
-        return Map.of("resumed", admin.resume(topic));
+        return Map.of("resumed", admin.topic(topic).resume());
     }
 
     @PostMapping("/topics/{topic}/dead-letters/revive")
@@ -154,8 +154,8 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int revived = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.reviveDeadLetters(topic, toLongArray(body.taskIds()))
-            : admin.reviveDeadLetters(toSelector(topic, body));
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).revive()
+            : admin.tasks(toSelector(topic, body)).revive();
         return Map.of("revived", revived);
     }
 
@@ -167,8 +167,8 @@ public class VardeAdminController {
         String reason = body != null ? body.reason() : null;
         String discardedBy = body != null ? body.discardedBy() : null;
         int discarded = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.discardDeadLetters(topic, reason, discardedBy, toLongArray(body.taskIds()))
-            : admin.discardDeadLetters(toSelector(topic, body), reason, discardedBy);
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).discard(reason, discardedBy)
+            : admin.tasks(toSelector(topic, body)).discard(reason, discardedBy);
         return Map.of("discarded", discarded);
     }
 
@@ -179,8 +179,8 @@ public class VardeAdminController {
     ) {
         String reason = body != null ? body.reason() : null;
         int suspended = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.suspend(topic, reason, toLongArray(body.taskIds()))
-            : admin.suspend(toSelector(topic, body), reason);
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).suspend(reason)
+            : admin.tasks(toSelector(topic, body)).suspend(reason);
         return Map.of("suspended", suspended);
     }
 
@@ -190,8 +190,8 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int resumed = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.resumeSuspended(topic, toLongArray(body.taskIds()))
-            : admin.resumeSuspended(toSelector(topic, body));
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).resume()
+            : admin.tasks(toSelector(topic, body)).resume();
         return Map.of("resumed", resumed);
     }
 
@@ -201,8 +201,8 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int cancelled = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.cancel(topic, toLongArray(body.taskIds()))
-            : admin.cancel(toSelector(topic, body));
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).cancel()
+            : admin.tasks(toSelector(topic, body)).cancel();
         return Map.of("cancelled", cancelled);
     }
 
@@ -212,8 +212,8 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
         int promoted = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? admin.runNow(topic, toLongArray(body.taskIds()))
-            : admin.runNow(toSelector(topic, body));
+            ? admin.topic(topic).tasks(toLongArray(body.taskIds())).runNow()
+            : admin.tasks(toSelector(topic, body)).runNow();
         return Map.of("promoted", promoted);
     }
 
@@ -231,7 +231,7 @@ public class VardeAdminController {
         if (body.headers() != null && !body.headers().isEmpty()) {
             b.headers(body.headers());
         }
-        return Map.of("rescheduled", admin.reschedule(b.build(), body.runAt()));
+        return Map.of("rescheduled", admin.tasks(b.build()).reschedule(body.runAt()));
     }
 
     @GetMapping("/nodes")
@@ -325,7 +325,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) @Nullable String ifNoneMatch
     ) {
-        Optional<VardeAdmin.RateLimitOverride> found = admin.rateLimit(topic);
+        Optional<VardeAdmin.RateLimitOverride> found = admin.topic(topic).rateLimit();
         if (found.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
@@ -362,8 +362,8 @@ public class VardeAdminController {
         }
         int burst = body.burst() != null ? body.burst() : body.permits();
         try {
-            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(
-                topic, body.permits(), body.per(), burst, body.updatedBy(), expectedRevision);
+            VardeAdmin.RateLimitOverride saved = admin.topic(topic)
+                .setRateLimit(body.permits(), body.per(), burst, body.updatedBy(), expectedRevision);
             return ResponseEntity.ok().eTag(formatEtag(saved.revision())).body(saved);
         } catch (VardeAdmin.RateLimitConflictException ex) {
             if (ifMatchHeader != null || ifNoneMatchHeader != null) {
@@ -385,7 +385,7 @@ public class VardeAdminController {
             ? preconditions.ifMatchRevision(topic, ifMatchHeader, expectedRevision)
             : expectedRevision;
         try {
-            boolean cleared = admin.clearRateLimit(topic, effectiveRevision);
+            boolean cleared = admin.topic(topic).clearRateLimit(effectiveRevision);
             if (ifMatchHeader != null && !cleared) {
                 throw new PreconditionFailedException("No rate limit override exists for topic '" + topic + "'");
             }

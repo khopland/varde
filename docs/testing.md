@@ -91,9 +91,9 @@ VardeExtension.create().manualProcessing().configure(...);
 
 ```java
 varde.push(OrdersHandler.class, "o-1", order);
-assertThat(admin.stats(OrdersHandler.class).ready()).isEqualTo(1);    // nothing can have claimed it
+assertThat(admin.topic(OrdersHandler.class).stats().ready()).isEqualTo(1);    // nothing can have claimed it
 tester.drain(OrdersHandler.class);                                    // runs this topic only
-assertThat(admin.stats(ShipmentsHandler.class).ready()).isEqualTo(1); // the follow-up is still queued
+assertThat(admin.topic(ShipmentsHandler.class).stats().ready()).isEqualTo(1); // the follow-up is still queued
 ```
 
 Keep the default for tests of background behaviour itself, such as wake-ups between nodes, and wait for an outcome there

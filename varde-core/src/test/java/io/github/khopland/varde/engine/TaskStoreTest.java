@@ -315,11 +315,11 @@ class TaskStoreTest {
     void aResumedTaskRunsOnItsOwnWhenItsKeyWasPushedAgain() throws SQLException {
         int topic = topic(TopicOptions.builder());
         long suspended = push(topic, coalesce("k")).getFirst().taskId();
-        assertThat(engine.admin().suspend("later", suspended)).isEqualTo(1);
+        assertThat(engine.admin().tasks(suspended).suspend("later")).isEqualTo(1);
         long pushedSince = push(topic, coalesce("k")).getFirst().taskId();
         assertThat(pushedSince).isNotEqualTo(suspended);
 
-        assertThat(engine.admin().resumeSuspended(suspended)).isEqualTo(1);
+        assertThat(engine.admin().tasks(suspended).resume()).isEqualTo(1);
         assertThat(push(topic, coalesce("k")).getFirst()).isEqualTo(new PushResult(pushedSince, PushResult.Status.COALESCED));
         assertThat(claim(topic, 0, node(), 10)).extracting(ClaimedRow::taskId).containsExactly(suspended, pushedSince);
     }
@@ -330,9 +330,9 @@ class TaskStoreTest {
         long[] suspended = new long[3];
         for (int i = 0; i < suspended.length; i++) {
             suspended[i] = push(topic, coalesce("k")).getFirst().taskId();
-            assertThat(engine.admin().suspend("later", suspended[i])).isEqualTo(1);
+            assertThat(engine.admin().tasks(suspended[i]).suspend("later")).isEqualTo(1);
         }
-        assertThat(engine.admin().resumeSuspended(suspended)).isEqualTo(3);
+        assertThat(engine.admin().tasks(suspended).resume()).isEqualTo(3);
         assertThat(push(topic, coalesce("k")).getFirst()).isEqualTo(new PushResult(suspended[2], PushResult.Status.COALESCED));
         assertThat(claim(topic, 0, node(), 10)).hasSize(3);
     }

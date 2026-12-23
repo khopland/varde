@@ -261,7 +261,7 @@ class BatchContextAfterCommitTest {
             "close"
         );
         assertThat(countAuditRows()).isEqualTo(2);
-        assertThat(ext.varde().admin().recentOutcomes(FallbackTopic.class, 10))
+        assertThat(ext.varde().admin().topic(FallbackTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::identifier)
             .containsExactlyInAnyOrder("good-1", "good-2");
     }
@@ -279,7 +279,7 @@ class BatchContextAfterCommitTest {
             "ctx2-close",
             "ctx1-close"
         );
-        assertThat(ext.varde().admin().recentOutcomes(IsolationTopic.class, 10))
+        assertThat(ext.varde().admin().topic(IsolationTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -300,7 +300,7 @@ class BatchContextAfterCommitTest {
 
         ext.tester().step(InterruptedTopic.class);
 
-        assertThat(ext.varde().admin().deadLetters(InterruptedTopic.class, 10))
+        assertThat(ext.varde().admin().topic(InterruptedTopic.class).deadLetters(10))
             .singleElement()
             .satisfies(d -> assertThat(d.lastError()).contains("interrupted while opening"));
     }

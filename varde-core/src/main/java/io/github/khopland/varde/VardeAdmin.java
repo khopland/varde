@@ -13,17 +13,20 @@ import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Administrative and inspection operations with typed {@link TopicSpec} and {@link String} overloads.
+ * Looks at and changes what is in the queue, on every node and for tasks of any kind: {@link Varde#admin()}.
  *
- * <p>Every mutation comes in two forms: by explicit task ids, and by a bounded {@link Selector} (one topic plus
- * optional filters and a required {@link Selector#limit() limit}). A selector call is one SQL statement that
- * touches at most {@code limit} rows, so a large incident is handled by calling it in a loop until it returns
- * {@code 0}:
+ * <p>{@link #topic(Class)} has what concerns one topic, {@link #tasks} what can be done to tasks, by their ids or by a
+ * bounded {@link Selector}, and this interface the rest:
  *
  * <pre>{@code
- * Selector sel = Selector.builder(ORDERS).errorContains("Connection refused").limit(1_000).build();
- * while (admin.reviveDeadLetters(sel) > 0) { }
+ * admin.topic(OrderTopic.class).pause("the ERP is down", "kari");
+ * admin.tasks(4711).cancel();
+ *
+ * TaskAdmin refused = admin.tasks(Selector.builder(OrderTopic.class).errorContains("Connection refused").limit(1_000).build());
+ * while (refused.revive() > 0) { }
  * }</pre>
+ *
+ * <p>Every change commits on its own, whatever transaction the caller has open.
  */
 public interface VardeAdmin {
 
@@ -35,396 +38,23 @@ public interface VardeAdmin {
      */
     VardeAdmin withQueryTimeout(Duration timeout);
 
-    default TopicStats stats(Class<? extends TopicSpec<?>> topic) {
-        return stats(SpecResolver.topicName(topic));
+    /** One topic: its tasks, its history, its rate limit, and whether it is paused. */
+    default TopicAdmin topic(Class<? extends TopicSpec<?>> topic) {
+        return topic(SpecResolver.topicName(topic));
     }
 
-    TopicStats stats(String topic);
+    /** One topic by name, also one that this node knows nothing about. */
+    TopicAdmin topic(String topic);
 
-    default List<DeadLetterTask> deadLetters(Class<? extends TopicSpec<?>> topic, int limit) {
-        return deadLetters(SpecResolver.topicName(topic), limit);
-    }
+    /** The tasks with these ids, whatever their topic. See {@link TopicAdmin#tasks(long...)} for those of one topic. */
+    TaskAdmin tasks(long... taskIds);
 
-    List<DeadLetterTask> deadLetters(String topic, int limit);
+    /** The tasks that {@code selector} picks at the time of each call. */
+    TaskAdmin tasks(Selector selector);
 
-    /**
-     * Lists one page of a topic's dead letters in ascending task-id order. Pass {@code 0} as {@code afterTaskId}
-     * for the first page, then the last returned {@link DeadLetterTask#taskId()} for the next.
-     */
-    default List<DeadLetterTask> deadLetters(Class<? extends TopicSpec<?>> topic, long afterTaskId, int limit) {
-        return deadLetters(SpecResolver.topicName(topic), afterTaskId, limit);
-    }
+    // ---- one task ----
 
-    List<DeadLetterTask> deadLetters(String topic, long afterTaskId, int limit);
-
-    /**
-     * Moves dead letters back to the ready queue with fresh retry attempts and wakes the topic's
-     * workers on every node. Returns the number revived.
-     */
-    int reviveDeadLetters(long... taskIds);
-
-    /**
-     * Moves dead letters belonging to {@code topic} back to the ready queue; task ids belonging to
-     * other topics are ignored.
-     */
-    int reviveDeadLetters(String topic, long... taskIds);
-
-    default int reviveDeadLetters(Class<? extends TopicSpec<?>> topic, long... taskIds) {
-        return reviveDeadLetters(SpecResolver.topicName(topic), taskIds);
-    }
-
-    /**
-     * Revives up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
-     * like {@link #reviveDeadLetters(long...)}. Revived tasks are no longer dead letters, so call this in a loop
-     * until it returns {@code 0}. Accepts {@link Selector#identifier() identifier}, created, dead and
-     * {@link Selector#errorContains() error} filters.
-     */
-    int reviveDeadLetters(Selector selector);
-
-    /**
-     * Replaces a dead-lettered task's payload (validated with the topic's {@link PayloadCodec})
-     * and revives it into the ready queue with fresh retry attempts.
-     *
-     * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}
-     */
-    <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload);
-
-    /**
-     * Discards dead letters into {@code varde.task_outcome} with outcome {@link Outcome#DISCARDED}, keeping
-     * the last error and payload copy. A discarded task can be {@linkplain #replay replayed} while its
-     * outcome row is still retained.
-     */
-    default int discardDeadLetters(long... taskIds) {
-        return discardDeadLetters((String) null, null, taskIds);
-    }
-
-    /**
-     * Discards dead letters with optional operator audit metadata ({@code reason} and {@code discardedBy}),
-     * recorded on the resulting {@link CompletedTask} and {@link TaskSummary} while preserving {@code lastError}.
-     */
-    int discardDeadLetters(@Nullable String reason, @Nullable String discardedBy, long... taskIds);
-
-    /**
-     * Discards dead letters belonging to {@code topic}; task ids belonging to other topics are ignored.
-     */
-    default int discardDeadLetters(String topic, long... taskIds) {
-        return discardDeadLetters(topic, null, null, taskIds);
-    }
-
-    default int discardDeadLetters(Class<? extends TopicSpec<?>> topic, long... taskIds) {
-        return discardDeadLetters(SpecResolver.topicName(topic), taskIds);
-    }
-
-    /**
-     * Discards dead letters belonging to {@code topic} with optional operator audit metadata.
-     */
-    int discardDeadLetters(
-        String topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
-    );
-
-    default int discardDeadLetters(
-        Class<? extends TopicSpec<?>> topic, @Nullable String reason, @Nullable String discardedBy, long... taskIds
-    ) {
-        return discardDeadLetters(SpecResolver.topicName(topic), reason, discardedBy, taskIds);
-    }
-
-    /**
-     * Discards up to {@link Selector#limit()} dead letters matching {@code selector} (lowest task id first), exactly
-     * like {@link #discardDeadLetters(long...)}. Loop until it returns {@code 0}. Accepts the same filters as
-     * {@link #reviveDeadLetters(Selector)}.
-     */
-    default int discardDeadLetters(Selector selector) {
-        return discardDeadLetters(selector, null, null);
-    }
-
-    /**
-     * Discards up to {@link Selector#limit()} dead letters matching {@code selector} with optional operator
-     * audit metadata.
-     */
-    int discardDeadLetters(Selector selector, @Nullable String reason, @Nullable String discardedBy);
-
-    /** Promotes scheduled or retrying tasks immediately to ready state and wakes workers on every node. */
-    int runNow(long... taskIds);
-
-    /**
-     * Promotes scheduled or retrying tasks belonging to {@code topic} immediately to ready state;
-     * task ids belonging to other topics are ignored.
-     */
-    int runNow(String topic, long... taskIds);
-
-    default int runNow(Class<? extends TopicSpec<?>> topic, long... taskIds) {
-        return runNow(SpecResolver.topicName(topic), taskIds);
-    }
-
-    /**
-     * Promotes up to {@link Selector#limit()} scheduled tasks matching {@code selector}, exactly like
-     * {@link #runNow(long...)}. Loop until it returns {@code 0}. Accepts identifier, created and state filters.
-     */
-    int runNow(Selector selector);
-
-    /**
-     * Cancels tasks: ready and scheduled tasks finish with outcome {@link Outcome#CANCELLED}; active tasks get a
-     * cancel request (see {@link Task#isCancelRequested()}) and finish when their handler returns.
-     */
-    int cancel(long... taskIds);
-
-    /**
-     * Cancels tasks belonging to {@code topic}; task ids belonging to other topics are ignored.
-     */
-    int cancel(String topic, long... taskIds);
-
-    default int cancel(Class<? extends TopicSpec<?>> topic, long... taskIds) {
-        return cancel(SpecResolver.topicName(topic), taskIds);
-    }
-
-    /**
-     * Cancels up to {@link Selector#limit()} tasks matching {@code selector}, exactly like {@link #cancel(long...)}.
-     * Active tasks that already have a cancel request are not matched again, so a loop until {@code 0} terminates.
-     * Accepts identifier, created and state filters.
-     */
-    int cancel(Selector selector);
-
-    /**
-     * Moves ready or scheduled tasks to run at {@code runAt} in the future: they become scheduled, and the
-     * housekeeper is woken so it promotes them when due even if that is earlier than it planned to wake. A
-     * {@code runAt} at or before the database's current time is exactly {@link #runNow(long...)} (scheduled tasks
-     * become ready and workers on every node wake; ready tasks are already runnable and are not counted). Active
-     * tasks are never touched, and the claim counter and retry state are kept.
-     *
-     * <p>On a {@link Ordering#SINGULAR} topic a task that has already been claimed (a retry) keeps its key's place in
-     * line while it waits, exactly like a retry backoff. A never-claimed task behaves as if it had been pushed with
-     * a delay: later tasks for the same key may run before it.
-     */
-    int reschedule(Instant runAt, long... taskIds);
-
-    /**
-     * Reschedules up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, exactly like
-     * {@link #reschedule(Instant, long...)}. Tasks already scheduled at {@code runAt} are not matched again, so a loop
-     * until {@code 0} terminates as long as every call passes the same {@code runAt} (compute it once, outside the
-     * loop). Accepts identifier, created and state filters.
-     */
-    int reschedule(Selector selector, Instant runAt);
-
-    /**
-     * Changes the priority of ready or scheduled tasks on {@link Ordering#FIFO} and {@link Ordering#FAIR} topics
-     * (higher runs first, in the range of {@link TaskDraft.Builder#priority(int)}). Tasks on
-     * {@link Ordering#SINGULAR} topics are left alone and not counted: their per-key order is
-     * {@code (priority, task id)}, and changing it under a running claim could let a later task for a key overtake
-     * an earlier one.
-     */
-    int reprioritize(int priority, long... taskIds);
-
-    /**
-     * Reprioritizes up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, exactly like
-     * {@link #reprioritize(int, long...)}. Tasks already at {@code priority} are not matched again, so a loop until
-     * {@code 0} terminates.
-     *
-     * @throws IllegalArgumentException if the topic is {@link Ordering#SINGULAR}
-     */
-    int reprioritize(Selector selector, int priority);
-
-    /** Pauses claiming for a topic cluster-wide; returns false if already paused or unknown. */
-    default boolean pause(Class<? extends TopicSpec<?>> topic) {
-        return pause(SpecResolver.topicName(topic));
-    }
-
-    default boolean pause(String topic) {
-        return pause(topic, null, null);
-    }
-
-    /**
-     * Pauses claiming for a topic cluster-wide with optional operator metadata; returns false if already
-     * paused or unknown.
-     */
-    default boolean pause(Class<? extends TopicSpec<?>> topic, @Nullable String reason, @Nullable String pausedBy) {
-        return pause(SpecResolver.topicName(topic), reason, pausedBy);
-    }
-
-    boolean pause(String topic, @Nullable String reason, @Nullable String pausedBy);
-
-    /** Resumes claiming for a paused topic cluster-wide and wakes workers; returns false if not paused. */
-    default boolean resume(Class<? extends TopicSpec<?>> topic) {
-        return resume(SpecResolver.topicName(topic));
-    }
-
-    boolean resume(String topic);
-
-    /**
-     * Suspends ready or scheduled tasks so workers skip them until released via {@link #resumeSuspended}.
-     */
-    default int suspend(long... taskIds) {
-        return suspend((String) null, taskIds);
-    }
-
-    int suspend(@Nullable String reason, long... taskIds);
-
-    /**
-     * Suspends ready or scheduled tasks belonging to {@code topic}; task ids belonging to other
-     * topics are ignored.
-     */
-    int suspend(String topic, @Nullable String reason, long... taskIds);
-
-    default int suspend(Class<? extends TopicSpec<?>> topic, @Nullable String reason, long... taskIds) {
-        return suspend(SpecResolver.topicName(topic), reason, taskIds);
-    }
-
-    /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}. */
-    int suspend(Selector selector, @Nullable String reason);
-
-    /** Suspends up to {@link Selector#limit()} ready or scheduled tasks matching {@code selector}, with no reason. */
-    default int suspend(Selector selector) {
-        return suspend(selector, null);
-    }
-
-    /** Moves suspended tasks back to ready state and wakes workers on every node. */
-    int resumeSuspended(long... taskIds);
-
-    /**
-     * Moves suspended tasks belonging to {@code topic} back to ready state; task ids belonging to
-     * other topics are ignored.
-     */
-    int resumeSuspended(String topic, long... taskIds);
-
-    default int resumeSuspended(Class<? extends TopicSpec<?>> topic, long... taskIds) {
-        return resumeSuspended(SpecResolver.topicName(topic), taskIds);
-    }
-
-    /** Releases up to {@link Selector#limit()} suspended tasks matching {@code selector} back to ready. */
-    int resumeSuspended(Selector selector);
-
-    /** Lists one page of a topic's suspended tasks in ascending task-id order. */
-    default List<QueuedTask> suspendedTasks(Class<? extends TopicSpec<?>> topic, long afterTaskId, int limit) {
-        return queuedTasks(topic, QueueState.SUSPENDED, afterTaskId, limit);
-    }
-
-    default List<QueuedTask> suspendedTasks(String topic, long afterTaskId, int limit) {
-        return queuedTasks(topic, QueueState.SUSPENDED, afterTaskId, limit);
-    }
-
-    /**
-     * Enqueues raw tasks directly by topic name without needing the Java payload class. Useful for
-     * admin consoles and manual operational interventions.
-     */
-    default long pushRaw(String topic, ManualTask task) {
-        return pushRaw(topic, List.of(task)).getFirst();
-    }
-
-    List<Long> pushRaw(String topic, List<ManualTask> tasks);
-
-    /**
-     * Permanently deletes a retired or renamed topic: its {@code varde.topic} row, its dead letters, and its
-     * completed outcomes.
-     *
-     * <p>The call is strict. It throws {@link VardeException} and changes nothing when
-     * <ul>
-     *   <li>this node registers the topic (as a worker, producer-only or settings-owning topic),</li>
-     *   <li>the topic still has ready, scheduled or active tasks in {@code varde.run_queue} (cancel or let them
-     *       finish first), or</li>
-     *   <li>a {@code varde-recurring} schedule (paused or not) targets the topic.</li>
-     * </ul>
-     *
-     * <p>Postgres does not record which topics other nodes register or push to, so this check is local. Delete a
-     * topic only after every node that consumes or produces it has been redeployed without it: a node that still
-     * has the topic cached would otherwise keep pushing to the deleted topic id, and those tasks are never claimed
-     * or shown. Pushing to or registering the same name afterwards creates a new topic with a new id.
-     *
-     * <p>The topic row and its dead letters are deleted in one transaction, so the topic disappears from
-     * {@link #topics()}, {@link #queueSnapshots()} and {@code varde.task_view} atomically. Outcomes are then deleted
-     * in bounded batches, one transaction per batch. If that cleanup is interrupted, the remaining rows stay in
-     * {@code varde.task_outcome}, unreachable from the API. Topic ids are never reused.
-     *
-     * @return what was deleted, or empty if no topic has this name
-     * @throws TopicInUseException if the topic is still in use
-     */
-    default Optional<DeletedTopic> deleteTopic(Class<? extends TopicSpec<?>> topic) {
-        return deleteTopic(SpecResolver.topicName(topic));
-    }
-
-    Optional<DeletedTopic> deleteTopic(String topic);
-
-    /**
-     * Pushes a finished task again from its retained outcome in {@code varde.task_outcome}: a new task with the same
-     * topic, identifier, payload and headers, whose {@code parent_id} is the original.
-     *
-     * @return the new task id, or empty if no outcome with a retained payload exists for {@code taskId}
-     */
-    Optional<Long> replay(long taskId);
-
-    /**
-     * As {@link #replay(long)}, only if the outcome finished at exactly {@code completedAt}, which guards against
-     * replaying a different run of the task than the one an operator looked at.
-     */
-    Optional<Long> replay(long taskId, Instant completedAt);
-
-    /**
-     * Replays up to {@link Selector#limit()} finished tasks matching {@code selector} (lowest task id above
-     * {@link Selector#afterTaskId()} first), exactly like {@link #replay(long, Instant)}. Outcomes stay in
-     * {@code varde.task_outcome} after a replay, so page with {@link ReplayResult#lastTaskId()}, and bound the
-     * selection with {@link Selector.Builder#completedBetween(Instant, Instant) completedBetween(from, to)} so the
-     * replayed tasks' own outcomes (which have higher task ids) are not picked up by later pages:
-     *
-     * <pre>{@code
-     * Selector sel = Selector.builder(topic).completedBetween(from, to).limit(1_000).build();
-     * for (ReplayResult r = admin.replay(sel); r.replayed() > 0; r = admin.replay(sel.withAfterTaskId(r.lastTaskId()))) { }
-     * }</pre>
-     *
-     * Accepts identifier, created, completed, {@link Selector#outcome() outcome} and error filters. Outcomes without
-     * a retained payload cannot be replayed and are skipped.
-     */
-    ReplayResult replay(Selector selector);
-
-    default List<CompletedTask> recentOutcomes(Class<? extends TopicSpec<?>> topic, int limit) {
-        return recentOutcomes(SpecResolver.topicName(topic), limit);
-    }
-
-    List<CompletedTask> recentOutcomes(String topic, int limit);
-
-    /**
-     * Lists one page of a topic's finished tasks with {@code from <= completedAt < to}, newest first.
-     *
-     * <p>Pass {@code null} as {@code before} for the first page, then {@link OutcomeCursor#of(CompletedTask)} of the
-     * last returned row for the next. A {@code null} {@code outcome} lists every outcome. Only outcomes still within
-     * their topic's retention (and the outcome partitions' retention) are returned.
-     *
-     * @throws IllegalArgumentException if {@code from} is after {@code to} or {@code limit < 1}
-     */
-    default List<CompletedTask> outcomes(
-        Class<? extends TopicSpec<?>> topic,
-        Instant from,
-        Instant to,
-        @Nullable Outcome outcome,
-        @Nullable OutcomeCursor before,
-        int limit
-    ) {
-        return outcomes(SpecResolver.topicName(topic), from, to, outcome, before, limit);
-    }
-
-    List<CompletedTask> outcomes(
-        String topic,
-        Instant from,
-        Instant to,
-        @Nullable Outcome outcome,
-        @Nullable OutcomeCursor before,
-        int limit
-    );
-
-    /**
-     * Counts a topic's finished tasks by outcome with {@code from <= completedAt < to}. Every {@link Outcome} is
-     * present in the result, with zero when none occurred. An unknown topic counts as all zero.
-     */
-    default OutcomeCounts outcomeCounts(Class<? extends TopicSpec<?>> topic, Instant from, Instant to) {
-        return outcomeCounts(SpecResolver.topicName(topic), from, to);
-    }
-
-    OutcomeCounts outcomeCounts(String topic, Instant from, Instant to);
-
-    /**
-     * Counts finished tasks by outcome for every topic with {@code from <= completedAt < to}, ordered by topic name.
-     * Topics with no outcomes in the window are left out.
-     */
-    List<OutcomeCounts> outcomeCounts(Instant from, Instant to);
-
-    /** Looks up a task by id across active/ready/scheduled queue, dead letters, and outcomes. */
+    /** The task with this id, queued or finished. */
     Optional<TaskSummary> find(long taskId);
 
     /**
@@ -433,6 +63,125 @@ public interface VardeAdmin {
      * gets a new task id; its earlier history stays under the old id.
      */
     List<AttemptError> attemptErrors(long taskId);
+
+    /** {@link #lineage(long, int)} with up to 1,000 tasks. */
+    default List<TaskSummary> lineage(long taskId) {
+        return lineage(taskId, 1_000);
+    }
+
+    /**
+     * The task that led to this one in the end and everything that came of it, by ascending task id. Empty if the task is
+     * unknown or no longer kept.
+     */
+    List<TaskSummary> lineage(long taskId, int limit);
+
+    /**
+     * Revives a dead letter with another payload, which has to be one that the topic's {@link PayloadCodec} can read.
+     *
+     * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}
+     */
+    <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload);
+
+    /**
+     * Pushes a finished task again: a new task with the same topic, identifier, payload and headers, whose parent is the
+     * original.
+     *
+     * @return the new task id, or empty if the task is not kept, or without its payload
+     */
+    Optional<Long> replay(long taskId);
+
+    /**
+     * As {@link #replay(long)}, only if the task finished at exactly {@code completedAt}, which guards against
+     * replaying a different run of the task than the one an operator looked at.
+     */
+    Optional<Long> replay(long taskId, Instant completedAt);
+
+    // ---- many tasks ----
+
+    /**
+     * Replays up to {@link Selector#limit()} finished tasks, the lowest ids above {@link Selector#afterTaskId()} first. They
+     * stay where they are, so page with {@link ReplayResult#lastTaskId()}, and bound the selection with
+     * {@link Selector.Builder#completedBetween(Instant, Instant) completedBetween(from, to)} so that later pages don't pick up
+     * the replayed tasks when they have finished:
+     *
+     * <pre>{@code
+     * Selector sel = Selector.builder(topic).completedBetween(from, to).limit(1_000).build();
+     * for (ReplayResult r = admin.replay(sel); r.replayed() > 0; r = admin.replay(sel.withAfterTaskId(r.lastTaskId()))) { }
+     * }</pre>
+     *
+     * Accepts identifier, headers, created, completed, outcome and error filters. Skips tasks whose payload is not kept.
+     */
+    ReplayResult replay(Selector selector);
+
+    /** How many tasks {@code selector} matches in {@code scope}, whatever its {@link Selector#limit()}. */
+    long count(SelectorScope scope, Selector selector);
+
+    /** Up to {@link Selector#limit()} tasks that {@code selector} matches in {@code scope}, by ascending task id. */
+    default List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+        return query(scope, selector, false);
+    }
+
+    /**
+     * One page of the tasks that {@code selector} matches in {@code scope}, by task id. Page with
+     * {@link Selector#withAfterTaskId(long)}, or with {@link Selector#withBeforeTaskId(long)} when {@code descending}.
+     */
+    List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending);
+
+    /** Tasks of every topic with exactly this identifier, newest id first. */
+    List<TaskSummary> searchByIdentifier(String identifier, int limit);
+
+    /**
+     * The id of the task that was created closest to a time.
+     *
+     * @param preceding when {@code true}, the highest task id created at or before {@code timestamp};
+     *                  when {@code false}, the lowest task id created at or after {@code timestamp}
+     */
+    Optional<Long> resolveTaskId(Instant timestamp, boolean preceding);
+
+    // ---- every topic and node ----
+
+    /** Every topic, with its settings, whether it is paused and whether this node works on it. */
+    List<TopicInfo> topics();
+
+    /** The queue depth and the age of the oldest task of every topic, from one query. */
+    List<TopicQueueSnapshot> queueSnapshots();
+
+    /**
+     * Counts finished tasks by outcome for every topic with {@code from <= completedAt < to}, ordered by topic name.
+     * Topics with no outcomes in the window are left out.
+     */
+    List<OutcomeCounts> outcomeCounts(Instant from, Instant to);
+
+    /** Every rate limit that is set in the database, by topic name. */
+    List<RateLimitOverride> rateLimits();
+
+    /** The nodes that run or stopped recently, newest first. */
+    List<NodeInfo> nodes();
+
+    /**
+     * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics
+     * (cheap: no index scan). Bloat is an estimate from the entry count at the last vacuum or analyze and
+     * the average key width; it reads 0 for an index that has never been vacuumed or analyzed.
+     */
+    List<IndexStats> indexStats();
+
+    // ---- batches ----
+
+    /**
+     * Lists one page of batches ({@link Varde#batches()}), newest first. Pass {@code null} as {@code beforeBatchId}
+     * for the first page, then the last returned {@link BatchInfo#batchId()} for the next.
+     *
+     * @param runningOnly only batches that are open or sealed
+     */
+    List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit);
+
+    /** One batch as it stands now; empty if there is no such batch (or it was pruned after finishing). */
+    Optional<BatchInfo> batch(long batchId);
+
+    /** Same as {@link Batches#cancel(long)}. */
+    boolean cancelBatch(long batchId);
+
+    // ---- what the methods above take and return ----
 
     /** How a failed attempt was decided. */
     enum AttemptKind {
@@ -463,175 +212,11 @@ public interface VardeAdmin {
         int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
     ) {}
 
-    /** Searches tasks across every topic by exact identifier, newest task id first. */
-    List<TaskSummary> searchByIdentifier(String identifier, int limit);
-
-    /** Lists all topics registered in the store, including pause state and whether this node processes them. */
-    List<TopicInfo> topics();
-
-    /** Lists registered worker nodes (active and recently stopped) ordered by id descending. */
-    List<NodeInfo> nodes();
-
-    /**
-     * Lists one page of batches ({@link Varde#batches()}), newest first. Pass {@code null} as {@code beforeBatchId}
-     * for the first page, then the last returned {@link BatchInfo#batchId()} for the next.
-     *
-     * @param runningOnly only batches that are open or sealed
-     */
-    List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit);
-
-    /** One batch as it stands now; empty if there is no such batch (or it was pruned after finishing). */
-    Optional<BatchInfo> batch(long batchId);
-
-    /** Same as {@link Batches#cancel(long)}. */
-    boolean cancelBatch(long batchId);
-
-    /** Lists currently active tasks on a topic, including progress and cancel-request state. */
-    default List<ActiveTaskInfo> activeTasks(Class<? extends TopicSpec<?>> topic, int limit) {
-        return activeTasks(SpecResolver.topicName(topic), limit);
-    }
-
-    List<ActiveTaskInfo> activeTasks(String topic, int limit);
-
-    /**
-     * Lists one page of a topic's queued tasks (ready, scheduled and active) in ascending task-id order.
-     * Pass {@code 0} as {@code afterTaskId} for the first page, then the last returned
-     * {@link QueuedTask#taskId()} for the next. A {@code null} state lists every state.
-     */
-    default List<QueuedTask> queuedTasks(
-        Class<? extends TopicSpec<?>> topic,
-        @Nullable QueueState state,
-        long afterTaskId,
-        int limit
-    ) {
-        return queuedTasks(SpecResolver.topicName(topic), state, afterTaskId, limit);
-    }
-
-    List<QueuedTask> queuedTasks(String topic, @Nullable QueueState state, long afterTaskId, int limit);
-
-    /** Single-query queue depth and oldest-task age snapshot for every topic in the store. */
-    List<TopicQueueSnapshot> queueSnapshots();
-
-    /**
-     * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics
-     * (cheap: no index scan). Bloat is an estimate from the entry count at the last vacuum or analyze and
-     * the average key width; it reads 0 for an index that has never been vacuumed or analyzed.
-     */
-    List<IndexStats> indexStats();
-
     /**
      * One {@code run_queue} index. {@code estimatedBloat} is the estimated dead-space fraction (0..1);
      * {@code valid} is false while a concurrent build or rebuild is incomplete or after one failed.
      */
     record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
-
-    /**
-     * Sets or updates a cluster-wide live rate-limit override for {@code topic} (or a shared {@code RateLimit}
-     * name). Nodes running a {@code RateLimit} with {@code syncFromDatabase()} pick up the override automatically.
-     */
-    default RateLimitOverride setRateLimit(Class<? extends TopicSpec<?>> topic, int permits, Duration per, int burst) {
-        return setRateLimit(SpecResolver.topicName(topic), permits, per, burst);
-    }
-
-    default RateLimitOverride setRateLimit(String topic, int permits, Duration per, int burst) {
-        return setRateLimit(topic, permits, per, burst, null, null);
-    }
-
-    /**
-     * Sets or updates a cluster-wide live rate-limit override with optional actor attribution and
-     * optimistic-concurrency revision check.
-     *
-     * @param expectedRevision when non-null, requires the stored revision to match (or 0 to require insert-only);
-     *                         throws {@link RateLimitConflictException} on mismatch
-     */
-    default RateLimitOverride setRateLimit(
-        Class<? extends TopicSpec<?>> topic,
-        int permits,
-        Duration per,
-        int burst,
-        @Nullable String updatedBy,
-        @Nullable Long expectedRevision
-    ) {
-        return setRateLimit(SpecResolver.topicName(topic), permits, per, burst, updatedBy, expectedRevision);
-    }
-
-    RateLimitOverride setRateLimit(
-        String topic,
-        int permits,
-        Duration per,
-        int burst,
-        @Nullable String updatedBy,
-        @Nullable Long expectedRevision
-    );
-
-    /** Clears the live rate-limit override for {@code topic}, reverting nodes to their code-configured default. */
-    default boolean clearRateLimit(Class<? extends TopicSpec<?>> topic) {
-        return clearRateLimit(SpecResolver.topicName(topic), null);
-    }
-
-    default boolean clearRateLimit(String topic) {
-        return clearRateLimit(topic, null);
-    }
-
-    default boolean clearRateLimit(Class<? extends TopicSpec<?>> topic, @Nullable Long expectedRevision) {
-        return clearRateLimit(SpecResolver.topicName(topic), expectedRevision);
-    }
-
-    boolean clearRateLimit(String topic, @Nullable Long expectedRevision);
-
-    /** Lists all persisted cluster-wide rate-limit overrides, ordered by topic name. */
-    List<RateLimitOverride> rateLimits();
-
-    /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
-    default Optional<RateLimitOverride> rateLimit(Class<? extends TopicSpec<?>> topic) {
-        return rateLimit(SpecResolver.topicName(topic));
-    }
-
-    /** Returns the persisted live rate-limit override for {@code topic}, or empty if none is set. */
-    default Optional<RateLimitOverride> rateLimit(String topic) {
-        return rateLimits().stream().filter(override -> override.topic().equals(topic)).findFirst();
-    }
-
-    /**
-     * Dry-run count of all tasks matching {@code selector} in {@code scope}, ignoring {@link Selector#limit()}.
-     * Validates that {@code selector} only uses filters applicable to {@code scope}.
-     */
-    long count(SelectorScope scope, Selector selector);
-
-    /**
-     * Dry-run preview of up to {@link Selector#limit()} tasks matching {@code selector} in {@code scope},
-     * ordered by ascending task id. Validates that {@code selector} only uses filters applicable to {@code scope}.
-     */
-    default List<TaskSummary> preview(SelectorScope scope, Selector selector) {
-        return query(scope, selector, false);
-    }
-
-    /**
-     * Keyset-paged query over tasks matching {@code selector} in {@code scope}, ordered by ascending
-     * ({@code descending == false}) or descending ({@code descending == true}) task id.
-     */
-    List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending);
-
-    /**
-     * Resolves a timestamp to the nearest task id across queued, dead-lettered, and finished tasks.
-     *
-     * @param preceding when {@code true}, returns the highest task id created at or before {@code timestamp};
-     *                  when {@code false}, returns the lowest task id created at or after {@code timestamp}
-     */
-    Optional<Long> resolveTaskId(Instant timestamp, boolean preceding);
-
-    /**
-     * Returns the lineage tree (root and all descendants, ordered by ascending task id) containing {@code taskId},
-     * up to 1,000 tasks. Returns an empty list if {@code taskId} is unknown or already pruned.
-     */
-    default List<TaskSummary> lineage(long taskId) {
-        return lineage(taskId, 1_000);
-    }
-
-    /**
-     * Returns up to {@code limit} tasks in the lineage tree containing {@code taskId}, ordered by ascending task id.
-     */
-    List<TaskSummary> lineage(long taskId, int limit);
 
     /** Which tasks a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
     enum SelectorScope {
@@ -667,7 +252,7 @@ public interface VardeAdmin {
         }
     }
 
-    /** Specification for manually pushing a raw task via {@link #pushRaw}. */
+    /** A task for {@link TopicAdmin#pushRaw}: what it carries is up to the caller. */
     @SuppressWarnings("ArrayRecordComponent")
     record ManualTask(
         String identifier,
@@ -697,10 +282,10 @@ public interface VardeAdmin {
 
     record TopicStats(long ready, long active, long scheduled, long deadLetter, long suspended) {}
 
-    /** Result of {@link #deleteTopic(String)}: the deleted topic and how many rows went with it. */
+    /** Result of {@link TopicAdmin#delete()}: the deleted topic and how many rows went with it. */
     record DeletedTopic(String topic, long deadLetters, long outcomes) {}
 
-    /** Thrown by {@link #deleteTopic(String)} when the topic is still in use; nothing was changed. */
+    /** Thrown by {@link TopicAdmin#delete()} when the topic is still in use; nothing was changed. */
     final class TopicInUseException extends VardeException {
 
         private static final long serialVersionUID = 1L;
@@ -717,7 +302,7 @@ public interface VardeAdmin {
     record ReplayResult(int replayed, long lastTaskId) {}
 
     /**
-     * Bounded selection of one topic's tasks for the bulk {@link VardeAdmin} mutations.
+     * Some of one topic's tasks, for {@link VardeAdmin#tasks(Selector)}, {@link #replay(Selector)} and the queries.
      *
      * <p>Lower time bounds ({@code ...After}) are inclusive and upper bounds ({@code ...Before}) exclusive. Each
      * operation accepts only the filters that apply to the rows it touches and rejects the rest with
@@ -726,11 +311,12 @@ public interface VardeAdmin {
      * <table>
      *   <caption>Filters per operation</caption>
      *   <tr><th>Operation</th><th>Filters</th></tr>
-     *   <tr><td>{@code cancel}, {@code runNow}, {@code reschedule}, {@code reprioritize}</td>
-     *       <td>identifier, created, state</td></tr>
-     *   <tr><td>{@code reviveDeadLetters}, {@code discardDeadLetters}</td>
-     *       <td>identifier, created, dead, errorContains</td></tr>
-     *   <tr><td>{@code replay}</td><td>identifier, created, completed, outcome, errorContains, afterTaskId</td></tr>
+     *   <tr><td>{@code cancel}, {@code runNow}, {@code reschedule}, {@code reprioritize}, {@code suspend}</td>
+     *       <td>identifier, headers, created, state</td></tr>
+     *   <tr><td>{@code resume}</td><td>identifier, headers, created, errorContains (the reason)</td></tr>
+     *   <tr><td>{@code revive}, {@code discard}</td>
+     *       <td>identifier, headers, created, dead, errorContains</td></tr>
+     *   <tr><td>{@code replay}</td><td>identifier, headers, created, completed, outcome, errorContains, afterTaskId</td></tr>
      * </table>
      *
      * @param topic           topic name (required)
@@ -1018,7 +604,7 @@ public interface VardeAdmin {
         ACTIVE(1),
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
         SCHEDULED(2),
-        /** Parked via {@link Decision#suspend}, {@link TaskDraft.Builder#suspended}, or {@link VardeAdmin#suspend}. */
+        /** Parked via {@link Decision#suspend}, {@link TaskDraft.Builder#suspended}, or {@link TaskAdmin#suspend}. */
         SUSPENDED(3);
 
         private final int code;
@@ -1087,7 +673,7 @@ public interface VardeAdmin {
         }
     }
 
-    /** Keyset position in {@link #outcomes}: the row to continue after, in newest-first order. */
+    /** Keyset position in {@link TopicAdmin#outcomes}: the row to continue after, in newest-first order. */
     record OutcomeCursor(Instant completedAt, long taskId) {
 
         public OutcomeCursor {

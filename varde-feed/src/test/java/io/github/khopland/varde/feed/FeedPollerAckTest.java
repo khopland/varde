@@ -118,7 +118,7 @@ final class FeedPollerAckTest {
         queue.waiting.addAll(List.of("a", "poison", "b"));
         poll();
         assertThat(announced).containsExactly("a", "b");
-        assertThat(ext.varde().admin().stats("poller-out").ready()).isEqualTo(2);
+        assertThat(ext.varde().admin().topic("poller-out").stats().ready()).isEqualTo(2);
         assertThat(queue.settled).containsExactly("reject poison", "ack a", "ack b");
         assertThat(skipsLeft()).isZero();
     }
@@ -161,7 +161,7 @@ final class FeedPollerAckTest {
         assertThat(queue.settled).containsExactly("ack a");
         assertThat(store.row("acked", LANE)).extracting(FeedRow::ingested).isEqualTo(1L);
         assertThat(announced).containsExactly("a");
-        assertThat(ext.varde().admin().stats("poller-out").ready()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic("poller-out").stats().ready()).isEqualTo(1);
     }
 
     private static DataSource failingFirstCommit(DataSource dataSource) {

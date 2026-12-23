@@ -338,8 +338,8 @@ class PrioritizingTaskLimiterTest {
             releaseBackfill.countDown();
             ext.tester().awaitIdle(Duration.ofSeconds(15));
 
-            assertThat(ext.varde().admin().stats(BackfillHandler.class).ready()).isZero();
-            assertThat(ext.varde().admin().stats(BackfillHandler.class).active()).isZero();
+            assertThat(ext.varde().admin().topic(BackfillHandler.class).stats().ready()).isZero();
+            assertThat(ext.varde().admin().topic(BackfillHandler.class).stats().active()).isZero();
             assertThat(maxObservedActive.get()).isLessThanOrEqualTo(4);
             assertThat(ext.varde().health().extensionDiagnostics()).containsKey("prioritizing-task-limiter");
 

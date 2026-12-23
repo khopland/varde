@@ -225,7 +225,8 @@ class PushInterceptorTest {
             long id = varde.push(PiChildRejectParent.class, "p", "x").taskId();
             await(() -> varde.admin().find(id).isEmpty());
             assertThat(caught).singleElement().extracting(Throwable::getMessage).isEqualTo("child quota exceeded");
-            assertThat(varde.admin().stats(PiChildRejectChild.class)).satisfies(s -> assertThat(s.ready() + s.active() + s.scheduled()).isZero());
+            assertThat(varde.admin().topic(PiChildRejectChild.class).stats())
+                .satisfies(s -> assertThat(s.ready() + s.active() + s.scheduled()).isZero());
         }
     }
 

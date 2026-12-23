@@ -180,7 +180,7 @@ class BatchesTest {
             .delay(Duration.ofMinutes(5)).ttl(Duration.ofMinutes(1)).build());
         assertThat(batches().seal(batchId)).isTrue();
 
-        assertThat(varde.admin().cancel(adminCancelled)).isEqualTo(1);
+        assertThat(varde.admin().tasks(adminCancelled).cancel()).isEqualTo(1);
         assertThat(info(batchId).cancelled()).isEqualTo(1);
         assertThat(info(batchId).pending()).isEqualTo(6);
 
@@ -229,7 +229,7 @@ class BatchesTest {
         assertThat(info(batchId).deadLettered()).isEqualTo(1);
         assertThat(info(batchId).pending()).isEqualTo(1);
 
-        assertThat(varde.admin().reviveDeadLetters(other)).isEqualTo(1);
+        assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
         assertThat(info(batchId).deadLettered()).isZero();
         assertThat(info(batchId).pending()).isEqualTo(2);
 
@@ -252,7 +252,7 @@ class BatchesTest {
         ext.tester().drain(OtherTopic.class);
         assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
 
-        assertThat(varde.admin().reviveDeadLetters(other)).isEqualTo(1);
+        assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
         failOthers.set(false);
         ext.tester().drain(OtherTopic.class);
         BatchInfo after = info(batchId);
@@ -400,7 +400,7 @@ class BatchesTest {
         // Cache EphemeralTopic's id, then delete it so the cached id is stale before creating the batch
         ext.varde().push(TaskDraft.of(EphemeralTopic.class, "prime", "p"));
         assertThat(ext.varde().cancelPending(EphemeralTopic.class, "prime")).isEqualTo(1);
-        assertThat(ext.varde().admin().deleteTopic(EphemeralTopic.class)).isPresent();
+        assertThat(ext.varde().admin().topic(EphemeralTopic.class).delete()).isPresent();
 
         long batchId = batches().create("recreated-target")
             .onComplete(TaskDraft.of(EphemeralTopic.class, "recreated-done", "p"))

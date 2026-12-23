@@ -63,13 +63,13 @@ class FailedCommitTest {
     }
 
     private static DeadLetterTask awaitDeadLetter(Varde varde, String topic) throws InterruptedException {
-        TestDb.await(() -> !varde.admin().deadLetters(topic, 5).isEmpty());
-        return varde.admin().deadLetters(topic, 5).getFirst();
+        TestDb.await(() -> !varde.admin().topic(topic).deadLetters(5).isEmpty());
+        return varde.admin().topic(topic).deadLetters(5).getFirst();
     }
 
     private static void awaitDone(Varde varde, String topic) throws InterruptedException {
         TestDb.await(() -> {
-            VardeAdmin.TopicStats stats = varde.admin().stats(topic);
+            VardeAdmin.TopicStats stats = varde.admin().topic(topic).stats();
             return stats.ready() + stats.active() + stats.scheduled() == 0;
         });
     }

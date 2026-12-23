@@ -207,7 +207,8 @@ final class FeedErrorsTest {
             }
             await(() -> outcomes.contains(FeedObserver.PollOutcome.PROCESSED));
             assertThat(outcomes).doesNotContain(FeedObserver.PollOutcome.FAILED);
-            assertThat(varde.admin().queuedTasks("feed.strict", null, 0, 10)).allSatisfy(task -> assertThat(task.failures()).isZero());
+            assertThat(varde.admin().topic("feed.strict").queuedTasks(null, 0, 10))
+                .allSatisfy(task -> assertThat(task.failures()).isZero());
         }
     }
 

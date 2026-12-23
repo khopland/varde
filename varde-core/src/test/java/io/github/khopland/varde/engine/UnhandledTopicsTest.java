@@ -69,7 +69,7 @@ class UnhandledTopicsTest {
             try (VardeEngine other = node(options, "old-name")) {
                 other.start();
                 assertThat(varde.health().topicIssues()).isEmpty();
-                TestDb.await(() -> varde.admin().stats("old-name").ready() == 0);
+                TestDb.await(() -> varde.admin().topic("old-name").stats().ready() == 0);
                 varde.unhandled.warn(true);
             }
             TestDb.seed(ds, "old-name", options, "c");
@@ -85,7 +85,7 @@ class UnhandledTopicsTest {
     void aNodeThatDiedOrStoppedHandlesNothing() throws Exception {
         try (VardeEngine varde = node(TopicOptions.defaults(), "other"); VardeEngine handles = node(TopicOptions.defaults(), "topic")) {
             handles.start();
-            handles.admin().pause("topic");
+            handles.admin().topic("topic").pause();
             TestDb.seed(ds, "topic", TopicOptions.defaults(), "k");
             varde.start();
             age("61 seconds");

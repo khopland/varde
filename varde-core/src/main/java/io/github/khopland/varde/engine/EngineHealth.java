@@ -114,7 +114,7 @@ final class EngineHealth {
         Double maxRate = policy.maxFailureRate();
         if (maxRate != null) {
             VardeAdmin.OutcomeCounts outcomes =
-                admin.outcomeCounts(topic, queue.takenAt().minus(policy.failureWindow()), queue.takenAt());
+                admin.topic(topic).outcomeCounts(queue.takenAt().minus(policy.failureWindow()), queue.takenAt());
             TopicHealthWindow.Counts local = engine.onWorker(topic,
                 worker -> worker.health != null ? worker.health.snapshot(engine.now()) : TopicHealthWindow.Counts.ZERO);
             long succeeded = Math.max(outcomes.count(VardeAdmin.Outcome.SUCCEEDED), local != null ? local.succeeded() : 0L);

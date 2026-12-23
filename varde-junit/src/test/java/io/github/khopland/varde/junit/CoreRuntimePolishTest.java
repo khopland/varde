@@ -262,10 +262,10 @@ class CoreRuntimePolishTest {
         ext.awaitIdle(ClassifiedPipelineTopic.class, Duration.ofSeconds(5));
 
         assertThat(classifiedAttempts.get()).isEqualTo(2);
-        assertThat(ext.varde().admin().deadLetters(ClassifiedTopic.class, 10)).hasSize(2);
+        assertThat(ext.varde().admin().topic(ClassifiedTopic.class).deadLetters(10)).hasSize(2);
 
         assertThat(pipelineAttempts.get()).isEqualTo(1);
-        assertThat(ext.varde().admin().deadLetters(ClassifiedPipelineTopic.class, 10)).hasSize(1);
+        assertThat(ext.varde().admin().topic(ClassifiedPipelineTopic.class).deadLetters(10)).hasSize(1);
     }
 
     @Test
@@ -285,8 +285,8 @@ class CoreRuntimePolishTest {
             "uncounted:" + pushed.taskId(),
             "uncounted:" + pushed.taskId()
         );
-        assertThat(ext.varde().admin().deadLetters(UncountedTopic.class, 10)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(UncountedTopic.class, 10))
+        assertThat(ext.varde().admin().topic(UncountedTopic.class).deadLetters(10)).isEmpty();
+        assertThat(ext.varde().admin().topic(UncountedTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -316,8 +316,8 @@ class CoreRuntimePolishTest {
         ext.varde().push(TaskDraft.of(AbortedPushTopic.class, "a1", "x"));
         ext.awaitIdle(AbortedPushTopic.class, Duration.ofSeconds(5));
 
-        assertThat(ext.varde().admin().stats(Hop3Topic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
-        assertThat(ext.varde().admin().recentOutcomes(Hop3Topic.class, 10)).isEmpty();
+        assertThat(ext.varde().admin().topic(Hop3Topic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        assertThat(ext.varde().admin().topic(Hop3Topic.class).recentOutcomes(10)).isEmpty();
     }
 
     @Test
@@ -328,11 +328,11 @@ class CoreRuntimePolishTest {
         ext.awaitIdle(DeadlineExceedTopic.class, Duration.ofSeconds(5));
         ext.awaitIdle(DeadlineBatchTopic.class, Duration.ofSeconds(5));
 
-        List<VardeAdmin.DeadLetterTask> singleDl = ext.varde().admin().deadLetters(DeadlineExceedTopic.class, 5);
+        List<VardeAdmin.DeadLetterTask> singleDl = ext.varde().admin().topic(DeadlineExceedTopic.class).deadLetters(5);
         assertThat(singleDl).hasSize(1);
         assertThat(singleDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
 
-        List<VardeAdmin.DeadLetterTask> batchDl = ext.varde().admin().deadLetters(DeadlineBatchTopic.class, 5);
+        List<VardeAdmin.DeadLetterTask> batchDl = ext.varde().admin().topic(DeadlineBatchTopic.class).deadLetters(5);
         assertThat(batchDl).hasSize(1);
         assertThat(batchDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
     }
@@ -343,8 +343,8 @@ class CoreRuntimePolishTest {
         ext.awaitIdle(DeadlineExtendTopic.class, Duration.ofSeconds(5));
 
         assertThat(extendSucceeded.get()).isTrue();
-        assertThat(ext.varde().admin().deadLetters(DeadlineExtendTopic.class, 5)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(DeadlineExtendTopic.class, 5))
+        assertThat(ext.varde().admin().topic(DeadlineExtendTopic.class).deadLetters(5)).isEmpty();
+        assertThat(ext.varde().admin().topic(DeadlineExtendTopic.class).recentOutcomes(5))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -355,13 +355,13 @@ class CoreRuntimePolishTest {
         assertThat(cancelBlockedStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
         long t0 = System.nanoTime();
-        assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(res.taskId()).cancel()).isEqualTo(1);
         ext.awaitIdle(CancelInterruptTopic.class, Duration.ofSeconds(7));
         Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
 
         assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
         assertThat(cancelSawInterrupt.get()).isTrue();
-        assertThat(ext.varde().admin().recentOutcomes(CancelInterruptTopic.class, 5))
+        assertThat(ext.varde().admin().topic(CancelInterruptTopic.class).recentOutcomes(5))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.CANCELLED);
     }

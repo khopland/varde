@@ -75,7 +75,7 @@ final class VardeFeedsRobustnessTest {
     }
 
     private long queued(String topicName) {
-        VardeAdmin.TopicStats stats = ext.varde().admin().stats(topicName);
+        VardeAdmin.TopicStats stats = ext.varde().admin().topic(topicName).stats();
         return stats.ready() + stats.active() + stats.scheduled();
     }
 
@@ -84,7 +84,7 @@ final class VardeFeedsRobustnessTest {
         for (int round = 0; round < 3; round++) {
             pollReady(IDLE_POLLS);
             Thread.sleep(200); // several keeper runs
-            VardeAdmin.TopicStats stats = ext.varde().admin().stats(IDLE_POLLS);
+            VardeAdmin.TopicStats stats = ext.varde().admin().topic(IDLE_POLLS).stats();
             assertThat(stats.ready()).as("keeper must not make the hourly poll due now").isZero();
             assertThat(queued(IDLE_POLLS)).as("one pending poll for the idle partition").isEqualTo(1);
             ext.tester().advanceClock(Duration.ofHours(2));

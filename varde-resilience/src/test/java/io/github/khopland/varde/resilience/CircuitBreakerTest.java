@@ -330,7 +330,7 @@ class CircuitBreakerTest {
             ext.tester().awaitIdle(Duration.ofSeconds(10));
 
             assertThat(cb.state(PaymentsTopic.class)).isEqualTo(State.OPEN);
-            VardeAdmin.TopicStats open = ext.varde().admin().stats(PaymentsTopic.class);
+            VardeAdmin.TopicStats open = ext.varde().admin().topic(PaymentsTopic.class).stats();
             assertThat(open.active()).isZero();
             assertThat(open.ready()).isGreaterThanOrEqualTo(3);
             assertThat(ext.varde().health().status()).isEqualTo(VardeHealth.Status.UP);

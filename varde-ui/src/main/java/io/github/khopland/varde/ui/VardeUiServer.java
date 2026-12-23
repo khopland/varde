@@ -525,7 +525,7 @@ public final class VardeUiServer implements AutoCloseable {
             }
             Instant from = outcomesFrom(rawFrom, anchor, DEFAULT_OUTCOMES_WINDOW);
             Instant to = rawTo != null ? rawTo : OPEN_END;
-            UiHttp.sendJson(ex, 200, UiJson.outcomes(admin().outcomes(topic, from, to, outcome, before, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.outcomes(admin().topic(topic).outcomes(from, to, outcome, before, limit)));
             return true;
         }
         String tasksTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks");
@@ -539,7 +539,7 @@ public final class VardeUiServer implements AutoCloseable {
             String afterParam = UiHttp.parseQueryParam(query, "after");
             long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
             int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(admin().queuedTasks(topic, state, after, limit)));
+            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(admin().topic(topic).queuedTasks(state, after, limit)));
             return true;
         }
         return false;
@@ -562,20 +562,20 @@ public final class VardeUiServer implements AutoCloseable {
                 .limit(UiHttp.parseQueryInt(query, "limit", 500))
                 .build();
             int n = revive
-                ? admin.reviveDeadLetters(selector)
-                : admin.discardDeadLetters(selector);
+                ? admin.tasks(selector).revive()
+                : admin.tasks(selector).discard();
             UiHttp.sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
             return true;
         }
         String reviveIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/revive");
         if (reviveIdStr != null) {
-            int revived = admin.reviveDeadLetters(Long.parseLong(reviveIdStr));
+            int revived = admin.tasks(Long.parseLong(reviveIdStr)).revive();
             UiHttp.sendJson(ex, 200, "{\"revived\":" + revived + "}");
             return true;
         }
         String discardIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/discard");
         if (discardIdStr != null) {
-            int discarded = admin.discardDeadLetters(Long.parseLong(discardIdStr));
+            int discarded = admin.tasks(Long.parseLong(discardIdStr)).discard();
             UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
             return true;
         }
@@ -587,38 +587,38 @@ public final class VardeUiServer implements AutoCloseable {
         }
         String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");
         if (cancelIdStr != null) {
-            int cancelled = admin.cancel(Long.parseLong(cancelIdStr));
+            int cancelled = admin.tasks(Long.parseLong(cancelIdStr)).cancel();
             UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
             return true;
         }
         String suspendIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/suspend");
         if (suspendIdStr != null) {
-            int suspended = admin.suspend(UiHttp.reason(ex.getRequestURI().getRawQuery()), parseId(suspendIdStr));
+            int suspended = admin.tasks(parseId(suspendIdStr)).suspend(UiHttp.reason(ex.getRequestURI().getRawQuery()));
             UiHttp.sendJson(ex, 200, "{\"suspended\":" + suspended + "}");
             return true;
         }
         String resumeIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/resume");
         if (resumeIdStr != null) {
-            int resumed = admin.resumeSuspended(parseId(resumeIdStr));
+            int resumed = admin.tasks(parseId(resumeIdStr)).resume();
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
             return true;
         }
         String runNowIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/run-now");
         if (runNowIdStr != null) {
-            int promoted = admin.runNow(Long.parseLong(runNowIdStr));
+            int promoted = admin.tasks(Long.parseLong(runNowIdStr)).runNow();
             UiHttp.sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
             return true;
         }
         String pauseTopic = UiHttp.extractMiddle(path, "/api/topics/", "/pause");
         if (pauseTopic != null) {
-            boolean paused = admin.pause(UiHttp.decodePathSegment(pauseTopic));
+            boolean paused = admin.topic(UiHttp.decodePathSegment(pauseTopic)).pause();
             UiHttp.sendJson(ex, 200, "{\"paused\":" + paused + "}");
             return true;
         }
         String deleteTopic = UiHttp.extractMiddle(path, "/api/topics/", "/delete");
         if (deleteTopic != null) {
             try {
-                Optional<VardeAdmin.DeletedTopic> deleted = admin.deleteTopic(UiHttp.decodePathSegment(deleteTopic));
+                Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(UiHttp.decodePathSegment(deleteTopic)).delete();
                 UiHttp.sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
                     .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
                     .orElse("{\"error\":\"not_found\"}"));
@@ -629,13 +629,13 @@ public final class VardeUiServer implements AutoCloseable {
         }
         String resumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/resume");
         if (resumeTopic != null) {
-            boolean resumed = admin.resume(UiHttp.decodePathSegment(resumeTopic));
+            boolean resumed = admin.topic(UiHttp.decodePathSegment(resumeTopic)).resume();
             UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
             return true;
         }
         String rateLimitClearTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit/clear");
         if (rateLimitClearTopic != null) {
-            boolean cleared = admin.clearRateLimit(UiHttp.decodePathSegment(rateLimitClearTopic));
+            boolean cleared = admin.topic(UiHttp.decodePathSegment(rateLimitClearTopic)).clearRateLimit();
             UiHttp.sendJson(ex, 200, "{\"cleared\":" + cleared + "}");
             return true;
         }
@@ -652,8 +652,8 @@ public final class VardeUiServer implements AutoCloseable {
             int permits = Integer.parseInt(permitsStr);
             long perMs = Long.parseLong(perMsStr);
             int burst = burstStr != null && !burstStr.isBlank() ? Integer.parseInt(burstStr) : permits;
-            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(
-                UiHttp.decodePathSegment(rateLimitTopic), permits, Duration.ofMillis(perMs), burst);
+            VardeAdmin.RateLimitOverride saved = admin.topic(UiHttp.decodePathSegment(rateLimitTopic))
+                .setRateLimit(permits, Duration.ofMillis(perMs), burst);
             UiHttp.sendJson(ex, 200, UiJson.rateLimit(saved));
             return true;
         }
@@ -661,21 +661,21 @@ public final class VardeUiServer implements AutoCloseable {
         if (bulkCancelTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
                 UiHttp.decodePathSegment(bulkCancelTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + admin.cancel(sel) + "}");
+            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + admin.tasks(sel).cancel() + "}");
             return true;
         }
         String bulkSuspendTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/suspend");
         if (bulkSuspendTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
                 UiHttp.decodePathSegment(bulkSuspendTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.suspend(sel, UiHttp.reason(ex.getRequestURI().getRawQuery())) + "}");
+            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.tasks(sel).suspend(UiHttp.reason(ex.getRequestURI().getRawQuery())) + "}");
             return true;
         }
         String bulkResumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/resume");
         if (bulkResumeTopic != null) {
             VardeAdmin.Selector sel = buildSelectorFromQuery(
                 UiHttp.decodePathSegment(bulkResumeTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.resumeSuspended(sel) + "}");
+            UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.tasks(sel).resume() + "}");
             return true;
         }
         if (feed != null && (feed.action().equals("pause") || feed.action().equals("resume"))) {

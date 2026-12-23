@@ -107,10 +107,10 @@ class TopicHealthPolicyTest {
             });
 
         // Clear dead letters and advance past the 10-minute window -> recovers to UP
-        long[] deadIds = ext.varde().admin().deadLetters("sla-failures", 10).stream()
+        long[] deadIds = ext.varde().admin().topic("sla-failures").deadLetters(10).stream()
             .mapToLong(d -> d.taskId())
             .toArray();
-        assertThat(ext.varde().admin().discardDeadLetters("sla-failures", deadIds)).isEqualTo(2);
+        assertThat(ext.varde().admin().topic("sla-failures").tasks(deadIds).discard()).isEqualTo(2);
         ext.advanceClock(Duration.ofMinutes(11));
 
         ext.varde().push(TaskDraft.of(FailureRateHandler.class, "ok-4", "ok"));

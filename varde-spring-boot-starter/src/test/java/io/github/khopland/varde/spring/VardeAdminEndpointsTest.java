@@ -262,7 +262,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$[1].parentId").value(parentId));
 
                 // Pause backlogTopic and push 3 tasks to test dry-run count/preview AND health status
-                admin.pause(BeanBacklogHandler.class);
+                admin.topic(BeanBacklogHandler.class).pause();
                 varde.push(TaskDraft.of(BeanBacklogHandler.class, "b1", "1"));
                 varde.push(TaskDraft.of(BeanBacklogHandler.class, "b2", "2"));
                 varde.push(TaskDraft.of(BeanBacklogHandler.class, "b3", "3"));
@@ -455,10 +455,10 @@ class VardeAdminEndpointsTest {
                 long id1 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-1", "p1")).taskId();
                 long id2 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-2", "p2")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-                while (admin.stats(DlqAuditHandler.class).deadLetter() < 2 && System.nanoTime() < deadline) {
+                while (admin.topic(DlqAuditHandler.class).stats().deadLetter() < 2 && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                assertThat(admin.stats(DlqAuditHandler.class).deadLetter()).isEqualTo(2);
+                assertThat(admin.topic(DlqAuditHandler.class).stats().deadLetter()).isEqualTo(2);
 
                 mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/discard")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -482,7 +482,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.discardReason").value("bulk cleanup"))
                     .andExpect(jsonPath("$.discardedBy").value("ops-2"));
 
-                assertThat(admin.recentOutcomes(DlqAuditHandler.class, 10))
+                assertThat(admin.topic(DlqAuditHandler.class).recentOutcomes(10))
                     .anySatisfy(o -> {
                         assertThat(o.taskId()).isEqualTo(id2);
                         assertThat(o.discardReason()).isEqualTo("bulk cleanup");

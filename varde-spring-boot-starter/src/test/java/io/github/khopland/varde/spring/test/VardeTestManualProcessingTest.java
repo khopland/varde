@@ -77,14 +77,14 @@ class VardeTestManualProcessingTest {
         // Workers are polling every 20 ms and were woken by the push, yet nothing is claimed
         Thread.sleep(300);
         assertThat(HANDLED).isEmpty();
-        assertThat(varde.admin().stats(FirstHandler.class).ready()).isEqualTo(1);
+        assertThat(varde.admin().topic(FirstHandler.class).stats().ready()).isEqualTo(1);
 
         tester.drain(FirstHandler.class);
         assertThat(HANDLED).containsExactly("first:a");
 
         // The downstream push stays queued after drain returns: no race with the second worker
         Thread.sleep(300);
-        assertThat(varde.admin().stats(SecondHandler.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(varde.admin().topic(SecondHandler.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
         tester.assertPushed(SecondHandler.class, 1);
 
         tester.drain(SecondHandler.class);
@@ -103,7 +103,7 @@ class VardeTestManualProcessingTest {
         // Closing the hold returns to "hold everything", not to free-running workers
         Thread.sleep(300);
         assertThat(HANDLED).containsExactly("first:b");
-        assertThat(varde.admin().stats(SecondHandler.class).ready()).isEqualTo(1);
+        assertThat(varde.admin().topic(SecondHandler.class).stats().ready()).isEqualTo(1);
     }
 
     @SpringBootApplication

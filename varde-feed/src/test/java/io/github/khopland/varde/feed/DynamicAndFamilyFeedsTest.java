@@ -112,7 +112,7 @@ final class DynamicAndFamilyFeedsTest {
         assertThat(keyIds).containsExactly("k2");
 
         // Delayed task is scheduled (not ready) before the delay elapses
-        var delayedStats = ext.varde().admin().stats(DispDelayedHandler.class);
+        var delayedStats = ext.varde().admin().topic(DispDelayedHandler.class).stats();
         assertThat(delayedStats.ready()).isZero();
         assertThat(delayedStats.scheduled()).isEqualTo(1);
         try (var _ = ext.tester().claimOnly(DispDelayedHandler.class)) {

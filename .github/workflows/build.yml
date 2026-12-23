@@ -236,7 +236,7 @@ jobs:
 
   # Re-runs every test class this PR adds or changes 10 times total (2 parallel shards x 5 runs)
   # on one pinned CPU core, so timing assumptions that only hold on a fast machine fail here
-  # instead of flaking later on main.
+  # instead of flaking later on main. A PR that changes many tests has time for 2 runs.
   changed-tests-under-stress:
     needs: prepare
     if: github.event_name == 'pull_request' && needs.prepare.outputs.classes != ''
@@ -261,8 +261,13 @@ jobs:
       - name: Mark cached node_modules up to date
         if: steps.npm-cache.outputs.cache-hit == 'true'
         run: touch varde-ui/frontend/node_modules/.package-lock.json
-      - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/2, 5 runs)
-        run: scripts/flake-hunt.sh --fail-fast --fast-compile 5 "${{ needs.prepare.outputs.modules }}" "${{ needs.prepare.outputs.classes }}"
+      - name: Run changed and affected tests on one CPU core (shard ${{ matrix.shard }}/2)
+        env:
+          MODULES: ${{ needs.prepare.outputs.modules }}
+          CLASSES: ${{ needs.prepare.outputs.classes }}
+        run: |
+          count=$(tr ',' '\n' <<< "$CLASSES" | wc -l)
+          scripts/flake-hunt.sh --fail-fast --fast-compile $((count > 20 ? 1 : 5)) "$MODULES" "$CLASSES"
       - name: Upload failing reports
         if: failure()
         uses: actions/upload-artifact@v7

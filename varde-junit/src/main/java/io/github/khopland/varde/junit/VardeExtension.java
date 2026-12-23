@@ -217,7 +217,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeAdmin admin = varde().admin();
         while (System.nanoTime() < deadline) {
-            VardeAdmin.TopicStats stats = admin.stats(topicName);
+            VardeAdmin.TopicStats stats = admin.topic(topicName).stats();
             boolean inFlight = varde instanceof VardeEngine engine && engine.testHooks().hasInFlightWorkers(topicName);
             if (stats.ready() == 0 && stats.active() == 0 && !inFlight) {
                 return;
@@ -229,7 +229,7 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
                 throw new AssertionError("Interrupted waiting for topic " + topicName + " to become idle", e);
             }
         }
-        VardeAdmin.TopicStats stats = admin.stats(topicName);
+        VardeAdmin.TopicStats stats = admin.topic(topicName).stats();
         throw new AssertionError("Timed out waiting for topic " + topicName + " to become idle: " + stats);
     }
 }

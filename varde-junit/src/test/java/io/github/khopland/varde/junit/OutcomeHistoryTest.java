@@ -26,7 +26,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** {@link VardeAdmin#outcomes} and {@link VardeAdmin#outcomeCounts}: time-windowed, keyset-paged outcome history. */
+/** {@link TopicAdmin#outcomes} and {@link TopicAdmin#outcomeCounts}: time-windowed, keyset-paged outcome history. */
 class OutcomeHistoryTest {
 
     private static final Instant BEGIN = Instant.EPOCH;
@@ -58,12 +58,12 @@ class OutcomeHistoryTest {
             ids[i] = ext.varde().push(TaskDraft.of(IdleTopic.class, "p-" + i, "x")).taskId();
         }
         // One cancel call: every outcome shares the same completed_at, so only task_id breaks ties
-        assertThat(admin.cancel(ids)).isEqualTo(7);
+        assertThat(admin.tasks(ids).cancel()).isEqualTo(7);
 
         List<CompletedTask> seen = new ArrayList<>();
         OutcomeCursor cursor = null;
         for (int pages = 0; pages < 10; pages++) {
-            List<CompletedTask> page = admin.outcomes(IdleTopic.class, BEGIN, END, null, cursor, 3);
+            List<CompletedTask> page = admin.topic(IdleTopic.class).outcomes(BEGIN, END, null, cursor, 3);
             if (page.isEmpty()) {
                 break;
             }
@@ -85,14 +85,14 @@ class OutcomeHistoryTest {
         VardeAdmin admin = ext.varde().admin();
         ext.varde().push(TaskDraft.of(WorkedTopic.class, "ok-1", "ok"));
         ext.varde().push(TaskDraft.of(WorkedTopic.class, "skip-1", "skip"));
-        awaitTrue(() -> admin.recentOutcomes(WorkedTopic.class, 10).size() == 2);
+        awaitTrue(() -> admin.topic(WorkedTopic.class).recentOutcomes(10).size() == 2);
         PushResult cancelled = ext.varde().push(
             TaskDraft.builder(WorkedTopic.class, "later-1").payload("ok").delay(Duration.ofHours(1)).build());
-        assertThat(admin.cancel(cancelled.taskId())).isEqualTo(1);
+        assertThat(admin.tasks(cancelled.taskId()).cancel()).isEqualTo(1);
 
-        List<CompletedTask> all = admin.outcomes(WorkedTopic.class, BEGIN, END, null, null, 10);
+        List<CompletedTask> all = admin.topic(WorkedTopic.class).outcomes(BEGIN, END, null, null, 10);
         assertThat(all).hasSize(3);
-        assertThat(admin.outcomes(WorkedTopic.class, BEGIN, END, Outcome.FILTERED, null, 10))
+        assertThat(admin.topic(WorkedTopic.class).outcomes(BEGIN, END, Outcome.FILTERED, null, 10))
             .singleElement()
             .satisfies(o -> {
                 assertThat(o.identifier()).isEqualTo("skip-1");
@@ -102,15 +102,15 @@ class OutcomeHistoryTest {
         // [from, to) is half-open: the newest row is excluded when it is exactly `to`
         CompletedTask newest = all.getFirst();
         Instant oldest = all.getLast().completedAt();
-        assertThat(admin.outcomes(WorkedTopic.class, oldest, newest.completedAt(), null, null, 10))
+        assertThat(admin.topic(WorkedTopic.class).outcomes(oldest, newest.completedAt(), null, null, 10))
             .extracting(CompletedTask::taskId)
             .doesNotContain(newest.taskId());
-        assertThat(admin.outcomes(WorkedTopic.class, newest.completedAt(), END, null, null, 10))
+        assertThat(admin.topic(WorkedTopic.class).outcomes(newest.completedAt(), END, null, null, 10))
             .extracting(CompletedTask::taskId)
             .contains(newest.taskId());
-        assertThat(admin.outcomes(WorkedTopic.class, END.minusSeconds(60), END, null, null, 10)).isEmpty();
+        assertThat(admin.topic(WorkedTopic.class).outcomes(END.minusSeconds(60), END, null, null, 10)).isEmpty();
 
-        OutcomeCounts counts = admin.outcomeCounts(WorkedTopic.class, BEGIN, END);
+        OutcomeCounts counts = admin.topic(WorkedTopic.class).outcomeCounts(BEGIN, END);
         assertThat(counts.topic()).isEqualTo("history-worked");
         assertThat(counts.total()).isEqualTo(3);
         assertThat(counts.count(Outcome.SUCCEEDED)).isEqualTo(1);
@@ -118,7 +118,7 @@ class OutcomeHistoryTest {
         assertThat(counts.count(Outcome.CANCELLED)).isEqualTo(1);
         assertThat(counts.count(Outcome.EXPIRED)).isZero();
         assertThat(counts.counts()).containsOnlyKeys(Outcome.values());
-        assertThat(admin.outcomeCounts(WorkedTopic.class, END.minusSeconds(60), END).total()).isZero();
+        assertThat(admin.topic(WorkedTopic.class).outcomeCounts(END.minusSeconds(60), END).total()).isZero();
     }
 
     @Test
@@ -126,7 +126,7 @@ class OutcomeHistoryTest {
         VardeAdmin admin = ext.varde().admin();
         long a = ext.varde().push(TaskDraft.of(IdleTopic.class, "c-1", "x")).taskId();
         long b = ext.varde().push(TaskDraft.of(IdleTopic.class, "c-2", "x")).taskId();
-        admin.cancel(a, b);
+        admin.tasks(a, b).cancel();
 
         assertThat(admin.outcomeCounts(BEGIN, END))
             .filteredOn(c -> c.topic().equals("history-idle"))
@@ -134,11 +134,11 @@ class OutcomeHistoryTest {
             .satisfies(c -> assertThat(c.count(Outcome.CANCELLED)).isEqualTo(2));
         assertThat(admin.outcomeCounts(BEGIN, END)).extracting(OutcomeCounts::topic).isSorted();
 
-        assertThat(admin.outcomes("history-missing", BEGIN, END, null, null, 10)).isEmpty();
-        assertThat(admin.outcomeCounts("history-missing", BEGIN, END).total()).isZero();
-        assertThatThrownBy(() -> admin.outcomes(IdleTopic.class, END, BEGIN, null, null, 10))
+        assertThat(admin.topic("history-missing").outcomes(BEGIN, END, null, null, 10)).isEmpty();
+        assertThat(admin.topic("history-missing").outcomeCounts(BEGIN, END).total()).isZero();
+        assertThatThrownBy(() -> admin.topic(IdleTopic.class).outcomes(END, BEGIN, null, null, 10))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> admin.outcomes(IdleTopic.class, BEGIN, END, null, null, 0))
+        assertThatThrownBy(() -> admin.topic(IdleTopic.class).outcomes(BEGIN, END, null, null, 0))
             .isInstanceOf(IllegalArgumentException.class);
     }
 

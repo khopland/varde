@@ -149,12 +149,12 @@ class AdminAndSqlCompletenessTest {
 
         ext.awaitIdle(BlockedTopic.class, Duration.ofSeconds(5));
         assertThat(blockedHandled).containsExactly("healthy-after");
-        assertThat(ext.varde().admin().deadLetters(BlockedTopic.class, 5)).hasSize(1);
+        assertThat(ext.varde().admin().topic(BlockedTopic.class).deadLetters(5)).hasSize(1);
 
-        assertThat(ext.varde().admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(poison.taskId()).discard()).isEqualTo(1);
 
-        assertThat(ext.varde().admin().deadLetters(BlockedTopic.class, 5)).isEmpty();
-        assertThat(ext.varde().admin().recentOutcomes(BlockedTopic.class, 10))
+        assertThat(ext.varde().admin().topic(BlockedTopic.class).deadLetters(5)).isEmpty();
+        assertThat(ext.varde().admin().topic(BlockedTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactlyInAnyOrder(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -162,8 +162,8 @@ class AdminAndSqlCompletenessTest {
     @Test
     void pauseAndResumeControlClaimingClusterWide() {
         VardeAdmin admin = ext.varde().admin();
-        assertThat(admin.pause(PausableTopic.class)).isTrue();
-        assertThat(admin.pause(PausableTopic.class)).isFalse(); // already paused
+        assertThat(admin.topic(PausableTopic.class).pause()).isTrue();
+        assertThat(admin.topic(PausableTopic.class).pause()).isFalse(); // already paused
 
         assertThat(admin.topics())
             .filteredOn(t -> t.name().equals("admin-pausable"))
@@ -176,10 +176,10 @@ class AdminAndSqlCompletenessTest {
         ext.varde().push(TaskDraft.of(PausableTopic.class, "p-1", "held"));
         sleep(120);
         assertThat(pausableHandled).isEmpty();
-        assertThat(admin.stats(PausableTopic.class).ready()).isEqualTo(1);
+        assertThat(admin.topic(PausableTopic.class).stats().ready()).isEqualTo(1);
 
-        assertThat(admin.resume(PausableTopic.class)).isTrue();
-        assertThat(admin.resume(PausableTopic.class)).isFalse(); // already resumed
+        assertThat(admin.topic(PausableTopic.class).resume()).isTrue();
+        assertThat(admin.topic(PausableTopic.class).resume()).isFalse(); // already resumed
         ext.awaitIdle(PausableTopic.class, Duration.ofSeconds(5));
         assertThat(pausableHandled).containsExactly("held");
     }
@@ -191,8 +191,8 @@ class AdminAndSqlCompletenessTest {
             .delay(Duration.ofHours(2))
             .build());
 
-        assertThat(ext.varde().admin().stats(DelayedTopic.class).scheduled()).isEqualTo(1);
-        assertThat(ext.varde().admin().runNow(res.taskId())).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(DelayedTopic.class).stats().scheduled()).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(res.taskId()).runNow()).isEqualTo(1);
 
         ext.awaitIdle(DelayedTopic.class, Duration.ofSeconds(5));
         assertThat(delayedHandled).containsExactly("soon");
@@ -202,11 +202,11 @@ class AdminAndSqlCompletenessTest {
     void reviveWithPayloadEditsDeadLetterAndRejectsWrongTopic() {
         PushResult bad = ext.varde().push(TaskDraft.of(EditableTopic.class, "e-1", "bad"));
         ext.awaitIdle(EditableTopic.class, Duration.ofSeconds(5));
-        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).hasSize(1);
+        assertThat(ext.varde().admin().topic(EditableTopic.class).deadLetters(5)).hasSize(1);
 
         // Wrong topic returns empty without touching the dead letter
         assertThat(ext.varde().admin().reviveWithPayload(PausableTopic.class, bad.taskId(), "fixed")).isEmpty();
-        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).hasSize(1);
+        assertThat(ext.varde().admin().topic(EditableTopic.class).deadLetters(5)).hasSize(1);
 
         // Correct topic edits payload & revives
         Optional<Long> revivedId = ext.varde().admin().reviveWithPayload(EditableTopic.class, bad.taskId(), "fixed");
@@ -214,7 +214,7 @@ class AdminAndSqlCompletenessTest {
 
         ext.awaitIdle(EditableTopic.class, Duration.ofSeconds(5));
         assertThat(editableHandled).containsExactly("fixed");
-        assertThat(ext.varde().admin().deadLetters(EditableTopic.class, 5)).isEmpty();
+        assertThat(ext.varde().admin().topic(EditableTopic.class).deadLetters(5)).isEmpty();
     }
 
     @Test
@@ -226,7 +226,7 @@ class AdminAndSqlCompletenessTest {
         try {
             assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().activeTasks(ActiveInspectTopic.class, 10);
+            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().topic(ActiveInspectTopic.class).activeTasks(10);
             assertThat(active).hasSize(1);
             assertThat(active.getFirst().taskId()).isEqualTo(p2.taskId());
 

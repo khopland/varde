@@ -149,8 +149,8 @@ class VardeTesterAssertionsTest {
         }
 
         assertThat(tester().step(OrdersTopic.class)).isEqualTo(2);
-        assertThat(ext.varde().admin().stats(OrdersTopic.class).ready()).isEqualTo(3);
-        assertThat(ext.varde().admin().stats(ShipTopic.class).ready()).isEqualTo(2);
+        assertThat(ext.varde().admin().topic(OrdersTopic.class).stats().ready()).isEqualTo(3);
+        assertThat(ext.varde().admin().topic(ShipTopic.class).stats().ready()).isEqualTo(2);
         assertThat(handled).hasSize(2);
 
         assertThat(tester().step(OrdersTopic.class)).isEqualTo(2);

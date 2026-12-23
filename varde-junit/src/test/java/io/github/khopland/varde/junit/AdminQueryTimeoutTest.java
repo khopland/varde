@@ -36,14 +36,14 @@ class AdminQueryTimeoutTest {
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             conn.setAutoCommit(false);
             st.execute("LOCK TABLE " + ext.varde().schema() + ".run_queue IN ACCESS EXCLUSIVE MODE");
-            assertThatThrownBy(() -> impatient.stats(SlowTopic.class)).isInstanceOf(VardeException.class);
-            assertThatThrownBy(() -> impatient.cancel(pushed.taskId())).isInstanceOf(VardeException.class);
+            assertThatThrownBy(() -> impatient.topic(SlowTopic.class).stats()).isInstanceOf(VardeException.class);
+            assertThatThrownBy(() -> impatient.tasks(pushed.taskId()).cancel()).isInstanceOf(VardeException.class);
             conn.rollback();
         }
 
-        assertThat(impatient.stats(SlowTopic.class).ready()).isEqualTo(1);
+        assertThat(impatient.topic(SlowTopic.class).stats().ready()).isEqualTo(1);
         assertThat(impatient.indexStats()).isNotEmpty();
-        assertThat(impatient.cancel(pushed.taskId())).isEqualTo(1);
+        assertThat(impatient.tasks(pushed.taskId()).cancel()).isEqualTo(1);
     }
 
     @Test

@@ -148,7 +148,7 @@ class VardeResilienceAndLongRunningTest {
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Request cancellation while running -> delivered on next nodeTick
-        assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(res.taskId()).cancel()).isEqualTo(1);
         assertThat(cancelObserved.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(handlerSawCancel.get()).isTrue();
     }
@@ -159,12 +159,12 @@ class VardeResilienceAndLongRunningTest {
         assertThat(retryFirstStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Mark cancel_requested_at on the active task, then let attempt 1 fail -> M4 honors cancellation!
-        assertThat(ext.varde().admin().cancel(res.taskId())).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(res.taskId()).cancel()).isEqualTo(1);
         proceedRetry.countDown();
 
         ext.awaitIdle(RetryCancelTopic.class, Duration.ofSeconds(5));
         assertThat(retryAttempts.get()).isEqualTo(1);
-        var outcomes = ext.varde().admin().recentOutcomes(RetryCancelTopic.class, 5);
+        var outcomes = ext.varde().admin().topic(RetryCancelTopic.class).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(io.github.khopland.varde.VardeAdmin.Outcome.CANCELLED);
     }

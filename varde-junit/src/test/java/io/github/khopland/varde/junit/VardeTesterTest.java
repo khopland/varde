@@ -166,14 +166,14 @@ class VardeTesterTest {
             st.execute("INSERT INTO varde.tester_companion VALUES (1)");
         }
         try {
-            admin.pause(AlwaysDeadTopic.class);
+            admin.topic(AlwaysDeadTopic.class).pause();
             ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "before-reset", "x"));
             List<String> steps = new CopyOnWriteArrayList<>();
             tester.addResetHook(() -> {
-                steps.add("reset:ready=" + admin.stats(AlwaysDeadTopic.class).ready());
+                steps.add("reset:ready=" + admin.topic(AlwaysDeadTopic.class).stats().ready());
                 tester.wipeTables(List.of("tester_companion_child", "tester_companion"));
             });
-            tester.addAfterResetHook(() -> steps.add("after:ready=" + admin.stats(AlwaysDeadTopic.class).ready()));
+            tester.addAfterResetHook(() -> steps.add("after:ready=" + admin.topic(AlwaysDeadTopic.class).stats().ready()));
 
             tester.reset();
 
@@ -201,21 +201,21 @@ class VardeTesterTest {
         ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "d-1", "boom"));
         tester.drain(AlwaysDeadTopic.class);
         // Pause before draining: drainOnly releases its hold on Step2Topic when it returns
-        admin.pause(Step2Topic.class);
+        admin.topic(Step2Topic.class).pause();
         ext.varde().push(TaskDraft.of(Step1Topic.class, "s-1", "one"));
         tester.drainOnly(Step1Topic.class);
         ext.varde().push(TaskDraft.builder(RetryDelayTopic.class, "later").payload("x").delay(Duration.ofDays(2)).build());
         tester.deliverTwice(Step1Topic.class);
-        assertThat(admin.stats(AlwaysDeadTopic.class).deadLetter()).isEqualTo(1);
-        assertThat(admin.stats(Step2Topic.class).ready()).isEqualTo(1);
+        assertThat(admin.topic(AlwaysDeadTopic.class).stats().deadLetter()).isEqualTo(1);
+        assertThat(admin.topic(Step2Topic.class).stats().ready()).isEqualTo(1);
         assertThat(ext.clockOffset()).isPositive();
 
         tester.reset();
 
         for (Class<? extends TopicHandler<String>> topic : List.of(
             RetryDelayTopic.class, AlwaysDeadTopic.class, Step1Topic.class, Step2Topic.class)) {
-            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
-            assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
+            assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
         assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
         assertThat(tester.captured()).isEmpty();
@@ -259,7 +259,7 @@ class VardeTesterTest {
         assertThat(deadStats.ready()).isZero();
         assertThat(deadStats.scheduled()).isZero();
 
-        ext.varde().admin().pause(Step2Topic.class);
+        ext.varde().admin().topic(Step2Topic.class).pause();
         ext.varde().push(TaskDraft.of(Step2Topic.class, "p-1", "held"));
         VardeAdmin.TopicStats pausedStats = ext.tester().drain(Step2Topic.class, Duration.ofSeconds(5));
         assertThat(pausedStats.ready()).isEqualTo(1);
@@ -275,7 +275,7 @@ class VardeTesterTest {
 
             assertThat(step1Handled).containsExactly("one");
             assertThat(step2Handled).isEmpty();
-            assertThat(ext.varde().admin().stats(Step2Topic.class).ready()).isEqualTo(1);
+            assertThat(ext.varde().admin().topic(Step2Topic.class).stats().ready()).isEqualTo(1);
             tester.assertPushed(Step2Topic.class, 1);
             assertThat(tester.pushedPayloads(Step2Topic.class)).containsExactly("from-step-1:one");
         }

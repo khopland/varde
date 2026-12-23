@@ -59,7 +59,7 @@ class AttemptErrorHistoryTest {
         try (Varde varde = engine("ae-history-node", topic, fastRetries(3), failing)) {
             varde.start();
             long id = varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, "k", "x")).taskId();
-            TestDb.await(() -> !varde.admin().deadLetters(topic, 5).isEmpty());
+            TestDb.await(() -> !varde.admin().topic(topic).deadLetters(5).isEmpty());
 
             List<AttemptError> history = varde.admin().attemptErrors(id);
             assertThat(history).extracting(AttemptError::attempt).containsExactly(3, 2, 1);
@@ -83,7 +83,7 @@ class AttemptErrorHistoryTest {
             varde.start();
             long ok = varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, "ok", "x")).taskId();
             long bad = varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, "bad", "x")).taskId();
-            TestDb.await(() -> !varde.admin().deadLetters(topic, 5).isEmpty() && varde.admin().find(ok).isEmpty());
+            TestDb.await(() -> !varde.admin().topic(topic).deadLetters(5).isEmpty() && varde.admin().find(ok).isEmpty());
 
             assertThat(varde.admin().attemptErrors(ok)).isEmpty();
             assertThat(varde.admin().attemptErrors(bad))
@@ -106,7 +106,7 @@ class AttemptErrorHistoryTest {
             TestDb.await(() -> varde.admin().attemptErrors(id).size() == 1);
             assertThat(varde.admin().attemptErrors(id).getFirst().trace()).isNull();
 
-            varde.admin().runNow(topic, id);
+            varde.admin().topic(topic).tasks(id).runNow();
             TestDb.await(() -> varde.admin().attemptErrors(id).size() == 2);
             assertThat(varde.admin().attemptErrors(id).getFirst().trace()).contains("IllegalStateException: run 2", getClass().getName());
         }

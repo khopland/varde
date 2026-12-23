@@ -164,23 +164,23 @@ class LaneBlockingTest {
         assertThat(state(suspendedS)).isEqualTo("suspended");
         assertThat(state(afterSuspendedS)).isEqualTo("succeeded");
 
-        // Unblock A via reviveDeadLetters: revived task (priority 1) runs BEFORE waitingA.
+        // Unblock A by reviving it: revived task (priority 1) runs BEFORE waitingA.
         failBoom.set(false);
-        assertThat(varde.admin().reviveDeadLetters(deadA)).isEqualTo(1);
+        assertThat(varde.admin().tasks(deadA).revive()).isEqualTo(1);
         ext.tester().drain(DeadOnlyTopic.class);
 
         assertThat(varde.admin().find(deadA)).isEmpty();
         assertThat(state(waitingA)).isEqualTo("succeeded");
         assertThat(handled).containsSubsequence("dead:A=boom", "dead:A=a2");
 
-        // Unblock C via discardDeadLetters.
+        // Unblock C by discarding it.
         failBoom.set(true);
         long deadC = varde.push(TaskDraft.of(DeadOnlyTopic.class, "C", "boom")).taskId();
         long waitingC = varde.push(TaskDraft.of(DeadOnlyTopic.class, "C", "c2")).taskId();
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(waitingC)).isEqualTo("ready");
 
-        assertThat(varde.admin().discardDeadLetters(deadC)).isEqualTo(1);
+        assertThat(varde.admin().tasks(deadC).discard()).isEqualTo(1);
         ext.tester().drain(DeadOnlyTopic.class);
         assertThat(state(waitingC)).isEqualTo("succeeded");
 
@@ -222,9 +222,9 @@ class LaneBlockingTest {
         assertThat(state(waitingD)).isEqualTo("ready");
         assertThat(state(otherB)).isEqualTo("succeeded");
 
-        // Unblock A via resumeSuspended: resumed task runs BEFORE waitingA.
+        // Unblock A by resuming it: resumed task runs BEFORE waitingA.
         suspendPark.set(false);
-        assertThat(varde.admin().resumeSuspended(suspA)).isEqualTo(1);
+        assertThat(varde.admin().tasks(suspA).resume()).isEqualTo(1);
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(suspA)).isEqualTo("succeeded");
         assertThat(state(waitingA)).isEqualTo("succeeded");
@@ -237,7 +237,7 @@ class LaneBlockingTest {
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(waitingC)).isEqualTo("ready");
 
-        assertThat(varde.admin().cancel(suspC)).isEqualTo(1);
+        assertThat(varde.admin().tasks(suspC).cancel()).isEqualTo(1);
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(suspC)).isEqualTo("cancelled");
         assertThat(state(waitingC)).isEqualTo("succeeded");
@@ -263,7 +263,7 @@ class LaneBlockingTest {
 
         // Dead letter D is still blocked until discarded.
         assertThat(state(waitingD)).isEqualTo("ready");
-        assertThat(varde.admin().discardDeadLetters(deadD)).isEqualTo(1);
+        assertThat(varde.admin().tasks(deadD).discard()).isEqualTo(1);
         ext.tester().drain(DeadAndSuspendedTopic.class);
         assertThat(state(waitingD)).isEqualTo("succeeded");
     }
@@ -310,7 +310,7 @@ class LaneBlockingTest {
             assertThat(upgraded.admin().find(waiting).orElseThrow().state()).isEqualTo("ready");
 
             // Discarding the dead letter wakes the live engine and unblocks waiting.
-            assertThat(upgraded.admin().discardDeadLetters(dead)).isEqualTo(1);
+            assertThat(upgraded.admin().tasks(dead).discard()).isEqualTo(1);
             awaitState(upgraded, waiting, "succeeded");
         }
     }

@@ -87,7 +87,7 @@ public final class FeedClient<E> {
     /** Stops reading, for good unless it is sought. */
     public void complete() {
         store.complete(feed.name(), partition, "COMPLETE", null);
-        feeds.engine().admin().cancel(feeds.keeper().polls(feed, partition));
+        feeds.engine().admin().tasks(feeds.keeper().polls(feed, partition)).cancel();
     }
 
     /** Reads now, new partitions too, rather than after the poll interval or a retry's backoff. */

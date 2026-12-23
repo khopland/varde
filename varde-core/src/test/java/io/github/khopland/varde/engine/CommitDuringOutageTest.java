@@ -75,8 +75,8 @@ class CommitDuringOutageTest {
             assertThat(isQueued(task)).isTrue();
             down.set(false);
             await(() -> !isQueued(task));
-            assertThat(events).anyMatch(TaskEvent.Completed.class::isInstance).noneMatch(TaskEvent.LostClaim.class::isInstance);
         }
+        assertThat(events).anyMatch(TaskEvent.Completed.class::isInstance).noneMatch(TaskEvent.LostClaim.class::isInstance);
         assertThat(runs).hasValue(1);
         assertThat(query(ds, "SELECT count(*) FROM written")).isEqualTo(writes ? 1 : 0);
     }

@@ -19,6 +19,7 @@ export const fixturesClient: ApiClient = {
     fixtures.getFixtureBatches().filter((b) => !runningOnly || b.state === 'OPEN' || b.state === 'SEALED'),
   batch: async (batchId) => found(fixtures.getFixtureBatches().find((b) => b.batchId === batchId) ?? null, 'batch'),
   cancelBatch: async (batchId) => ({ cancelled: fixtures.cancelFixtureBatch(batchId) }),
+  diagnosis: async () => fixtures.getFixtureDiagnosis(),
   indexStats: async () => fixtures.getFixtureIndexStats(),
 
   tasks: async (params) => fixtures.getFixtureTasks(params),

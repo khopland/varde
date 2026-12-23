@@ -5,6 +5,7 @@ import java.sql.Statement;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -132,7 +133,10 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             BatchInfo.State.class,
             TaskExplanation.class,
             TaskExplanation.Reason.class,
-            TaskExplanation.Cause.class
+            TaskExplanation.Cause.class,
+            Diagnosis.class,
+            Diagnosis.Finding.class,
+            Diagnosis.Problem.class
         );
 
         // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)

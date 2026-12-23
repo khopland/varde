@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -94,6 +95,10 @@ final class UiJson {
 
     static String topics(List<TopicRow> rows) {
         return write(rows);
+    }
+
+    static String diagnosis(Diagnosis diagnosis) {
+        return write(diagnosis);
     }
 
     static String explanation(TaskExplanation explanation) {

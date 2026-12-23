@@ -52,6 +52,10 @@ API is smaller, and the sections below say what replaces what is gone.
   statement that needs it, or if a newer version of Varde has changed the tables in a way that this one can't deal with. From
   0.3.0 on, `varde.schema_version` says so, so that a release and the one before it can run side by side. See
   [configuration](docs/configuration.md#upgrading).
+- `VardeAdmin.diagnose()` says what is wrong with the queue and what to do about it: topics that stand still and why, a
+  transaction that keeps Postgres from cleaning up, a connection pool that is too small, settings that differ between nodes,
+  notifications that don't arrive, and what it could not check. So do `GET /varde/admin/diagnose` and the dashboard's new
+  Diagnosis page. See [operations](docs/operations.md#something-is-wrong).
 - `VardeAdmin.explain(taskId)` says why a task does not run: no node handles its topic, the topic is paused, another task of
   its key runs or blocks the key, a rate limit holds it back, and so on. So do `GET /varde/admin/tasks/{id}/explain` and the
   dashboard. See [operations](docs/operations.md#why-doesnt-this-task-run).

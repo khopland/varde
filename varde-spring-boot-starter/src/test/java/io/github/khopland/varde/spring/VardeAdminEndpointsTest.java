@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -282,6 +284,15 @@ class VardeAdminEndpointsTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.count").value(3))
                     .andExpect(jsonPath("$.preview.length()").value(2));
+
+                mvc.perform(get("/varde/admin/diagnose")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.node").isNotEmpty())
+                    .andExpect(jsonPath("$.findings").isArray());
+                try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+                    st.execute("UPDATE varde.run_queue SET run_at = run_at - interval '5 minutes'");
+                }
+                mvc.perform(get("/varde/admin/diagnose"))
+                    .andExpect(jsonPath("$.findings[?(@.problem == 'TOPIC_PAUSED' && @.topic == 'bean-backlog')].advice").isNotEmpty());
 
                 Map<String, Object> actDryRun = actuator.action(
                     "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE);

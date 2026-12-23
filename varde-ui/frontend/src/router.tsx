@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
 import { AppShell } from '@/components/varde/AppShell';
 import { OverviewPage } from '@/pages/OverviewPage';
+import { DiagnosisPage } from '@/pages/DiagnosisPage';
 import { TopicsPage } from '@/pages/TopicsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { DagsPage } from '@/pages/DagsPage';
@@ -22,6 +23,12 @@ const overviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
   component: OverviewPage,
+});
+
+const diagnosisRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/diagnosis',
+  component: DiagnosisPage,
 });
 
 const topicsRoute = createRoute({
@@ -74,6 +81,7 @@ const clusterRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   overviewRoute,
+  diagnosisRoute,
   topicsRoute,
   tasksRoute,
   dagsRoute,

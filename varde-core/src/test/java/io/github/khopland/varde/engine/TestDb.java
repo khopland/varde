@@ -43,7 +43,7 @@ public final class TestDb {
     public static synchronized HikariDataSource createEmpty(int poolSize) throws SQLException, IOException {
         if (server == null) {
             server = EmbeddedPostgres.builder().setServerConfig("fsync", "off").setServerConfig("synchronous_commit", "off")
-                .setServerConfig("max_connections", "300").start();
+                .setServerConfig("max_connections", "300").setServerConfig("max_prepared_transactions", "5").start();
         }
         String name = "test" + DATABASES.incrementAndGet();
         try (Connection conn = server.getPostgresDatabase().getConnection(); Statement st = conn.createStatement()) {

@@ -93,6 +93,23 @@ export interface TaskDetail extends TaskSummary {
   completedAt: string | null;
 }
 
+/** Something that is wrong, or that could not be checked. */
+export interface Finding {
+  problem: string;
+  message: string;
+  advice: string;
+  topic: string | null;
+  taskId: number | null;
+  since: string | null;
+}
+
+/** What is wrong, as one node sees it. */
+export interface Diagnosis {
+  at: string;
+  node: string;
+  findings: Finding[];
+}
+
 /** One reason that the server gives for where a task is, such as that its topic is paused. */
 export interface TaskReason {
   cause: string;

@@ -58,7 +58,7 @@ final class WakeUpBus implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean listenFromPool;
     private volatile boolean listening;
-    private volatile boolean deaf;
+    private volatile @Nullable Deaf deaf;
     private volatile @Nullable Thread listener;
 
     /** @param listenUrl where to listen if it is not where {@code dataSource} connects to, which may be a pooler */
@@ -94,6 +94,13 @@ final class WakeUpBus implements AutoCloseable {
 
     /** Whether nothing arrives where it listens, or it can't connect to its own URL. */
     boolean isDeaf() {
+        return deaf != null;
+    }
+
+    /** Why nothing arrives, and what to do about it. */
+    record Deaf(String why, String advice) {}
+
+    @Nullable Deaf deaf() {
         return deaf;
     }
 
@@ -136,7 +143,7 @@ final class WakeUpBus implements AutoCloseable {
         }
         payloads.add(payload.toString());
         try {
-            EngineTx.<@Nullable Void>run(dataSource, true, new EngineTx.Attempt(), conn -> {
+            EngineTx.<@Nullable Void>run(dataSource::getConnection, true, new EngineTx.Attempt(), conn -> {
                 try (PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, p) FROM unnest(?::text[]) p WHERE p <> ''")) {
                     ps.setString(1, channel);
                     ps.setArray(2, conn.createArrayOf("text", payloads.toArray()));
@@ -161,7 +168,8 @@ final class WakeUpBus implements AutoCloseable {
             return DriverManager.getConnection(target.url(), target.properties());
         } catch (SQLException e) {
             if (ownUrl) {
-                warnDeaf("Can't connect to listenUrl (varde.listen-url in Spring): " + e.getMessage());
+                warnDeaf(new Deaf("Can't connect to listenUrl (varde.listen-url in Spring): " + e.getMessage(),
+                    "Check the URL, and that this node can reach Postgres there"));
                 throw e; // the pool is no way out: it is a pooler that made someone set the URL
             }
             if (TransientSql.isTransient(e)) {
@@ -189,7 +197,7 @@ final class WakeUpBus implements AutoCloseable {
                             PGNotification[] notes = pg.getNotifications(waitMs);
                             if (notes.length > 0 && !listening) {
                                 listening = true;
-                                deaf = false;
+                                deaf = null;
                                 onListening.run();
                             }
                             for (PGNotification note : notes) {
@@ -201,8 +209,9 @@ final class WakeUpBus implements AutoCloseable {
                             }
                             if (check && !listening) {
                                 // A pooler that gives each transaction another connection lets LISTEN through, but not what comes of it
-                                warnDeaf("No notifications arrive on the LISTEN connection. If PgBouncer or another pooler in transaction"
-                                    + " mode is in between, set listenUrl (varde.listen-url in Spring) to the JDBC URL of Postgres itself");
+                                warnDeaf(new Deaf("No notifications arrive on the LISTEN connection", "If PgBouncer or another pooler in"
+                                    + " transaction mode is in between, set listenUrl (varde.listen-url in Spring) to the JDBC URL of"
+                                    + " Postgres itself"));
                                 echo();
                             }
                             if (check || notes.length > 0) {
@@ -233,10 +242,11 @@ final class WakeUpBus implements AutoCloseable {
         scheduleFlush();
     }
 
-    private void warnDeaf(String why) {
-        if (!deaf) {
-            deaf = true;
-            log.warn("Until node {} hears from other nodes, it finds the tasks that they push by polling, every pollInterval. {}", nodeId, why);
+    private void warnDeaf(Deaf why) {
+        if (deaf == null) {
+            deaf = why;
+            log.warn("Until node {} hears from other nodes, it finds the tasks that they push by polling, every pollInterval. {}. {}",
+                nodeId, why.why, why.advice);
         }
     }
 

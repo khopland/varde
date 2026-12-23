@@ -9,6 +9,8 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
+import java.time.Duration;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -54,6 +56,22 @@ class UiUsersTest {
             }
         }
         assertThat(ext.varde().admin().find(id).orElseThrow().state()).isEqualTo("ready");
+    }
+
+    @Test
+    void aViewerMaySeeWhatIsWrong() throws Exception {
+        long id = push("secret");
+        ext.varde().admin().topic("mail").pause("the ERP is down", "kari");
+        ext.advanceClock(Duration.ofMinutes(5));
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient viewer = new UiClient(server, "bob")) {
+                assertThat(viewer.get("/api/diagnose").body())
+                    .contains("\"problem\":\"TOPIC_PAUSED\"", "\"topic\":\"mail\"", "\"advice\":\"Resume the topic ")
+                    .contains("1 task waits on \\\"mail\\\", for 5 min (task " + id + "). The topic is paused by kari: the ERP is down")
+                    .doesNotContain("secret");
+            }
+        }
     }
 
     @Test

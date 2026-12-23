@@ -73,6 +73,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(flows, tables().feed(), tables().recurring(),
                 feedAdmin, call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
             case "health" -> UiAnswer.ok(UiJson.health(varde.health()));
+            case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));
             case "topics" -> UiAnswer.ok(UiJson.topics(topicSummaries()));
             case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.queueSnapshots()));
             case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.indexStats()));

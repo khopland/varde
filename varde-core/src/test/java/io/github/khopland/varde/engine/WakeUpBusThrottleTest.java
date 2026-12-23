@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import java.lang.reflect.Proxy;
+import java.net.URI;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -56,7 +57,7 @@ class WakeUpBusThrottleTest {
         try (Statement st = listener.createStatement()) {
             st.execute("LISTEN bus");
         }
-        bus = new WakeUpBus(ds, "bus", 42, true, false, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
+        bus = new WakeUpBus(ds, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
     }
 
     @AfterEach
@@ -150,8 +151,38 @@ class WakeUpBusThrottleTest {
         }
     }
 
+    @Test
+    void aConnectionThatTheNetworkDropsSilentlyIsReplaced() throws Exception {
+        URI database = URI.create(ds.getJdbcUrl().substring("jdbc:".length()));
+        try (SilentNetwork network = new SilentNetwork(database.getPort()); HikariDataSource through = new HikariDataSource()) {
+            through.setJdbcUrl("jdbc:postgresql://localhost:" + network.port() + database.getPath());
+            through.setUsername("postgres");
+            through.setMaximumPoolSize(1);
+            WakeUpBus other = listening(through, "far", Duration.ofMillis(100));
+            assertThat(other.usesDirectListenConnection()).isTrue();
+            network.drop();
+            TestDb.await(() -> {
+                notify("far", "7:5");
+                return woken.contains("5");
+            });
+            other.close();
+        }
+    }
+
+    private static void notify(String channel, String payload) {
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("NOTIFY " + channel + ", '" + payload + "'");
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private WakeUpBus listening(DataSource dataSource, String channel) throws InterruptedException {
-        WakeUpBus other = new WakeUpBus(dataSource, channel, 43, false, true, scheduler, (_, topic) -> woken.add("" + topic), () -> { });
+        return listening(dataSource, channel, WakeUpBus.LISTEN_CHECK);
+    }
+
+    private WakeUpBus listening(DataSource dataSource, String channel, Duration check) throws InterruptedException {
+        WakeUpBus other = new WakeUpBus(dataSource, channel, 43, false, true, check, scheduler, (_, topic) -> woken.add("" + topic), () -> { });
         TestDb.await(other::isListening);
         return other;
     }

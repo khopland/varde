@@ -43,6 +43,8 @@ final class WorkflowFailureTest {
 
     interface Paying extends WorkflowSpec<String, String> {}
 
+    interface Checked extends WorkflowSpec<String, String> {}
+
     interface Parent extends WorkflowSpec<String, String> {}
 
     interface Twins extends WorkflowSpec<String, String> {}
@@ -145,6 +147,14 @@ final class WorkflowFailureTest {
                     }
                 })
                 .returns((_, _) -> "paid"),
+            Workflow.forSpec(Checked.class)
+                .transactVoid("insert", (conn, _, _) -> {
+                    call("insert");
+                    try (Statement st = conn.createStatement()) {
+                        st.execute("INSERT INTO checked VALUES (1)");
+                    }
+                }).retry(RetryPolicy.exponential(Duration.ofSeconds(10), Duration.ofMinutes(1)).attempts(3))
+                .returns((_, _) -> "inserted"),
             Workflow.forSpec(Parent.class)
                 .child("call", Child.class, ChildOptions.defaults().businessKey("shared"), (run, _) -> run.input())
                 .returns(String.class),
@@ -302,6 +312,20 @@ final class WorkflowFailureTest {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString(1)).isEqualTo("a");
         }
+    }
+
+    @Test
+    void aCommitThatFailsCountsAsAnAttempt() throws Exception {
+        execute("CREATE TABLE checked (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)");
+        execute("INSERT INTO checked VALUES (1)");
+        RunHandle<String> run = workflows.start(Checked.class, "k", "x");
+        for (int failures = 1; failures < 3; failures++) {
+            tester().drive(run);
+            assertThat(workflows.admin().run(run.id()).orElseThrow().failedActivations()).isEqualTo(failures);
+            ext.tester().advanceClock(Duration.ofMinutes(2));
+        }
+        assertThat(tester().drive(run)).isEqualTo(RunStatus.FAILED);
+        assertThat(calls.get("insert")).hasValue(3);
     }
 
     private void execute(String sql) throws Exception {

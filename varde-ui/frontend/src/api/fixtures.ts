@@ -39,7 +39,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'orders.ingest',
     state: 'DONE',
     attempt: 1,
-    maxAttempts: 5,
     priority: 10,
     dedupKey: 'order-2026-88412',
     runAt: iso(-180),
@@ -57,7 +56,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'payments.authorize',
     state: 'DONE',
     attempt: 1,
-    maxAttempts: 5,
     priority: 10,
     dedupKey: 'pay-88412',
     runAt: iso(-173),
@@ -75,7 +73,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'inventory.reserve',
     state: 'RUNNING',
     attempt: 2,
-    maxAttempts: 5,
     priority: 5,
     dedupKey: 'inv-88412',
     runAt: iso(-15),
@@ -93,7 +90,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'shipping.quote',
     state: 'RETRY',
     attempt: 3,
-    maxAttempts: 5,
     priority: 0,
     dedupKey: 'ship-88412',
     runAt: iso(42),
@@ -111,7 +107,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'invoices.pdf',
     state: 'FAILED',
     attempt: 5,
-    maxAttempts: 5,
     priority: 0,
     dedupKey: 'inv-pdf-88390',
     runAt: iso(-600),
@@ -129,7 +124,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'notifications.email',
     state: 'READY',
     attempt: 0,
-    maxAttempts: 3,
     priority: 0,
     dedupKey: 'mail-88412',
     runAt: iso(-4),
@@ -147,7 +141,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'ledger.reconcile',
     state: 'FAILED',
     attempt: 4,
-    maxAttempts: 4,
     priority: 15,
     dedupKey: 'reconcile-2026-04-20',
     runAt: iso(-1200),
@@ -165,7 +158,6 @@ const fixtureTasksData: TaskDetail[] = [
     topic: 'notifications.email',
     state: 'READY',
     attempt: 0,
-    maxAttempts: 3,
     priority: 0,
     dedupKey: null,
     runAt: iso(-1),
@@ -407,9 +399,9 @@ const fixtureNodes: NodeSummary[] = [
 ];
 
 const fixtureIndexStats: IndexStats[] = [
-  { indexName: 'varde_run_queue_idx', tableName: 'varde.task', indexBytes: 18_432_000, tableBytes: 142_000_000, valid: true },
-  { indexName: 'varde_task_dedup_idx', tableName: 'varde.task', indexBytes: 24_576_000, tableBytes: 142_000_000, valid: true },
-  { indexName: 'varde_task_root_idx', tableName: 'varde.task', indexBytes: 9_216_000, tableBytes: 142_000_000, valid: true },
+  { indexName: 'run_queue_ready_idx', indexBytes: 18_432_000, estimatedBloat: 0.08, valid: true },
+  { indexName: 'run_queue_pkey', indexBytes: 24_576_000, estimatedBloat: 0.46, valid: true },
+  { indexName: 'run_queue_scheduled_idx', indexBytes: 9_216_000, estimatedBloat: 0, valid: true },
 ];
 
 const fixtureSnapshots: SnapshotPoint[] = Array.from({ length: 24 }, (_, i) => {

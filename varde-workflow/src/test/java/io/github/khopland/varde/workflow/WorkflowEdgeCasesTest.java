@@ -1,5 +1,8 @@
 package io.github.khopland.varde.workflow;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -241,5 +244,23 @@ final class WorkflowEdgeCasesTest {
             ext.tester().awaitIdle();
         }
         assertThat(feedSent).containsExactly("emitted:ok");
+    }
+
+    @Test
+    void expiredRunsAreDeletedHoweverManyThereAre() throws Exception {
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute("INSERT INTO varde.workflow_run (id, workflow_name, business_key, version, outcome, status, expires_at,"
+                + " input_type, input, updated_at) SELECT gen_random_uuid(), 'x', 'old' || i, 1, 3, 3, now() - interval '1 day', 'text',"
+                + " '\\x00', now() FROM generate_series(1, 2500) i");
+            ext.tester().advanceClock(Duration.ofMinutes(2)); // to the first time that a node looks
+            for (int message = 0; message < 3; message++) {
+                workflows.start(AwaitAnyFlow.class, "k" + message, "x");
+                WorkflowTester.of(workflows, ext.tester()).driveAll();
+            }
+            try (ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.workflow_run WHERE workflow_name = 'x'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getInt(1)).isZero();
+            }
+        }
     }
 }

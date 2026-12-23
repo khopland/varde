@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.Statement;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -124,7 +125,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             VardeAdmin.ReplayResult.class,
             VardeAdmin.AttemptError.class,
             VardeAdmin.AttemptKind.class,
-            VardeAdmin.IndexStats.class
+            VardeAdmin.IndexStats.class,
+            BatchInfo.class,
+            BatchInfo.State.class
         );
 
         // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)

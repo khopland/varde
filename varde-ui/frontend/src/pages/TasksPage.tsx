@@ -320,7 +320,7 @@ export function TasksPage() {
                       <StatusBadge state={t.state} />
                     </TableCell>
                     <TableCell className="font-mono tabular-nums text-muted-foreground">
-                      {t.attempt}/{t.maxAttempts}
+                      {t.attempt}
                     </TableCell>
                     <TableCell className="max-w-xs">
                       {t.lastError ? (

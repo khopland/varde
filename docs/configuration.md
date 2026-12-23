@@ -71,7 +71,7 @@ A name or pattern that matches no topic fails at startup, as it does for feeds a
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions, and to delete old deduplication keys, replays and published events |
 | `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
 | `varde.workflow.enabled` | `true` | Configure `VardeWorkflows` |
-| `varde.workflow.run-prune-interval` | `1h` | How often expired runs are deleted |
+| `varde.workflow.run-prune-interval` | `1h` | How often a node looks for expired runs, which it then deletes 1,000 at a time |
 | `varde.workflow.defaults.*`, `varde.workflow.workflows.<name>.*` | unset | `concurrency`, `batch-size`, `step-concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
 
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeFeedProperties`

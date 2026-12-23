@@ -74,7 +74,6 @@ export interface TaskSummary {
   topic: string;
   state: TaskState;
   attempt: number;
-  maxAttempts: number;
   priority: number;
   dedupKey: string | null;
   runAt: string;
@@ -109,9 +108,9 @@ export interface RateLimitEntry {
 
 export interface IndexStats {
   indexName: string;
-  tableName: string;
   indexBytes: number;
-  tableBytes: number;
+  /** The share of the index that its entries do not explain, from 0 to 1. */
+  estimatedBloat: number;
   valid: boolean;
 }
 

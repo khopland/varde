@@ -56,12 +56,15 @@ final class Engine implements Backend {
         return store.prune(now(), PRUNE_AT_ONCE);
     }
 
+    /** Deletes some expired runs. While there are more, the next messages go on with it, so that none has to wait long. */
     void pruneIfDue() {
         Instant now = now();
         Instant due = nextPrune.get();
         if (!now.isBefore(due) && nextPrune.compareAndSet(due, now.plus(pruneInterval))) {
             try {
-                prune();
+                if (prune() == PRUNE_AT_ONCE) {
+                    nextPrune.set(now);
+                }
             } catch (RuntimeException e) {
                 log.debug("Could not delete expired workflow runs", e);
             }

@@ -1,12 +1,17 @@
 package io.github.khopland.varde.spring;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+
+import io.github.khopland.varde.BatchInfo;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
@@ -124,7 +129,10 @@ class VardeRuntimeHintsTest {
             VardeWorkflowAdminController.ResetRequest.class.getName());
     }
 
-    /** Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count. */
+    /**
+     * Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count, and
+     * the records of the core that the dashboard server writes as they are.
+     */
     @Test
     void registersEveryJsonRecordOfTheAdminControllersAndTheDashboard() throws ClassNotFoundException {
         RuntimeHints hints = registerHints();
@@ -144,7 +152,16 @@ class VardeRuntimeHintsTest {
                 }
             }
         }
+        for (Method method : Class.forName("io.github.khopland.varde.ui.UiJson").getDeclaredMethods()) {
+            for (Type parameter : method.getGenericParameterTypes()) {
+                Type type = parameter instanceof ParameterizedType list ? list.getActualTypeArguments()[0] : parameter;
+                if (type instanceof Class<?> written && written.isRecord()) {
+                    records.add(written.getName());
+                }
+            }
+        }
         assertThat(records).contains(
+            BatchInfo.class.getName(),
             VardeAdminController.DiscardDeadLettersRequest.class.getName(),
             VardeFeedAdminController.SeekRequest.class.getName(),
             VardeFeedAdminController.ReplayRequest.class.getName(),

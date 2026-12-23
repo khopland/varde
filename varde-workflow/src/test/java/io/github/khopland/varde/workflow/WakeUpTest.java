@@ -1,10 +1,16 @@
 package io.github.khopland.varde.workflow;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -23,9 +29,14 @@ final class WakeUpTest {
     interface RaceFlow extends WorkflowSpec<String, String> {}
     interface CountFlow extends WorkflowSpec<Integer, Integer> {}
     interface WindowFlow extends WorkflowSpec<String, String> {}
+    interface FailOnceFlow extends WorkflowSpec<String, String> {}
 
     /** Runs once, when the run with the key "b" looks at a signal. */
     private final AtomicReference<Runnable> whenBLooks = new AtomicReference<>();
+
+    /** Runs once, when a message has been claimed but its run not yet loaded. */
+    private final AtomicReference<Runnable> whenClaimed = new AtomicReference<>();
+    private final AtomicInteger attempts = new AtomicInteger();
 
     private static final Workflow.Key<Integer> NUMBER = Workflow.Key.of("number", Integer.class);
 
@@ -49,11 +60,29 @@ final class WakeUpTest {
         Workflow.forSpec(WindowFlow.class)
             .configure(o -> o.keyUniqueness(KeyUniqueness.forDuration(Duration.ofHours(1))))
             .step("s", String.class, (run, _) -> run.input())
+            .returns(String.class),
+        Workflow.forSpec(FailOnceFlow.class)
+            .doStep("first", (_, _) -> {})
+            .step("fails", String.class, (run, _) -> {
+                if (attempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("simulated");
+                }
+                return run.input();
+            })
             .returns(String.class));
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.codecs(new JacksonPayloadCodecs(JsonMapper.builder().build())).configure(workflows));
+        .configure(b -> b.codecs(new JacksonPayloadCodecs(JsonMapper.builder().build())).configure(workflows)
+            .observer(new VardeObserver() {
+                @Override
+                public void onEvent(TaskEvent event) {
+                    Runnable action = event instanceof TaskEvent.Claimed ? whenClaimed.getAndSet(null) : null;
+                    if (action != null) {
+                        action.run();
+                    }
+                }
+            }));
 
     @Test
     void aSignalIsDeliveredAtOnceWhenTheAwaitHasATimeout() {
@@ -96,6 +125,24 @@ final class WakeUpTest {
         assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
         assertThat(run.outcome()).contains(new RunOutcome.Completed<>(100));
         assertThat(workflows.engine().store.nextActivation(run.id())).isEqualTo(Instant.MAX);
+    }
+
+    @Test
+    void aRunGoesOnWhenItsNodeLostTheLeaseAndDoesNotKnowYet() {
+        WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
+        RunHandle<String> run = tester.start(FailOnceFlow.class, "k", "x");
+        whenClaimed.set(() -> { // another node has given the message back to the queue, so that it waits for the run again
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                assertThat(st.executeUpdate("UPDATE varde.run_queue SET stage = 0, node_id = NULL, lane_slot = NULL")).isOne();
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        tester.driveAll();
+        tester.advance(Duration.ofMinutes(1));
+        tester.driveAll();
+        assertThat(whenClaimed.get()).isNull();
+        assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
     }
 
     private long revision(RunHandle<?> run) {

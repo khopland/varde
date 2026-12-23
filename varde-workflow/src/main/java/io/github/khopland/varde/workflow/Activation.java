@@ -185,8 +185,11 @@ final class Activation<I, O> {
             }
             message.get().forEach(entry -> receive(messageId, entry));
             for (RunRow.Waiting other : row.waiting) {
-                Journal.decode(other.payload()).forEach(entry -> receive(other.task(), entry));
-                received.add(other.task());
+                // This message waits too if the node has lost its lease. It must stay: it is what wakes the run after a failure
+                if (other.task() != messageId) {
+                    Journal.decode(other.payload()).forEach(entry -> receive(other.task(), entry));
+                    received.add(other.task());
+                }
             }
             boolean early = row.startsAt != null && now().isBefore(row.startsAt);
             if (row.status == RunStatus.COMPENSATION_FAILED

@@ -71,6 +71,7 @@ class NodeOutageTest {
 
             await(varde::isHealthy);
             assertThat(varde.health().nodeId()).isGreaterThan(lost);
+            await(() -> !rejoins.isEmpty()); // the observer hears of it a moment after the node is healthy
             assertThat(rejoins).containsExactly(List.of(lost, varde.health().nodeId()));
             assertThat(count("SELECT cardinality(topics) FROM varde.node WHERE id = " + varde.health().nodeId())).isEqualTo(1);
             await(() -> interrupts.get() == 1 && starts.get() == 2);

@@ -88,10 +88,15 @@ final class EngineDiagnosis {
         List<Failed> failed = run(checks, found);
         List<Finding> findings = new ArrayList<>(found);
         List<Finding> pool = pool();
-        findings.addAll(pool);
-        if (!answered && pool.isEmpty()) {
-            findings.add(noDatabase(failed));
+        SQLException silence = answered || pool.isEmpty() ? null : PoolInfo.silence(engine.config.dataSource());
+        if (silence != null) { // calls that wait for an answer use up the pool, which is not what is wrong then
+            findings.add(noDatabase(silence));
+        } else if (!answered && pool.isEmpty()) {
+            RuntimeException error = failed.stream().map(Failed::error).filter(Objects::nonNull).findFirst().orElse(null);
+            SQLException unreachable = TransientSql.unreachable(error);
+            findings.add(noDatabase(unreachable != null ? unreachable : error));
         } else {
+            findings.addAll(pool);
             findings.addAll(node());
             findings.addAll(notifications());
             if (!failed.isEmpty()) {
@@ -141,11 +146,9 @@ final class EngineDiagnosis {
 
     // ---- this node ----
 
-    private Finding noDatabase(List<Failed> failed) {
-        RuntimeException error = failed.stream().map(Failed::error).filter(Objects::nonNull).findFirst().orElse(null);
-        SQLException unreachable = TransientSql.unreachable(error);
+    private Finding noDatabase(@Nullable Exception error) {
         return new Finding(Problem.DATABASE, "This node gets no answer from the database"
-            + (unreachable != null ? ": " + unreachable.getMessage() : error != null ? ": " + error.getMessage() : " within " + time(limits.time)),
+            + (error != null ? ": " + error.getMessage() : " within " + time(limits.time)),
             "Check that Postgres is running, has room for more connections, and can be reached from here. This node goes on by itself "
             + "once it gets an answer, so there is no need to restart it.", null, null, null);
     }

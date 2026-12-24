@@ -136,12 +136,12 @@ final class Committer<T> {
     private Turn turnAlone(List<ActiveTaskHandle<T>> done, @Nullable TaskContexts<T> contexts, int limit) {
         Turn turn = done.isEmpty() ? null : commit(done, contexts, limit);
         while (turn == null || (!turn.drained && turn.claimed.isEmpty())) {
-            if (limit == 0 || worker.isStopping()) {
+            if (limit == 0 || !worker.mayClaim()) {
                 return new Turn(List.of(), true, false);
             }
             Claim claim = claim(limit);
             try {
-                turn = turn(claim, engine.tx.retrying(true, worker::isStopping,
+                turn = turn(claim, engine.tx.retrying(true, () -> !worker.mayClaim(),
                     conn -> engine.tasks.commit(conn, List.of(), claim, worker.synchronousCommit && limitsKeys(claim))));
             } catch (VardeException e) {
                 if (!lostRace(e)) {
@@ -425,6 +425,11 @@ final class Committer<T> {
 
     private static VardeException claimLost(ActiveTaskHandle<?> task) {
         return new VardeException("Claim fenced: task " + task.id() + " is no longer owned by this node");
+    }
+
+    /** Gives up on tasks that finished after this node had lost its lease. */
+    void abandon(List<ActiveTaskHandle<T>> done) {
+        lost(done, System.nanoTime(), new VardeException("This node lost its lease before it could commit the task"));
     }
 
     private void lost(List<ActiveTaskHandle<T>> tasks, long start, Throwable cause) {

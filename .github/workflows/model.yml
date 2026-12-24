@@ -28,7 +28,7 @@ env:
 jobs:
   tlc:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +40,8 @@ jobs:
           - config: ClaimsLiveness.cfg
             tlc_args: '-lncheck final'
           - config: ClaimsLivenessRetry.cfg
+            tlc_args: '-lncheck final'
+          - config: ClaimsLivenessRejoin.cfg
             tlc_args: '-lncheck final'
           - config: ClaimsFair.cfg
             tlc_args: ''

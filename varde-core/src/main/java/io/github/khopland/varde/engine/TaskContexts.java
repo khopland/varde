@@ -99,27 +99,18 @@ final class TaskContexts<T> implements AutoCloseable {
         void run(BatchContext context) throws Exception;
     }
 
-    /** Runs a step on every context, the last one first when closing; only a fatal error gets out. */
+    /** Runs a step on every context, the last one first when closing. The outcome of the tasks stands, whatever it throws. */
     private void each(String name, Step step) {
         List<Map.Entry<BatchContextRegistration<?>, BatchContext>> contexts = new ArrayList<>(open.entrySet());
         if (name.equals("close")) {
             Collections.reverse(contexts);
         }
-        Error fatal = null;
         for (Map.Entry<BatchContextRegistration<?>, BatchContext> entry : contexts) {
             try {
                 step.run(entry.getValue());
             } catch (Throwable t) {
-                if (EngineSupport.isFatalError(t)) {
-                    fatal = (Error) t;
-                } else {
-                    VardeEngine.log.warn("BatchContext '{}' {}() failed on topic {}: {}",
-                        entry.getKey().name(), name, topic, t.getMessage(), t);
-                }
+                VardeEngine.log.warn("BatchContext '{}' {}() failed on topic {}", entry.getKey().name(), name, topic, t);
             }
-        }
-        if (fatal != null) {
-            throw fatal;
         }
     }
 }

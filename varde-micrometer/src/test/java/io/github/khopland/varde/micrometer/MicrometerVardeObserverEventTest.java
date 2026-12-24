@@ -48,6 +48,15 @@ class MicrometerVardeObserverEventTest {
     }
 
     @Test
+    void countsHowOftenTheNodeCameBackUnderANewId() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);
+        assertThat(registry.get("varde.node.rejoins").counter().count()).isZero();
+        observer.onRejoin(1, 2);
+        assertThat(registry.get("varde.node.rejoins").counter().count()).isEqualTo(1);
+    }
+
+    @Test
     void stepScopeRecordsPerStepTimerForOkAndError() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);

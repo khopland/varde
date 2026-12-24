@@ -192,6 +192,24 @@ final class VardeFeedsRobustnessTest {
     }
 
     @Test
+    void resettingAFeedResumesThePartitionsThatWerePausedOnTheirOwn() {
+        unreachable.reachable.set(true);
+        multiSource.addPartition("b");
+        multiSource.addPartition("c");
+        feeds.seedAllPartitions();
+        feeds.feed("multi").partition("b").pause("it failed", "varde-auto-stop");
+        feeds.feed("multi").partition("c").pause();
+
+        feeds.feed("multi").partition("b").reset();
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::paused).containsExactly(false, false, true);
+
+        feeds.feed("multi").pause();
+        feeds.feed("multi").reset();
+        assertThat(feeds.feed("multi").status().partitions()).extracting(PartitionStatus::paused).containsOnly(false);
+        assertThat(feeds.feed("multi").status().paused()).isFalse();
+    }
+
+    @Test
     void pausingAFeedFencesAPollAlreadyRunning() {
         String polls = "feed.hooked";
         hooked.items.add("m1");

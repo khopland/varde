@@ -28,7 +28,9 @@
 (*    dead nodes, fenced on (task_id, claims).                              *)
 (*  - a node loses its lease because it crashed, which ends its             *)
 (*    transaction, or because it was silent for too long; then its          *)
-(*    transaction and its attempts may still try to commit.                 *)
+(*    transaction and its attempts may still try to commit. It then gets a  *)
+(*    new lease, which is a new node to the others (NodeLease.rejoin), or   *)
+(*    finds that its lease still holds and has only dropped some attempts.  *)
 (*  - an operator revives and discards dead letters and resumes tasks.      *)
 (*                                                                          *)
 (* Time is abstract: a waiting task may become due at any moment.           *)
@@ -63,8 +65,10 @@ CONSTANTS
     LaneCheck,   \* TRUE = claim/lane_check.sql runs; FALSE shows what happens without
     Fair,        \* TRUE = Ordering.FAIR with maxConcurrencyPerKey = Cap; FALSE = Ordering.SINGULAR
     Cap,
+    Rejoins,     \* a node that lost its lease gets a new one
     PushesStop,  \* liveness only: the application eventually stops pushing
-    None         \* a model value: no lock holder, no node, no pending write
+    None,        \* a model value: no lock holder, no node, no pending write
+    Gone         \* a model value: the nodes of the past, whose leases have ended for good
 
 Prios == {0, 1}
 Ids == 1..MaxId
@@ -80,6 +84,7 @@ VARIABLES
     nextId,   \* task_id_seq
     lock,     \* row locks: id -> holder (node, pusher) or None
     alive,    \* node -> holds its lease
+    stale,    \* nodes whose transaction began under a lease before the one they hold
     crashes,
     lost,     \* number of lost answers
     pc,       \* node's transaction: "idle" | "settle" | "snap" | "pick" | "mark" | "check" | "commit"
@@ -98,7 +103,7 @@ VARIABLES
     pushing   \* the application still pushes
 
 txVars == <<pc, done, claims, cand, picked, marked, snap>>
-nodeVars == <<alive, crashes, lost, running, zombies>>
+nodeVars == <<alive, stale, crashes, lost, running, zombies>>
 pushVars == <<nextId, ppc, pend, pushing>>
 vars == <<rows, dl, settled, lock, nodeVars, txVars, pushVars, hsel, orderBad>>
 
@@ -167,6 +172,7 @@ Init ==
     /\ nextId = 1
     /\ lock = [i \in Ids |-> None]
     /\ alive = [n \in Nodes |-> TRUE]
+    /\ stale = {}
     /\ crashes = 0
     /\ lost = 0
     /\ pc = [n \in Nodes |-> "idle"]
@@ -252,7 +258,7 @@ BeginEnd(n, e, kind, claim) ==
     /\ done' = [done EXCEPT ![n] = [id |-> e.id, claims |-> e.claims, kind |-> kind]]
     /\ claims' = [claims EXCEPT ![n] = claim]
     /\ pc' = [pc EXCEPT ![n] = "settle"]
-    /\ UNCHANGED <<rows, dl, settled, lock, alive, crashes, lost, cand, picked, marked, snap, pushVars, hsel, orderBad>>
+    /\ UNCHANGED <<rows, dl, settled, lock, alive, stale, crashes, lost, cand, picked, marked, snap, pushVars, hsel, orderBad>>
 
 BeginClaim(n) ==
     /\ pc[n] = "idle"
@@ -273,13 +279,16 @@ Settle(n) ==
     /\ pc' = [pc EXCEPT ![n] = IF claims[n] THEN "snap" ELSE "commit"]
     /\ UNCHANGED <<rows, dl, settled, nodeVars, claims, cand, picked, marked, snap, pushVars, hsel, orderBad>>
 
+\* Whether n's transaction claims for the lease that n holds
+Holds(n) == alive[n] /\ n \notin stale
+
 \* The claim starts. It finds nothing when its node lost the lease.
 Snap(n) ==
     /\ pc[n] = "snap"
     /\ LET R == Ended(rows, done[n])
            D == EndedDl(dl, done[n])
        IN /\ snap' = [snap EXCEPT ![n] = R]
-          /\ cand' = [cand EXCEPT ![n] = IF alive[n] THEN InOrder(R, Candidates(R, D)) ELSE <<>>]
+          /\ cand' = [cand EXCEPT ![n] = IF Holds(n) THEN InOrder(R, Candidates(R, D)) ELSE <<>>]
     /\ pc' = [pc EXCEPT ![n] = "pick"]
     /\ UNCHANGED <<rows, dl, settled, lock, nodeVars, done, claims, picked, marked, pushVars, hsel, orderBad>>
 
@@ -361,6 +370,7 @@ Close(n, again) ==
     /\ picked' = [picked EXCEPT ![n] = {}]
     /\ marked' = [marked EXCEPT ![n] = <<>>]
     /\ snap' = [snap EXCEPT ![n] = <<>>]
+    /\ stale' = stale \ {n}
 
 \* The claim failed: a slot was taken, or a deadlock between two claims that wait for each other's slots
 Fail(n) ==
@@ -368,9 +378,10 @@ Fail(n) ==
     /\ \E t \in picked[n] \ DOMAIN marked[n] :
           LET k == rows[t].key IN SlotHeld(n, k, SlotFor(n, t)) \/ SlotOpen(n, k, SlotFor(n, t))
     /\ Close(n, done[n] /= None)
-    /\ UNCHANGED <<rows, dl, settled, nodeVars, pushVars, hsel, orderBad>>
+    /\ UNCHANGED <<rows, dl, settled, alive, crashes, lost, running, zombies, pushVars, hsel, orderBad>>
 
-\* With heard = FALSE the answer gets lost, so the node ends the attempt again and does not know what it claimed
+\* With heard = FALSE the answer gets lost, so the node ends the attempt again and does not know what it claimed. It runs
+\* nothing that it claimed under a lease it has lost (TopicWorker.start).
 Commit(n, heard) ==
     /\ pc[n] = "commit"
     /\ heard \/ lost < MaxLost
@@ -378,11 +389,11 @@ Commit(n, heard) ==
     /\ LET R == Ended(rows, done[n])
        IN rows' = [i \in DOMAIN R |->
               IF i \in picked[n]
-              THEN [R[i] EXCEPT !.st = "active", !.node = n, !.claims = @ + 1, !.slot = marked[n][i], !.coal = FALSE]
+              THEN [R[i] EXCEPT !.st = "active", !.node = IF n \in stale THEN Gone ELSE n, !.claims = @ + 1, !.slot = marked[n][i], !.coal = FALSE]
               ELSE R[i]]
     /\ dl' = EndedDl(dl, done[n])
     /\ settled' = IF done[n] /= None /\ done[n].kind = "complete" THEN settled \cup {done[n].id} ELSE settled
-    /\ running' = IF heard /\ alive[n] THEN running \cup {Exec(i, n, rows[i].claims + 1) : i \in picked[n]} ELSE running
+    /\ running' = IF heard /\ Holds(n) THEN running \cup {Exec(i, n, rows[i].claims + 1) : i \in picked[n]} ELSE running
     /\ Close(n, ~heard /\ done[n] /= None)
     /\ UNCHANGED <<alive, crashes, zombies, pushVars, hsel, orderBad>>
 
@@ -397,8 +408,25 @@ Crash(n, ends) ==
     /\ crashes' = crashes + 1
     /\ running' = {e \in running : e.node /= n}
     /\ zombies' = IF ends THEN zombies ELSE zombies \cup {e \in running : e.node = n}
-    /\ IF ends THEN Close(n, FALSE) ELSE UNCHANGED <<lock, txVars>>
+    /\ IF ends THEN Close(n, FALSE) ELSE UNCHANGED <<lock, txVars, stale>>
     /\ UNCHANGED <<rows, dl, settled, lost, pushVars, hsel, orderBad>>
+
+\* The node gets a new lease. What it claimed before belongs to a node of the past, also what its open transaction claims.
+Rejoin(n) ==
+    /\ Rejoins
+    /\ ~alive[n]
+    /\ alive' = [alive EXCEPT ![n] = TRUE]
+    /\ stale' = IF pc[n] = "idle" THEN stale ELSE stale \cup {n}
+    /\ rows' = [i \in DOMAIN rows |-> IF rows[i].node = n THEN [rows[i] EXCEPT !.node = Gone] ELSE rows[i]]
+    /\ UNCHANGED <<dl, settled, lock, crashes, lost, running, zombies, txVars, pushVars, hsel, orderBad>>
+
+\* The node was silent for so long that it did not commit an attempt, and then finds that it still holds its lease
+Abandon(e) ==
+    /\ e \in running
+    /\ lost < MaxLost
+    /\ lost' = lost + 1
+    /\ running' = running \ {e}
+    /\ UNCHANGED <<rows, dl, settled, lock, alive, stale, crashes, zombies, txVars, pushVars, hsel, orderBad>>
 
 Requeued(R, i) == [R EXCEPT ![i].st = "ready", ![i].node = None, ![i].slot = 0]
 
@@ -414,7 +442,7 @@ PutBackLost(n, i) ==
 
 RequeueSelect ==
     /\ hsel = {}
-    /\ hsel' = {<<i, rows[i].claims>> : i \in {j \in DOMAIN rows : rows[j].st = "active" /\ ~alive[rows[j].node]}}
+    /\ hsel' = {<<i, rows[i].claims>> : i \in {j \in DOMAIN rows : rows[j].st = "active" /\ (rows[j].node = Gone \/ ~alive[rows[j].node])}}
     /\ hsel' /= {}
     /\ UNCHANGED <<rows, dl, settled, lock, nodeVars, txVars, pushVars, orderBad>>
 
@@ -478,8 +506,9 @@ Next ==
           \/ BeginClaim(n)
           \/ TxStep(n)
           \/ Commit(n, FALSE)
-          \/ Crash(n, TRUE) \/ Crash(n, FALSE)
+          \/ Crash(n, TRUE) \/ Crash(n, FALSE) \/ Rejoin(n)
           \/ \E i \in Ids : PutBackLost(n, i)
+    \/ \E e \in running : Abandon(e)
     \/ RequeueSelect
     \/ \E h \in hsel : RequeueApply(h)
     \/ \E i \in Ids : Promote(i) \/ Resume(i) \/ Revive(i) \/ Discard(i)
@@ -513,7 +542,7 @@ TypeOK ==
     /\ DOMAIN rows \subseteq Ids
     /\ \A i \in DOMAIN rows :
           /\ rows[i].st \in {"ready", "active", "waiting", "suspended"}
-          /\ (rows[i].st = "active") <=> (rows[i].node \in Nodes)
+          /\ (rows[i].st = "active") <=> (rows[i].node \in Nodes \cup {Gone})
           /\ (rows[i].st = "active") <=> (rows[i].slot \in 1..Cap)
     /\ DOMAIN dl \subseteq Ids
     /\ \A n \in Nodes : DOMAIN marked[n] \subseteq picked[n] /\ \A i \in picked[n] : lock[i] = n

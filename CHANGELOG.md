@@ -46,6 +46,8 @@ API is smaller, and the sections below say what replaces what is gone.
   `TaskDraft.Builder.fairnessKey(key)`. `TopicOptions.Builder.maxConcurrencyPerKey(n)`
   (`varde.topics.<name>.max-concurrency-per-key`) caps how many tasks of one key run at once across all nodes. It is a
   stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
+- `VardeObserver.onRejoin(lostNodeId, nodeId)` and the counter `varde.node.rejoins` tell when a node lost its lease and came
+  back under a new id.
 - `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
   through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
 - `PublishedFeed.appendAll(events, key)` stores many events with one statement.
@@ -80,6 +82,14 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Changed
 
+- **A node that loses its lease comes back by itself.** After an outage of the database, or a pause, of about the length of
+  `nodeLease` (30 seconds), a node used to stop for good, so an application needed a restart. Now it renews the lease if no
+  other node has taken over, or else gets a new one under a new node id. Handlers that still run a task it has lost are
+  interrupted. See [operations](docs/operations.md#health).
+- `Varde.start()` works after `close()`, so a Spring context that is stopped and started again runs tasks, feeds, schedules
+  and workflows again. `VardeScheduler.start()` does too.
+- `varde-junit`: `VardeExtension.simulateLeaseLoss()` returns once the node is back under a new id. It used to leave the node
+  stopped.
 - A topic's finished tasks and its next claims share round trips to the database: what finishes while a few are on
   their way goes with the next one. Claims on `FIFO` topics no longer write an index entry, `SINGULAR` and `FAIR` claims
   no longer lease shards, and the retries, dead letters and successes of a batch share a statement.
@@ -314,6 +324,10 @@ API is smaller, and the sections below say what replaces what is gone.
 - An `Error`, such as a missing class, in a `RetentionPurgeCallback`, a feed source's `partitions()` or a
   `SchedulerObserver` stopped housekeeping, the search for new partitions or the schedules of that node until it was
   restarted, while its health was still `UP`. It is now handled like an exception, and they go on.
+- Running out of memory once, in a handler or anywhere else, stopped the worker, the heartbeats or the housekeeping that it hit
+  until a restart. They now go on.
+- `FeedClient.reset()` for a whole feed left partitions paused that had been paused on their own, or had stopped after an error,
+  though it said that it resumes them.
 - A feed handler that throws an `Error` shows as failing, with its message, and counts towards `poisonPolicy` and
   `maxConsecutiveFailures`. The entry used to be tried over and over without a trace in the feed's status.
 - An observer of feeds, schedules or workflows that throws no longer disturbs what it observes, as was already so for

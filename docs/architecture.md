@@ -46,7 +46,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `Committer` | Shares round trips between a topic's finished tasks and its next claims |
 | `FifoCursor` | Where the next claim on a `FIFO` topic starts |
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
-| `NodeLease` | Heartbeats, and fencing when they stop |
+| `NodeLease` | Heartbeats, fencing when they stop, and a new lease when they work again |
 | `WakeUpBus` | Wakes workers across nodes |
 | `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
 | `UnhandledTopics` | Finds tasks on topics that no node handles |
@@ -78,7 +78,9 @@ newer state, and puts such tasks back.
 
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, claims)`. If a node pauses, loses its lease and wakes up, its writes no longer
-match and change nothing. A node that can't renew its lease also fences itself.
+match and change nothing. A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps
+trying with every heartbeat. If its lease still holds when the database answers again, it goes on where it was. If not, it
+gets a new lease under a new id, interrupts what it was still running, and works on as a new node.
 
 **Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. If a hook or a push fails, the
 task is committed as failed in another. Everything else that

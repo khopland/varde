@@ -48,8 +48,11 @@ final class UnhandledTopics {
         return engine.db.sql(FIND).set("most", MOST);
     }
 
-    /** Warns about each topic once, until it is handled or empty again. */
+    /** Warns about each topic once, until it is handled or empty again. A node that starts isn't patient. */
     synchronized void warn(boolean patiently) {
+        if (!patiently) {
+            known.clear();
+        }
         List<Unhandled> found = engine.tx.auto(conn -> find().list(conn, Unhandled::read));
         known.retainAll(found.stream().map(Unhandled::topic).toList());
         String topics = found.stream().filter(t -> (!patiently || t.isProblem()) && known.add(t.topic))

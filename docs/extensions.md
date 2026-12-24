@@ -23,6 +23,9 @@ order matters).
 | `onStart(context)` / `onClose()` | Startup (before workers claim) and shutdown (after workers drain) | Creating state, background timers, accessing `dataSource()`, `clock()`, `varde()`, `admin()` |
 | `diagnostics()` | On `Varde.health()` | Informational key/value status under `VardeHealth.extensionDiagnostics()` |
 
+A `Varde` that is closed and started again calls `onStart` and `onClose` again, so `onStart` should not count on fresh fields.
+What an extension throws, also an `Error`, fails the task or claim at hand, and never stops a worker.
+
 ## Claim gates
 
 A `ClaimGate` throttles or pauses claiming without querying Postgres or touching manual operator pauses:

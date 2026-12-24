@@ -160,4 +160,23 @@ class VardeSchedulerControlsTest {
             observed.close();
         }
     }
+
+    @Test
+    void firesAgainAfterItWasClosedAndStarted() throws Exception {
+        scheduler.register(RecurringSchedule.fixedRate("often", CtrlTicksTopic.class, "k", "x", Duration.ofMillis(100)));
+        for (int run = 0; run < 2; run++) {
+            observerEvents.clear();
+            scheduler.start();
+            scheduler.start();
+            assertThat(scheduler.isRunning()).isTrue();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (observerEvents.isEmpty()) {
+                assertThat(System.nanoTime()).as("the schedule fires in run %d", run).isLessThan(deadline);
+                Thread.sleep(10);
+            }
+            scheduler.close();
+            scheduler.close();
+            assertThat(scheduler.isRunning()).isFalse();
+        }
+    }
 }

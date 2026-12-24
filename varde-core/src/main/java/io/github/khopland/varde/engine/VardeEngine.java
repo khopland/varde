@@ -182,26 +182,6 @@ public final class VardeEngine implements Varde {
         return testHooks.isHeld(topic);
     }
 
-    /** Stops this node, not others, from claiming the topic's tasks. Returns false if it runs none. */
-    public boolean pauseWorker(String topic) {
-        return setWorkerPaused(topic, true);
-    }
-
-    public boolean resumeWorker(String topic) {
-        return setWorkerPaused(topic, false);
-    }
-
-    private boolean setWorkerPaused(String topic, boolean paused) {
-        return onWorker(topic, worker -> {
-            worker.setPaused(paused);
-            return true;
-        }) != null;
-    }
-
-    public boolean isWorkerPaused(String topic) {
-        return Boolean.TRUE.equals(onWorker(topic, worker -> worker.paused));
-    }
-
     // ---- lifecycle ----
 
     @Override
@@ -216,7 +196,7 @@ public final class VardeEngine implements Varde {
 
     @Override
     public boolean isRunning() {
-        return lifecycle.started && !isStopping();
+        return lifecycle.started && mayClaim();
     }
 
     @Override
@@ -234,9 +214,13 @@ public final class VardeEngine implements Varde {
         return new EngineHealth(this).health();
     }
 
-    /** Whether workers should claim nothing more. */
+    /** Whether workers finish what they run, and claim nothing more. */
     boolean isStopping() {
-        return lifecycle.draining || closed || lease.isFenced();
+        return lifecycle.draining || closed;
+    }
+
+    boolean mayClaim() {
+        return !isStopping() && !lease.isFenced();
     }
 
     /** Whether the node is stopping and has interrupted the handlers that still ran. */

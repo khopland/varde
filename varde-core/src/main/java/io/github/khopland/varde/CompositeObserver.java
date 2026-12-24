@@ -47,6 +47,11 @@ record CompositeObserver(List<VardeObserver> observers) implements VardeObserver
     }
 
     @Override
+    public void onRejoin(long lostNodeId, long nodeId) {
+        rethrow(each(observers, observer -> observer.onRejoin(lostNodeId, nodeId)));
+    }
+
+    @Override
     public void onHousekeep(int promoted, int expiredTtl, int requeued) {
         rethrow(each(observers, observer -> observer.onHousekeep(promoted, expiredTtl, requeued)));
     }

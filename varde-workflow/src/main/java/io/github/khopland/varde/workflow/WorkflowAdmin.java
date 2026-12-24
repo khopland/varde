@@ -226,7 +226,7 @@ public final class WorkflowAdmin {
         });
     }
 
-    /** Changes the run and adds the messages that follow. Without messages for an open run, nothing has changed. */
+    /** Changes the run and adds the messages that follow. With the same status and no message, nothing has changed. */
     private boolean change(UUID runId, Predicate<RunStatus> possible, BiConsumer<RunRow, List<Message>> change) {
         Engine engine = workflows.engine();
         while (true) {
@@ -235,9 +235,10 @@ public final class WorkflowAdmin {
                 return false;
             }
             RunRow run = runs.getFirst();
+            RunStatus before = run.status;
             List<Message> messages = new ArrayList<>();
             change.accept(run, messages);
-            if (run.status.isOpen() && messages.isEmpty()) {
+            if (run.status == before && messages.isEmpty()) {
                 return false;
             }
             Instant now = engine.now();

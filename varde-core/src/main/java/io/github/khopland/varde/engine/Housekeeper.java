@@ -98,10 +98,9 @@ final class Housekeeper {
                 } else {
                     sleepMs = 0L;
                 }
-            } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
+            } catch (Throwable e) {
                 if (!engine.isStopping()) {
-                    VardeEngine.log.warn("Housekeeping failed: {}", t.toString());
+                    VardeEngine.log.warn("Housekeeping failed: {}", e.toString());
                 }
             }
             dueIn(Duration.ofMillis(sleepMs));
@@ -193,12 +192,14 @@ final class Housekeeper {
         attempt("Looking for unhandled topics", () -> engine.unhandled.warn(true));
     }
 
-    private static void attempt(String what, Runnable work) {
+    private void attempt(String what, Runnable work) {
+        if (engine.isStopping()) {
+            return;
+        }
         try {
             work.run();
-        } catch (Throwable t) { // a purge callback of the application may throw anything
-            EngineSupport.rethrowFatal(t);
-            VardeEngine.log.warn("{} failed: {}", what, t.toString());
+        } catch (Throwable e) {
+            VardeEngine.log.warn("{} failed: {}", what, e.toString());
         }
     }
 

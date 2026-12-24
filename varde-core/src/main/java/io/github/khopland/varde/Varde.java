@@ -29,7 +29,8 @@ public interface Varde extends AutoCloseable {
     /**
      * Freezes pre-start topic registrations, applies option defaults/overrides, validates
      * configuration fail-fast, runs schema migration (if enabled), registers this node, and starts
-     * heartbeats, housekeeper, extensions, and workers.
+     * heartbeats, housekeeper, extensions, and workers. Does nothing if this node runs already, and starts it
+     * again after a {@link #close()}, as a new node with the same topics.
      */
     void start();
 

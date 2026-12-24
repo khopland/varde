@@ -20,8 +20,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -33,7 +33,6 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.EncodedPusher;
-import io.github.khopland.varde.engine.EngineSupport;
 import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -74,13 +73,12 @@ public final class VardeScheduler implements AutoCloseable {
     private final Supplier<Duration> clockOffset;
     private final SchedulerObserver observer;
 
-    private final AtomicBoolean started = new AtomicBoolean();
-    private final AtomicBoolean closed = new AtomicBoolean();
     private final ReentrantLock fireLock = new ReentrantLock();
     private final ReentrantLock wakeLock = new ReentrantLock();
     private final Condition wakeCond = wakeLock.newCondition();
     private final AtomicLong wakeEpoch = new AtomicLong();
-    private volatile @Nullable Thread loopThread;
+    /** Null while the scheduler is stopped. */
+    private final AtomicReference<@Nullable Thread> loop = new AtomicReference<>();
 
     public VardeScheduler(
         DataSource dataSource,
@@ -107,20 +105,20 @@ public final class VardeScheduler implements AutoCloseable {
         this.observer = SchedulerObserver.composite(List.of(Objects.requireNonNull(observer, "observer")));
     }
 
+    /** Starts to fire schedules, also after a {@link #close()}. */
     public void start() {
-        if (!started.compareAndSet(false, true)) {
-            return;
+        Thread thread = Thread.ofVirtual().name("varde-scheduler").unstarted(this::runLoop);
+        if (loop.compareAndSet(null, thread)) {
+            thread.start();
         }
-        closed.set(false);
-        this.loopThread = Thread.ofVirtual().name("varde-scheduler").start(this::runLoop);
     }
 
     /** True after {@link #start()} and before {@link #close()}. */
     public boolean isRunning() {
-        return started.get() && !closed.get();
+        return loop.get() != null;
     }
 
-    /** Registers or updates a recurring schedule in {@code varde.schedule}, preserving headers (H-E). */
+    /** Registers or updates a recurring schedule in {@code varde.schedule}, preserving headers. */
     public <T> void register(RecurringSchedule<T> schedule) {
         Objects.requireNonNull(schedule, "schedule");
         PayloadCodec<T> codec = resolveCodec(schedule.payloadType());
@@ -179,7 +177,7 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     /**
-     * Deletes any schedules in {@code varde.schedule} whose name is NOT in {@code activeScheduleNames} (M-7).
+     * Deletes any schedules in {@code varde.schedule} whose name is NOT in {@code activeScheduleNames}.
      * Useful when opting into code-as-source-of-truth reconciliation.
      */
     public int pruneExcept(Collection<String> activeScheduleNames) {
@@ -394,7 +392,7 @@ public final class VardeScheduler implements AutoCloseable {
     /**
      * Executes one immediate fire pass synchronously (useful in tests after advancing clock).
      * Each row runs under its own JDBC {@link Savepoint} so one invalid or failing schedule
-     * backs off and never blocks healthy sibling schedules (M-5).
+     * backs off and never blocks healthy sibling schedules.
      */
     public int fireDueOnce() {
         return fireDue().fired();
@@ -490,7 +488,6 @@ public final class VardeScheduler implements AutoCloseable {
                             firedEvents.add(new FiredEvent(name, topicName, System.nanoTime() - rowStarted));
                             fired++;
                         } catch (Throwable rowErr) {
-                            EngineSupport.rethrowFatal(rowErr);
                             log.warn("Failed to fire schedule '{}' (backing off {}s): {}",
                                 name, ERROR_BACKOFF.toSeconds(), rowErr.getMessage());
                             conn.rollback(sp);
@@ -568,14 +565,11 @@ public final class VardeScheduler implements AutoCloseable {
         }
     }
 
-    /** M-6: Gracefully stops the scheduler loop without interrupting active JDBC socket I/O unless join times out. */
+    /** Gracefully stops the scheduler loop without interrupting active JDBC socket I/O unless join times out. */
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
+        Thread t = loop.getAndSet(null);
         wake();
-        Thread t = loopThread;
         if (t != null) {
             try {
                 t.join(SHUTDOWN_JOIN_TIMEOUT);
@@ -593,9 +587,14 @@ public final class VardeScheduler implements AutoCloseable {
         }
     }
 
+    /** Whether this thread is still the one that fires schedules. */
+    private boolean isMine() {
+        return loop.get() == Thread.currentThread();
+    }
+
     private void runLoop() {
         int contendedPasses = 0;
-        while (!closed.get()) {
+        while (isMine()) {
             // Read the wake epoch BEFORE querying so a register()/resume() racing with this pass cannot be missed.
             long seen = wakeEpoch.get();
             long sleepMs = MAX_SLEEP_MS;
@@ -614,10 +613,9 @@ public final class VardeScheduler implements AutoCloseable {
                     // One more, because the fraction was cut off: waking early would find nothing due
                     sleepMs = Math.clamp(untilNext + 1, MIN_SLEEP_MS, MAX_SLEEP_MS);
                 }
-            } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
-                if (!closed.get()) {
-                    log.warn("Recurring scheduler cycle failed: {}", t.toString());
+            } catch (Throwable e) {
+                if (isMine()) {
+                    log.warn("Recurring scheduler cycle failed: {}", e.toString());
                     sleepMs = 1_000L;
                 }
             }
@@ -625,7 +623,7 @@ public final class VardeScheduler implements AutoCloseable {
             long remaining = TimeUnit.MILLISECONDS.toNanos(sleepMs);
             wakeLock.lock();
             try {
-                while (remaining > 0 && wakeEpoch.get() == seen && !closed.get()) {
+                while (remaining > 0 && wakeEpoch.get() == seen && isMine()) {
                     remaining = wakeCond.awaitNanos(remaining);
                 }
             } catch (InterruptedException e) {

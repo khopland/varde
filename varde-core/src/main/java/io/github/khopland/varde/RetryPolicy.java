@@ -185,7 +185,7 @@ public record RetryPolicy(
     private static boolean passes(Predicate<? super Throwable> test, Throwable exception) {
         try {
             return test.test(exception);
-        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+        } catch (Throwable e) {
             log.warn("RetryPolicy classification predicate threw on {}; treating as non-match",
                 exception.getClass().getName(), e);
             return false;

@@ -6,8 +6,8 @@ on one thread; this model checks the races it cannot reach.
 
 It follows the statements in `varde-core/.../engine/sql`: plain and `COALESCE` pushes, the transaction that ends an attempt
 and claims the next tasks (`settle.sql` or `complete.sql`, then `singular.sql` or `fair.sql`, then `lane_check.sql`), the
-unique index `run_queue_lane_uq` that hands out the running slots of a key, lost answers, nodes that crash or only lose
-their lease, housekeeping, and an operator who revives, discards and resumes.
+unique index `run_queue_lane_uq` that hands out the running slots of a key, lost answers, nodes that crash, or that lose
+their lease and come back under a new id, housekeeping, and an operator who revives, discards and resumes.
 
 Claims also take an advisory lock per key. The model leaves it out, so it shows that the lock is not needed for safety: it
 sends concurrent claims to different keys, and keeps two claims from waiting for each other's slots.
@@ -29,15 +29,16 @@ moved later is a retry that waits and keeps its place, and one never claimed is 
 
 ```bash
 curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-java -cp tla2tools.jar tlc2.TLC -workers auto -config Claims.cfg Claims.tla              # SINGULAR, ~11M states
-java -cp tla2tools.jar tlc2.TLC -workers auto -config ClaimsLaneBlocking.cfg Claims.tla  # ~3M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config Claims.cfg Claims.tla              # SINGULAR, ~45M states
+java -cp tla2tools.jar tlc2.TLC -workers auto -config ClaimsLaneBlocking.cfg Claims.tla  # ~11M states
 java -cp tla2tools.jar tlc2.TLC -workers auto -config ClaimsFair.cfg Claims.tla          # ~13M states
-# A node that crashes, ~1.6M states, and retries, ~1.4M states
+# A node that crashes, ~1.6M states, retries, ~1.4M states, and a node that comes back, ~140,000 states
 java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLiveness.cfg Claims.tla
 java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLivenessRetry.cfg Claims.tla
+java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLivenessRejoin.cfg Claims.tla
 ```
 
-`.github/workflows/model.yml` runs all five when the model changes, and weekly.
+`.github/workflows/model.yml` runs all six when the model changes, and weekly.
 
 ## Counterexamples
 
@@ -45,3 +46,8 @@ java -cp tla2tools.jar tlc2.TLC -workers auto -lncheck final -config ClaimsLiven
   `DeadLetterBlocks`: a claim takes its snapshot, another task of the key is claimed, runs and becomes a dead letter, and
   then the claim takes the key's free slot. The unique index cannot see that, so `lane_check.sql` looks again with a new
   snapshot in the same transaction. `TaskStoreTest.aClaimDoesNotPassWhatBlockedTheKeyWhileItRan` replays it in Postgres.
+- **A node that goes on with what it claimed before it lost its lease.** If `Commit` hands the claimed tasks to a node that is
+  only alive, `alive[n]`, instead of one that still holds the lease it claimed under, `Holds(n)`, `Claims.cfg` violates
+  `ExecHeld`: the answer to a claim arrives after housekeeping has given the node's tasks to others, and the node runs them
+  all the same. So `TopicWorker` compares the id that a claim ran under with the node's id once the tasks are registered, and
+  drops the claim if they differ.

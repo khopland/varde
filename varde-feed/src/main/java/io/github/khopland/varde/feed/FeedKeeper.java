@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -17,7 +18,6 @@ import java.util.stream.Collectors;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.engine.EngineSupport;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -28,6 +28,8 @@ final class FeedKeeper {
 
     private static final int QUEUED_PAGE = 500;
     private static final int KEY_BATCHES = 20;
+    /** How long a start waits for the sources to answer. Those that take longer are read as soon as they do. */
+    private static final Duration START_WAIT = Duration.ofSeconds(30);
     private static final Logger log = LoggerFactory.getLogger(FeedKeeper.class);
 
     private final Collection<Feed<?>> feeds;
@@ -50,11 +52,13 @@ final class FeedKeeper {
         this.logs = logs;
     }
 
-    /** Returns once every partition that was found has a task. */
+    /** Returns once every partition that was found has a task, unless that takes too long. */
     void start() {
         thread.start();
         try {
-            seeded.await();
+            if (!seeded.await(START_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                log.warn("The sources of some feeds have not answered in {}; starting without waiting for them", START_WAIT);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -95,7 +99,6 @@ final class FeedKeeper {
         try {
             work.run();
         } catch (Throwable t) { // a source may throw anything
-            EngineSupport.rethrowFatal(t);
             log.warn("Failed to {}; trying again in {}", what, interval, t);
         }
     }

@@ -58,6 +58,12 @@ public interface VardeObserver {
 
     default void onHeartbeat(boolean alive, Duration duration) {}
 
+    /**
+     * This node lost its lease, for example because the database was out of reach for too long, and goes on as a new
+     * node. The tasks that it was running run again, here or elsewhere.
+     */
+    default void onRejoin(long lostNodeId, long nodeId) {}
+
     default void onHousekeep(int promoted, int expiredTtl, int requeued) {}
 
     @FunctionalInterface

@@ -12,6 +12,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
@@ -19,6 +21,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -162,6 +165,32 @@ class VardeSchedulerTest {
 
             holder.rollback();
             holder.setAutoCommit(true);
+            await(() -> nextFireAt("hourly").isAfter(Instant.now().plus(ext.clockOffset())));
+        }
+    }
+
+    @Test
+    void goesOnWhenTheDatabaseIsBack() throws Exception {
+        registerHourly("hourly");
+        ext.advanceClock(Duration.ofMinutes(61));
+        AtomicInteger refused = new AtomicInteger();
+        AtomicBoolean down = new AtomicBoolean(true);
+        DataSource failing = (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class}, (_, method, args) -> {
+                if (down.get()) {
+                    refused.incrementAndGet();
+                    throw new SQLException("Connection refused", "08001");
+                }
+                return method.invoke(ext.dataSource(), args);
+            });
+        try (VardeScheduler stubborn = scheduler(failing)) {
+            assertThatThrownBy(stubborn::list).isInstanceOf(VardeException.class).hasMessage("Failed to list schedules");
+            assertThatThrownBy(() -> stubborn.find("hourly")).isInstanceOf(VardeException.class)
+                .hasMessage("Failed to find schedule hourly");
+            refused.set(0);
+            stubborn.start();
+            await(() -> refused.get() > 1);
+            down.set(false);
             await(() -> nextFireAt("hourly").isAfter(Instant.now().plus(ext.clockOffset())));
         }
     }

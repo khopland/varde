@@ -207,6 +207,30 @@ task, by the topic's retry policy. To give up on such tasks at once instead, use
 Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same when a task is retried, and
 when a dead letter is revived. A replayed task has a new one, and so has one that is revived with another payload.
 
+### Timeouts and progress
+
+`executionTimeout(Duration.ofMinutes(2))` (`varde.topics.<name>.execution-timeout`) caps how long one handler execution may
+run. Past it, the handler's virtual thread is interrupted and the attempt fails with a `TaskTimeoutException`, which the
+topic's retry policy treats like any other failure: the task is tried again, or becomes a dead letter once its attempts are
+used up. Unlike `batchDeadline`, a handler can't extend it with `task.extendDeadline(...)`. To give up on a task that times
+out at once, use `RetryPolicy.standard().deadLetterAt(TaskTimeoutException.class)`. A handler that ignores the interrupt
+runs on until it returns, so pass it on to the calls that wait: most blocking calls in the JDK end with an
+`InterruptedException`.
+
+A handler that runs long can say how far it has come:
+
+```java
+for (int i = 0; i < rows.size(); i++) {
+    write(rows.get(i));
+    task.reportProgress(100 * (i + 1) / rows.size(), "row " + (i + 1) + " of " + rows.size());
+}
+```
+
+The latest report of each task is kept in memory, and the node sends those of all its running tasks with its next
+heartbeat, in one row of `varde.node`. So it is cheap enough to call in a loop, and writes nothing to the database per call or
+per task. `VardeAdmin` (`activeTasks`, `queuedTasks`), `/varde/admin/topics/{topic}/active` and the dashboard's running
+tasks show it: at once on the node that runs the task, a heartbeat later on the others. It is gone when the attempt ends.
+
 ### Shutdowns and outages
 
 A node that shuts down claims nothing more and gives its handlers `shutdownDrainTimeout` (30 seconds) to finish. Then it
@@ -227,6 +251,7 @@ be called more than once meanwhile, but their writes are committed once.
 | `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
+| `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
 | `retryPolicy` | `standard()` | See above |
 | `deadLetterAutoRevive` | unset | Automatically revive dead letters after a delay (`DeadLetterAutoRevive.after(...)` or `forever(...)`) |
 | `retention` | see below | How long finished tasks are kept |
@@ -363,7 +388,7 @@ next regular one after it is resumed. Without Spring, create a `VardeScheduler`.
 
 ## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
 
-All three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+The first three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
 `Varde.Builder.extension(...)`.
 
 ```java
@@ -396,12 +421,28 @@ Options:
 A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its
 own, and `health().extensionDiagnostics()` shows the state.
 
+A `DeadLetterGuard` pauses a topic when many of its tasks become dead letters in a short time, which usually means that
+something they all need is broken. The rest of the backlog then waits for an operator instead of dying too:
+
+```java
+DeadLetterGuard.builder().topics(PaymentsHandler.class)
+    .threshold(10)                          // 10 dead letters
+    .window(Duration.ofMinutes(1))          // within a minute pause the topic
+    .countWhen(e -> !(e instanceof ValidationException))
+    .build();
+```
+
+It pauses like `VardeAdmin.topic(...).pause(reason, by)`, so the pause holds on every node, the reason shows with the topic
+in `/varde/admin` and the dashboard, and the history says the guard did it. Resume the topic when the cause is fixed, and
+revive the dead letters. Each node counts the dead letters of the tasks that it ran, so with several nodes a node pauses the
+topic once it alone has seen `threshold` of them.
+
 A `PrioritizingTaskLimiter` shares a node-wide pool of worker permits across topics so batch or backfill topics cannot
 starve interactive ones on the same pod. Higher integer priorities take freed permits first, and `.reserve(minPriority,
 permits)` caps lower-priority topics to `maxPermits - permits` combined so high-priority tasks start immediately even
 when a backfill is running. `health().extensionDiagnostics()` shows current permit usage and waiters.
 
-Each of the three applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
+Each of them applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
 
 To write your own, implement `TopicExtension` (claim gates, interceptors, observers and batch contexts) and test it with

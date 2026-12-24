@@ -95,6 +95,24 @@ public interface Task<T> {
     Instant extendDeadline(Duration atLeast);
 
     /**
+     * Says how far the task has come, for operators: {@link TopicAdmin#activeTasks}, {@code /varde/admin} and
+     * the dashboard show it while the task runs. It is cheap enough to call in a loop. It is kept in memory, and the node
+     * sends the latest of each task it runs to the database with its next heartbeat, so other nodes see it a heartbeat
+     * later and it writes nothing per call. It is gone when the attempt ends.
+     *
+     * @param percent from 0 to 100
+     * @param detail what it does now, or null; cut to 200 characters
+     */
+    default void reportProgress(int percent, @Nullable String detail) {
+        new TaskProgress(percent, detail, Instant.EPOCH); // checks the arguments
+    }
+
+    /** What this attempt last said with {@link #reportProgress}, or null. */
+    default @Nullable TaskProgress progress() {
+        return null;
+    }
+
+    /**
      * Registers a JDBC callback executed inside the task's completion transaction (only on
      * {@link Decision#success()}). Follow-up work may also be staged via {@link #push} /
      * {@link #pushAll} / {@link #coalesce} from inside the hook (e.g. conditional fan-in triggers);

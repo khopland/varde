@@ -197,6 +197,7 @@ public class VardeProperties {
         private @Nullable Duration pollInterval;
         private @Nullable Duration listeningPollInterval;
         private @Nullable Duration batchDeadline;
+        private @Nullable Duration executionTimeout;
         private @Nullable Integer settingsVersion;
         private @Nullable Boolean startPaused;
         private @Nullable Boolean replaceable;
@@ -261,6 +262,15 @@ public class VardeProperties {
 
         public void setBatchDeadline(@Nullable Duration batchDeadline) {
             this.batchDeadline = batchDeadline;
+        }
+
+        /** A hard limit on one handler execution, which handlers cannot extend; see {@code TopicOptions.executionTimeout}. */
+        public @Nullable Duration getExecutionTimeout() {
+            return executionTimeout;
+        }
+
+        public void setExecutionTimeout(@Nullable Duration executionTimeout) {
+            this.executionTimeout = executionTimeout;
         }
 
         public @Nullable Integer getSettingsVersion() {
@@ -367,6 +377,9 @@ public class VardeProperties {
             }
             if (batchDeadline != null) {
                 b.batchDeadline(batchDeadline);
+            }
+            if (executionTimeout != null) {
+                b.executionTimeout(executionTimeout);
             }
             if (listeningPollInterval != null) {
                 b.listeningPollInterval(listeningPollInterval);

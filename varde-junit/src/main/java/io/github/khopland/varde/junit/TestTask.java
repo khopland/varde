@@ -22,6 +22,7 @@ import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.extension.SpecResolver.TopicDescriptor;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 
@@ -62,6 +63,7 @@ public final class TestTask<T> implements Task<T> {
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
+    private final AtomicReference<@Nullable TaskProgress> progress = new AtomicReference<>();
     private volatile boolean cancelRequested;
     private volatile @Nullable String outcomeStep;
 
@@ -336,6 +338,17 @@ public final class TestTask<T> implements Task<T> {
         }
         Instant wanted = clock.instant().plus(atLeast);
         return deadline.updateAndGet(cur -> wanted.isAfter(cur) ? wanted : cur);
+    }
+
+    /** Keeps the progress for {@link #progress()}, timed by {@link #withClock(InstantSource) the clock}. */
+    @Override
+    public void reportProgress(int percent, @Nullable String detail) {
+        progress.set(new TaskProgress(percent, detail, clock.instant()));
+    }
+
+    @Override
+    public @Nullable TaskProgress progress() {
+        return progress.get();
     }
 
     @Override

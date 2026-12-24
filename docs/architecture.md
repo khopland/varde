@@ -15,7 +15,7 @@ the class path. A new script takes the next free number across all modules.
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
 | `topic` | Each topic's settings (`settings`, JSONB) and live rate limit (`rate_limit`, JSONB) |
 | `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
-| `node` | One row per worker node, with its lease and the topics it runs |
+| `node` | One row per worker node, with its lease, the topics it runs, and what its running tasks last said about their progress |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.

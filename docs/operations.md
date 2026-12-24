@@ -69,8 +69,8 @@ admin.tasks(4711, 4712).cancel();
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
-| Run one again | `replay` (a finished task), `reviveWithPayload` (a dead letter, with another payload) |
-| Try a bulk action first | `count`, `preview`, `query` |
+| Run one again | `replay` (a finished task), [`reviveWithPayload`](#fix-a-dead-letters-payload) (a dead letter, with another payload) |
+| Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#fix-a-dead-letters-payload) (do dead letters' payloads still decode?) |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
 
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
@@ -141,6 +141,26 @@ while (admin.tasks(queued).reschedule(runAt) > 0) { }
 with `completedBetween` (or `completedAfter` and `completedBefore`). A filter that makes no sense for an action is refused,
 and so is a range whose lower bound is past its upper one.
 
+### Fix a dead letter's payload
+
+A dead letter whose payload is wrong, such as an order with a field that a bug left empty, can be revived with a corrected
+one. The new task gets a new id and a new `idempotencyKey()`, and the history records the revive "with a new payload" and who
+did it:
+
+```java
+admin.by("kari").reviveWithPayload(OrdersHandler.class, 4711, fixedOrder);             // typed
+admin.by("kari").reviveWithPayload(4711, "json", "{\"id\":4711,\"amount\":5}".getBytes(UTF_8)); // as it is stored
+```
+
+The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-payload` (with `{"contentType": "json",
+"payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
+that its codec can read, or the call fails and changes nothing.
+
+Before reviving many dead letters, for example after a deploy that changed a payload type, check which of them their handler can
+still read. `checkDecode(selector)` decodes their payloads with the codec of this node's handler and changes nothing.
+`POST /varde/admin/topics/{topic}/dead-letters/decode-check` does the same, and so does **Check payloads** in the dashboard's
+bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, with HTTP 409.
+
 ### Batches
 
 `admin.batches()` has `list(runningOnly, beforeBatchId, limit)` for [batches](tasks.md#batches), newest first, and `get(id)`
@@ -193,8 +213,10 @@ and concurrency.
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows [what is wrong](#something-is-wrong), topics, tasks and
-their lineage, batches, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
-tasks, one at a time or in bulk, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
+their lineage, batches, workflows, feeds, schedules, nodes and indexes, and how far running tasks have come
+([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard, cancel, run, suspend and resume
+tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether dead letters' payloads still decode,
+pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
 
 It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on
 anything but loopback without a token. `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
@@ -218,7 +240,8 @@ need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` 
 ### Who may do what
 
 `varde.ui.bearer-token` does everything. Give `varde.ui.viewer-token` to those who should only look: they can't change anything,
-and the payloads of tasks, workflow runs and feed entries are hidden from them. They do see identifiers, headers and errors,
+and the payloads of tasks, workflow runs and feed entries are hidden from them. Editing a dead letter's payload needs a user who
+may change things and see payloads; a payload check shows the others only whether each payload decodes, not why not. They do see identifiers, headers and errors,
 so keep personal data out of those.
 
 To give each person their own name and rights, tell the dashboard who a request is from. Behind a proxy that signs people in,

@@ -127,6 +127,22 @@ API is smaller, and the sections below say what replaces what is gone.
   stored ones, options or a pattern for a topic that isn't there, two handlers for one topic (it names both), a lambda that
   doesn't say which topic it is for, or a database that can't be reached. Spring Boot shows the two parts in place of a stack
   trace, and also says why there is no `Varde` bean when `varde.enabled` is `false` or there is no `DataSource`.
+- `TopicOptions.Builder.executionTimeout(duration)` (`varde.topics.<name>.execution-timeout`) is a hard limit on one handler
+  execution, which `task.extendDeadline(...)` can't move past. Past it, the handler is interrupted and the attempt fails with a
+  `TaskTimeoutException` that the topic's retry policy handles like any other failure. A passed `batchDeadline` now fails with
+  a `TaskTimeoutException` too, which is a `VardeException` as before. See [tasks](docs/tasks.md#timeouts-and-progress).
+- `task.reportProgress(percent, detail)` says how far a running task has come. It is kept in memory and sent with the node's
+  heartbeat, so it writes nothing per call or per task. `ActiveTaskInfo.progress()` and `QueuedTask.progress()`,
+  `/varde/admin/topics/{topic}/active` and the dashboard's running tasks show it. `TestTask` keeps it for `progress()`. See
+  [tasks](docs/tasks.md#timeouts-and-progress).
+- `varde-resilience`: `DeadLetterGuard` pauses a topic when `threshold` of its tasks become dead letters within a sliding
+  `window`, with a reason that says so, in the history under the guard's name. See
+  [tasks](docs/tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
+- `VardeAdmin.reviveWithPayload(taskId, contentType, bytes)` revives a dead letter with a payload given as it is stored, and
+  `checkDecode(selector)` tells which dead letters' payloads the handler can still read, changing nothing. So do
+  `POST /varde/admin/dead-letters/{taskId}/revive-with-payload`, `POST /varde/admin/topics/{topic}/dead-letters/decode-check`,
+  and the dashboard's **Edit & revive** (for users who may change things and see payloads) and **Check payloads**. See
+  [operations](docs/operations.md#fix-a-dead-letters-payload).
 
 - **Producer-only nodes**, for a web tier whose tasks a separate worker deployment runs: `Varde.Builder.producerOnly()`, or
   `varde.mode=producer-only` with the starter. Such a node pushes tasks, manages batches and serves `VardeAdmin`, but starts
@@ -143,6 +159,8 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Changed
 
+- **Breaking:** `VardeAdmin.ActiveTaskInfo` and `VardeAdmin.QueuedTask` have a last component, `progress`, so code that
+  constructs them needs one more argument.
 - **Breaking:** `task.idempotencyKey()` also contains when the task was pushed, because ids start over in a new or restored
   database: another system that still knew `orders:1` would have ignored a new task. A dead letter now keeps its key when it is
   revived, also automatically, so that a payment that did go through is not made twice.
@@ -483,7 +501,7 @@ API is smaller, and the sections below say what replaces what is gone.
   - `run_queue.state` is gone: a task runs while `node_id` is set, and `stage` says where it waits otherwise. Read
     `varde.task_view`, which still has a `state` by name.
   - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
-  - `node.topics` lists the topics that a node runs.
+  - `node.topics` lists the topics that a node runs, and `node.progress` what its running tasks last reported.
 - `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it.
 - **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
   `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in

@@ -116,6 +116,16 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public void reportProgress(int percent, @Nullable String detail) {
+        delegate().reportProgress(percent, detail);
+    }
+
+    @Override
+    public @Nullable TaskProgress progress() {
+        return delegate().progress();
+    }
+
+    @Override
     public void onCommit(CommitHook hook) {
         delegate().onCommit(hook);
     }

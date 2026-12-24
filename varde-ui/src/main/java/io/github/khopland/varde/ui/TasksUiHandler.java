@@ -1,9 +1,11 @@
 package io.github.khopland.varde.ui;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -102,6 +104,7 @@ final class TasksUiHandler implements UiEndpoint {
                 long count = admin.count(scope, tasks);
                 yield UiAnswer.ok(UiJson.preview(count, count > 0 ? admin.preview(scope, tasks) : List.of()));
             }
+            case "topics/*/dead-letters/decode-check" -> decodeCheck(admin, call);
             case "topics/*/dead-letters" -> UiAnswer.ok(UiJson.deadLetterRows(
                 UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50))));
             case "topics/*/outcomes" -> outcomes(call);
@@ -170,6 +173,7 @@ final class TasksUiHandler implements UiEndpoint {
         VardeAdmin admin = admin().by(by);
         return switch (call.route()) {
             case "dead-letters/*/revive" -> UiAnswer.done("revived", admin.tasks(call.id()).revive());
+            case "dead-letters/*/revive-with-payload" -> reviveWithPayload(admin, call);
             case "dead-letters/*/discard" -> UiAnswer.done("discarded", admin.tasks(call.id()).discard(call.reason(), by));
             case "tasks/*/cancel" -> UiAnswer.done("cancelled", admin.tasks(call.id()).cancel());
             case "tasks/*/suspend" -> UiAnswer.done("suspended", admin.tasks(call.id()).suspend(call.reason()));
@@ -191,6 +195,30 @@ final class TasksUiHandler implements UiEndpoint {
             case "schedules/*/resume" -> UiAnswer.done("resumed", UiQueries.setSchedulePaused(dataSource, call.name(), false));
             default -> pauseFeed(call);
         };
+    }
+
+    /** Revives a dead letter with the payload in the body, for those who may see and change payloads. */
+    private static UiAnswer reviveWithPayload(VardeAdmin admin, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        String payload = call.body();
+        try {
+            return found(admin.reviveWithPayload(call.id(), call.param("contentType", "json"),
+                    payload == null ? null : payload.getBytes(StandardCharsets.UTF_8))
+                .map(id -> UiJson.write(Map.of("taskId", id))));
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_request"));
+        }
+    }
+
+    /** Whether the payloads of the dead letters that the parameters pick decode, changing nothing. */
+    private static UiAnswer decodeCheck(VardeAdmin admin, UiCall call) {
+        try {
+            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(deadLetters(call)), call.user().seesPayloads()));
+        } catch (IllegalStateException e) {
+            return UiAnswer.error(409, "unknown_codec");
+        }
     }
 
     private static UiAnswer deleteTopic(VardeAdmin admin, String topic) {

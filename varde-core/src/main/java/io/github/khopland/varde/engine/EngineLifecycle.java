@@ -223,7 +223,7 @@ final class EngineLifecycle {
         }
         var _ = timers.scheduleAtFixedRate(engine.lease::heartbeat, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
         long deadlineMs = workerTopics.values().stream()
-            .mapToLong(o -> Math.clamp(o.batchDeadline().toMillis() / 20, 5L, 250L)).min().orElse(250L);
+            .mapToLong(o -> Math.clamp(firstLimit(o).toMillis() / 20, 5L, 250L)).min().orElse(250L);
         var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
         long flushMs = FailureLog.INTERVAL.toMillis();
         var _ = timers.scheduleWithFixedDelay(engine.failures::flush, flushMs, flushMs, TimeUnit.MILLISECONDS);
@@ -259,6 +259,12 @@ final class EngineLifecycle {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** The batch deadline, or the execution timeout if that is shorter. */
+    private static Duration firstLimit(TopicOptions options) {
+        Duration timeout = options.executionTimeout();
+        return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();
     }
 
     private void stopNode(Duration drainTimeout) {

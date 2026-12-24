@@ -5,6 +5,7 @@ import type {
   BulkAction,
   BulkPreview,
   Capabilities,
+  DecodeCheck,
   Diagnosis,
   FeedDetail,
   FeedPeekPage,
@@ -32,7 +33,7 @@ const OUTCOMES_BY_STATE = {
 } as const;
 
 /** The dashboard's API over HTTP, adapting the server's JSON to the shapes the pages use. */
-async function request<T>(path: string, method: 'GET' | 'POST' = 'GET'): Promise<T> {
+async function request<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: string): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -43,7 +44,10 @@ async function request<T>(path: string, method: 'GET' | 'POST' = 'GET'): Promise
   if (method === 'POST') {
     headers['X-Varde-Csrf'] = '1';
   }
-  const response = await fetch(path, { method, headers });
+  if (body !== undefined) {
+    headers['Content-Type'] = 'text/plain; charset=utf-8';
+  }
+  const response = await fetch(path, body === undefined ? { method, headers } : { method, headers, body });
   const text = await response.text();
   let parsed: unknown = null;
   if (text) {
@@ -417,6 +421,9 @@ export const httpClient = {
             failures: number;
             runAt: string;
             node: string | null;
+            progressPercent?: number | null;
+            progressDetail?: string | null;
+            progressAt?: string | null;
           }>
         >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit: perTopicLimit })}`);
         for (const q of queued) {
@@ -434,6 +441,10 @@ export const httpClient = {
             parentId: null,
             rootId: null,
             lastError: null,
+            progress:
+              q.progressPercent != null && q.progressAt
+                ? { percent: q.progressPercent, detail: q.progressDetail ?? null, at: q.progressAt }
+                : null,
           });
         }
       }
@@ -446,7 +457,9 @@ export const httpClient = {
     const raw = await request<{
       summary: RawTaskSummary;
       payload: {
+        contentType: string;
         payloadText: string | null;
+        payloadTruncated: boolean;
         headers: unknown;
         priority: number | null;
         runAt: string | null;
@@ -460,6 +473,8 @@ export const httpClient = {
       runAt: raw.payload?.runAt ?? base.runAt,
       lockedBy: raw.payload?.lockedBy ?? base.lockedBy,
       payload: raw.payload?.payloadText ?? null,
+      contentType: raw.payload?.contentType ?? null,
+      payloadTruncated: raw.payload?.payloadTruncated ?? false,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
       completedAt: raw.summary.completedAt,
     };
@@ -498,6 +513,14 @@ export const httpClient = {
     const res = await request<{ revived: number }>(`/api/dead-letters/${id}/revive`, 'POST');
     return { affected: res.revived };
   },
+
+  /** Revives a dead letter with an edited payload, stored as `contentType`. */
+  reviveWithPayload: async (id: number, payload: string, contentType: string): Promise<{ taskId: number }> =>
+    request<{ taskId: number }>(`/api/dead-letters/${id}/revive-with-payload${qs({ contentType })}`, 'POST', payload),
+
+  /** Whether the payloads of a topic's dead letters decode, changing nothing. */
+  decodeCheck: async (topic: string, limit = 500): Promise<DecodeCheck[]> =>
+    request<DecodeCheck[]>(`/api/topics/${encodeURIComponent(topic)}/dead-letters/decode-check${qs({ limit })}`),
 
   discardTask: async (id: number): Promise<{ affected: number }> => {
     const res = await request<{ discarded: number }>(`/api/dead-letters/${id}/discard`, 'POST');

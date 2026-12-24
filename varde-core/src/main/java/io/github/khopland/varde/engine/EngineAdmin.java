@@ -19,6 +19,7 @@ import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
@@ -35,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -118,6 +120,8 @@ final class EngineAdmin implements VardeAdmin {
         "pick", "{{target}} FOR UPDATE OF q {{wait}}", "revives", "0");
     private static final Sql REPLAY = target("task/copy", "task_outcome", "{{> admin/finished}}", "source", "{{> admin/replay_source}}");
     private static final Sql NEW_PAYLOAD = Sql.load("admin/new_payload");
+    private static final Sql PROGRESS = Sql.load("node/progress");
+    private static final Sql DEAD_PAYLOADS = target("admin/dead_payloads", "task_outcome", "q.outcome = 6 AND {{> admin/finished}}");
 
     private static final Map<SelectorScope, Sql> COUNT = new EnumMap<>(SelectorScope.class);
     private static final Map<SelectorScope, Sql> LIST = new EnumMap<>(SelectorScope.class);
@@ -384,6 +388,40 @@ final class EngineAdmin implements VardeAdmin {
             task.suspended() ? text(task.suspendReason()) : null, null, false);
     }
 
+    // ---- progress ----
+
+    private record Claim(long taskId, int claims) {}
+
+    /**
+     * What running tasks last said about their progress. This node knows of its own at once; of the others' it knows what
+     * their last heartbeat sent. Each is about the claim that holds the task now, or left out.
+     */
+    private Map<Long, TaskProgress> progress(List<Claim> running) {
+        if (running.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, TaskProgress> found = new HashMap<>();
+        List<Long> elsewhere = new ArrayList<>();
+        for (Claim claim : running) {
+            ActiveTaskHandle<?> task = engine.activeTasks.get(claim.taskId());
+            TaskProgress local = task != null && task.row.claimToken() == claim.claims() && task.node == engine.lease.id
+                ? task.progress() : null;
+            if (local != null) {
+                found.put(claim.taskId(), local);
+            } else {
+                elsewhere.add(claim.taskId());
+            }
+        }
+        if (!elsewhere.isEmpty()) {
+            for (Map.Entry<Long, TaskProgress> entry : list(db.sql(PROGRESS).set("ids", elsewhere), rs -> Map.entry(rs.getLong("task_id"),
+                new TaskProgress(Math.clamp(rs.getInt("percent"), 0, 100), rs.getString("detail"),
+                    Instant.ofEpochMilli(rs.getLong("reported_ms")))))) {
+                found.putIfAbsent(entry.getKey(), entry.getValue());
+            }
+        }
+        return found;
+    }
+
     // ---- dead letters and other finished tasks ----
 
     private static Optional<Long> copy(List<Changed> tasks) {
@@ -400,18 +438,70 @@ final class EngineAdmin implements VardeAdmin {
         SpecResolver.TopicDescriptor<T> resolved = SpecResolver.resolveTopic(topic);
         PayloadCodec<T> codec = engine.pushes.codec(resolved.name(), resolved.payloadType());
         byte[] payload = newPayload != null ? codec.encode(newPayload) : null;
-        engine.pushes.checkSize(resolved.name(), payload);
         if (payload != null) {
             codec.decode(payload, codec.contentType()); // a payload that its handler cannot read would only die again
         }
-        AdminTarget target = AdminTarget.ids(SelectorScope.DEAD_LETTER, resolved.name(), taskId);
+        return revive(resolved.name(), taskId, codec.contentType(), payload);
+    }
+
+    @Override
+    public Optional<Long> reviveWithPayload(long taskId, String contentType, byte @Nullable [] newPayload) {
+        Objects.requireNonNull(contentType, "contentType");
+        Optional<String> topic = find(taskId).filter(task -> task.state().equals("dead_letter")).map(TaskSummary::topic);
+        if (topic.isEmpty()) {
+            return Optional.empty();
+        }
+        PayloadCodec<?> codec = localCodec(topic.get());
+        if (codec != null && newPayload != null) {
+            String error = decodeError(codec, newPayload, contentType);
+            if (error != null) {
+                throw new IllegalArgumentException("The handler of topic '" + topic.get() + "' cannot read this payload: " + error);
+            }
+        }
+        return revive(topic.get(), taskId, contentType, newPayload);
+    }
+
+    private Optional<Long> revive(String topic, long taskId, String contentType, byte @Nullable [] payload) {
+        engine.pushes.checkSize(topic, payload);
+        AdminTarget target = AdminTarget.ids(SelectorScope.DEAD_LETTER, topic, taskId);
         return copy(change(Kind.REVIVE, "with a new payload", target, (conn, _) -> {
             List<Changed> revived = target.bind(db.sql(REVIVE.of(target))).list(conn, Changed::copied);
             for (Changed task : revived) {
-                db.sql(NEW_PAYLOAD).set("task", task.copyId()).set("content_type", codec.contentType()).set("payload", payload).update(conn);
+                db.sql(NEW_PAYLOAD).set("task", task.copyId()).set("content_type", contentType).set("payload", payload).update(conn);
             }
             return revived;
         }));
+    }
+
+    @Override
+    public List<DecodeCheck> checkDecode(Selector selector) {
+        PayloadCodec<?> codec = localCodec(Objects.requireNonNull(selector, "selector").topic());
+        if (codec == null) {
+            throw new IllegalStateException("This node does not run the handler of topic '" + selector.topic()
+                + "', so it does not know how to read its payloads");
+        }
+        AdminTarget target = AdminTarget.of(SelectorScope.DEAD_LETTER, selector);
+        return list(target.bind(db.sql(DEAD_PAYLOADS)), rs -> {
+            byte[] payload = rs.getBytes("payload");
+            String contentType = rs.getString("content_type");
+            return new DecodeCheck(rs.getLong("task_id"), contentType, payload == null ? null : decodeError(codec, payload, contentType));
+        });
+    }
+
+    /** The codec that this node's handler for the topic reads payloads with, or null if this node does not run it. */
+    private @Nullable PayloadCodec<?> localCodec(String topic) {
+        Integer id = engine.topicIds.get(topic);
+        TopicWorker<?> worker = id != null ? engine.workers.get(id) : null;
+        return worker != null ? worker.codec() : null;
+    }
+
+    private static @Nullable String decodeError(PayloadCodec<?> codec, byte[] payload, String contentType) {
+        try {
+            codec.decode(payload, contentType);
+            return null;
+        } catch (RuntimeException e) {
+            return e.toString();
+        }
     }
 
     private int discard(AdminTarget target, @Nullable String reason, @Nullable String discardedBy) {
@@ -905,16 +995,22 @@ final class EngineAdmin implements VardeAdmin {
         public List<QueuedTask> queuedTasks(@Nullable QueueState state, long afterTaskId, int limit) {
             AdminTarget all = AdminTarget.of(SelectorScope.QUEUE,
                 Selector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
-            return list(all.bind(db.sql(sql(LIST, SelectorScope.QUEUE))).set("limit", checkLimit(limit)), rs -> new QueuedTask(
-                rs.getLong("id"), topic, rs.getString("identifier"), QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)),
-                rs.getInt("priority"), rs.getInt("claims"), rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "run_at"),
-                Db.instant(rs, "expires_at"), rs.getString("node"), Db.instant(rs, "cancel_requested_at"), rs.getString("last_error")));
+            List<QueuedTask> tasks = list(all.bind(db.sql(sql(LIST, SelectorScope.QUEUE))).set("limit", checkLimit(limit)),
+                rs -> new QueuedTask(rs.getLong("id"), topic, rs.getString("identifier"),
+                    QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)), rs.getInt("priority"), rs.getInt("claims"),
+                    rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "run_at"), Db.instant(rs, "expires_at"),
+                    rs.getString("node"), Db.instant(rs, "cancel_requested_at"), rs.getString("last_error"), null));
+            Map<Long, TaskProgress> progress = progress(tasks.stream()
+                .filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());
+            return progress.isEmpty() ? tasks : tasks.stream().map(t -> new QueuedTask(t.taskId(), t.topic(), t.identifier(),
+                t.state(), t.priority(), t.claims(), t.failures(), t.createdAt(), t.runAt(), t.expiresAt(), t.nodeName(),
+                t.cancelRequestedAt(), t.suspendReason(), progress.get(t.taskId()))).toList();
         }
 
         @Override
         public List<ActiveTaskInfo> activeTasks(int limit) {
             return queuedTasks(QueueState.ACTIVE, 0, limit).stream().map(t -> new ActiveTaskInfo(t.taskId(), topic,
-                t.identifier(), t.claims(), t.failures(), t.nodeName(), t.createdAt(), t.cancelRequestedAt())).toList();
+                t.identifier(), t.claims(), t.failures(), t.nodeName(), t.createdAt(), t.cancelRequestedAt(), t.progress())).toList();
         }
 
         @Override

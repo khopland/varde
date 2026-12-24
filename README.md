@@ -134,7 +134,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-feed` | Durable feed reading and publishing, with SQL sources built in ([experimental](#experimental-modules)) |
 | `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
-| `varde-resilience` | `RateLimit` and `CircuitBreaker` |
+| `varde-resilience` | `RateLimit`, `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
 

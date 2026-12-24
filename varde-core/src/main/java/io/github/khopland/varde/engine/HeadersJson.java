@@ -54,7 +54,7 @@ final class HeadersJson {
         return Collections.unmodifiableMap(out);
     }
 
-    private static void appendString(StringBuilder sb, String s) {
+    static void appendString(StringBuilder sb, String s) {
         sb.append('"');
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

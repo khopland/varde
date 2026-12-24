@@ -12,6 +12,7 @@ import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -72,6 +73,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.UiJson$HealthDto",
         "io.github.khopland.varde.ui.UiJson$OutcomeDto",
         "io.github.khopland.varde.ui.UiJson$QueuedTaskDto",
+        "io.github.khopland.varde.ui.UiJson$DecodeCheckDto",
         "io.github.khopland.varde.ui.UiJson$TaskPayloadDto",
         "io.github.khopland.varde.ui.UiJson$TaskDetailDto",
         "io.github.khopland.varde.ui.UiJson$RateLimitDto",
@@ -130,6 +132,8 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             VardeAdmin.AttemptError.class,
             VardeAdmin.AttemptKind.class,
             VardeAdmin.IndexStats.class,
+            VardeAdmin.DecodeCheck.class,
+            TaskProgress.class,
             BatchInfo.class,
             BatchInfo.State.class,
             TaskExplanation.class,
@@ -146,6 +150,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         registerOptionalDtoTypes(reflection,
             "io.github.khopland.varde.spring.VardeAdminController$PauseRequest",
             "io.github.khopland.varde.spring.VardeAdminController$DiscardDeadLettersRequest",
+            "io.github.khopland.varde.spring.VardeAdminController$RevivePayloadRequest",
             "io.github.khopland.varde.spring.VardeAdminController$ManualTaskRequest",
             "io.github.khopland.varde.spring.VardeAdminController$SuspendRequest",
             "io.github.khopland.varde.spring.VardeAdminController$BulkActionRequest",

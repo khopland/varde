@@ -518,6 +518,49 @@ class VardeAdminEndpointsTest {
     }
 
     @Test
+    void decodeCheckAndReviveWithAnEditedPayload() throws Exception {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
+            .withBean("dlqAuditHandler", DlqAuditHandler.class, DlqAuditHandler::new)
+            .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false")
+            .run(ctx -> {
+                Varde varde = ctx.getBean(Varde.class);
+                VardeAdmin admin = varde.admin();
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                long id = varde.push(TaskDraft.of(DlqAuditHandler.class, "edit-1", "p1")).taskId();
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (admin.find(id).filter(t -> t.state().equals("dead_letter")).isEmpty() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                VardeAdmin.DeadLetterTask dead = admin.topic(DlqAuditHandler.class).deadLetters(0, 10).stream()
+                    .filter(t -> t.taskId() == id).findFirst().orElseThrow();
+                String edited = dead.contentType().equals("json") ? "\"edited\"" : "edited";
+
+                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/decode-check")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"identifier\":\"edit-1\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].taskId").value(id))
+                    .andExpect(jsonPath("$[0].error").doesNotExist());
+                mvc.perform(post("/varde/admin/topics/nobody-runs-it/dead-letters/decode-check"))
+                    .andExpect(status().isConflict());
+
+                String body = "{\"contentType\":\"" + dead.contentType() + "\",\"payload\":"
+                    + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(edited) + "}";
+                mvc.perform(post("/varde/admin/dead-letters/" + id + "/revive-with-payload")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taskId").isNumber());
+                mvc.perform(post("/varde/admin/dead-letters/" + id + "/revive-with-payload")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound());
+                assertThat(admin.history().ofTask(id, null, 5))
+                    .anySatisfy(action -> assertThat(action.detail()).isEqualTo("with a new payload"));
+            });
+    }
+
+    @Test
     void whoIsSignedInGoesIntoTheHistory() throws Exception {
         new WebApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))

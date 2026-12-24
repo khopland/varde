@@ -73,6 +73,22 @@ export interface NodeSummary {
   topics: string[];
 }
 
+/** What a running task last said about how far it has come (`Task.reportProgress`). */
+export interface TaskProgress {
+  percent: number;
+  detail: string | null;
+  at: string;
+}
+
+/** Whether a dead letter's payload decodes with its handler's codec. */
+export interface DecodeCheck {
+  taskId: number;
+  contentType: string;
+  decodes: boolean;
+  /** Why not; only for users who see payloads. */
+  error: string | null;
+}
+
 export interface TaskSummary {
   id: number;
   topic: string;
@@ -87,10 +103,16 @@ export interface TaskSummary {
   parentId: number | null;
   rootId: number | null;
   lastError: string | null;
+  /** Only for running tasks that reported it. */
+  progress?: TaskProgress | null;
 }
 
 export interface TaskDetail extends TaskSummary {
   payload: string | null;
+  /** How the payload is stored, such as `json`. */
+  contentType?: string | null;
+  /** The payload is too large to show whole, so it cannot be edited here. */
+  payloadTruncated?: boolean;
   headers: string | null;
   completedAt: string | null;
 }

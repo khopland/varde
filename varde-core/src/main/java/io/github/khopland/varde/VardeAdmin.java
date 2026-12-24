@@ -119,6 +119,39 @@ public interface VardeAdmin {
     <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload);
 
     /**
+     * Revives a dead letter with another payload, given as it is stored: bytes in the format {@code contentType} names,
+     * such as JSON text for {@code "json"}. This is what {@code /varde/admin} and the dashboard use, which do not know the
+     * payload's Java type. If this node runs the topic's handler, the payload has to be one that its {@link PayloadCodec}
+     * can read, or this throws {@link IllegalArgumentException}; otherwise it is not checked. {@link #history()} records it
+     * as a revive "with a new payload".
+     *
+     * @return the new task id, or empty if {@code taskId} is not a dead letter
+     */
+    Optional<Long> reviveWithPayload(long taskId, String contentType, byte @Nullable [] newPayload);
+
+    /**
+     * Tries to decode the payloads of the dead letters that {@code selector} picks, with the codec that this node's handler
+     * for the topic uses, and changes nothing. Before a bulk revive it tells which of them would only fail again because
+     * their handler cannot read them. Pages like the other calls: up to {@link Selector#limit()} dead letters, from
+     * {@link Selector#afterTaskId()} on.
+     *
+     * @throws IllegalStateException if this node does not run the topic's handler, and so does not know how to read it
+     */
+    List<DecodeCheck> checkDecode(Selector selector);
+
+    /**
+     * Whether a dead letter's payload decodes ({@link #checkDecode(Selector)}).
+     *
+     * @param error why it does not, or null if it does
+     */
+    record DecodeCheck(long taskId, String contentType, @Nullable String error) {
+
+        public boolean decodes() {
+            return error == null;
+        }
+    }
+
+    /**
      * Pushes a finished task again: a new task with the same topic, identifier, payload and headers, whose parent is the
      * original.
      *
@@ -590,7 +623,10 @@ public interface VardeAdmin {
         }
     }
 
-    /** Live active task row with cancel-request telemetry. */
+    /**
+     * A running task, with its cancel request and what it last said about its progress
+     * ({@link Task#reportProgress(int, String)}): at once on the node that runs it, a heartbeat later on the others.
+     */
     record ActiveTaskInfo(
         long taskId,
         String topic,
@@ -599,7 +635,8 @@ public interface VardeAdmin {
         int failures,
         @Nullable String nodeName,
         Instant createdAt,
-        @Nullable Instant cancelRequestedAt
+        @Nullable Instant cancelRequestedAt,
+        @Nullable TaskProgress progress
     ) {}
 
     /** State of a task that is still in {@code varde.run_queue}. */
@@ -626,7 +663,10 @@ public interface VardeAdmin {
         }
     }
 
-    /** A ready, scheduled, suspended, or active task in {@code varde.run_queue}. */
+    /**
+     * A ready, scheduled, suspended, or active task in {@code varde.run_queue}. An active one has the progress it last
+     * reported, as {@link ActiveTaskInfo} has it.
+     */
     record QueuedTask(
         long taskId,
         String topic,
@@ -640,7 +680,8 @@ public interface VardeAdmin {
         @Nullable Instant expiresAt,
         @Nullable String nodeName,
         @Nullable Instant cancelRequestedAt,
-        @Nullable String suspendReason
+        @Nullable String suspendReason,
+        @Nullable TaskProgress progress
     ) {}
 
     @SuppressWarnings("ArrayRecordComponent")

@@ -275,7 +275,8 @@ jobs:
           path: '**/target/surefire-reports/'
           retention-days: 7
 
-  # Required status check aggregator for branch protection on main.
+  # Required status check aggregator for branch protection on main. That goes by the name, so no other workflow may have a
+  # job called build.
   build:
     needs: [test-core, test-junit, test-modules, test-browser, test-bench, test-postgres, javadoc-and-examples, changed-tests-under-stress, random-soak]
     if: always()

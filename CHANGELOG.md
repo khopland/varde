@@ -248,6 +248,7 @@ API is smaller, and the sections below say what replaces what is gone.
   | `suspendedTasks(topic, after, limit)` | `topic(topic).queuedTasks(QueueState.SUSPENDED, after, limit)` |
   | `setRateLimit(topic, ...)`, `clearRateLimit(topic)`, `rateLimit(topic)` | `topic(topic).setRateLimit(...)`, `.clearRateLimit()`, `.rateLimit()` |
   | `deleteTopic(topic)` | `topic(topic).delete()` |
+
 - **Breaking:** `SchemaMigrator` is now in the package `io.github.khopland.varde`, and `script` takes the schema's name.
   Nothing in `io.github.khopland.varde.engine` is part of the API any more.
 - Deleting a topic is refused when a batch that has not completed would push its `onComplete` task to it, or while another

@@ -1,0 +1,86 @@
+# Guarantees
+
+What you can rely on, what you can't, and how each promise is checked.
+
+## In short
+
+| | Varde promises |
+|---|---|
+| A push whose transaction committed | Is never lost, and a push that rolled back never runs |
+| A handler | Runs **at least once** for each task |
+| What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome | Happens **once**, all of it or nothing |
+| `SINGULAR` | One task of a key at a time, in order |
+| `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together |
+| A delayed task or a retry | Never starts early |
+| A schedule | Fires once each time it is due, on one of the nodes |
+| A batch | Pushes its `onComplete` task once, after all its tasks have finished. Up to half a minute after, if a node or the database fails just then |
+
+## Running more than once
+
+A handler runs again after a failure that you let Varde retry. It can also run again without having failed:
+
+- its node crashed, or was killed, before the task's outcome was committed
+- its node could not reach the database, or stood still, for longer than `varde.node-lease`, so that another node took over
+- a shutdown took longer than `varde.shutdown-drain-timeout`, and the handler was interrupted
+- Postgres crashed within a fraction of a second after a claim ([what is flushed](tasks.md#options))
+
+None of these uses up an attempt of the retry policy. But a task that has lost its node 5 times, or as often as it has attempts
+if that is more, becomes a dead letter: it may be what brings the nodes down.
+
+**In your database**, use `task.onCommit(conn -> ...)`. It commits together with the task's outcome, and an attempt that has
+lost its task can't commit. So these writes happen once.
+
+**In other systems**, send `task.idempotencyKey()`, and have them ignore what they have already done. It stays the same however
+often the task is retried or revived.
+
+**Two attempts can overlap.** A node that stood still doesn't know that another one has taken over its task. As soon as it finds
+out, it interrupts the handler, and the attempt can't commit. But a call that it has already sent to another system goes
+through, also on a `SINGULAR` topic. If the other system can refuse old writers, send it `task.claimToken()`, which is higher for
+each attempt.
+
+## Order
+
+- **`FIFO`** starts tasks by priority and then in the order they were pushed. They run in parallel, so they finish in any order.
+- **`SINGULAR`** starts a task when the one before it with the same key has finished. A task that waits for a retry keeps its
+  place. A dead letter or a suspended task lets the next one pass, unless you set `laneBlocking`. A delayed task joins the line
+  when it is due.
+- **Pushed first** means the lower task id. If two open transactions push for one key, the one that pushed last may commit, and
+  run, first. If that matters, let both lock the same row of yours first.
+- **`FAIR`** starts the tasks of one key in order, and promises no order between keys.
+
+## Time
+
+All times come from the database's clock, so nodes with a wrong clock do no harm. Delayed tasks start when they are due plus the
+time it takes to claim them, usually some milliseconds. If a schedule was due several times while no node ran, it fires once.
+
+## What Varde needs from Postgres
+
+- **Commits that last.** Varde is as durable as your database. After a failover to an asynchronous standby, or a restore from a
+  backup, the last commits may be gone: tasks pushed in them are lost and tasks finished in them run again. Your own tables lose
+  the same commits, so the two still agree. Stop all nodes before you restore a backup.
+- **`synchronous_commit`** as you have it. `varde.synchronous-commit=false` gives up the last fraction of a second when
+  Postgres crashes, for a higher throughput.
+- **A connection pooler is fine**, also PgBouncer in transaction mode; see [JDBC settings](configuration.md#jdbc-settings).
+
+## Versions
+
+- **The API** is everything public outside `io.github.khopland.varde.engine`. So are the `varde.*` properties, the metrics in
+  [Operations](operations.md#metrics-and-tracing-varde-micrometer) and the view `varde.task_view`.
+- **Before 1.0**, a minor version may break it. The [changelog](../CHANGELOG.md) marks that as **Breaking** and says what to do.
+  A patch version never does.
+- **From 1.0 on**, only a major version may break it.
+- **The tables** are not part of the API: read them with `varde.task_view`, change them with [`VardeAdmin`](operations.md).
+- **Rolling deploys** work from one release to the next, from 0.3.0 on; see [upgrading](configuration.md#upgrading).
+- **[Experimental modules](../README.md#experimental-modules)** may change in any release.
+
+## How this is checked
+
+| Check | What it finds |
+|---|---|
+| [`SqlStateMachineRandomTest`](../varde-junit/src/test/java/io/github/khopland/varde/engine/SqlStateMachineRandomTest.java) | Runs random operations and compares every row with a small model in memory |
+| [TLA+ model](../model/README.md) | Goes through every order in which concurrent claims, crashes and lost leases can happen, for small queues |
+| [Failure lab](development.md#the-failure-lab) | Kills and freezes nodes, cuts their network and restarts Postgres, also with PgBouncer in between, and then counts lost and doubled tasks |
+| The same with two versions | Every second node runs the last release |
+| Compatibility tests | An older node on newer tables, and what changed in the API |
+
+They run on every pull request or every night, on Postgres 15 to 19.

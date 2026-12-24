@@ -168,6 +168,8 @@ fail at random while their runs get signals.
 
 ## Correctness
 
+[Guarantees](guarantees.md) says what is promised. Two of the checks behind it:
+
 - `SqlStateMachineRandomTest` runs random operations and compares every row with a small in-memory model.
 - [`model/Claims.tla`](../model/README.md) is a TLA+ model of `SINGULAR` and `FAIR` claims, which checks races between
   transactions.
@@ -175,7 +177,7 @@ fail at random while their runs get signals.
 ## Deliberate limits
 
 - **At-least-once delivery.** A handler can run again if its node dies before the commit. Writes in `task.onCommit`
-  happen once.
+  happen once. [Guarantees](guarantees.md) lists every case.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
   use [`varde-workflow`](workflows.md).
 - **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's

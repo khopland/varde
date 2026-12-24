@@ -97,6 +97,11 @@ final class Values {
         return new Stored(null, codec.contentType(), codec.encode(value));
     }
 
+    /** Reads bytes that the codec for {@code type} has written. */
+    @Nullable Object read(String what, byte[] bytes, Type type) {
+        return codec(what, type).decode(bytes);
+    }
+
     @Nullable Object decode(String what, Stored stored, Type declared) {
         if (stored.contentType().equals(NULL)) {
             return stored.live();

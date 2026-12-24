@@ -20,6 +20,7 @@ import io.github.khopland.varde.workflow.Node.Child;
 import io.github.khopland.varde.workflow.Node.Expected;
 import io.github.khopland.varde.workflow.Node.Fork;
 import io.github.khopland.varde.workflow.Node.Items;
+import io.github.khopland.varde.workflow.Node.Patch;
 import io.github.khopland.varde.workflow.Node.When;
 import io.github.khopland.varde.workflow.Values.Stored;
 import io.github.khopland.varde.workflow.Workflow.Run;
@@ -33,8 +34,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,6 +49,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
@@ -134,6 +138,23 @@ final class Activation<I, O> {
     /** What can be undone, by the path of its entry. Null unless the activation only looks for that. */
     private @Nullable Map<String, Undoable<I>> undoables;
     private ActivationOutcome outcome = ActivationOutcome.SKIPPED;
+    /** What a replay finds. Null unless the activation only goes through what the journal has, to check the code. */
+    private @Nullable Replayed replay;
+
+    /** What a replay has found so far. */
+    private static final class Replayed {
+        final List<String> resumesAt = new ArrayList<>();
+        final Map<String, Boolean> patches = new LinkedHashMap<>();
+        final List<ReplayResult.Problem> problems = new ArrayList<>();
+
+        void read(String path, Supplier<@Nullable Object> value) {
+            try {
+                Object _ = value.get();
+            } catch (RuntimeException e) {
+                problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNREADABLE, path, String.valueOf(e.getMessage())));
+            }
+        }
+    }
 
     /** {@code threadContext} runs code with the logging and tracing context of the activation. */
     Activation(WorkflowDefinition<I, O> definition, RunRow row, Backend backend, Batch<I> batch, Consumer<Runnable> threadContext) {
@@ -204,7 +225,7 @@ final class Activation<I, O> {
                 return new Decided(new WorkflowDecision.Fail(WorkflowError.UNKNOWN));
             }
             row.status = RunStatus.RUNNING;
-            if (!walk(definition.workflow().nodes(), "", root)) {
+            if (!walk(definition.workflow().nodes(), "", root, () -> false)) {
                 return Quiet.WAITING;
             }
             Visit<I> last = new Visit<>(this, "__return", root, true);
@@ -217,6 +238,33 @@ final class Activation<I, O> {
         } finally {
             batch.leave();
         }
+    }
+
+    /**
+     * Goes through what the journal has with this code, and executes nothing. It ends where the run would go on, and says
+     * what in the journal this code cannot read or does not have.
+     */
+    ReplayResult replay() {
+        Replayed replayed = new Replayed();
+        replay = replayed;
+        try {
+            replayed.read("input", this::input);
+            boolean _ = walk(definition.workflow().nodes(), "", root, () -> false);
+        } catch (CheckpointException e) {
+            replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNREADABLE, "", String.valueOf(e.getMessage())));
+        } finally {
+            replay = null;
+        }
+        Workflow<I, O> workflow = definition.workflow();
+        for (Entry entry : row.journal().entries()) {
+            String path = entry.path();
+            if (!path.startsWith("/") && entry.kind() != EventKind.BRANCH && !workflow.hasPath(Journal.stepOf(entry))) {
+                replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNKNOWN_STEP, Journal.stepOf(entry),
+                    "The run has done step '" + Journal.stepOf(entry) + "', which this code does not have"));
+            }
+        }
+        return new ReplayResult(row.id, row.workflow, row.key, row.status, List.copyOf(replayed.resumesAt),
+            Collections.unmodifiableMap(replayed.patches), replayed.problems.stream().distinct().toList());
     }
 
     private void receive(long messageId, Entry entry) {
@@ -387,7 +435,7 @@ final class Activation<I, O> {
     private List<Undoable<I>> undoables() {
         Map<String, Undoable<I>> found = new HashMap<>();
         undoables = found;
-        walk(definition.workflow().nodes(), "", new Scope(batch.scope));
+        walk(definition.workflow().nodes(), "", new Scope(batch.scope), () -> false);
         return row.journal().entries().reversed().stream().map(entry -> found.get(entry.path())).filter(Objects::nonNull)
             .filter(undoable -> row.journal().get("/comp/" + undoable.path()) == null).toList();
     }
@@ -564,29 +612,82 @@ final class Activation<I, O> {
 
     // ---- steps ----
 
-    /** Executes nodes in order. Returns false if the run must wait before it can go on after them. */
-    private boolean walk(List<Node<I>> nodes, String prefix, Scope scope) {
+    /**
+     * Executes nodes in order. Returns false if the run must wait before it can go on after them. {@code after} says whether
+     * the run has done anything that comes after them.
+     */
+    private boolean walk(List<Node<I>> nodes, String prefix, Scope scope, BooleanSupplier after) {
         for (int i = 0; i < nodes.size(); i++) {
             if (end != null || scope.isStopped()) {
                 throw stopped();
             }
             Node<I> node = nodes.get(i);
             String path = prefix + node.name;
+            int resumes = replay == null ? 0 : replay.resumesAt.size();
             boolean done = switch (node.body) {
                 case Call<I> call when call.pure() && call.batch() ->
-                    undoables != null || isDone(nodes, prefix) || call(node, call, path, scope);
+                    looking() || isDone(nodes, prefix) || call(node, call, path, scope);
                 case Call<I> call -> call(node, call, path, scope);
                 case Await<I> await -> await(node, await, path, scope);
                 case Child<I> child -> child(node, child, path, scope);
                 case AwaitChild<I>(String start) -> join(node, prefix + start, path, scope);
-                case When<I> when -> when(node, when, path, scope);
-                case Fork<I> fork -> fork(node, fork, path, scope);
+                case When<I> when -> when(node, when, path, scope, later(nodes, i, prefix, after));
+                case Fork<I> fork -> fork(node, fork, path, scope, later(nodes, i, prefix, after));
+                case Patch<I> _ -> patch(node, path, prefix, scope, later(nodes, i, prefix, after));
             };
+            Replayed replayed = replay;
+            if (replayed != null) {
+                if (!done && replayed.resumesAt.size() == resumes) {
+                    resumeAt(replayed, path, later(nodes, i, prefix, after).getAsBoolean());
+                } else if (done && node.output != null) {
+                    Workflow.Key<?> output = node.output;
+                    replayed.read(path, () -> scope.get(output));
+                }
+            }
             if (!done) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** Whether the activation only looks at what the journal has, and executes nothing. */
+    private boolean looking() {
+        return undoables != null || replay != null;
+    }
+
+    /** Says whether the run has done anything that comes after the node at {@code i}. */
+    private BooleanSupplier later(List<Node<I>> nodes, int i, String prefix, BooleanSupplier after) {
+        return () -> recorded(nodes.subList(i + 1, nodes.size()), prefix) || after.getAsBoolean();
+    }
+
+    /** Whether the journal has an entry of one of these nodes, or of a node in them. */
+    private boolean recorded(List<Node<I>> nodes, String prefix) {
+        List<String> paths = new ArrayList<>();
+        pathsOf(nodes, prefix, paths);
+        return !paths.isEmpty() && !row.journal().entries(entry -> {
+            String step = Journal.stepOf(entry);
+            return paths.stream().anyMatch(path -> step.equals(path) || step.startsWith(path + "/") || step.startsWith(path + "["));
+        }).isEmpty();
+    }
+
+    /** The paths of nodes, and of the nodes in their patches, which have the same prefix. */
+    private static <I> void pathsOf(List<Node<I>> nodes, String prefix, List<String> into) {
+        for (Node<I> node : nodes) {
+            into.add(prefix + node.name);
+            if (node.body instanceof Patch<I>) {
+                node.branches.forEach(branch -> pathsOf(branch, prefix, into));
+            }
+        }
+    }
+
+    /** A replay has got to a step that the run has not done. If it has done one after it, the code has changed before it. */
+    private static void resumeAt(Replayed replayed, String path, boolean later) {
+        replayed.resumesAt.add(path);
+        if (later) {
+            replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.OUT_OF_ORDER, path, "The run has not done step '"
+                + path + "', but it has done steps after it: it would do this one now. If it is new, put it in patched(...)"));
+        }
     }
 
     private Halt stopped() {
@@ -597,7 +698,8 @@ final class Activation<I, O> {
     /** Whether a branch of the run has got to the end of its nodes. If that is hard to tell, it has not. */
     private boolean isDone(List<Node<I>> nodes, String prefix) {
         Entry last = row.journal().get(prefix + nodes.getLast().name);
-        return !prefix.isEmpty() && last != null && last.isDone() && !(nodes.getLast().body instanceof When<I>);
+        return !prefix.isEmpty() && last != null && last.isDone()
+            && !(nodes.getLast().body instanceof When<I> || nodes.getLast().body instanceof Patch<I>);
     }
 
     private static int branch(Entry entry) {
@@ -647,7 +749,7 @@ final class Activation<I, O> {
             observe(path, StepOutcome.SKIPPED, 0);
             return true;
         }
-        if (undoables != null) {
+        if (looking()) {
             return false;
         }
         if (!call.pure()) {
@@ -923,7 +1025,7 @@ final class Activation<I, O> {
     private boolean await(Node<I> node, Await<I> await, String path, Scope scope) {
         Entry entry = row.journal().get(path);
         if (entry == null || !entry.isDone()) {
-            if (undoables != null) {
+            if (looking()) {
                 return false;
             }
             Visit<I> visit = new Visit<>(this, path, scope, true);
@@ -1006,7 +1108,7 @@ final class Activation<I, O> {
     private boolean child(Node<I> node, Child<I> child, String path, Scope scope) {
         String startPath = child.awaited() ? path + "/start" : path;
         if (row.journal().get(startPath) == null) {
-            if (undoables != null) {
+            if (looking()) {
                 return false;
             }
             Visit<I> visit = new Visit<>(this, path, scope, true);
@@ -1046,7 +1148,7 @@ final class Activation<I, O> {
                 scope.put(node.output.slot(), encoded(result));
             }
             undoable(node, result.path(), path, scope);
-        } else if (undoables == null) {
+        } else if (!looking()) {
             throw halt(scope, new Decided(new WorkflowDecision.Fail(
                 new WorkflowError(WorkflowFailedException.class.getName(), result.text(), null))));
         }
@@ -1057,7 +1159,7 @@ final class Activation<I, O> {
         Entry result = backend.result(Journal.longId(child));
         if (result != null) {
             stage(result);
-        } else if (undoables == null) {
+        } else if (!looking()) {
             Entry poll = row.journal().get(path + "/poll");
             if (poll == null || !poll.deadline().isAfter(now())) {
                 wakeAt(path + "/poll", EventKind.TIMER, now().plus(CHILD_POLL));
@@ -1068,10 +1170,10 @@ final class Activation<I, O> {
 
     // ---- branches ----
 
-    private boolean when(Node<I> node, When<I> when, String path, Scope scope) {
+    private boolean when(Node<I> node, When<I> when, String path, Scope scope, BooleanSupplier after) {
         Entry entry = row.journal().get(path);
         if (entry == null) {
-            if (undoables != null) {
+            if (looking()) {
                 return false;
             }
             Visit<I> visit = new Visit<>(this, path, scope, true);
@@ -1079,13 +1181,35 @@ final class Activation<I, O> {
             entry = new Entry(path, EventKind.BRANCH, StepStatus.OK, now(), Stored.text(holds ? "0" : "1"));
             stage(entry);
         }
-        return walk(node.branches.get(branch(entry)), node.branchPrefix(path, branch(entry)), scope);
+        return walk(node.branches.get(branch(entry)), node.branchPrefix(path, branch(entry)), scope, after);
     }
 
-    private boolean fork(Node<I> node, Fork<I> fork, String path, Scope scope) {
+    /**
+     * Takes the first branch if the run has done nothing that comes after the patch, and else the second: the run had gone
+     * past it before the code changed. The journal keeps the choice.
+     */
+    private boolean patch(Node<I> node, String path, String prefix, Scope scope, BooleanSupplier after) {
+        Entry entry = row.journal().get(path);
+        if (entry == null) {
+            if (undoables != null) {
+                return false;
+            }
+            boolean past = recorded(node.branches.get(0), prefix) || recorded(node.branches.get(1), prefix)
+                || after.getAsBoolean();
+            entry = new Entry(path, EventKind.BRANCH, StepStatus.OK, now(), Stored.text(past ? "1" : "0"));
+            stage(entry);
+        }
+        int branch = branch(entry);
+        if (replay != null) {
+            replay.patches.put(path, branch == 0);
+        }
+        return walk(node.branches.get(branch), prefix, scope, after);
+    }
+
+    private boolean fork(Node<I> node, Fork<I> fork, String path, Scope scope, BooleanSupplier after) {
         Items<I> items = fork.items();
         Entry entry = row.journal().get(path);
-        if (items != null && entry != null && undoables == null) {
+        if (items != null && entry != null && !looking()) {
             collect(items, path, branch(entry), scope);
             return true;
         }
@@ -1102,9 +1226,9 @@ final class Activation<I, O> {
             }
             scopes.add(own);
         }
-        IntPredicate branch = i -> walk(node.branches.get(items == null ? i : 0), node.branchPrefix(path, i), scopes.get(i));
+        IntPredicate branch = i -> walk(node.branches.get(items == null ? i : 0), node.branchPrefix(path, i), scopes.get(i), after);
         int result;
-        if (entry == null && undoables == null) {
+        if (entry == null && !looking()) {
             int atOnce = items == null ? count
                 : Math.min(count, node.concurrency > 0 ? node.concurrency : definition.options().stepConcurrency());
             result = count == 0 ? 0 : branches(branch, scopes, fork.race(), node.concurrency > 0, atOnce);
@@ -1114,8 +1238,9 @@ final class Activation<I, O> {
             stage(new Entry(path, EventKind.PARALLEL, StepStatus.OK, now(), Stored.text(String.valueOf(result))));
         } else {
             for (int i = 0; i < count; i++) {
-                if (undoables != null || !fork.race() || i == branch(Objects.requireNonNull(entry))) {
-                    boolean _ = branch.test(i); // a branch that lost a race has nothing to give, but steps to undo
+                // A branch that lost a race has nothing to give, but steps to undo. A replay leaves it: it stopped where it was
+                if (undoables != null || !fork.race() || entry == null || i == branch(entry)) {
+                    boolean _ = branch.test(i);
                 }
             }
             if (entry == null) {
@@ -1140,7 +1265,7 @@ final class Activation<I, O> {
         if (entry != null && entry.value() != null) {
             return (List<?>) backend.values().decode("items of step '" + path + "' of run " + row.id, entry.value(), listType);
         }
-        if (undoables != null) {
+        if (looking()) {
             return null;
         }
         Visit<I> visit = new Visit<>(this, itemsPath, scope, true);

@@ -132,6 +132,57 @@ public final class WorkflowAdmin {
         return Optional.of(new RunDetails(found.info(), journal, signals, state, payloads));
     }
 
+    /** A run's input and journal as text, to check in a test that new code fits it: see {@link WorkflowTester#replay}. */
+    public Optional<RunSnapshot> snapshot(UUID runId) {
+        List<RunRow> runs = store().load(List.of(runId));
+        return runs.isEmpty() ? Optional.empty() : Optional.of(RunSnapshot.of(runs.getFirst()));
+    }
+
+    /**
+     * Goes through a run's journal with the code that this node has, without executing a step: where the run would go on,
+     * and whether the code fits it. Empty if there is no such run, or this node does not have its workflow.
+     */
+    public Optional<ReplayResult> replay(UUID runId) {
+        return snapshot(runId).flatMap(snapshot -> Optional.ofNullable(workflows.definitions().get(snapshot.workflowName()))
+            .map(definition -> Replay.of(definition, workflows.engine().values(), snapshot)));
+    }
+
+    /** The names of the signals that the steps of a workflow wait for, if this node has the workflow. */
+    public Optional<List<String>> signalNames(String workflowName) {
+        return Optional.ofNullable(workflows.definitions().get(workflowName))
+            .map(definition -> List.copyOf(definition.workflow().signals().keySet()));
+    }
+
+    /**
+     * Sends a signal by its name, as {@link WorkflowOperations#signal(UUID, Class, Object, String)} does with its class: for
+     * an operator who has the payload as bytes, which the codec of the signal's class reads. {@code payload} may be null.
+     *
+     * @throws IllegalArgumentException if no step of the run's workflow waits for this signal, or the codec cannot read the
+     *     payload
+     */
+    @SuppressWarnings("unchecked")
+    public SignalDelivery signal(UUID runId, String signalName, byte @Nullable [] payload, @Nullable String dedupKey) {
+        Checks.notBlank(signalName, "signalName");
+        RunInfo run = run(runId).orElse(null);
+        if (run == null) {
+            return SignalDelivery.NOT_FOUND;
+        }
+        Map<String, Class<?>> signals = Optional.ofNullable(workflows.definitions().get(run.workflowName()))
+            .map(definition -> definition.workflow().signals()).orElse(Map.of());
+        Class<Object> type = (Class<Object>) signals.get(signalName);
+        if (type == null) {
+            throw new IllegalArgumentException("No step of workflow '" + run.workflowName() + "' waits for signal '" + signalName
+                + "'" + (signals.isEmpty() ? "" : "; its steps wait for " + String.join(", ", signals.keySet())));
+        }
+        Object value;
+        try {
+            value = payload == null ? null : workflows.engine().values().read("signal '" + signalName + "'", payload, type);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("The payload is not a " + type.getName() + ": " + e.getMessage(), e);
+        }
+        return workflows.signal(runId, type, value, dedupKey == null || dedupKey.isBlank() ? null : dedupKey);
+    }
+
     /** A child has one path in the workflow, but several in the journal. */
     private static String shownPath(Entry entry, Map<String, String> starts) {
         String path = entry.kind() == EventKind.CHILD_DONE ? starts.getOrDefault(entry.path(), entry.path())

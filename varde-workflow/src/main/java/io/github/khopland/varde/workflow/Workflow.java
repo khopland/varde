@@ -15,18 +15,24 @@ import io.github.khopland.varde.workflow.Node.Code;
 import io.github.khopland.varde.workflow.Node.Expected;
 import io.github.khopland.varde.workflow.Node.Fork;
 import io.github.khopland.varde.workflow.Node.Items;
+import io.github.khopland.varde.workflow.Node.Patch;
 import io.github.khopland.varde.workflow.Node.When;
 import java.lang.reflect.ParameterizedType;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
@@ -42,12 +48,17 @@ import org.jspecify.annotations.Nullable;
 public final class Workflow<I, O> implements WorkflowHandler<I, O> {
 
     private static final ScopedValue<String> IDEMPOTENCY_KEY = ScopedValue.newInstance();
+    private static final Pattern ITEM = Pattern.compile("\\[\\d+]");
+    /** What steps record beside their own entry, under their path. */
+    private static final Set<String> PARTS = Set.of("start", "items", "poll");
 
     private final @Nullable Class<? extends WorkflowSpec<I, O>> spec;
     private final Consumer<WorkflowOptions.Builder> options;
     private final List<Node<I>> nodes;
     private final RunStep<I, O> output;
     private final List<StepDescriptor> stepGraph;
+    private final Set<String> paths = new HashSet<>();
+    private final Map<String, Class<?>> signals = new TreeMap<>();
 
     private Workflow(Builder<I, O> builder, RunStep<I, O> output) {
         this.spec = builder.spec;
@@ -55,6 +66,39 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
         this.nodes = builder.nodes();
         this.output = output;
         this.stepGraph = Node.describe(nodes, "", new int[1]);
+        addPaths(stepGraph);
+        addSignals(nodes);
+    }
+
+    private void addPaths(List<StepDescriptor> steps) {
+        steps.forEach(step -> {
+            paths.add(step.path());
+            addPaths(step.children());
+        });
+    }
+
+    private void addSignals(List<Node<I>> some) {
+        for (Node<I> node : some) {
+            if (node.body instanceof Await<I> await) {
+                await.signals().forEach(expected -> signals.putIfAbsent(expected.signal(), expected.type()));
+            }
+            node.branches.forEach(this::addSignals);
+        }
+    }
+
+    /** Whether a step of this workflow has this path in a journal, where an item has its number. */
+    boolean hasPath(String journalPath) {
+        String path = ITEM.matcher(journalPath).replaceAll("[*]");
+        if (paths.contains(path)) {
+            return true;
+        }
+        int slash = path.lastIndexOf('/');
+        return slash > 0 && PARTS.contains(path.substring(slash + 1)) && paths.contains(path.substring(0, slash));
+    }
+
+    /** The signals that the steps wait for, by name. */
+    Map<String, Class<?>> signals() {
+        return Collections.unmodifiableMap(signals);
     }
 
     /** Builds the workflow of a spec without a handler class of its own. */
@@ -470,6 +514,24 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
             String name, RunStep<I, Boolean> condition, Consumer<BranchBuilder<I>> then, Consumer<BranchBuilder<I>> otherwise
         ) {
             return add(name, "WHEN", new When<>(condition), null, List.of(branch(then), branch(otherwise)));
+        }
+
+        /**
+         * Changes the steps here without changing what runs that have already gone past do. A run that gets here with this
+         * code runs {@code steps}; one that had done a step after this point before the change was deployed runs nothing
+         * here. The run records which, under {@code changeId}, and keeps to it.
+         */
+        public SELF patched(String changeId, Consumer<BranchBuilder<I>> steps) {
+            return patched(changeId, steps, _ -> {});
+        }
+
+        /**
+         * Like {@link #patched(String, Consumer)}, but a run that had gone past runs {@code before}: the steps that were here
+         * before the change. Their steps keep the paths they had, and so do those of {@code steps}: when no run needs
+         * {@code before} any more, replace the patch with {@code steps}. A step may be in both, with other code.
+         */
+        public SELF patched(String changeId, Consumer<BranchBuilder<I>> steps, Consumer<BranchBuilder<I>> before) {
+            return add(changeId, "PATCH", new Patch<>(), null, List.of(branch(steps), branch(before)));
         }
 
         /** Runs branches at the same time and continues when all have completed. */

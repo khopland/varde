@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
 
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.extension.ClaimGate;

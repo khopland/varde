@@ -6,7 +6,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TypeRef;
 
 import org.jetbrains.annotations.ApiStatus.Experimental;

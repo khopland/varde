@@ -16,6 +16,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.EngineConfig;
 import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 

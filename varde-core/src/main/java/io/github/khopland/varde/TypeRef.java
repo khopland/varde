@@ -5,6 +5,8 @@ import java.lang.reflect.Type;
 import java.util.List;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Captures a generic payload type at runtime, including parameterized types such as
  * {@code new TypeRef<List<OrderId>>() {}}.
@@ -37,7 +39,7 @@ public abstract class TypeRef<T> {
 
     /** The type of a list with elements of a type. */
     public static TypeRef<?> listOf(Type element) {
-        return ofType(new SpecResolver.Generic(List.class, null, List.of(element)));
+        return ofType(new ListType(element));
     }
 
     public Type type() {
@@ -62,6 +64,42 @@ public abstract class TypeRef<T> {
     private static final class ConcreteTypeRef<T> extends TypeRef<T> {
         ConcreteTypeRef(Type type) {
             super(type);
+        }
+    }
+
+    /** Equal to the JDK's own {@link ParameterizedType} for {@code List<E>}, and it to this one. */
+    private record ListType(Type element) implements ParameterizedType {
+        @Override
+        public Type[] getActualTypeArguments() {
+            return new Type[] { element };
+        }
+
+        @Override
+        public Type getRawType() {
+            return List.class;
+        }
+
+        @Override
+        public @Nullable Type getOwnerType() {
+            return null;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            return o instanceof ParameterizedType other
+                && List.class.equals(other.getRawType())
+                && other.getOwnerType() == null
+                && List.of(element).equals(List.of(other.getActualTypeArguments()));
+        }
+
+        @Override
+        public int hashCode() {
+            return List.of(element).hashCode() ^ List.class.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return List.class.getName() + "<" + element.getTypeName() + ">";
         }
     }
 }

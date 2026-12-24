@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeName;

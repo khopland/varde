@@ -26,7 +26,7 @@ import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;

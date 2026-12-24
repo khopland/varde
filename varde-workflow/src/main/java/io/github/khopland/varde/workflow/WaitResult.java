@@ -1,6 +1,6 @@
 package io.github.khopland.varde.workflow;
 
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import java.time.Instant;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;

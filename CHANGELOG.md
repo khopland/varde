@@ -269,6 +269,7 @@ API is smaller, and the sections below say what replaces what is gone.
 
 - **Breaking:** `SchemaMigrator` is now in the package `io.github.khopland.varde`, and `script` takes the schema's name.
   Nothing in `io.github.khopland.varde.engine` is part of the API any more.
+- **Breaking:** `SpecResolver` is now in the package `io.github.khopland.varde.extension`, alongside the other extension SPI types.
 - Deleting a topic is refused when a batch that has not completed would push its `onComplete` task to it, or while another
   running node handles it.
 - **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,

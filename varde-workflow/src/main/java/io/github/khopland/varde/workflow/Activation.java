@@ -3,7 +3,7 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.RetryPolicy.FailureKind;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;

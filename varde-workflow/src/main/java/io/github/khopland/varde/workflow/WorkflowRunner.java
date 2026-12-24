@@ -1,7 +1,7 @@
 package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.Values.Stored;

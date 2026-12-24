@@ -24,7 +24,7 @@ JSON.
 | `BACKLOG` | Nothing blocks them: more tasks come in than are handled |
 | `FAILING` | 10 tasks of a topic or more have failed and wait for another attempt |
 | `CLEANUP_BLOCKED` | A [transaction has been open](#long-transactions) for 5 minutes |
-| `POOL_TOO_SMALL` | Within the last 5 minutes, a database call of the node had to wait a second or more for a connection from the pool |
+| `POOL_TOO_SMALL` | Within the last 5 minutes, a database call of the node had to wait a second or more for a connection from the pool, and Postgres does answer |
 | `HEALTH_LIMIT` | A topic exceeds its [`TopicHealthPolicy`](#health), or all of them `maxTotalQueueSize` |
 | `SETTINGS_DIFFER` | The node's topic options are not the stored ones |
 | `NO_NOTIFICATIONS` | The node doesn't hear when others push, and only polls |
@@ -38,7 +38,7 @@ Postgres hides what the sessions of other users do from an ordinary user. If the
 been open, run `GRANT pg_read_all_stats TO <Varde's user>`.
 
 It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,000 tasks in 20 topics, and takes up to
-10 seconds if the database hardly answers. Feeds, schedules and workflow runs have pages of their own.
+10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Feeds, schedules and workflow runs have pages of their own.
 
 ## `VardeAdmin`
 

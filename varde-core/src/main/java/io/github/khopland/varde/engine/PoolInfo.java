@@ -1,10 +1,15 @@
 package io.github.khopland.varde.engine;
 
 import java.lang.reflect.Method;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
 import org.jspecify.annotations.Nullable;
@@ -17,6 +22,9 @@ import org.jspecify.annotations.Nullable;
 final class PoolInfo {
 
     private static final String HIKARI = "com.zaxxer.hikari.HikariDataSource";
+
+    /** A new connection to Postgres takes some milliseconds. */
+    private static final Duration ANSWER = Duration.ofSeconds(3);
 
     private PoolInfo() {}
 
@@ -69,6 +77,32 @@ final class PoolInfo {
             }
             return Optional.of(new Direct(url, properties));
         });
+    }
+
+    /**
+     * Asks Postgres for a connection outside the pool. Returns why there is no answer, or null if there is one, even if that is
+     * that this node may not connect, or if the {@link DataSource} doesn't tell where Postgres is.
+     */
+    static @Nullable SQLException silence(DataSource dataSource) {
+        Direct direct = direct(dataSource).orElse(null);
+        if (direct == null) {
+            return null;
+        }
+        String seconds = Long.toString(ANSWER.toSeconds());
+        direct.properties.setProperty("loginTimeout", seconds);
+        CompletableFuture<@Nullable SQLException> asked = new CompletableFuture<>();
+        Thread.ofVirtual().name("varde-ask").start(() -> { // the URL may have a longer timeout of its own
+            try (Connection _ = DriverManager.getConnection(direct.url, direct.properties)) {
+                asked.complete(null);
+            } catch (SQLException e) {
+                String state = e.getSQLState();
+                asked.complete(state != null && (state.startsWith("08") || state.equals("57P03")) ? e : null);
+            } catch (RuntimeException e) {
+                asked.complete(null);
+            }
+        });
+        return asked.completeOnTimeout(new SQLException("no new connection within " + seconds + " s"), ANSWER.toMillis(), TimeUnit.MILLISECONDS)
+            .join();
     }
 
     /** True if the {@link DataSource} opens a fresh physical connection per call (no pool slot consumed). */

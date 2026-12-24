@@ -14,6 +14,8 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
@@ -508,6 +510,46 @@ class DiagnoseTest {
                 network.startingUp(0);
             }
         }
+    }
+
+    /** The calls that wait for its answer keep their connections, so the pool looks too small as well. */
+    @Test
+    void namesADatabaseThatDoesNotAnswerWhileThePoolIsUsedUp() throws Exception {
+        URI url = URI.create(ds.getJdbcUrl().substring("jdbc:".length()));
+        try (SilentNetwork network = new SilentNetwork(url.getPort()); HikariDataSource through = new HikariDataSource()) {
+            through.setJdbcUrl("jdbc:postgresql://localhost:" + network.port() + url.getPath());
+            through.setUsername("postgres");
+            through.setMaximumPoolSize(2);
+            try (VardeEngine varde = (VardeEngine) Varde.builder(through).migrateSchema(false).listenNotifications(false).build()) {
+                varde.start();
+                EngineDiagnosis.Limits hurried = new EngineDiagnosis.Limits(Duration.ofMillis(1_500), Duration.ofMinutes(5), 500_000);
+                try (Connection _ = through.getConnection(); Connection _ = through.getConnection()) {
+                    assertThat(new EngineDiagnosis(varde, hurried).diagnose().findings()).as("it answers others")
+                        .extracting(Finding::problem).contains(Problem.POOL_TOO_SMALL).doesNotContain(Problem.DATABASE);
+                    network.startingUp(1_000);
+                    Finding finding = only(new EngineDiagnosis(varde, hurried).diagnose().findings());
+                    assertThat(finding.problem()).isEqualTo(Problem.DATABASE);
+                    assertThat(finding.message()).isEqualTo("This node gets no answer from the database: FATAL: the database system is starting up");
+                    network.startingUp(0);
+                }
+            }
+        }
+    }
+
+    @Test
+    void asksOutsideThePoolWhetherPostgresAnswers() throws Exception {
+        assertThat((Throwable) PoolInfo.silence(ds)).isNull();
+        assertThat((Throwable) PoolInfo.silence(at(ds.getJdbcUrl() + "nowhere"))).as("no such database is an answer").isNull();
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            assertThat((Throwable) PoolInfo.silence(at("jdbc:postgresql://localhost:" + silent.getLocalPort() + "/any?loginTimeout=60"))).isNotNull();
+        }
+    }
+
+    private static HikariDataSource at(String url) {
+        HikariDataSource pool = new HikariDataSource(); // opens nothing until it is asked for a connection
+        pool.setJdbcUrl(url);
+        pool.setUsername("postgres");
+        return pool;
     }
 
     @Test

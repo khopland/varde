@@ -76,6 +76,9 @@ Topic ids are never reused. Topics are meant for kinds of work, not per-tenant q
 which claim on their own. To share one topic's workers fairly between tenants, use
 [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.
 
+The topic goes first and its finished tasks after it, in batches. If that is interrupted, the next node that starts and runs
+tasks deletes the rest.
+
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows topics, tasks and

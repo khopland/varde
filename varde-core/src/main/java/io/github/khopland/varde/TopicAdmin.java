@@ -141,8 +141,8 @@ public interface TopicAdmin {
      * node that still knows the topic would go on pushing to the deleted id, and those tasks never run and are shown nowhere.
      * A push to the same name afterwards creates a new topic with a new id.
      *
-     * <p>The topic goes in one transaction, and its finished tasks after that in batches. If that is interrupted, the rest
-     * stays in {@code varde.task_outcome}, where nothing reads it. Topic ids are never used again.
+     * <p>The topic goes in one transaction, and its finished tasks after that in batches. If that is interrupted, the next
+     * node that starts and runs tasks deletes the rest. Topic ids are never used again.
      *
      * @return what was deleted, or empty if no topic has this name
      */

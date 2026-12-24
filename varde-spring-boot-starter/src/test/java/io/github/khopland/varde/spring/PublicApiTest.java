@@ -37,7 +37,8 @@ class PublicApiTest {
         assertThat(types).extracting(Class::getName).contains("io.github.khopland.varde.Varde", "io.github.khopland.varde.feed.VardeFeeds",
             "io.github.khopland.varde.junit.VardeTester", "io.github.khopland.varde.recurring.VardeScheduler",
             "io.github.khopland.varde.resilience.RateLimit", "io.github.khopland.varde.spring.VardeAutoConfiguration",
-            "io.github.khopland.varde.ui.VardeUiServer", "io.github.khopland.varde.workflow.VardeWorkflows");
+            "io.github.khopland.varde.ui.VardeUiServer", "io.github.khopland.varde.workflow.VardeWorkflows",
+            "io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver", "io.github.khopland.varde.spring.VardeTask");
         List<String> leaks = new ArrayList<>();
         for (Class<?> type : types) {
             Stream<AnnotatedElement> members = Stream.of(type.getDeclaredMethods(), type.getDeclaredConstructors(), type.getDeclaredFields())
@@ -52,14 +53,15 @@ class PublicApiTest {
     @Test
     void everyTypeOfAnExperimentalModuleSaysSo() throws Exception {
         List<Class<?>> types = apiTypes().stream()
-            .filter(type -> type.getName().matches("io\\.github\\.khopland\\.varde\\.(workflow|feed)\\..*"))
+            .filter(type -> type.getName().matches("io\\.github\\.khopland\\.varde\\.(workflow|feed|opentelemetry)\\..*"))
             .filter(type -> !type.isMemberClass()) // an editor takes a nested type to be what the type around it is
             .toList();
         assertThat(types).extracting(Class::getName).contains("io.github.khopland.varde.workflow.Workflow",
             "io.github.khopland.varde.feed.VardeFeeds", "io.github.khopland.varde.feed.source.FeedSource",
             "io.github.khopland.varde.feed.sql.JdbcFeedSource", "io.github.khopland.varde.feed.web.WebFeedSource",
             "io.github.khopland.varde.feed.kafka.KafkaSource", "io.github.khopland.varde.feed.rabbitmq.RabbitMqSource",
-            "io.github.khopland.varde.feed.sqs.SqsSource", "io.github.khopland.varde.feed.test.MemoryQueue");
+            "io.github.khopland.varde.feed.sqs.SqsSource", "io.github.khopland.varde.feed.test.MemoryQueue",
+            "io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver");
         List<String> silent = new ArrayList<>();
         for (Class<?> type : types) {
             if (!isExperimental(type)) {

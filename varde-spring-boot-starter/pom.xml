@@ -114,6 +114,17 @@
       <artifactId>micrometer-core</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- Optional OpenTelemetry tracing: active only when varde-opentelemetry and an OpenTelemetry bean are there -->
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-opentelemetry</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-api</artifactId>
+      <optional>true</optional>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-configuration-processor</artifactId>

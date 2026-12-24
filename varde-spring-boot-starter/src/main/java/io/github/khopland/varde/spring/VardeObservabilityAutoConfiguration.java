@@ -9,9 +9,11 @@ import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationFeedObserver;
 import io.github.khopland.varde.micrometer.ObservationWorkflowObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
+import io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver;
 import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
+import io.opentelemetry.api.OpenTelemetry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -21,8 +23,9 @@ import org.springframework.context.annotation.Bean;
 
 /**
  * Registers the {@code varde-micrometer} observers, so Varde and its feeds report to Micrometer metrics and
- * observations. Each needs its registry bean; the feed observers also need {@code varde-feed}. They are registered
- * before Varde and its feeds are built, which pick them up.
+ * observations, and the {@code varde-opentelemetry} one, which traces with an {@code OpenTelemetry} bean. Each needs
+ * its registry bean; the feed observers also need {@code varde-feed}. They are registered before Varde and its feeds are
+ * built, which pick them up.
  *
  * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
  * ahead of the auto-configurations whose beans they need.
@@ -38,7 +41,8 @@ import org.springframework.context.annotation.Bean;
         "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
         "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
         "org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration",
-        "org.springframework.boot.micrometer.observation.autoconfigure.ObservationAutoConfiguration"
+        "org.springframework.boot.micrometer.observation.autoconfigure.ObservationAutoConfiguration",
+        "org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration"
     }
 )
 @ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
@@ -111,6 +115,22 @@ public class VardeObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(ObservationWorkflowObserver.class)
         ObservationWorkflowObserver vardeObservationWorkflowObserver(ObservationRegistry observationRegistry) {
             return new ObservationWorkflowObserver(observationRegistry);
+        }
+    }
+
+    /**
+     * Task spans from {@link OpenTelemetryVardeObserver}, when the application has {@code varde-opentelemetry} and an
+     * {@link OpenTelemetry} bean. {@code varde.opentelemetry.enabled=false} turns it off, for example where Micrometer
+     * Observation already traces Varde into the same backend.
+     */
+    @ConditionalOnClass({OpenTelemetry.class, OpenTelemetryVardeObserver.class})
+    @ConditionalOnProperty(prefix = "varde.opentelemetry", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class OpenTelemetryTracing {
+        @Bean
+        @ConditionalOnBean(OpenTelemetry.class)
+        @ConditionalOnMissingBean(OpenTelemetryVardeObserver.class)
+        OpenTelemetryVardeObserver vardeOpenTelemetryObserver(OpenTelemetry openTelemetry) {
+            return OpenTelemetryVardeObserver.create(openTelemetry);
         }
     }
 

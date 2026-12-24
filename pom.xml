@@ -48,6 +48,8 @@
     <module>varde-feed-test</module>
     <module>varde-workflow</module>
     <module>varde-micrometer</module>
+    <module>varde-opentelemetry</module>
+    <module>varde-kotlin</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
@@ -88,6 +90,9 @@
     <kafka.version>4.4.0</kafka.version>
     <rabbitmq.version>5.39.0</rabbitmq.version>
     <awssdk.version>2.61.4</awssdk.version>
+    <opentelemetry.version>1.68.0</opentelemetry.version>
+    <kotlin.version>2.4.21</kotlin.version>
+    <kotlinx-coroutines.version>1.11.0</kotlinx-coroutines.version>
   </properties>
 
   <dependencyManagement>
@@ -110,6 +115,20 @@
         <groupId>io.micrometer</groupId>
         <artifactId>micrometer-bom</artifactId>
         <version>${micrometer.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-bom</artifactId>
+        <version>${opentelemetry.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.jetbrains.kotlinx</groupId>
+        <artifactId>kotlinx-coroutines-bom</artifactId>
+        <version>${kotlinx-coroutines.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -197,8 +216,28 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-opentelemetry</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-kotlin</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-resilience</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jetbrains.kotlin</groupId>
+        <artifactId>kotlin-stdlib</artifactId>
+        <version>${kotlin.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jetbrains.kotlin</groupId>
+        <artifactId>kotlin-reflect</artifactId>
+        <version>${kotlin.version}</version>
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>

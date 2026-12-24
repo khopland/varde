@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -166,7 +167,7 @@ final class EngineAdmin implements VardeAdmin {
         this(engine, engine.tx);
     }
 
-    private EngineAdmin(VardeEngine engine, EngineTx tx) {
+    EngineAdmin(VardeEngine engine, EngineTx tx) {
         this.engine = engine;
         this.tx = tx;
         this.db = engine.db;
@@ -439,6 +440,11 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public Optional<TaskSummary> find(long taskId) {
         return first(list(db.sql(FIND).set("task", taskId).set("limit", 1), EngineAdmin::summary));
+    }
+
+    @Override
+    public Diagnosis diagnose() {
+        return new EngineDiagnosis(engine, EngineDiagnosis.Limits.DEFAULT).diagnose();
     }
 
     @Override

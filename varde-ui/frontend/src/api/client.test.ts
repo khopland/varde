@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './client';
+import { countProblems } from '@/lib/use-diagnosis';
 
 describe('resolveBulkTarget', () => {
   it('routes retry and delete to DEAD_LETTER only for All or FAILED', () => {
@@ -215,5 +216,31 @@ describe('feed admin client methods', () => {
       'POST /api/feeds/orders/replays/r-42/cancel',
     ]);
     expect(calls.slice(2).every((c) => c.csrf === '1')).toBe(true);
+  });
+});
+
+describe('diagnosis', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('does not count what could not be checked as a problem', async () => {
+    const finding = { message: 'm', advice: 'a', topic: null, taskId: null, since: null };
+    const body = {
+      at: '2026-12-23T12:00:00Z',
+      node: 'n',
+      findings: [
+        { ...finding, problem: 'BACKLOG' },
+        { ...finding, problem: 'NOT_CHECKED' },
+      ],
+    };
+    const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify(body), { status: 200 }));
+    vi.stubGlobal('fetch', fetched);
+
+    const diagnosis = await api.diagnosis();
+    expect(fetched.mock.calls[0][0]).toBe('/api/diagnose');
+    expect(diagnosis.findings).toHaveLength(2);
+    expect(countProblems(diagnosis)).toBe(1);
+    expect(countProblems(undefined)).toBe(0);
   });
 });

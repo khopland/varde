@@ -14,11 +14,13 @@ import {
   RefreshCw,
   Search,
   Server,
+  Stethoscope,
   Sun,
   Workflow,
 } from 'lucide-react';
 import { api, getAuthToken, IS_FIXTURES_MODE } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
+import { countProblems, useDiagnosis } from '@/lib/use-diagnosis';
 import { useCapabilities } from '@/lib/use-capabilities';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -54,6 +56,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const { data: capabilities } = useCapabilities();
 
+  const { data: diagnosis } = useDiagnosis();
+  const problems = countProblems(diagnosis);
+
   const { data: overview, isFetching } = useQuery({
     queryKey: ['overview'],
     queryFn: api.overview,
@@ -62,6 +67,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const navItems: NavItem[] = [
     { to: '/', label: 'Overview', icon: Activity, visible: true },
+    {
+      to: '/diagnosis',
+      label: 'Diagnosis',
+      icon: Stethoscope,
+      badge: problems > 0 ? problems : undefined,
+      badgeTone: 'failed',
+      visible: true,
+    },
     {
       to: '/topics',
       label: 'Topics',

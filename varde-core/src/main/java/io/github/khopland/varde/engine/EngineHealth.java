@@ -36,12 +36,7 @@ final class EngineHealth {
                 return result(Status.DEGRADED, List.of("dbInFlight saturated"), List.of());
             }
             engine.tx.slots.release();
-            Map<String, TopicOptions> declared = new TreeMap<>();
-            engine.topics.forEach((name, topic) -> {
-                if (topic.options() != null) {
-                    declared.put(name, topic.options());
-                }
-            });
+            Map<String, TopicOptions> declared = declared();
             List<TopicIssue> issues = new ArrayList<>();
             List<String> drifts = engine.tx.auto(conn -> {
                 try (Db.Results results = engine.db.run(conn, List.of(
@@ -49,10 +44,11 @@ final class EngineHealth {
                     List<TopicStore.Stored> stored = results.list(TopicStore.Stored::read);
                     results.list(UnhandledTopics.Unhandled::read).stream().filter(UnhandledTopics.Unhandled::isProblem)
                         .forEach(t -> issues.add(new TopicIssue(t.topic(), IssueKind.NO_HANDLER, t.describe())));
-                    return TopicStore.drifts(declared, stored);
+                    return TopicStore.drifts(declared, stored).entrySet().stream()
+                        .flatMap(topic -> topic.getValue().stream().map(d -> topic.getKey() + ": " + d)).toList();
                 }
             });
-            addPolicyIssues(issues);
+            addPolicyIssues(engine.admin().withQueryTimeout(QUERY_TIMEOUT), issues);
             return result(drifts.isEmpty() && issues.isEmpty() ? Status.UP : Status.DEGRADED, drifts, issues);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -68,7 +64,18 @@ final class EngineHealth {
             engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues);
     }
 
-    private void addPolicyIssues(List<TopicIssue> issues) {
+    /** The topics whose options this node declares. */
+    Map<String, TopicOptions> declared() {
+        Map<String, TopicOptions> declared = new TreeMap<>();
+        engine.topics.forEach((name, topic) -> {
+            if (topic.options() != null) {
+                declared.put(name, topic.options());
+            }
+        });
+        return declared;
+    }
+
+    void addPolicyIssues(VardeAdmin admin, List<TopicIssue> issues) {
         Map<String, TopicHealthPolicy> policies = new TreeMap<>();
         engine.topics.forEach((name, topic) -> {
             TopicOptions options = topic.options();
@@ -80,7 +87,6 @@ final class EngineHealth {
         if (policies.isEmpty() && maxTotal == null) {
             return;
         }
-        VardeAdmin admin = engine.admin().withQueryTimeout(QUERY_TIMEOUT);
         Map<String, VardeAdmin.TopicQueueSnapshot> snapshots = new TreeMap<>();
         admin.queueSnapshots().forEach(s -> snapshots.put(s.topic(), s));
         policies.forEach((topic, policy) -> {

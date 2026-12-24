@@ -58,6 +58,13 @@ public interface VardeAdmin {
     Optional<TaskSummary> find(long taskId);
 
     /**
+     * What is wrong with the queue now, and what to do about it: topics that stand still and why, transactions that keep
+     * Postgres from cleaning up, connections that are short, settings that differ, and so on. What concerns nodes is about
+     * this one. It answers within some ten seconds when the database doesn't, and says so if it could not check something.
+     */
+    Diagnosis diagnose();
+
+    /**
      * Why a task does not run, or what it does instead: that its topic is paused, that another task of its key runs, that a
      * rate limit holds it back, and so on. What concerns nodes is about this one. Empty if the task is unknown or no longer
      * kept.

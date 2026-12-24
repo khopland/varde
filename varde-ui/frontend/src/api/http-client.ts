@@ -4,6 +4,7 @@ import type {
   BulkAction,
   BulkPreview,
   Capabilities,
+  Diagnosis,
   FeedDetail,
   FeedPeekPage,
   FeedSummary,
@@ -269,6 +270,8 @@ export const httpClient = {
       live: n.alive,
     }));
   },
+
+  diagnosis: async (): Promise<Diagnosis> => request<Diagnosis>('/api/diagnose'),
 
   batches: async (runningOnly = false): Promise<BatchSummary[]> =>
     request<BatchSummary[]>(`/api/batches?running=${runningOnly}&limit=200`),

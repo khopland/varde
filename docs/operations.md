@@ -1,5 +1,45 @@
 # Operations
 
+## Something is wrong
+
+Open **Diagnosis** in the [dashboard](#dashboard-varde-ui), or ask any node:
+
+```java
+varde.admin().diagnose().findings().forEach(f -> System.out.println(f.message() + ". " + f.advice()));
+// 18 tasks wait on "invoices", the longest for 25 min (task 1042). The topic is paused by kari: the ERP is down.
+// Resume the topic when what it was paused for is over.
+```
+
+Each finding says what is wrong and what to do about it, and names the topic and the task if it is about one. What holds back the
+most comes first. No finding means that all of this was looked at, and is fine. `GET /varde/admin/diagnose` returns the same as
+JSON.
+
+| `Problem` | Listed when |
+|---|---|
+| `DATABASE` | The node gets no answer from the database |
+| `NODE_DOWN` | The node has stopped, its last heartbeat failed, or it has lost its lease |
+| `NO_NODE`, `NO_HANDLER`, `TOPIC_PAUSED` | Tasks have waited for a minute, and nobody runs them |
+| `KEY_BLOCKED` | They wait behind a dead letter, a suspended task or a retry of the same key |
+| `GATE` | They wait for a rate limit, a circuit breaker or another claim gate |
+| `BACKLOG` | Nothing blocks them: more tasks come in than are handled |
+| `FAILING` | 10 tasks of a topic or more have failed and wait for another attempt |
+| `CLEANUP_BLOCKED` | A [transaction has been open](#long-transactions) for 5 minutes |
+| `POOL_TOO_SMALL` | Within the last 5 minutes, a database call of the node had to wait a second or more for a connection from the pool |
+| `HEALTH_LIMIT` | A topic exceeds its [`TopicHealthPolicy`](#health), or all of them `maxTotalQueueSize` |
+| `SETTINGS_DIFFER` | The node's topic options are not the stored ones |
+| `NO_NOTIFICATIONS` | The node doesn't hear when others push, and only polls |
+| `NOT_CHECKED` | Something could not be checked, and why |
+
+Connections, notifications, claim gates and settings are those of the node you ask. A cause that is not listed there may be on
+another node.
+
+Postgres hides what the sessions of other users do from an ordinary user. If there are any, `diagnose` says so with
+`NOT_CHECKED`, and lists a transaction of theirs only once 500,000 others have begun after it. To let it see how long they have
+been open, run `GRANT pg_read_all_stats TO <Varde's user>`.
+
+It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,000 tasks in 20 topics, and takes up to
+10 seconds if the database hardly answers. Feeds, schedules and workflow runs have pages of their own.
+
 ## `VardeAdmin`
 
 `varde.admin()` does everything an operator needs. `admin.tasks(...)` picks tasks to act on, `admin.topic(...)` picks a topic,
@@ -23,6 +63,7 @@ admin.tasks(4711, 4712).cancel();
 | Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Everything else:** `admin` | |
+| Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one again | `replay` (a finished task), `reviveWithPayload` (a dead letter, with another payload) |
@@ -95,7 +136,7 @@ tasks deletes the rest.
 
 ## Dashboard (`varde-ui`)
 
-With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows topics, tasks and
+With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows [what is wrong](#something-is-wrong), topics, tasks and
 their lineage, batches, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
 tasks, one at a time or in bulk, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
 
@@ -326,15 +367,20 @@ whichever tables it uses. A forgotten session in a SQL client is enough, and so 
 after the transaction had been open for 5 minutes, and 2 seconds after 12 minutes. When it ended, all was as before within half a
 minute.
 
-This finds the oldest ones:
+[`diagnose`](#something-is-wrong) and the dashboard's Diagnosis page list such transactions once they are 5 minutes old, with how to
+end them. This finds the oldest ones by hand:
 
 ```sql
-SELECT pid, usename, application_name, state, now() - xact_start AS open_for, left(query, 80) AS query
+SELECT pid, usename, application_name, datname, state, now() - xact_start AS open_for, left(query, 80) AS query
 FROM pg_stat_activity
-WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()
+WHERE (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL) AND pid <> pg_backend_pid()
 ORDER BY xact_start
 LIMIT 5;
 ```
+
+A transaction that has written something counts in any database of the server, and one that only reads in Varde's own. Two other
+things hold back vacuum too, and `diagnose` knows them: a prepared transaction that nobody finished (`pg_prepared_xacts`), and the
+replication slot of a standby with `hot_standby_feedback` (`xmin` in `pg_replication_slots`), even if the standby is gone.
 
 To prevent them, set `idle_in_transaction_session_timeout` for your applications' and your own users, and on Postgres 17 or
 later `transaction_timeout`. Run long reports on a replica without `hot_standby_feedback`.

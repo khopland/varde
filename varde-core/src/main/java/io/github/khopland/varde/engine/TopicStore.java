@@ -123,20 +123,24 @@ final class TopicStore {
     }
 
     /** How the stored options differ from the ones that this node declares, by topic. */
-    static List<String> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
+    static Map<String, List<String>> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
         Map<String, Stored> stored = new TreeMap<>();
         found.forEach(topic -> stored.put(topic.name, topic));
-        List<String> drifts = new ArrayList<>();
+        Map<String, List<String>> drifts = new TreeMap<>();
         declared.forEach((name, options) -> {
+            List<String> differences = new ArrayList<>();
             Stored topic = stored.get(name);
             if (topic == null) {
-                drifts.add(name + ": topic row missing in DB");
-                return;
+                differences.add("topic row missing in DB");
+            } else {
+                if (topic.version != null && topic.version != options.settingsVersion()) {
+                    differences.add("settings_version differs (local=" + options.settingsVersion() + ", db=" + topic.version + ")");
+                }
+                differences.addAll(diff(settings(options), topic.settings));
             }
-            if (topic.version != null && topic.version != options.settingsVersion()) {
-                drifts.add(name + ": settings_version differs (local=" + options.settingsVersion() + ", db=" + topic.version + ")");
+            if (!differences.isEmpty()) {
+                drifts.put(name, differences);
             }
-            diff(settings(options), topic.settings).forEach(d -> drifts.add(name + ": " + d));
         });
         return drifts;
     }

@@ -28,6 +28,27 @@ final class PoolInfo {
         }).orElse(OptionalInt.empty());
     }
 
+    /** Whether the {@link DataSource} may open one more connection, so that a call which waits for one waits for Postgres. */
+    static boolean hasRoom(DataSource dataSource) {
+        if (unpooled(dataSource)) {
+            return true;
+        }
+        int most = maximumSize(dataSource).orElse(0);
+        return hikari(dataSource).map(pool -> call(pool, "getHikariPoolMXBean")).map(now -> call(now, "getTotalConnections"))
+            .map(open -> (Integer) open < most).orElse(false);
+    }
+
+    /** How a HikariCP pool is used now, in words; empty for any other {@link DataSource}. */
+    static Optional<String> usage(DataSource dataSource) {
+        return hikari(dataSource).map(pool -> {
+            Object now = call(pool, "getHikariPoolMXBean");
+            Object active = now != null ? call(now, "getActiveConnections") : null;
+            Object waiting = now != null ? call(now, "getThreadsAwaitingConnection") : null;
+            return "The pool has at most " + call(pool, "getMaximumPoolSize") + " connections"
+                + (active != null && waiting != null ? ", of which " + active + " are in use now while " + waiting + " callers wait" : "");
+        });
+    }
+
     /** Direct JDBC coordinates for opening a physical connection outside the pool. */
     record Direct(String url, Properties properties) {}
 

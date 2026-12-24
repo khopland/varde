@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.Varde;
@@ -65,6 +66,11 @@ public class VardeAdminController {
     @GetMapping("/health")
     public VardeHealth health() {
         return varde.health();
+    }
+
+    @GetMapping("/diagnose")
+    public Diagnosis diagnose() {
+        return admin.diagnose();
     }
 
     @GetMapping("/topics")

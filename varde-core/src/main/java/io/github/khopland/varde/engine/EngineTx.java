@@ -23,19 +23,27 @@ final class EngineTx {
     private final VardeEngine engine;
     private final DataSource dataSource;
     final Semaphore slots;
+    final ConnectionWaits waits;
 
     EngineTx(VardeEngine engine) {
-        this(engine, engine.dataSource, new Semaphore(engine.config.databaseSlots()));
+        this(engine, engine.dataSource, new Semaphore(engine.config.databaseSlots()),
+            new ConnectionWaits(engine.config.dataSource()));
     }
 
-    private EngineTx(VardeEngine engine, DataSource dataSource, Semaphore slots) {
+    private EngineTx(VardeEngine engine, DataSource dataSource, Semaphore slots, ConnectionWaits waits) {
         this.engine = engine;
         this.dataSource = dataSource;
         this.slots = slots;
+        this.waits = waits;
     }
 
     EngineTx withQueryTimeout(Duration timeout) {
-        return new EngineTx(engine, QueryTimeouts.wrap(engine.dataSource, timeout), slots);
+        return new EngineTx(engine, QueryTimeouts.wrap(engine.dataSource, timeout), slots, waits);
+    }
+
+    /** One call at a time, which waits for none of the engine's others. */
+    EngineTx aside(Duration timeout) {
+        return new EngineTx(engine, QueryTimeouts.wrap(engine.dataSource, timeout), new Semaphore(1), waits);
     }
 
     /** Runs work whose statements, or pipelines of statements, each commit on their own. */
@@ -88,7 +96,7 @@ final class EngineTx {
 
     /** Runs a statement on the heartbeat data source, which never waits for other work. */
     <R extends @Nullable Object> R heartbeat(Work<R> work) {
-        return run(engine.heartbeatDataSource, true, new Attempt(), work);
+        return run(engine.heartbeatDataSource::getConnection, true, new Attempt(), work);
     }
 
     private <R extends @Nullable Object> R limited(boolean autoCommit, Attempt attempt, Work<R> work) {
@@ -99,7 +107,7 @@ final class EngineTx {
             throw new VardeException("Interrupted waiting for a database slot", e);
         }
         try {
-            return run(dataSource, autoCommit, attempt, work);
+            return run(() -> waits.connect(dataSource), autoCommit, attempt, work);
         } finally {
             slots.release();
         }
@@ -113,8 +121,13 @@ final class EngineTx {
         private boolean disconnected = true;
     }
 
-    static <R extends @Nullable Object> R run(DataSource dataSource, boolean autoCommit, Attempt attempt, Work<R> work) {
-        try (Connection conn = dataSource.getConnection()) {
+    @FunctionalInterface
+    interface Connections {
+        Connection connect() throws SQLException;
+    }
+
+    static <R extends @Nullable Object> R run(Connections connections, boolean autoCommit, Attempt attempt, Work<R> work) {
+        try (Connection conn = connections.connect()) {
             attempt.disconnected = false;
             boolean before = conn.getAutoCommit();
             if (before != autoCommit) {

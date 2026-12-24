@@ -11,6 +11,7 @@ import type {
   FlowRunDetail,
   FlowRunSummary,
   FlowWorkflowCounts,
+  Diagnosis,
   IndexStats,
   NodeSummary,
   Overview,
@@ -550,6 +551,44 @@ export function getFixtureNodes(): NodeSummary[] {
 
 export function getFixtureSnapshots(): SnapshotPoint[] {
   return fixtureSnapshots;
+}
+
+export function getFixtureDiagnosis(): Diagnosis {
+  return {
+    at: iso(0),
+    node: 'varde-worker-eu-01',
+    findings: [
+      {
+        problem: 'CLEANUP_BLOCKED',
+        message:
+          "Session 48213 (user kari, psql) has had a transaction open for 42 min in the database shop, and is idle in transaction now. Until it ends, Postgres can't remove the rows of tasks that finish, and tasks start later the longer it lasts. The queue has 184,220 such rows now",
+        advice:
+          'See what it does with SELECT query FROM pg_stat_activity WHERE pid = 48213, and end it with SELECT pg_terminate_backend(48213) if it can be ended. Set idle_in_transaction_session_timeout for that user to keep it from happening again.',
+        topic: null,
+        taskId: null,
+        since: iso(-2520),
+      },
+      {
+        problem: 'TOPIC_PAUSED',
+        message:
+          '18 tasks wait on "invoices.pdf", the longest for 25 min (task 1042). The topic is paused by kari: the ERP is down',
+        advice: 'Resume the topic when what it was paused for is over.',
+        topic: 'invoices.pdf',
+        taskId: null,
+        since: iso(-1500),
+      },
+      {
+        problem: 'NOT_CHECKED',
+        message:
+          "The database user varde may not see what 3 sessions of other users do, so Varde can't tell how long their transactions have been open. One that stays open keeps Postgres from cleaning up",
+        advice:
+          'Run GRANT pg_read_all_stats TO varde as an administrator of the database. Until then, a transaction is listed here only once 500,000 others have begun after it.',
+        topic: null,
+        taskId: null,
+        since: null,
+      },
+    ],
+  };
 }
 
 export function getFixtureIndexStats(): IndexStats[] {

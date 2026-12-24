@@ -177,7 +177,10 @@ class DiagnoseTest {
             .laneBlocking(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED).retryPolicy(RetryPolicy.exponential(Duration.ofHours(1), Duration.ofHours(1)).attempts(5)).build();
         try (VardeEngine varde = started(options, "stock")) {
             long blocking = seed("stock", options, first);
-            TestDb.await(() -> varde.admin().topic("stock").stats().active() + varde.admin().topic("stock").stats().ready() == 0);
+            TestDb.await(() -> {
+                var stats = varde.admin().topic("stock").stats();
+                return stats.active() + stats.ready() == 0;
+            });
             seed("stock", options, first);
             age("10 minutes");
             Finding finding = only(varde);

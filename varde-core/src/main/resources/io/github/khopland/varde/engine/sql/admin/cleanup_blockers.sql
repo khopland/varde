@@ -21,7 +21,9 @@ FROM (
     FROM pg_replication_slots s
     WHERE s.xmin IS NOT NULL
 ) b
+-- A session that is still starting up has a catalog snapshot (so backend_xmin can look as old as the oldest real blocker)
+-- before xact_start is set, so only hidden sessions, standbys and slots fall back to the transaction count.
 WHERE b.since <= now() - make_interval(secs => :open_ms::bigint / 1000.0)
-   OR (b.since IS NULL AND (b.transactions >= :transactions::int OR b.hidden))
+   OR (b.since IS NULL AND (b.hidden OR (b.kind <> 'SESSION' AND b.transactions >= :transactions::int)))
 ORDER BY b.hidden AND b.transactions < :transactions::int, b.since NULLS LAST, b.transactions DESC
 LIMIT :most::int

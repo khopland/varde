@@ -77,14 +77,14 @@ final class NodeLease {
             if (!engine.closed) {
                 readClock();
             }
-        } catch (RuntimeException e) {
+        } catch (Throwable e) { // the timer would not ask again
             VardeEngine.log.debug("Could not read the database's clock: {}", e.toString());
         }
     }
 
     void renewed(long startNanos) {
         renewedNanos = startNanos;
-        lastHeartbeatAt = Instant.now();
+        lastHeartbeatAt = engine.now();
         healthy = true;
     }
 

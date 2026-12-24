@@ -9,8 +9,10 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -21,12 +23,15 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Nodes whose clock is not the one of the database. The tests set the database's clock, since the node's is the machine's. */
 class WrongClockTest {
@@ -106,6 +111,48 @@ class WrongClockTest {
         }
     }
 
+    /** What people and metrics see is compared with times that the database wrote, such as when a task was pushed. */
+    @ParameterizedTest
+    @ValueSource(longs = { -7200, 7200 })
+    void eventsAndHealthTellTheDatabasesTime(long ahead) throws Exception {
+        server.setClock(Duration.ofSeconds(ahead));
+        String topic = "clock-events" + ahead;
+        List<TaskEvent.Run> runs = new CopyOnWriteArrayList<>();
+        try (Varde varde = node(topic, true, builder -> builder.observer(new VardeObserver() {
+            @Override
+            public void onEvent(TaskEvent event) {
+                if (event instanceof TaskEvent.Claimed claimed) {
+                    runs.addAll(claimed.runs());
+                }
+            }
+        }))) {
+            varde.push(TaskDraft.ofInternal(topic, TestDb.STRING, "k", "v"));
+            await(() -> !runs.isEmpty());
+            Instant now = Instant.now().plusSeconds(ahead);
+            assertThat(runs.getFirst().claimedAt()).isCloseTo(now, within(1, ChronoUnit.MINUTES));
+            assertThat(runs.getFirst().sincePush()).isLessThan(Duration.ofMinutes(1));
+            assertThat(varde.health().lastHeartbeatAt()).isCloseTo(now, within(1, ChronoUnit.MINUTES));
+        }
+    }
+
+    /** A timer drops what throws, so one error would have left the node with the old time until it stopped. */
+    @Test
+    void aNodeThatOnlyPushesFollowsTheClockAfterAnError() throws Exception {
+        server.setClock(Duration.ZERO);
+        JdbcProbe network = new JdbcProbe();
+        AtomicInteger failed = new AtomicInteger();
+        try (Varde _ = node("clock-error", false, builder -> builder.heartbeatDataSource(network.wrap(ds)))) {
+            network.before = _ -> {
+                failed.incrementAndGet();
+                throw new NoClassDefFoundError("simulated");
+            };
+            await(() -> failed.get() > 0);
+            network.before = JdbcProbe.Hook.NONE;
+            server.setClock(Duration.ofHours(1));
+            await(() -> context.get().clock().instant().isAfter(Instant.now().plus(Duration.ofMinutes(50))));
+        }
+    }
+
     @Test
     void anAnswerThatTookLongSaysOnlyWhatItCouldHaveBeen() {
         DatabaseClock clock = new DatabaseClock();
@@ -119,9 +166,13 @@ class WrongClockTest {
     }
 
     private Varde node(String topic, boolean processes) {
+        return node(topic, processes, UnaryOperator.identity());
+    }
+
+    private Varde node(String topic, boolean processes, UnaryOperator<Varde.Builder> more) {
         TopicOptions options = TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(300), Duration.ofMillis(300)).attempts(2)).build();
-        Varde varde = Varde.builder(ds).nodeName(topic).migrateSchema(false).listenNotifications(false).processingEnabled(processes)
+        Varde varde = more.apply(Varde.builder(ds).nodeName(topic).migrateSchema(false).listenNotifications(false).processingEnabled(processes)
             .heartbeatInterval(HEARTBEAT).nodeLease(Duration.ofMinutes(1))
             .codecs(_ -> CODEC)
             .extension(new TopicExtension() {
@@ -138,7 +189,7 @@ class WrongClockTest {
             .internalTopic(InternalTopic.of(topic, String.class, options, task -> {
                 attempts.add(task.claimToken());
                 return task.claimToken() == 1 ? Decision.retry(new IllegalStateException("simulated")) : Decision.success();
-            })).build();
+            }))).build();
         varde.start();
         return varde;
     }

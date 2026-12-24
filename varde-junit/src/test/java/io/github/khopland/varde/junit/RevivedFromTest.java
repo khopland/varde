@@ -1,5 +1,6 @@
 package io.github.khopland.varde.junit;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -16,13 +17,14 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** {@link io.github.khopland.varde.Task#revivedFrom()} names the dead letter a revived task came from. */
+/** What a revived or replayed task knows about the one it came from. */
 class RevivedFromTest {
 
     @VardeName("revived-from")
     interface RevivedFromTopic extends TopicHandler<String> {}
 
     private final List<String> seen = new CopyOnWriteArrayList<>();
+    private final List<String> keys = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
@@ -36,6 +38,7 @@ class RevivedFromTest {
             @Override
             public Decision handle(Task<String> task) {
                 seen.add(task.id() + "<-" + task.revivedFrom());
+                keys.add(task.idempotencyKey());
                 return "ok".equals(task.payload()) ? Decision.success() : Decision.deadLetter(new IllegalStateException("no"));
             }
         }));
@@ -58,5 +61,39 @@ class RevivedFromTest {
         ext.tester().step(RevivedFromTopic.class);
         assertThat(seen).last().isEqualTo(third.get() + "<-" + second);
         ext.tester().assertSucceeded(RevivedFromTopic.class, "a");
+    }
+
+    @Test
+    void aRevivedTaskKeepsItsIdempotencyKeyAndAReplayedOneGetsANewOne() {
+        long first = ext.varde().push(TaskDraft.of(RevivedFromTopic.class, "a", "bad")).taskId();
+        ext.tester().step(RevivedFromTopic.class);
+        ext.varde().admin().tasks(first).revive();
+        ext.tester().step(RevivedFromTopic.class);
+        long second = ext.tester().task(RevivedFromTopic.class, "a").taskId();
+        ext.varde().admin().tasks(second).revive();
+        ext.tester().step(RevivedFromTopic.class);
+        assertThat(keys).hasSize(3).containsOnly(keys.getFirst());
+        assertThat(keys.getFirst()).startsWith("revived-from:" + first + ":");
+
+        // Other systems may refuse a key that comes with another payload
+        long third = ext.tester().task(RevivedFromTopic.class, "a").taskId();
+        long edited = ext.varde().admin().reviveWithPayload(RevivedFromTopic.class, third, "ok").orElseThrow();
+        ext.tester().step(RevivedFromTopic.class);
+        assertThat(keys).last().asString().startsWith("revived-from:" + edited + ":");
+
+        // A replay does the work once more, and was not revived itself
+        long replayed = ext.varde().admin().replay(edited).orElseThrow();
+        ext.tester().step(RevivedFromTopic.class);
+        assertThat(keys).last().asString().startsWith("revived-from:" + replayed + ":");
+        assertThat(seen).last().isEqualTo(replayed + "<-null");
+    }
+
+    @Test
+    void theIdempotencyKeyTellsTasksOfTheSameIdApart() {
+        TestTask<String> task = TestTask.of(RevivedFromTopic.class, "a", "x");
+        Instant pushedAt = Instant.parse("2026-01-02T03:04:05.123456Z");
+        assertThat(task.withCreatedAt(pushedAt).idempotencyKey())
+            .isEqualTo("revived-from:" + task.id() + ":1767323045123456")
+            .isNotEqualTo(task.withCreatedAt(pushedAt.plusNanos(1_000)).idempotencyKey());
     }
 }

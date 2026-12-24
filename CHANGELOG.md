@@ -48,6 +48,10 @@ API is smaller, and the sections below say what replaces what is gone.
   stored setting, guarded by `settingsVersion` like the others. See [tasks](docs/tasks.md#fair-ordering).
 - `VardeObserver.onRejoin(lostNodeId, nodeId)` and the counter `varde.node.rejoins` tell when a node lost its lease and came
   back under a new id.
+- A node checks the schema when it starts. It refuses to start if a script has not run, instead of failing on the first
+  statement that needs it, or if a newer version of Varde has changed the tables in a way that this one can't deal with. From
+  0.3.0 on, `varde.schema_version` says so, so that a release and the one before it can run side by side. See
+  [configuration](docs/configuration.md#upgrading).
 - `VardeAdmin.explain(taskId)` says why a task does not run: no node handles its topic, the topic is paused, another task of
   its key runs or blocks the key, a rate limit holds it back, and so on. So do `GET /varde/admin/tasks/{id}/explain` and the
   dashboard. See [operations](docs/operations.md#why-doesnt-this-task-run).
@@ -90,6 +94,9 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Changed
 
+- **Breaking:** `task.idempotencyKey()` also contains when the task was pushed, because ids start over in a new or restored
+  database: another system that still knew `orders:1` would have ignored a new task. A dead letter now keeps its key when it is
+  revived, also automatically, so that a payment that did go through is not made twice.
 - **A node that loses its lease comes back by itself.** After an outage of the database, or a pause, of about the length of
   `nodeLease` (30 seconds), a node used to stop for good, so an application needed a restart. Now it renews the lease if no
   other node has taken over, or else gets a new one under a new node id. Handlers that still run a task it has lost are
@@ -235,6 +242,8 @@ API is smaller, and the sections below say what replaces what is gone.
   | `suspendedTasks(topic, after, limit)` | `topic(topic).queuedTasks(QueueState.SUSPENDED, after, limit)` |
   | `setRateLimit(topic, ...)`, `clearRateLimit(topic)`, `rateLimit(topic)` | `topic(topic).setRateLimit(...)`, `.clearRateLimit()`, `.rateLimit()` |
   | `deleteTopic(topic)` | `topic(topic).delete()` |
+- **Breaking:** `SchemaMigrator` is now in the package `io.github.khopland.varde`, and `script` takes the schema's name.
+  Nothing in `io.github.khopland.varde.engine` is part of the API any more.
 - Deleting a topic is refused when a batch that has not completed would push its `onComplete` task to it, or while another
   running node handles it.
 - **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,

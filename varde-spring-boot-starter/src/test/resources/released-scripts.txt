@@ -1,0 +1,1 @@
+# The SHA-256 of every schema script that has been in a release, from 0.3.0 on. They never change; see docs/development.md.

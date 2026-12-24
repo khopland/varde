@@ -15,6 +15,7 @@
   <description>Experimental. Durable feed reading for Varde across cursor, broker-ack, and live sources.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.feed</varde.module.name>
   </properties>
 

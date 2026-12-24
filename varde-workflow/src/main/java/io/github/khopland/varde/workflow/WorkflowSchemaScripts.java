@@ -7,6 +7,11 @@ import java.util.List;
 public final class WorkflowSchemaScripts implements SchemaScripts {
 
     @Override
+    public String module() {
+        return "varde-workflow";
+    }
+
+    @Override
     public List<String> scriptNames() {
         return List.of("V004__varde_workflow.sql");
     }

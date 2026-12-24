@@ -1,16 +1,19 @@
 package io.github.khopland.varde.spring;
 
+import io.github.khopland.varde.SchemaMigrator;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import javax.sql.DataSource;
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import io.github.khopland.varde.engine.SchemaMigrator;
-import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import liquibase.Scope;
@@ -73,14 +76,30 @@ class VardeSchemaMigrationTest {
         }
     }
 
+    /** A changed script fails Flyway's validation, and the built-in migrator does not run it again. */
+    @Test
+    void aReleasedScriptNeverChanges() throws Exception {
+        List<String> now = new ArrayList<>();
+        for (String script : SchemaMigrator.scriptNames()) {
+            try (InputStream in = SchemaMigrator.class.getResourceAsStream("/io/github/khopland/varde/db/" + script)) {
+                byte[] hash = MessageDigest.getInstance("SHA-256").digest(Objects.requireNonNull(in).readAllBytes());
+                now.add(HexFormat.of().formatHex(hash) + "  " + script);
+            }
+        }
+        try (InputStream in = Objects.requireNonNull(getClass().getResourceAsStream("/released-scripts.txt"))) {
+            List<String> released = new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().filter(line -> !line.startsWith("#")).toList();
+            assertThat(now).as("the scripts of this version, which released-scripts.txt gets after a release").containsAll(released);
+        }
+    }
+
     @Test
     void migratesEveryModuleIntoAnotherSchema() throws Exception {
-        assertThat(String.join("\n", SchemaMigrator.script(SqlSchema.of("varde_alt"))))
+        assertThat(String.join("\n", SchemaMigrator.script("varde_alt")))
             .contains("varde_alt.feed_seen_key", "varde_alt.schedule", "varde_alt.workflow_run")
             .doesNotContain("varde.");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource(), "varde_alt");
-            SchemaMigrator.migrate(db.dataSource(), SqlSchema.of("varde_alt")); // nothing left to apply
+            SchemaMigrator.migrate(db.dataSource(), "varde_alt"); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde_alt.schema_version ORDER BY version"))
                 .containsExactly("1", "2", "3", "4", "9");
             assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");

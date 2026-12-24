@@ -7,10 +7,14 @@ BEGIN
     END IF;
 END $$;
 
+-- Which scripts have run. A node has to know the module's script "needs" to work with the tables as they are since this
+-- one: that is the script itself if it breaks older nodes, or else what the script before it needed.
 CREATE TABLE IF NOT EXISTS varde.schema_version (
     version      int PRIMARY KEY,
-    description  text NOT NULL,
-    applied_at   timestamptz NOT NULL DEFAULT now()
+    needs        int NOT NULL,
+    applied_at   timestamptz NOT NULL DEFAULT now(),
+    module       text NOT NULL,
+    description  text NOT NULL
 );
 
 -- One row per topic. The options live in settings; the generated columns are the ones SQL needs.
@@ -204,6 +208,6 @@ FROM varde.task_outcome o
 JOIN varde.topic tp ON tp.id = o.topic_id
 WHERE o.outcome <> 0;
 
-INSERT INTO varde.schema_version (version, description)
-VALUES (1, 'Varde schema')
+INSERT INTO varde.schema_version (version, needs, module, description)
+VALUES (1, 1, 'varde-core', 'Varde schema')
 ON CONFLICT (version) DO NOTHING;

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.junit;
 
+import io.github.khopland.varde.SchemaMigrator;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.Connection;
@@ -10,7 +11,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import io.github.khopland.varde.engine.SchemaMigrator;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;

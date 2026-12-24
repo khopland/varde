@@ -280,11 +280,8 @@ class CoreRuntimePolishTest {
 
         assertThat(uncountedAttempts.get()).isEqualTo(3);
         assertThat(uncountedSeenFailures).containsExactly(0, 0, 0);
-        assertThat(uncountedIdempotencyKeys).containsExactly(
-            "uncounted:" + pushed.taskId(),
-            "uncounted:" + pushed.taskId(),
-            "uncounted:" + pushed.taskId()
-        );
+        assertThat(uncountedIdempotencyKeys).hasSize(3).containsOnly(uncountedIdempotencyKeys.getFirst());
+        assertThat(uncountedIdempotencyKeys.getFirst()).startsWith("uncounted:" + pushed.taskId() + ":");
         assertThat(ext.varde().admin().topic(UncountedTopic.class).deadLetters(10)).isEmpty();
         assertThat(ext.varde().admin().topic(UncountedTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
@@ -414,7 +411,7 @@ class CoreRuntimePolishTest {
             .withLineage(10L, 1L);
         assertThat(task.parentId()).isEqualTo(10L);
         assertThat(task.rootId()).isEqualTo(1L);
-        assertThat(task.idempotencyKey()).isEqualTo("hop-1:" + task.id());
+        assertThat(task.idempotencyKey()).startsWith("hop-1:" + task.id() + ":");
 
         task.push(Hop2Topic.class, "child-1", "v1");
         task.coalesce(Hop3Topic.class, "child-2", "v2");

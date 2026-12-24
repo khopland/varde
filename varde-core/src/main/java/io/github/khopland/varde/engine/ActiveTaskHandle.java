@@ -166,6 +166,12 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     @Override
+    public String idempotencyKey() {
+        String firstRun = row.systemMeta().get("first_run");
+        return firstRun != null ? topic() + ":" + firstRun : Task.super.idempotencyKey();
+    }
+
+    @Override
     public @Nullable Long revivedFrom() {
         String id = row.systemMeta().get("revived_from");
         return id != null ? Long.valueOf(id) : null;

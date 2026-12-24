@@ -180,7 +180,8 @@ but at most a minute, so that a newer node gets it. After that, it fails with an
 task, by the topic's retry policy. To give up on such tasks at once instead, use
 `RetryPolicy.standard().deadLetterAt(UnreadablePayloadException.class)`.
 
-Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same across retries.
+Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same when a task is retried, and
+when a dead letter is revived. A replayed task has a new one, and so has one that is revived with another payload.
 
 ### Shutdowns and outages
 

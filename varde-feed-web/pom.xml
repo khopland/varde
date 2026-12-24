@@ -15,6 +15,7 @@
   <description>Experimental. Web and byte-log feed sources for Varde: Atom, RSS, JSON Feed, JSON-Seq, NDJSON, and SSE.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.feed.web</varde.module.name>
   </properties>
 

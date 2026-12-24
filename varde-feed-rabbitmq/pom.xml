@@ -15,6 +15,7 @@
   <description>Experimental. RabbitMQ queue feed source for Varde via AckSource: messages are acknowledged only after Postgres commits.</description>
 
   <properties>
+    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.feed.rabbitmq</varde.module.name>
   </properties>
 

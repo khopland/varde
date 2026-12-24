@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * A request to the dashboard's API.
  *
+ * @param body what a {@code POST} carries, as text: empty if nothing
  * @param route the path after {@code /api/} with {@code *} for its second part, which names a task, topic and so on:
  *     {@code topics/*}{@code /pause}. Empty if a part is missing
  * @param name that second part, or empty

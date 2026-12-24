@@ -231,7 +231,8 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
             return;
         }
-        // Only an edited payload comes as a body, and a short one: refuse one that would take long to read or drain
+        // Only an edited payload or a signal's comes as a body, and a short one: refuse one that would take long to
+        // read or drain
         if (ex.getRequestHeaders().containsKey("Transfer-Encoding")) {
             UiHttp.sendJson(ex, 411, "{\"error\":\"length_required\"}");
             return;

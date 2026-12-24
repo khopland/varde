@@ -11,7 +11,11 @@ import type {
   FeedPeekPage,
   FeedSummary,
   FlowAction,
+  FlowReplay,
   FlowRunDetail,
+  FlowSignalDelivery,
+  FlowSignalRequest,
+  FlowSnapshot,
   FlowRunSummary,
   FlowWorkflowCounts,
   IndexStats,
@@ -686,6 +690,7 @@ export const httpClient = {
       inputText: string | null;
       outputText: string | null;
       journal: Array<{
+        stepPath: string;
         branchPath: string;
         kind: string;
         name: string;
@@ -705,6 +710,8 @@ export const httpClient = {
         consumedStepPath: string | null;
       }>;
       children: RawFlowRun[];
+      signalNames?: string[];
+      replay?: FlowReplay | null;
     }>(`/api/flows/runs/${encodeURIComponent(runId)}`);
     const stateMap: Record<string, string> = {};
     for (const s of raw.state) {
@@ -721,7 +728,31 @@ export const httpClient = {
       state: stateMap,
       signals: raw.signals.map(({ payloadText, ...s }) => ({ ...s, payloadJson: payloadText })),
       children: raw.children.map((c) => adaptFlowRun(c)),
+      signalNames: raw.signalNames ?? [],
+      replay: raw.replay ?? null,
     };
+  },
+
+  flowResetToStep: async (runId: string, stepPath: string): Promise<{ updated: boolean }> => {
+    return request<{ updated: boolean }>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/reset${qs({ step: stepPath })}`,
+      'POST',
+    );
+  },
+
+  flowSignal: async (runId: string, signal: FlowSignalRequest): Promise<{ delivery: FlowSignalDelivery }> => {
+    return request<{ delivery: FlowSignalDelivery }>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/signal${qs({
+        name: signal.name.trim(),
+        dedupKey: signal.dedupKey?.trim() || undefined,
+      })}`,
+      'POST',
+      signal.payloadJson.trim(),
+    );
+  },
+
+  flowSnapshot: async (runId: string): Promise<FlowSnapshot> => {
+    return request<FlowSnapshot>(`/api/flows/runs/${encodeURIComponent(runId)}/snapshot`);
   },
 
   flowAction: async (runId: string, action: FlowAction, reason?: string): Promise<{ updated: boolean }> => {

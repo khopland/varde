@@ -237,6 +237,26 @@ Without Spring, build a `VardeUiServer` with your own `authorizer` or `users`. W
 live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
 need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` when those modules are on the classpath.
 
+### Workflow runs
+
+The workflow page shows a run's steps in a graph and on a timeline, in the order the run did them. After them come the steps
+where the run goes on: the server goes through the run with the code it has, as `WorkflowAdmin.replay` does, to find them. A run
+that failed or is stuck carries its error on the step it ended at. Open a step to see what it read (the run's input, or the
+signal it waited for) and what it stored.
+
+Operators can also:
+
+- **Send a signal** to a run that has not ended: choose one of the signals that its workflow waits for, and give its payload as
+  JSON, which the server reads with the codec of the signal's class. With a deduplication key, a second signal with the same key
+  is dropped.
+- **Reset to a step** an ended or stuck run, from the step in the graph or on the timeline: it opens again as if it had done
+  only the steps before that one (`WorkflowAdmin.resetToStep`).
+- **Download a snapshot** of the run, to check new code against it in a test (see
+  [workflows](workflows.md#testing-new-code-against-runs-in-production)). It holds payloads, so viewers can't.
+
+If the code of the dashboard's node does not fit the run, as when a step was added before one that the run has done, the page
+says what is wrong.
+
 ### Who may do what
 
 `varde.ui.bearer-token` does everything. Give `varde.ui.viewer-token` to those who should only look: they can't change anything,

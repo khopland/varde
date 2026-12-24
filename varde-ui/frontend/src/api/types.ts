@@ -230,6 +230,8 @@ export interface FlowRunSummary {
 export interface FlowEvent {
   /** Its place in the journal. */
   seq: number;
+  /** The step's path, which `resetToStep` takes. */
+  stepPath: string;
   /** The branch it is in, such as `items[3]`; empty for the main one. */
   branchPath: string;
   kind: string;
@@ -250,12 +252,47 @@ export interface FlowSignal {
   consumedStepPath?: string | null;
 }
 
+/** Why the code of the server's node does not fit a run, from `WorkflowAdmin.replay`. */
+export interface FlowReplayProblem {
+  kind: 'UNREADABLE' | 'OUT_OF_ORDER' | 'UNKNOWN_STEP' | string;
+  /** Empty if the problem is not with one step. */
+  stepPath: string;
+  message: string;
+}
+
+/** The run gone through with the code of the server's node, without executing a step. */
+export interface FlowReplay {
+  /** Where the run goes on: one step for each branch with steps to do. Empty if it has done them all. */
+  resumesAt: string[];
+  /** What each `patched(...)` step chose: true for the new steps. */
+  patches: Record<string, boolean>;
+  problems: FlowReplayProblem[];
+}
+
 export interface FlowRunDetail {
   run: FlowRunSummary;
   events: FlowEvent[];
   state: Record<string, string>;
   signals: FlowSignal[];
   children: FlowRunSummary[];
+  /** The signals the workflow's steps wait for, by name. */
+  signalNames: string[];
+  /** Null if the server's node does not have the workflow. */
+  replay: FlowReplay | null;
+}
+
+export type FlowSignalDelivery = 'DELIVERED' | 'DUPLICATE' | 'NOT_FOUND' | 'RUN_FINISHED';
+
+export interface FlowSignalRequest {
+  name: string;
+  /** The payload as JSON; empty for none. */
+  payloadJson: string;
+  dedupKey?: string;
+}
+
+export interface FlowSnapshot {
+  fileName: string;
+  snapshot: string;
 }
 
 export interface FeedSummary {

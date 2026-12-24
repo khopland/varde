@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowUpLeft, Search, Workflow } from 'lucide-react';
+import { AlertTriangle, ArrowUpLeft, Download, Radio, Search, Workflow } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
-import type { FlowAction } from '@/api/types';
+import type { FlowAction, FlowSignalDelivery, FlowSignalRequest } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
-import { availableActions } from '@/lib/flow-actions';
+import { availableActions, canSignalRun } from '@/lib/flow-actions';
 import { useCapabilities } from '@/lib/use-capabilities';
 import { formatDurationMs } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -25,6 +25,7 @@ import { StatusBadge } from '@/components/varde/StatusBadge';
 import { ACTION_META, runDurationMs } from './flows/flow-model';
 import { FlowRunList } from './flows/FlowRunList';
 import { FlowRunTabs } from './flows/FlowRunTabs';
+import { FlowSignalDialog } from './flows/FlowSignalDialog';
 import { FlowSummary } from './flows/FlowSummary';
 
 export function FlowsPage() {
@@ -38,6 +39,8 @@ export function FlowsPage() {
 
   const [confirmAction, setConfirmAction] = React.useState<FlowAction | null>(null);
   const [actionReason, setActionReason] = React.useState('');
+  const [resetStep, setResetStep] = React.useState<string | null>(null);
+  const [signalOpen, setSignalOpen] = React.useState(false);
 
   const { data: capabilities } = useCapabilities();
 
@@ -89,6 +92,60 @@ export function FlowsPage() {
       toast.error(err instanceof Error ? err.message : 'Action failed');
     },
   });
+
+  const refreshRun = (runId: string) => {
+    void queryClient.invalidateQueries({ queryKey: ['flows'] });
+    void queryClient.invalidateQueries({ queryKey: ['flow-counts'] });
+    void queryClient.invalidateQueries({ queryKey: ['flow-detail', runId] });
+  };
+
+  const resetMutation = useMutation({
+    mutationFn: ({ runId, stepPath }: { runId: string; stepPath: string }) => api.flowResetToStep(runId, stepPath),
+    onSuccess: (res, vars) => {
+      setResetStep(null);
+      if (res.updated) toast.success(`Run reset to step ${vars.stepPath}.`);
+      else toast.warning('Reset had no effect: the run is open again, or has no such step.');
+      refreshRun(vars.runId);
+    },
+    onError: (err) => {
+      setResetStep(null);
+      toast.error(err instanceof Error ? err.message : 'Reset failed');
+    },
+  });
+
+  const signalMutation = useMutation({
+    mutationFn: ({ runId, signal }: { runId: string; signal: FlowSignalRequest }) => api.flowSignal(runId, signal),
+    onSuccess: (res, vars) => {
+      const outcome: Record<FlowSignalDelivery, string> = {
+        DELIVERED: `Signal ${vars.signal.name} delivered.`,
+        DUPLICATE: `The run already has signal ${vars.signal.name} with this deduplication key: dropped.`,
+        NOT_FOUND: 'The run no longer exists.',
+        RUN_FINISHED: 'The run has ended, so it takes no signal.',
+      };
+      if (res.delivery === 'DELIVERED') {
+        setSignalOpen(false);
+        toast.success(outcome.DELIVERED);
+      } else {
+        toast.warning(outcome[res.delivery] ?? res.delivery);
+      }
+      refreshRun(vars.runId);
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : 'Signal failed'),
+  });
+
+  const downloadSnapshot = async (runId: string) => {
+    try {
+      const { fileName, snapshot } = await api.flowSnapshot(runId);
+      const url = URL.createObjectURL(new Blob([snapshot], { type: 'text/plain' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Snapshot failed');
+    }
+  };
 
   const canRunFlowActions = Boolean(capabilities?.canMutate);
   const runActions = detail ? availableActions(detail.run.state) : [];
@@ -247,9 +304,33 @@ export function FlowsPage() {
                       </div>
                     </div>
 
-                    {canRunFlowActions && runActions.length > 0 && (
+                    {(canRunFlowActions || capabilities?.seesPayloads) && (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {runActions.map((action) => {
+                        {canRunFlowActions && canSignalRun(detail.run.state) && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={signalMutation.isPending}
+                            onClick={() => setSignalOpen(true)}
+                            className="h-7 gap-1 px-2.5 text-xs"
+                          >
+                            <Radio className="h-3 w-3" />
+                            Send signal
+                          </Button>
+                        )}
+                        {capabilities?.seesPayloads && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Download the run's input and journal, to check new code against it in a test"
+                            onClick={() => void downloadSnapshot(detail.run.runId)}
+                            className="h-7 gap-1 px-2.5 text-xs"
+                          >
+                            <Download className="h-3 w-3" />
+                            Snapshot
+                          </Button>
+                        )}
+                        {canRunFlowActions && runActions.map((action) => {
                           const meta = ACTION_META[action];
                           const Icon = meta.icon;
                           return (
@@ -271,6 +352,22 @@ export function FlowsPage() {
                   </div>
 
 
+                  {detail.replay && detail.replay.problems.length > 0 && (
+                    <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+                      <div className="flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        The code on this node does not fit this run
+                      </div>
+                      <ul className="space-y-0.5 font-mono text-[11px]">
+                        {detail.replay.problems.map((p) => (
+                          <li key={`${p.kind}-${p.stepPath}`}>
+                            <span className="font-semibold">{p.kind}</span> {p.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
                   {detail.run.error && (
                     <div className="space-y-1 rounded-md border border-red-500/30 bg-red-500/5 p-3">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
@@ -288,11 +385,54 @@ export function FlowsPage() {
                 detail={detail}
                 setSelectedRunId={setSelectedRunId}
                 setSelectedTaskId={setSelectedTaskId}
+                canMutate={canRunFlowActions}
+                onResetToStep={setResetStep}
               />
             </div>
           )}
         </div>
       </div>
+
+      {detail && (
+        <FlowSignalDialog
+          open={signalOpen}
+          onOpenChange={setSignalOpen}
+          detail={detail}
+          pending={signalMutation.isPending}
+          onSend={(signal) => signalMutation.mutate({ runId: detail.run.runId, signal })}
+        />
+      )}
+
+      <Dialog open={resetStep !== null} onOpenChange={(open) => !open && setResetStep(null)}>
+        <DialogContent>
+          {resetStep !== null && detail && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Reset the run to step {resetStep}?</DialogTitle>
+                <DialogDescription>
+                  The run opens again as if it had done only the steps before this one. This step and every step after it
+                  run again, and what they stored is gone. The signals they took are the run&apos;s to take again.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="font-mono text-xs text-muted-foreground">
+                {detail.run.flowName} · {detail.run.runId}
+              </div>
+              <DialogFooter>
+                <Button variant="ghost" onClick={() => setResetStep(null)}>
+                  Keep it as it is
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={resetMutation.isPending}
+                  onClick={() => resetMutation.mutate({ runId: detail.run.runId, stepPath: resetStep })}
+                >
+                  Reset to {resetStep}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmAction !== null} onOpenChange={(open) => !open && setConfirmAction(null)}>
         <DialogContent>

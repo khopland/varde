@@ -9,10 +9,12 @@ import java.net.http.HttpResponse;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.workflow.Workflow;
 import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.workflow.KeyUniqueness;
 import io.github.khopland.varde.workflow.RunHandle;
+import io.github.khopland.varde.workflow.RunOutcome;
 import io.github.khopland.varde.workflow.RunStatus;
 import io.github.khopland.varde.workflow.StartOptions;
 import io.github.khopland.varde.workflow.VardeWorkflows;
@@ -22,6 +24,7 @@ import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 class FlowsUiTest {
 
@@ -51,7 +54,7 @@ class FlowsUiTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
-        .configure(b -> b.configure(flows));
+        .configure(b -> b.codecs(new JacksonPayloadCodecs(JsonMapper.builder().build())).configure(flows));
 
     @Test
     void servesFlowCountsRunsDetailsAndMutations() throws Exception {
@@ -83,8 +86,8 @@ class FlowsUiTest {
                 HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + run.id())).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
             assertThat(detail.statusCode()).isEqualTo(200);
-            assertThat(detail.body()).contains("\"name\":\"validate\"").contains("\"payloadText\":\"valid:42\"")
-                .contains("\"inputText\":\"42\"").contains("\"outputText\":null");
+            assertThat(detail.body()).contains("\"name\":\"validate\"").contains("\"payloadText\":\"\\\"valid:42\\\"\"")
+                .contains("\"inputText\":\"\\\"42\\\"\"").contains("\"outputText\":null");
 
             HttpResponse<String> terminate = client.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + run.id() + "/terminate?reason=ops"))
@@ -151,6 +154,52 @@ class FlowsUiTest {
             }
         }
         assertThat(first.status()).isEqualTo(RunStatus.TERMINATED);
+    }
+
+    @Test
+    void anOperatorSignalsARunResetsItToAStepAndTakesItsSnapshot() throws Exception {
+        RunHandle<String> run = flows.start(OrderWorkflow.class, "ord-9", "9");
+        WorkflowTester tester = WorkflowTester.of(flows, ext.tester());
+        tester.drive(run);
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient client = new UiClient(server)) {
+                String runPath = "/api/flows/runs/" + run.id();
+                assertThat(client.get(runPath).body()).contains("\"stepPath\":\"validate\"")
+                    .contains("\"signalNames\":[\"go\"]").contains("\"resumesAt\":[\"go\"]").contains("\"problems\":[]");
+
+                HttpResponse<String> unknown = client.post(runPath + "/signal?name=stop", "{}");
+                assertThat(unknown.statusCode()).isEqualTo(400);
+                assertThat(unknown.body()).contains("wait for go");
+                assertThat(client.post(runPath + "/signal?name=go", "{oops").statusCode()).isEqualTo(400);
+                assertThat(client.post(runPath + "/signal?name=go&dedupKey=k1", "{\"value\":\"yes\"}").body())
+                    .isEqualTo("{\"delivery\":\"DELIVERED\"}");
+                assertThat(client.post(runPath + "/signal?name=go&dedupKey=k1", "{\"value\":\"no\"}").body())
+                    .isEqualTo("{\"delivery\":\"DUPLICATE\"}");
+                tester.drive(run);
+                assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
+
+                HttpResponse<String> snapshot = client.get(runPath + "/snapshot");
+                assertThat(snapshot.statusCode()).isEqualTo(200);
+                assertThat(snapshot.body()).contains("\"fileName\":\"order-ord-9.run\"").contains("varde-run-snapshot 1");
+
+                assertThat(client.post(runPath + "/reset").statusCode()).isEqualTo(400);
+                assertThat(client.post(runPath + "/reset?step=go").body()).isEqualTo("{\"updated\":true}");
+                assertThat(run.status()).isEqualTo(RunStatus.RUNNING);
+                tester.drive(run);
+                assertThat(run.outcome()).as("the step that took the signal gave it back")
+                    .contains(new RunOutcome.Completed<>("yes"));
+            }
+        }
+        try (VardeUiServer server = VardeUiServer.builder(ext.varde(), ext.dataSource())
+            .port(0).users(_ -> UiUser.viewer("bob")).workflows(flows).build()) {
+            server.start();
+            try (UiClient client = new UiClient(server)) {
+                assertThat(client.get("/api/flows/runs/" + run.id() + "/snapshot").statusCode()).isEqualTo(403);
+                assertThat(client.post("/api/flows/runs/" + run.id() + "/signal?name=go", "{}").statusCode()).isEqualTo(403);
+                assertThat(client.post("/api/flows/runs/" + run.id() + "/reset?step=go").statusCode()).isEqualTo(403);
+            }
+        }
     }
 
     private VardeUiServer server() {

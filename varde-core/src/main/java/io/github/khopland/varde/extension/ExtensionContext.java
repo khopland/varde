@@ -19,7 +19,7 @@ public interface ExtensionContext {
     /** Varde's primary JDBC {@link DataSource} (e.g. for cluster-wide extension state tables). */
     DataSource dataSource();
 
-    /** Registered Varde node id, or {@code 0} when this node is push-only ({@code processingEnabled=false}). */
+    /** Registered Varde node id, or {@code 0} when this node is producer-only ({@code Varde.Builder.producerOnly()}). */
     long nodeId();
 
     /**

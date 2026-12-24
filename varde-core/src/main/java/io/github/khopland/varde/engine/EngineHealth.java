@@ -49,7 +49,9 @@ final class EngineHealth {
                 }
             });
             addPolicyIssues(engine.admin().withQueryTimeout(QUERY_TIMEOUT), issues);
-            return result(drifts.isEmpty() && issues.isEmpty() ? Status.UP : Status.DEGRADED, drifts, issues);
+            boolean producerOnly = !engine.config.processingEnabled();
+            boolean degraded = !drifts.isEmpty() || issues.stream().anyMatch(i -> !producerOnly || i.kind() != IssueKind.NO_HANDLER);
+            return result(degraded ? Status.DEGRADED : Status.UP, drifts, issues);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return result(Status.DOWN, List.of(), List.of());
@@ -60,8 +62,9 @@ final class EngineHealth {
     }
 
     private VardeHealth result(Status status, List<String> drifts, List<TopicIssue> issues) {
-        return new VardeHealth(status, engine.lease.id, engine.isRunning(), engine.lease.isFenced(), engine.lease.healthy,
-            engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues);
+        boolean producerOnly = !engine.config.processingEnabled();
+        return new VardeHealth(status, engine.lease.id, producerOnly, engine.isRunning(), engine.lease.isFenced(), engine.lease.healthy,
+            producerOnly ? null : engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues);
     }
 
     /** The topics whose options this node declares. */

@@ -402,9 +402,21 @@ const fixtureSchedules: ScheduleSummary[] = [
 ];
 
 const fixtureNodes: NodeSummary[] = [
-  { nodeId: 'varde-worker-eu-01', lastSeenAt: iso(-2), startedAt: iso(-86400), live: true },
-  { nodeId: 'varde-worker-eu-02', lastSeenAt: iso(-3), startedAt: iso(-86300), live: true },
-  { nodeId: 'varde-worker-eu-03', lastSeenAt: iso(-420), startedAt: iso(-172800), live: false },
+  {
+    nodeId: 'varde-worker-eu-01',
+    lastSeenAt: iso(-2),
+    startedAt: iso(-86400),
+    live: true,
+    topics: ['orders.ingest', 'payments.authorize'],
+  },
+  { nodeId: 'varde-worker-eu-02', lastSeenAt: iso(-3), startedAt: iso(-86300), live: true, topics: ['invoices.pdf', 'ledger.reconcile'] },
+  {
+    nodeId: 'varde-worker-eu-03',
+    lastSeenAt: iso(-420),
+    startedAt: iso(-172800),
+    live: false,
+    topics: ['orders.ingest', 'payments.authorize'],
+  },
 ];
 
 const fixtureIndexStats: IndexStats[] = [

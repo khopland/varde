@@ -351,8 +351,18 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Enables or disables local task processing on this node. When {@code false}, this node
-         * runs in push-only mode.
+         * Makes this a producer-only node, as for a web tier whose tasks a separate worker deployment runs. It pushes tasks,
+         * manages batches and serves {@link VardeAdmin}, but starts no workers, opens no {@code LISTEN} connection, writes no
+         * row in {@code varde.node} and leaves housekeeping to the nodes that run tasks. Its {@link Varde#health()} says
+         * {@link VardeHealth#producerOnly()}, and topics that no node handles don't make it {@code DEGRADED}. It can't be
+         * combined with {@link #includeTopics} or {@link #excludeTopics}. The same as {@code processingEnabled(false)}.
+         */
+        public Builder producerOnly() {
+            return processingEnabled(false);
+        }
+
+        /**
+         * Whether this node runs tasks (default true). {@code false} makes it {@link #producerOnly() producer-only}.
          */
         public Builder processingEnabled(boolean processingEnabled) {
             this.processingEnabled = processingEnabled;
@@ -369,9 +379,12 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Restricts local workers on this node to topics matching at least one pattern ({@code *}
-         * matches any characters). Every pattern must match at least one registered topic or
-         * {@link Varde#start()} fails fast. Excluded topics stay registered for pushes.
+         * Runs only the topics that match one of the patterns, for a worker pool of their own: say {@code reports.*} on the
+         * nodes for heavy work and {@code excludeTopics("reports.*")} on the others, from the same code. A pattern is a
+         * topic's name, where {@code *} stands for any characters, so {@code mail.*} matches every topic whose name starts
+         * with {@code mail.}. Each pattern must match a registered topic, or {@link Varde#start()} fails. The other topics
+         * can still be pushed to, and their tasks are left to nodes that run them. {@code varde.node} and
+         * {@link ClusterAdmin#nodes()} list which topics each node runs.
          */
         public Builder includeTopics(Collection<String> patterns) {
             patterns.forEach(pattern -> includeTopics.add(Checks.notBlank(pattern, "includeTopics pattern")));
@@ -379,9 +392,8 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Prevents local workers on this node from claiming topics matching any pattern ({@code *}
-         * matches any characters); wins over {@link #includeTopics}. Every pattern must match at
-         * least one registered topic or {@link Varde#start()} fails fast.
+         * Runs none of the topics that match one of the patterns, which are written as for {@link #includeTopics}; wins over
+         * that. Each pattern must match a registered topic, or {@link Varde#start()} fails.
          */
         public Builder excludeTopics(Collection<String> patterns) {
             patterns.forEach(pattern -> excludeTopics.add(Checks.notBlank(pattern, "excludeTopics pattern")));

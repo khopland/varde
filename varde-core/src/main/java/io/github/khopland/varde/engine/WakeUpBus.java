@@ -104,6 +104,11 @@ final class WakeUpBus implements AutoCloseable {
         return deaf;
     }
 
+    /** Whether it has a connection that listens; a producer-only node has none. */
+    boolean listens() {
+        return listener != null;
+    }
+
     boolean usesDirectListenConnection() {
         return !listenFromPool;
     }

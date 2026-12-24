@@ -78,6 +78,11 @@ final class EngineLifecycle {
         this.engine = engine;
     }
 
+    /** Whether this node keeps house, which a producer-only node leaves to the others. */
+    boolean housekeeps() {
+        return housekeeper != null;
+    }
+
     void register(InternalTopic<?> topic, String by) {
         lock.lock();
         try {
@@ -164,7 +169,9 @@ final class EngineLifecycle {
             if (VardeEngine.log.isInfoEnabled()) {
                 VardeEngine.log.info("{}", new StartSummary(engine).text());
             }
-            engine.unhandled.warn(false);
+            if (engine.config.processingEnabled()) { // the nodes that run tasks say so, and may just be on their way up
+                engine.unhandled.warn(false);
+            }
         } catch (RuntimeException e) {
             VardeEngine.log.warn("Varde is running, but could not look at its topics: {}", e.toString());
         }
@@ -350,6 +357,13 @@ final class EngineLifecycle {
             }
             resolved.put(name, topic.withOptions(options));
         });
+        if (!engine.config.processingEnabled()
+                && (!engine.config.includeTopicGlobs().isEmpty() || !engine.config.excludeTopicGlobs().isEmpty())) {
+            throw new VardeSetupException("This node is producer-only, so it runs no topics, but it is also told which topics to run: "
+                + "include " + engine.config.includeTopicGlobs() + ", exclude " + engine.config.excludeTopicGlobs() + ".",
+                "Either run tasks here, or remove the topics. They come from includeTopics(...) and excludeTopics(...), or with Spring "
+                + "from the properties varde.worker.include-topics and varde.worker.exclude-topics.");
+        }
         List<Pattern> included = patterns("include", engine.config.includeTopicGlobs(), resolved.keySet());
         List<Pattern> excluded = patterns("exclude", engine.config.excludeTopicGlobs(), resolved.keySet());
         Map<String, TopicOptions> worked = new LinkedHashMap<>();
@@ -387,7 +401,7 @@ final class EngineLifecycle {
             if (topics.stream().noneMatch(topic -> matches(List.of(pattern), topic))) {
                 throw new VardeSetupException("This node is to " + kind + " topics like \"" + glob + "\", but this application has "
                     + "none. It has " + names(topics) + ".", "Correct or remove the pattern. It comes from " + kind + "Topics(...), or "
-                    + "with Spring from the property varde.processing." + kind + ".");
+                    + "with Spring from the property varde.worker." + kind + "-topics.");
             }
             return pattern;
         }).toList();

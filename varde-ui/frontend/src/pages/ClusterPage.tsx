@@ -36,7 +36,9 @@ export function ClusterPage() {
           <Server className="h-4 w-4 text-primary" />
           <div>
             <CardTitle>Worker nodes ({nodes.length})</CardTitle>
-            <CardDescription>Live nodes renew heartbeats via varde_node</CardDescription>
+            <CardDescription>
+              Nodes that run tasks, and which topics each runs. Producer-only nodes only push, so they are not listed.
+            </CardDescription>
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -45,6 +47,7 @@ export function ClusterPage() {
               <TableRow>
                 <TableHead>Node ID</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Topics</TableHead>
                 <TableHead>Last heartbeat</TableHead>
                 <TableHead>Started</TableHead>
               </TableRow>
@@ -52,13 +55,13 @@ export function ClusterPage() {
             <TableBody>
               {nodesLoading ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                     Loading nodes...
                   </TableCell>
                 </TableRow>
               ) : nodes.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                     No worker nodes registered yet.
                   </TableCell>
                 </TableRow>
@@ -69,6 +72,13 @@ export function ClusterPage() {
                       <TableCell className="font-mono font-medium">{n.nodeId}</TableCell>
                       <TableCell>
                         <StatusBadge state={n.live ? 'LIVE' : 'STALE'} />
+                      </TableCell>
+                      <TableCell className="text-[11px]">
+                        {n.topics.length === 0 ? (
+                          <span className="text-muted-foreground">none</span>
+                        ) : (
+                          <span className="font-mono">{n.topics.join(', ')}</span>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-[11px]" title={formatTimestamp(n.lastSeenAt)}>
                         {formatRelativeTime(n.lastSeenAt)}

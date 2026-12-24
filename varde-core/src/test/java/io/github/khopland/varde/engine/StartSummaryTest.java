@@ -60,7 +60,8 @@ class StartSummaryTest {
                   mail          FIFO      16 at once       5 attempts        2 dead letters
                   stock-levels  SINGULAR  4 batches of 10  1 attempt         paused
                   web-hooks     FIFO      2 at once        retries for 12 h
-                  Not handled here: elsewhere, invoices""", varde.lease.id);
+                  Left to other nodes by includeTopics and excludeTopics: elsewhere
+                  Not handled here: invoices""", varde.lease.id);
         }
     }
 
@@ -71,10 +72,10 @@ class StartSummaryTest {
             assertThat(new StartSummary(varde).text()).isEqualTo("Varde is running as node " + varde.lease.id
                 + " (shop-1) in schema \"varde\". It has no handlers, so it runs no tasks\n  Not handled here: mail");
         }
-        try (VardeEngine varde = (VardeEngine) node().internalTopic(topic("mail", TopicOptions.builder())).processingEnabled(false).build()) {
+        try (VardeEngine varde = (VardeEngine) node().internalTopic(topic("mail", TopicOptions.builder())).producerOnly().build()) {
             varde.start();
             assertThat(new StartSummary(varde).text())
-                .isEqualTo("Varde is running in schema \"varde\". It only pushes tasks, since processing is turned off");
+                .isEqualTo("Varde is running in schema \"varde\". It is producer-only: it pushes tasks, and leaves them to nodes that run them");
         }
     }
 }

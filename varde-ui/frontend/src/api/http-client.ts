@@ -262,6 +262,7 @@ export const httpClient = {
         alive: boolean;
         startedAt: string;
         heartbeatAt: string;
+        topics?: string[];
       }>
     >('/api/nodes');
     return raw.map((n) => ({
@@ -269,6 +270,7 @@ export const httpClient = {
       lastSeenAt: n.heartbeatAt,
       startedAt: n.startedAt,
       live: n.alive,
+      topics: n.topics ?? [],
     }));
   },
 

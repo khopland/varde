@@ -38,9 +38,12 @@ public record TaskExplanation(long taskId, String topic, List<Reason> reasons) {
         SUSPENDED,
         /** The topic is paused. */
         TOPIC_PAUSED,
-        /** No node is running, or none can reach the database. */
+        /** No node that runs tasks is running, or none can reach the database. Producer-only nodes don't count. */
         NO_NODE,
-        /** Nodes are running, but none of them has a handler for the topic. */
+        /**
+         * Nodes are running, but none of them runs the topic: none has its handler, or their {@code includeTopics} and
+         * {@code excludeTopics} leave it out.
+         */
         NO_HANDLER,
         /** It is not due yet, or waits for a retry. */
         SCHEDULED,
@@ -58,7 +61,11 @@ public record TaskExplanation(long taskId, String topic, List<Reason> reasons) {
         KEY_QUEUE,
         /** Other tasks of its topic are ahead of it. */
         QUEUE,
-        /** Only other nodes have a handler for the topic. One of those has to be asked if a gate or its concurrency holds it back. */
+        /**
+         * Only other nodes run the topic: the node that was asked is producer-only, has no handler for it, or leaves it out by
+         * {@code includeTopics} and {@code excludeTopics}. One of the others has to be asked if a gate or its concurrency holds
+         * it back.
+         */
         NOT_HANDLED_HERE,
         /** A claim gate, such as a rate limit or an open circuit breaker, holds back the topic on the node that was asked. */
         GATE,

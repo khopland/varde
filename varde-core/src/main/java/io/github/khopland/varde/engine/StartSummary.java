@@ -5,6 +5,7 @@ import io.github.khopland.varde.TopicOptions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -32,7 +33,7 @@ final class StartSummary {
         }
         out.append(" in schema \"").append(engine.schema()).append('"');
         if (!engine.config.processingEnabled()) {
-            out.append(". It only pushes tasks, since processing is turned off");
+            out.append(". It is producer-only: it pushes tasks, and leaves them to nodes that run them");
         } else if (worked.isEmpty()) {
             out.append(". It has no handlers, so it runs no tasks");
         }
@@ -43,7 +44,15 @@ final class StartSummary {
         TreeSet<String> others = new TreeSet<>(engine.topics.keySet());
         others.removeAll(worked.keySet());
         if (!others.isEmpty() && engine.config.processingEnabled()) {
-            out.append("\n  Not handled here: ").append(String.join(", ", others));
+            TreeSet<String> leftOut = new TreeSet<>(others);
+            leftOut.removeIf(topic -> !Objects.requireNonNull(engine.topics.get(topic)).hasWorker());
+            others.removeAll(leftOut);
+            if (!leftOut.isEmpty()) {
+                out.append("\n  Left to other nodes by includeTopics and excludeTopics: ").append(String.join(", ", leftOut));
+            }
+            if (!others.isEmpty()) {
+                out.append("\n  Not handled here: ").append(String.join(", ", others));
+            }
         }
         return out.toString();
     }

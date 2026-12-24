@@ -568,7 +568,13 @@ public interface VardeAdmin {
         }
     }
 
-    /** Worker node lease and liveness snapshot from {@code varde.node}. */
+    /**
+     * A node that runs tasks, from {@code varde.node}: its lease, whether it is alive, and the topics it runs. Producer-only
+     * nodes have no row, so they are not listed.
+     *
+     * @param topics the names of the topics it runs, in order: those it has handlers for, less what its
+     *               {@code includeTopics} and {@code excludeTopics} leave out
+     */
     record NodeInfo(
         long id,
         String name,
@@ -576,8 +582,13 @@ public interface VardeAdmin {
         Instant heartbeatAt,
         Instant expiresAt,
         @Nullable Instant stoppedAt,
-        boolean alive
-    ) {}
+        boolean alive,
+        List<String> topics
+    ) {
+        public NodeInfo {
+            topics = List.copyOf(topics);
+        }
+    }
 
     /** Live active task row with cancel-request telemetry. */
     record ActiveTaskInfo(

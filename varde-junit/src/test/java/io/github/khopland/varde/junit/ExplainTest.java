@@ -205,7 +205,7 @@ class ExplainTest {
             }
             try (Varde admin = Varde.builder(db.dataSource()).build()) {
                 assertThat(admin.admin().explain(waiting).orElseThrow().reasons()).extracting(Reason::cause, Reason::message)
-                    .containsExactly(tuple(Cause.NO_NODE, "No node is running"));
+                    .containsExactly(tuple(Cause.NO_NODE, "No node that runs tasks is running"));
                 assertThat(admin.admin().explain(running).orElseThrow().reasons()).extracting(Reason::cause, Reason::message)
                     .containsExactly(tuple(Cause.NODE_LOST, "Node gone had it and stopped, so another node takes it over"));
 

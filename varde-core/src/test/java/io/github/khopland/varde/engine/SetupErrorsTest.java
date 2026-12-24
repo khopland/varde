@@ -108,7 +108,7 @@ class SetupErrorsTest {
     void aPatternThatMatchesNoTopic() {
         VardeSetupException e = failure(() -> start(node().handler(new MailHandler()).excludeTopics(List.of("sms.*"))));
         assertThat(e.problem()).isEqualTo("This node is to exclude topics like \"sms.*\", but this application has none. It has mail.");
-        assertThat(e.action()).contains("excludeTopics(...)", "varde.processing.exclude");
+        assertThat(e.action()).contains("excludeTopics(...)", "varde.worker.exclude-topics");
     }
 
     @Test

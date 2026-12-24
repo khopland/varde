@@ -111,7 +111,7 @@ public PushInterceptor pushInterceptor(String topic, @Nullable TopicOptions opti
 
 A few things to keep in mind:
 - `pushInterceptor` is resolved on the first push to each topic and does **not** consult `appliesTo`. `options` is
-  `null` when this node did not register the topic (for example on a push-only node).
+  `null` when this node did not register the topic (for example on a producer-only node).
 - Throwing rejects the push before any SQL runs (for child pushes, the exception is thrown inside the handler at
   `task.push(...)`).
 - Returning a draft for a different topic or payload type is rejected.

@@ -13,6 +13,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
@@ -526,8 +527,12 @@ final class EngineAdmin implements VardeAdmin {
         TopicWorker<?> worker = engine.workers.values().stream().filter(w -> w.topic.equals(topic)).findFirst().orElse(null);
         if (worker == null) {
             if (reasons.stream().noneMatch(r -> r.cause() == Cause.NO_NODE || r.cause() == Cause.NO_HANDLER)) {
-                reasons.add(new Reason(Cause.NOT_HANDLED_HERE,
-                    "Other nodes run the topic's tasks. Ask one of them whether a rate limit or its concurrency holds it back", null, null));
+                InternalTopic<?> registered = engine.topics.get(topic);
+                String here = !engine.config.processingEnabled() ? "This node is producer-only"
+                    : registered != null && registered.hasWorker() ? "This node's includeTopics and excludeTopics leave the topic out"
+                    : "This node has no handler for the topic";
+                reasons.add(new Reason(Cause.NOT_HANDLED_HERE, here + ", and other nodes run its tasks. Ask one of them whether a rate "
+                    + "limit or its concurrency holds it back", null, null));
             }
             return;
         }
@@ -552,8 +557,9 @@ final class EngineAdmin implements VardeAdmin {
             case NODE_LOST -> "Node " + (node != null ? node : "that is gone") + " had it and stopped, so another node takes it over";
             case SUSPENDED -> "It is suspended" + because;
             case TOPIC_PAUSED -> "The topic is paused" + (node != null ? " by " + node : "") + because;
-            case NO_NODE -> "No node is running";
-            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name with @VardeName";
+            case NO_NODE -> "No node that runs tasks is running";
+            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name with @VardeName. If "
+                + "the nodes that have it are told which topics to run, with includeTopics or excludeTopics, none of them runs this one";
             case SCHEDULED -> number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
                 : "It is due at " + at;
             case KEY_RUNNING -> other + "runs on node " + node;
@@ -1003,7 +1009,7 @@ final class EngineAdmin implements VardeAdmin {
         public List<NodeInfo> nodes() {
             return list(db.sql(NODES).set("limit", MAX_NODES), rs -> new NodeInfo(rs.getLong("id"), rs.getString("name"),
                 Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"), Db.time(rs, "expires_at"), Db.instant(rs, "stopped_at"),
-                rs.getBoolean("live")));
+                rs.getBoolean("live"), List.of((String[]) rs.getArray("topics").getArray())));
         }
 
         @Override

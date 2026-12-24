@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  site: # not "build", which is the check that a pull request must pass, from build.yml
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -66,8 +66,8 @@ jobs:
           path: site/target/site
 
   publish:
-    needs: build
-    if: needs.build.outputs.publish == 'true'
+    needs: site
+    if: needs.site.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

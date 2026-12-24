@@ -102,6 +102,7 @@ completed, that workflows slept when they should, and that every node works agai
 | `pool taken` | Something else in the application takes every connection of the pool and keeps them |
 | `clock set` | The node's clock is set, up to two hours ahead or behind, and stays like that |
 | `postgres crashed` | Every process of the server ends at once, and it starts again up to 6 seconds later |
+| `postgres failed over` | With `--standby`: the standby loses touch, the server crashes, and the standby takes over up to 6 seconds later. Until then it refuses writes |
 
 ```bash
 mvn -pl varde-bench package -DskipTests
@@ -112,8 +113,14 @@ It prints every fault and how long nodes took to recover, and ends with exit cod
 faults that it saw happen: the node has to say that it got every connection, or what its clock says now. `--faults="clock
 set,pool taken"` breaks only these things. `--dir` keeps the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
 class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
-Postgres, in transaction mode. Tests do a short run; the nightly job does long ones, one of them with the last release on every
-second node and one with PgBouncer.
+Postgres, in transaction mode. `--standby=async` or `--standby=sync` gives Postgres a standby. Tests do short runs; the nightly
+job does long ones, among them one with the last release on every second node, one with PgBouncer and one with each kind of
+standby.
+
+An asynchronous standby takes over without the last commits, and the database can't tell what it lacks. So the producer and the
+nodes write down what they were told is committed. In the end, all of it has to be there. Only what was committed while an
+asynchronous standby had lost touch may be gone, and the report says how much that was. The rest has to be right even then: what
+is left of the tasks must have taken effect once and in order.
 
 A seed gives the same faults, but not the same run: what the nodes do meanwhile is up to the machine.
 

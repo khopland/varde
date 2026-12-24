@@ -44,7 +44,7 @@ final class LabNetwork implements AutoCloseable {
     }
 
     private final ServerSocket server;
-    private final int postgres;
+    private volatile int postgres;
     private final Set<Link> links = ConcurrentHashMap.newKeySet();
     private volatile boolean silent;
     private volatile int delayMs;
@@ -58,6 +58,11 @@ final class LabNetwork implements AutoCloseable {
 
     int port() {
         return server.getLocalPort();
+    }
+
+    /** Leads new connections to this port. */
+    void to(int port) {
+        postgres = port;
     }
 
     /** Holds back everything both ways, as a network does that drops packets. What is held back arrives late. */

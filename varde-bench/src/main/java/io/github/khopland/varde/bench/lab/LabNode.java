@@ -1,5 +1,8 @@
 package io.github.khopland.varde.bench.lab;
 
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -18,9 +21,11 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.Workflow;
@@ -61,8 +66,11 @@ public final class LabNode {
 
     private LabNode() {}
 
-    /** Runs a node with this name on this database, listening at that one, if any, until the process is told to stop. */
-    public static void main(String[] args) throws InterruptedException {
+    /**
+     * Runs a node with this name on this database, listening at that one, if any, until the process is told to stop. It writes
+     * down each task that it was told is finished, since the database may forget.
+     */
+    public static void main(String[] args) throws InterruptedException, IOException {
         String name = args[0];
         VardeWorkflows workflows = VardeWorkflows.of(flow(name));
         HikariDataSource pool = pool(args[1], POOL);
@@ -71,6 +79,16 @@ public final class LabNode {
         if (!args[2].isEmpty()) {
             builder.listenUrl(args[2]);
         }
+        PrintStream book = new PrintStream(new FileOutputStream(args[3], true), true, StandardCharsets.UTF_8);
+        builder.observer(new VardeObserver() {
+            @Override
+            public void onEvent(TaskEvent event) {
+                if (event instanceof TaskEvent.Completed done) {
+                    TaskEvent.Run run = done.run();
+                    book.println(run.topic() + " " + run.taskId() + " " + run.createdAt() + "\t" + LabClock.trueTime());
+                }
+            }
+        });
         Varde varde = builder.build();
         Runtime.getRuntime().addShutdownHook(new Thread(varde::close));
         while (!varde.isRunning()) {

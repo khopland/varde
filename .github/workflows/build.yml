@@ -134,7 +134,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-maven
       - name: Compile with every check and compare the API with the last release
-        run: $VARDE_MVN -B -ntp -T 1C verify -Dmaven.test.skip=true -DskipFrontend=true -Papi-check
+        run: $VARDE_MVN -B -ntp -T 1C install -Dmaven.test.skip=true -DskipFrontend=true -Papi-check
       - name: Show what changed in the API
         if: always()
         run: cat varde-*/target/japicmp/*.md | head -c 900000 >> "$GITHUB_STEP_SUMMARY"
@@ -142,15 +142,6 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool
           prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 test rules /m/prometheus-alerts-test.yml
-
-  examples:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-maven
-      - name: Install all modules
-        run: $VARDE_MVN -B -ntp -q -T 1C -Pfast-compile install -Dmaven.test.skip=true -DskipFrontend=true
       # The release profile builds Javadoc jars; catch Javadoc errors here instead of at release time.
       - name: Test the examples against these modules, and check Javadoc
         run: |
@@ -246,7 +237,7 @@ jobs:
   # Required status check aggregator for branch protection on main. That goes by the name, so no other workflow may have a
   # job called build.
   build:
-    needs: [tests, test-browser, test-bench, checks, examples, changed-tests-under-stress, random-soak]
+    needs: [tests, test-browser, test-bench, checks, changed-tests-under-stress, random-soak]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

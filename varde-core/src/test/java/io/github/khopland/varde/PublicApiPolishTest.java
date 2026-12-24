@@ -257,7 +257,7 @@ class PublicApiPolishTest {
                     assertThat(crossPushResult.get()).isNotNull();
                     assertThat(engineBReceived.get()).isEqualTo("hello-b");
                     // engineA never created cross.target in its own schema
-                    assertThat(engineA.admin().topics().stream().map(VardeAdmin.TopicInfo::name))
+                    assertThat(engineA.admin().cluster().topics().stream().map(VardeAdmin.TopicInfo::name))
                         .doesNotContain("cross.target");
                 }
             }

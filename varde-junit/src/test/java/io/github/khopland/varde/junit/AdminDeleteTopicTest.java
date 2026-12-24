@@ -83,14 +83,14 @@ class AdminDeleteTopicTest {
 
         VardeAdmin admin = ext.varde().admin();
         short oldId = topicId(RETIRED_NAME);
-        assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED_NAME);
+        assertThat(admin.cluster().topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED_NAME);
 
         Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(RetiredTopic.class).delete();
 
         assertThat(deleted).contains(new VardeAdmin.DeletedTopic(RETIRED_NAME, 1, 1));
-        assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name)
+        assertThat(admin.cluster().topics()).extracting(VardeAdmin.TopicInfo::name)
             .contains(LIVE_NAME).doesNotContain(RETIRED_NAME);
-        assertThat(admin.queueSnapshots()).extracting(VardeAdmin.TopicQueueSnapshot::topic)
+        assertThat(admin.cluster().queueSnapshots()).extracting(VardeAdmin.TopicQueueSnapshot::topic)
             .doesNotContain(RETIRED_NAME);
         assertThat(countWhere("varde.task_outcome", oldId)).isZero();
         assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
@@ -120,7 +120,7 @@ class AdminDeleteTopicTest {
         assertThatThrownBy(() -> ext.varde().admin().topic(LiveTopic.class).delete())
             .isInstanceOf(VardeAdmin.TopicInUseException.class)
             .hasMessageContaining("registered on this node");
-        assertThat(ext.varde().admin().topics()).extracting(VardeAdmin.TopicInfo::name).contains(LIVE_NAME);
+        assertThat(ext.varde().admin().cluster().topics()).extracting(VardeAdmin.TopicInfo::name).contains(LIVE_NAME);
     }
 
     @Test
@@ -163,7 +163,7 @@ class AdminDeleteTopicTest {
         ext.varde().push(TaskDraft.of(RetiredTopic.class, "r-2", "y"));
         assertThat(topicId(RETIRED_NAME)).isNotEqualTo(oldId);
         assertThat(admin.topic(RetiredTopic.class).stats().ready()).isEqualTo(1);
-        assertThat(admin.queueSnapshots()).anySatisfy(s -> {
+        assertThat(admin.cluster().queueSnapshots()).anySatisfy(s -> {
             assertThat(s.topic()).isEqualTo(RETIRED_NAME);
             assertThat(s.ready()).isEqualTo(1);
         });

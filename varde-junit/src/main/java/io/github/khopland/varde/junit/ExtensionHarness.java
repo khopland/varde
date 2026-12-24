@@ -12,9 +12,11 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -102,7 +104,7 @@ public final class ExtensionHarness implements AutoCloseable {
     }
 
     /**
-     * How many live nodes {@code admin().nodes()} reports (default 1, this node). Can change after
+     * How many live nodes {@code admin().cluster().nodes()} reports (default 1, this node). Can change after
      * {@link #start()}, to simulate nodes joining and leaving.
      */
     public ExtensionHarness liveNodes(int count) {
@@ -464,19 +466,26 @@ public final class ExtensionHarness implements AutoCloseable {
             return Duration.ZERO;
         }
 
-        /** Answers {@code nodes()} with {@link ExtensionHarness#liveNodes(int)} alive nodes; every other method throws. */
-        @SuppressWarnings("ReferenceEquality") // a proxy is equal only to itself
+        /**
+         * Answers {@code cluster().nodes()} with {@link ExtensionHarness#liveNodes(int)} alive nodes; every other method
+         * throws.
+         */
         @Override
         public VardeAdmin admin() {
-            return (VardeAdmin) java.lang.reflect.Proxy.newProxyInstance(VardeAdmin.class.getClassLoader(),
-                new Class<?>[] {VardeAdmin.class}, (proxy, method, args) -> switch (method.getName()) {
-                    case "nodes" -> nodes();
-                    case "toString" -> "ExtensionHarness admin";
+            return answersOnly(VardeAdmin.class, "cluster", () -> answersOnly(ClusterAdmin.class, "nodes", this::nodes));
+        }
+
+        @SuppressWarnings("ReferenceEquality") // a proxy is equal only to itself
+        private static <T> T answersOnly(Class<T> type, String name, Supplier<?> answer) {
+            return type.cast(java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case String called when called.equals(name) -> answer.get();
+                    case "toString" -> "ExtensionHarness " + type.getSimpleName();
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "equals" -> args != null && args.length == 1 && proxy == args[0];
-                    default -> throw new UnsupportedOperationException("ExtensionHarness's admin() only answers nodes();"
-                        + " test " + method.getName() + "() against VardeExtension");
-                });
+                    default -> throw new UnsupportedOperationException("ExtensionHarness's admin() only answers"
+                        + " cluster().nodes(); test " + method.getName() + "() against VardeExtension");
+                }));
         }
 
         private List<VardeAdmin.NodeInfo> nodes() {

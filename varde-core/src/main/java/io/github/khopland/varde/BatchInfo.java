@@ -5,7 +5,7 @@ import java.time.Instant;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A batch as it stands now ({@link Batches#get(long)}, {@link VardeAdmin#batches}).
+ * A batch as it stands now ({@link Batches#get(long)}, {@link BatchAdmin}).
  *
  * @param batchId              the batch
  * @param name                 the name given to {@link Batches#create(String)}

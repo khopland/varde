@@ -36,10 +36,10 @@ public class VardeActuatorEndpoint {
     public Map<String, Object> overview() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("health", varde.health());
-        out.put("topics", admin.topics());
-        out.put("nodes", admin.nodes());
-        out.put("snapshots", admin.queueSnapshots());
-        out.put("rateLimits", admin.rateLimits());
+        out.put("topics", admin.cluster().topics());
+        out.put("nodes", admin.cluster().nodes());
+        out.put("snapshots", admin.cluster().queueSnapshots());
+        out.put("rateLimits", admin.cluster().rateLimits());
         return out;
     }
 

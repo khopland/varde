@@ -270,7 +270,7 @@ class LaneBlockingTest {
 
     @Test
     void settingsVersionUpgradeEnablesLaneBlockingAndIsReportedByAdmin() {
-        VardeAdmin.TopicInfo before = ext.varde().admin().topics().stream()
+        VardeAdmin.TopicInfo before = ext.varde().admin().cluster().topics().stream()
             .filter(t -> t.name().equals("lb-upgrade")).findFirst().orElseThrow();
         assertThat(before.laneBlocking()).isEqualTo(LaneBlocking.NONE);
 
@@ -297,7 +297,7 @@ class LaneBlockingTest {
             .build()) {
             upgraded.start();
 
-            VardeAdmin.TopicInfo after = upgraded.admin().topics().stream()
+            VardeAdmin.TopicInfo after = upgraded.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals("lb-upgrade")).findFirst().orElseThrow();
             assertThat(after.laneBlocking()).isEqualTo(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 

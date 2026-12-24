@@ -43,8 +43,9 @@ It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,00
 ## `VardeAdmin`
 
 `varde.admin()` does everything an operator needs. `admin.tasks(...)` picks tasks to act on, `admin.topic(...)` picks a topic,
-and `admin` itself has the rest. Actions that make work runnable wake workers on every node, even when you call them from a
-service that doesn't process the topic.
+`admin.batches()` has the batches, `admin.cluster()` what can be read about every topic and node, and `admin` itself the rest.
+Actions that make work runnable wake workers on every node, even when you call them from a service that doesn't process the
+topic.
 
 ```java
 VardeAdmin admin = varde.admin();
@@ -62,14 +63,14 @@ admin.tasks(4711, 4712).cancel();
 | Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, `recentOutcomes`, `outcomes`, `outcomeCounts` |
 | Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
+| **Batches:** `admin.batches()` | `list`, `get`, `cancel` |
+| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one again | `replay` (a finished task), `reviveWithPayload` (a dead letter, with another payload) |
 | Try a bulk action first | `count`, `preview`, `query` |
-| Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `indexStats` |
-| Look at batches | `batches`, `batch`, `cancelBatch` |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
 
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
@@ -142,8 +143,8 @@ and so is a range whose lower bound is past its upper one.
 
 ### Batches
 
-`batches(runningOnly, beforeBatchId, limit)` lists [batches](tasks.md#batches), newest first, and `batch(id)` shows one
-with its counts. `cancelBatch(id)` cancels the waiting members of a batch that has not completed, asks running ones to
+`admin.batches()` has `list(runningOnly, beforeBatchId, limit)` for [batches](tasks.md#batches), newest first, and `get(id)`
+for one with its counts. `cancel(id)` cancels the waiting members of a batch that has not completed, asks running ones to
 stop, and makes sure its `onComplete` task never runs. A batch completes in the transaction that finishes its last
 member; if a node dies between that and pushing `onComplete`, the housekeeper completes it within a minute. Maintenance
 deletes batches that finished more than `batchRetention` (default 30 days) ago.

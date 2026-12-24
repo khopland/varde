@@ -160,7 +160,7 @@ class SuspendedDetailHeadersAndAdminTest {
         assertThat(stats.suspended()).isEqualTo(4);
         assertThat(stats.ready()).isZero();
 
-        VardeAdmin.TopicQueueSnapshot snap = admin().queueSnapshots().stream()
+        VardeAdmin.TopicQueueSnapshot snap = admin().cluster().queueSnapshots().stream()
             .filter(s -> s.topic().equals(SpecResolver.topicName(WorkTopic.class)))
             .findFirst().orElseThrow();
         assertThat(snap.suspended()).isEqualTo(4);
@@ -230,7 +230,7 @@ class SuspendedDetailHeadersAndAdminTest {
         String workName = SpecResolver.topicName(WorkTopic.class);
         // Pause with metadata
         assertThat(admin().topic(WorkTopic.class).pause("deploy window", "ops-bot")).isTrue();
-        VardeAdmin.TopicInfo pausedInfo = admin().topics().stream()
+        VardeAdmin.TopicInfo pausedInfo = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
         assertThat(pausedInfo.paused()).isTrue();
@@ -271,7 +271,7 @@ class SuspendedDetailHeadersAndAdminTest {
 
         // Resume clears pause metadata and drains WorkTopic -> test header filtering on OUTCOME + replay
         assertThat(admin().topic(WorkTopic.class).resume()).isTrue();
-        VardeAdmin.TopicInfo resumedInfo = admin().topics().stream()
+        VardeAdmin.TopicInfo resumedInfo = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
         assertThat(resumedInfo.paused()).isFalse();
@@ -336,7 +336,7 @@ class SuspendedDetailHeadersAndAdminTest {
     @Test
     void startPausedAppliesToNewTopicsOnlyAndPreservesResumedStateAcrossRestart() {
         // Per-topic startPaused(true) registered on ext started paused
-        VardeAdmin.TopicInfo perTopic = admin().topics().stream()
+        VardeAdmin.TopicInfo perTopic = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(SpecResolver.topicName(PausedStartTopic.class)))
             .findFirst().orElseThrow();
         assertThat(perTopic.paused()).isTrue();
@@ -362,7 +362,7 @@ class SuspendedDetailHeadersAndAdminTest {
                 .handler(freshHandler)
                 .build()) {
             v1.start();
-            VardeAdmin.TopicInfo info = v1.admin().topics().stream()
+            VardeAdmin.TopicInfo info = v1.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals(freshName))
                 .findFirst().orElseThrow();
             assertThat(info.paused()).isTrue();
@@ -376,7 +376,7 @@ class SuspendedDetailHeadersAndAdminTest {
                 .handler(freshHandler)
                 .build()) {
             v2.start();
-            VardeAdmin.TopicInfo info = v2.admin().topics().stream()
+            VardeAdmin.TopicInfo info = v2.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals(freshName))
                 .findFirst().orElseThrow();
             assertThat(info.paused()).isFalse();

@@ -304,7 +304,7 @@ public final class RateLimit implements TopicExtension {
         try {
             Map<String, Settings> loaded = new LinkedHashMap<>();
             Set<VardeAdmin.RateLimitOverride> skipped = new HashSet<>();
-            for (VardeAdmin.RateLimitOverride o : ctx.admin().rateLimits()) {
+            for (VardeAdmin.RateLimitOverride o : ctx.admin().cluster().rateLimits()) {
                 try {
                     loaded.put(o.topic(), new Settings(o.permits(), o.per(), o.burst()));
                 } catch (RuntimeException e) {
@@ -698,10 +698,11 @@ public final class RateLimit implements TopicExtension {
 
         /**
          * Syncs live per-topic rate-limit overrides from {@code varde.topic.rate_limit} every
-         * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link io.github.khopland.varde.TopicAdmin#setRateLimit} take
-         * effect across all nodes without restarts; clearing an override reverts to this builder's defaults. Setting
-         * or clearing one wakes the topic's deferred workers on every node, and a deferred worker never sleeps past
-         * the next sync, so a change applies within one sync interval even under a very slow old rate.
+         * 5 seconds via {@link io.github.khopland.varde.ClusterAdmin#rateLimits()}. Overrides set via
+         * {@link io.github.khopland.varde.TopicAdmin#setRateLimit} take effect across all nodes without restarts;
+         * clearing an override reverts to this builder's defaults. Setting or clearing one wakes the topic's deferred
+         * workers on every node, and a deferred worker never sleeps past the next sync, so a change applies within one
+         * sync interval even under a very slow old rate.
          */
         public Builder syncFromDatabase() {
             return syncFromDatabase(Duration.ofSeconds(5));

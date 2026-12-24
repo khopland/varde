@@ -895,7 +895,7 @@ public final class VardeTester implements AutoCloseable {
     public void assertNoDeadLetters() {
         VardeAdmin admin = engines.getFirst().admin();
         List<String> found = new ArrayList<>();
-        for (VardeAdmin.TopicInfo info : admin.topics()) {
+        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
             collectDeadLetters(admin, info.name(), found);
         }
         if (!found.isEmpty()) {
@@ -1144,7 +1144,7 @@ public final class VardeTester implements AutoCloseable {
                 && !isDeferredEverywhere(focusedTopic)
                 && engines.getFirst().testHooks().hasClaimableReadyWork(focusedTopic);
         }
-        for (VardeAdmin.TopicInfo info : admin.topics()) {
+        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {
                 continue;
             }
@@ -1209,7 +1209,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     private static boolean isPaused(VardeAdmin admin, String topicName) {
-        for (VardeAdmin.TopicInfo info : admin.topics()) {
+        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
             if (info.name().equals(topicName)) {
                 return info.paused();
             }

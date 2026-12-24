@@ -2,7 +2,9 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.AdminAction.Kind;
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.BatchAdmin;
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
@@ -224,6 +226,16 @@ final class EngineAdmin implements VardeAdmin {
     public TaskAdmin tasks(Selector selector) {
         Objects.requireNonNull(selector, "selector");
         return new Tasks(scope -> AdminTarget.of(scope, selector), selector);
+    }
+
+    @Override
+    public BatchAdmin batches() {
+        return new AllBatches();
+    }
+
+    @Override
+    public ClusterAdmin cluster() {
+        return new Cluster();
     }
 
     static int checkLimit(int limit) {
@@ -465,11 +477,6 @@ final class EngineAdmin implements VardeAdmin {
         }
     }
 
-    @Override
-    public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
-        return counts(null, from, to);
-    }
-
     private List<OutcomeCounts> counts(@Nullable String topic, Instant from, Instant to) {
         checkWindow(from, to);
         Map<String, Map<Outcome, Long>> byTopic = new LinkedHashMap<>();
@@ -617,60 +624,10 @@ final class EngineAdmin implements VardeAdmin {
             rs -> rs.getLong(1)));
     }
 
-    @Override
-    public List<TopicQueueSnapshot> queueSnapshots() {
-        return snapshots(null);
-    }
-
     private List<TopicQueueSnapshot> snapshots(@Nullable String topic) {
         return list(db.sql(SNAPSHOTS).set("topic", topic), rs -> new TopicQueueSnapshot(rs.getString("name"), rs.getLong("ready"),
             rs.getLong("active"), rs.getLong("scheduled"), rs.getLong("dead_letter"), rs.getLong("failing"),
             Db.instant(rs, "oldest_ready_at"), Db.instant(rs, "oldest_failing_at"), Db.time(rs, "taken_at"), rs.getLong("suspended")));
-    }
-
-    @Override
-    public List<TopicInfo> topics() {
-        Set<String> local = engine.processingTopicNames();
-        return list(db.sql(TOPICS), rs -> {
-            Integer[] days = (Integer[]) rs.getArray("retention").getArray();
-            Long reviveMs = Db.id(rs, "revive_ms");
-            return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
-                new Retention(Duration.ofDays(days[0]), Duration.ofDays(days[4]), Duration.ofDays(days[1]), Duration.ofDays(days[2]),
-                    Duration.ofDays(days[3]), days[5] != null ? Duration.ofDays(days[5]) : null),
-                Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
-                rs.getString("paused_by"), reviveMs != null ? new DeadLetterAutoRevive(
-                    Duration.ofMillis(reviveMs), rs.getObject("max_revives", Integer.class)) : null,
-                LaneBlocking.fromCode(rs.getShort("lane_blocking")));
-        });
-    }
-
-    @Override
-    public List<NodeInfo> nodes() {
-        return list(db.sql(NODES).set("limit", MAX_NODES), rs -> new NodeInfo(rs.getLong("id"), rs.getString("name"),
-            Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"), Db.time(rs, "expires_at"), Db.instant(rs, "stopped_at"),
-            rs.getBoolean("live")));
-    }
-
-    @Override
-    public List<IndexStats> indexStats() {
-        return list(db.sql(INDEX_STATS), rs ->
-            new IndexStats(rs.getString("name"), rs.getLong("size"), rs.getDouble("bloat"), rs.getBoolean("valid")));
-    }
-
-    @Override
-    public List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit) {
-        checkLimit(limit);
-        return tx.auto(conn -> engine.batchStore.list(conn, null, runningOnly, beforeBatchId, limit));
-    }
-
-    @Override
-    public Optional<BatchInfo> batch(long batchId) {
-        return first(tx.auto(conn -> engine.batchStore.list(conn, batchId, false, null, 1)));
-    }
-
-    @Override
-    public boolean cancelBatch(long batchId) {
-        return new EngineBatches(engine, new CallerTx(engine, null)).cancel(batchId, log);
     }
 
     // ---- topics ----
@@ -736,11 +693,6 @@ final class EngineAdmin implements VardeAdmin {
     private static RateLimitOverride rateLimit(ResultSet rs) throws SQLException {
         return new RateLimitOverride(rs.getString("name"), rs.getInt("permits"), Duration.ofMillis(rs.getLong("per_ms")),
             rs.getInt("burst"), Db.time(rs, "updated_at"), rs.getString("updated_by"), rs.getLong("revision"));
-    }
-
-    @Override
-    public List<RateLimitOverride> rateLimits() {
-        return list(db.sql(RATE_LIMITS).set("topic", null), EngineAdmin::rateLimit);
     }
 
     private Optional<RateLimitOverride> rateLimit(String topic) {
@@ -1007,6 +959,72 @@ final class EngineAdmin implements VardeAdmin {
         @Override
         public Optional<DeletedTopic> delete() {
             return deleteTopic(topic);
+        }
+    }
+
+    private final class AllBatches implements BatchAdmin {
+
+        @Override
+        public List<BatchInfo> list(boolean runningOnly, @Nullable Long beforeBatchId, int limit) {
+            checkLimit(limit);
+            return tx.auto(conn -> engine.batchStore.list(conn, null, runningOnly, beforeBatchId, limit));
+        }
+
+        @Override
+        public Optional<BatchInfo> get(long batchId) {
+            return first(tx.auto(conn -> engine.batchStore.list(conn, batchId, false, null, 1)));
+        }
+
+        @Override
+        public boolean cancel(long batchId) {
+            return new EngineBatches(engine, new CallerTx(engine, null)).cancel(batchId, log);
+        }
+    }
+
+    private final class Cluster implements ClusterAdmin {
+
+        @Override
+        public List<TopicInfo> topics() {
+            Set<String> local = engine.processingTopicNames();
+            return list(db.sql(TOPICS), rs -> {
+                Integer[] days = (Integer[]) rs.getArray("retention").getArray();
+                Long reviveMs = Db.id(rs, "revive_ms");
+                return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
+                    new Retention(Duration.ofDays(days[0]), Duration.ofDays(days[4]), Duration.ofDays(days[1]), Duration.ofDays(days[2]),
+                        Duration.ofDays(days[3]), days[5] != null ? Duration.ofDays(days[5]) : null),
+                    Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
+                    rs.getString("paused_by"), reviveMs != null ? new DeadLetterAutoRevive(
+                        Duration.ofMillis(reviveMs), rs.getObject("max_revives", Integer.class)) : null,
+                    LaneBlocking.fromCode(rs.getShort("lane_blocking")));
+            });
+        }
+
+        @Override
+        public List<NodeInfo> nodes() {
+            return list(db.sql(NODES).set("limit", MAX_NODES), rs -> new NodeInfo(rs.getLong("id"), rs.getString("name"),
+                Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"), Db.time(rs, "expires_at"), Db.instant(rs, "stopped_at"),
+                rs.getBoolean("live")));
+        }
+
+        @Override
+        public List<TopicQueueSnapshot> queueSnapshots() {
+            return snapshots(null);
+        }
+
+        @Override
+        public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
+            return counts(null, from, to);
+        }
+
+        @Override
+        public List<RateLimitOverride> rateLimits() {
+            return list(db.sql(RATE_LIMITS).set("topic", null), EngineAdmin::rateLimit);
+        }
+
+        @Override
+        public List<IndexStats> indexStats() {
+            return list(db.sql(INDEX_STATS), rs ->
+                new IndexStats(rs.getString("name"), rs.getLong("size"), rs.getDouble("bloat"), rs.getBoolean("valid")));
         }
     }
 }

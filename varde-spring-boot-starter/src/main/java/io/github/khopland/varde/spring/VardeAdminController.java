@@ -103,7 +103,7 @@ public class VardeAdminController {
 
     @GetMapping("/topics")
     public List<VardeAdmin.TopicInfo> topics() {
-        return admin.topics();
+        return admin.cluster().topics();
     }
 
     @GetMapping("/topics/{topic}/stats")
@@ -271,7 +271,7 @@ public class VardeAdminController {
 
     @GetMapping("/nodes")
     public List<VardeAdmin.NodeInfo> nodes() {
-        return admin.nodes();
+        return admin.cluster().nodes();
     }
 
     @GetMapping("/batches")
@@ -280,24 +280,24 @@ public class VardeAdminController {
         @RequestParam(required = false) @Nullable Long before,
         @RequestParam(defaultValue = "100") int limit
     ) {
-        return admin.batches(running, before, limit);
+        return admin.batches().list(running, before, limit);
     }
 
     @GetMapping("/batches/{batchId}")
     public ResponseEntity<BatchInfo> batch(@PathVariable long batchId) {
-        return admin.batch(batchId)
+        return admin.batches().get(batchId)
             .map(ResponseEntity::ok)
             .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @PostMapping("/batches/{batchId}/cancel")
     public Map<String, Boolean> cancelBatch(@PathVariable long batchId) {
-        return Map.of("cancelled", caller().cancelBatch(batchId));
+        return Map.of("cancelled", caller().batches().cancel(batchId));
     }
 
     @GetMapping("/snapshots")
     public List<VardeAdmin.TopicQueueSnapshot> snapshots() {
-        return admin.queueSnapshots();
+        return admin.cluster().queueSnapshots();
     }
 
     @GetMapping("/tasks/{taskId}")
@@ -359,7 +359,7 @@ public class VardeAdminController {
 
     @GetMapping("/rate-limits")
     public List<VardeAdmin.RateLimitOverride> rateLimits() {
-        return admin.rateLimits();
+        return admin.cluster().rateLimits();
     }
 
     @GetMapping("/rate-limits/{topic}")

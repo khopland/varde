@@ -16,7 +16,8 @@ import org.jspecify.annotations.Nullable;
  * Looks at and changes what is in the queue, on every node and for tasks of any kind: {@link Varde#admin()}.
  *
  * <p>{@link #topic(Class)} has what concerns one topic, {@link #tasks} what can be done to tasks, by their ids or by a
- * bounded {@link Selector}, and this interface the rest:
+ * bounded {@link Selector}, {@link #batches()} what concerns batches, {@link #cluster()} what can be read about all topics
+ * and nodes, and this interface the rest:
  *
  * <pre>{@code
  * admin.topic(OrderTopic.class).pause("the ERP is down", "kari");
@@ -64,6 +65,12 @@ public interface VardeAdmin {
 
     /** The tasks that {@code selector} picks at the time of each call. */
     TaskAdmin tasks(Selector selector);
+
+    /** The batches of {@link Varde#batches()}. */
+    BatchAdmin batches();
+
+    /** Every topic and node, and the state of the queue as a whole. */
+    ClusterAdmin cluster();
 
     // ---- one task ----
 
@@ -164,49 +171,6 @@ public interface VardeAdmin {
      *                  when {@code false}, the lowest task id created at or after {@code timestamp}
      */
     Optional<Long> resolveTaskId(Instant timestamp, boolean preceding);
-
-    // ---- every topic and node ----
-
-    /** Every topic, with its settings, whether it is paused and whether this node works on it. */
-    List<TopicInfo> topics();
-
-    /** The queue depth and the age of the oldest task of every topic, from one query. */
-    List<TopicQueueSnapshot> queueSnapshots();
-
-    /**
-     * Counts finished tasks by outcome for every topic with {@code from <= completedAt < to}, ordered by topic name.
-     * Topics with no outcomes in the window are left out.
-     */
-    List<OutcomeCounts> outcomeCounts(Instant from, Instant to);
-
-    /** Every rate limit that is set in the database, by topic name. */
-    List<RateLimitOverride> rateLimits();
-
-    /** The nodes that run or stopped recently, newest first. */
-    List<NodeInfo> nodes();
-
-    /**
-     * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics
-     * (cheap: no index scan). Bloat is an estimate from the entry count at the last vacuum or analyze and
-     * the average key width; it reads 0 for an index that has never been vacuumed or analyzed.
-     */
-    List<IndexStats> indexStats();
-
-    // ---- batches ----
-
-    /**
-     * Lists one page of batches ({@link Varde#batches()}), newest first. Pass {@code null} as {@code beforeBatchId}
-     * for the first page, then the last returned {@link BatchInfo#batchId()} for the next.
-     *
-     * @param runningOnly only batches that are open or sealed
-     */
-    List<BatchInfo> batches(boolean runningOnly, @Nullable Long beforeBatchId, int limit);
-
-    /** One batch as it stands now; empty if there is no such batch (or it was pruned after finishing). */
-    Optional<BatchInfo> batch(long batchId);
-
-    /** Same as {@link Batches#cancel(long)}. */
-    boolean cancelBatch(long batchId);
 
     // ---- what the methods above take and return ----
 

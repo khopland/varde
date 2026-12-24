@@ -128,11 +128,11 @@ class OutcomeHistoryTest {
         long b = ext.varde().push(TaskDraft.of(IdleTopic.class, "c-2", "x")).taskId();
         admin.tasks(a, b).cancel();
 
-        assertThat(admin.outcomeCounts(BEGIN, END))
+        assertThat(admin.cluster().outcomeCounts(BEGIN, END))
             .filteredOn(c -> c.topic().equals("history-idle"))
             .singleElement()
             .satisfies(c -> assertThat(c.count(Outcome.CANCELLED)).isEqualTo(2));
-        assertThat(admin.outcomeCounts(BEGIN, END)).extracting(OutcomeCounts::topic).isSorted();
+        assertThat(admin.cluster().outcomeCounts(BEGIN, END)).extracting(OutcomeCounts::topic).isSorted();
 
         assertThat(admin.topic("history-missing").outcomes(BEGIN, END, null, null, 10)).isEmpty();
         assertThat(admin.topic("history-missing").outcomeCounts(BEGIN, END).total()).isZero();

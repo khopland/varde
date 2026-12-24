@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -207,6 +208,14 @@ class VardeQueueMetricsTest {
         java.util.function.Supplier<List<VardeAdmin.IndexStats>> indexes,
         AtomicReference<Duration> timeoutSink
     ) {
+        ClusterAdmin cluster = (ClusterAdmin) Proxy.newProxyInstance(
+            ClusterAdmin.class.getClassLoader(),
+            new Class<?>[]{ClusterAdmin.class},
+            (_, method, _) -> switch (method.getName()) {
+                case "queueSnapshots" -> snapshots.get();
+                case "indexStats" -> indexes.get();
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
         final VardeAdmin[] holder = new VardeAdmin[1];
         holder[0] = (VardeAdmin) Proxy.newProxyInstance(
             VardeAdmin.class.getClassLoader(),
@@ -216,8 +225,7 @@ class VardeQueueMetricsTest {
                     timeoutSink.set((Duration) args[0]);
                     yield holder[0];
                 }
-                case "queueSnapshots" -> snapshots.get();
-                case "indexStats" -> indexes.get();
+                case "cluster" -> cluster;
                 default -> throw new UnsupportedOperationException(method.getName());
             });
         return holder[0];

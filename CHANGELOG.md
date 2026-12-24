@@ -37,9 +37,9 @@ API is smaller, and the sections below say what replaces what is gone.
   join with `TaskDraft.Builder.batch(id)` over as many pushes and transactions as needed, and `seal(id)` lets it
   complete. The `onComplete` task is pushed exactly once when every member has finished, and reads the counts in
   `Task.batchSummary()`. Follow-ups pushed by members join their batch, revived dead letters rejoin it, and
-  `pushAll(name, drafts, onComplete)` does it all in one transaction. `get` and `cancel` manage a batch; `VardeAdmin`
-  gains `batches`, `batch` and `cancelBatch`, `/varde/admin/batches` and the dashboard list them. Finished batches are
-  kept for `Varde.Builder.batchRetention` (`varde.batch-retention`, 30 days). Pushes without a batch are unchanged. See
+  `pushAll(name, drafts, onComplete)` does it all in one transaction. `get` and `cancel` manage a batch, and
+  `VardeAdmin.batches()`, `/varde/admin/batches` and the dashboard list them. Finished batches are kept for
+  `Varde.Builder.batchRetention` (`varde.batch-retention`, 30 days). Pushes without a batch are unchanged. See
   [tasks](docs/tasks.md#batches).
 - `Ordering.FAIR` shares a topic's workers fairly between fairness keys, such as tenants, so one key's backlog of
   thousands no longer holds back a key with a single task. A task's key is its identifier, or the one set with
@@ -247,8 +247,9 @@ API is smaller, and the sections below say what replaces what is gone.
 - **Breaking:** `varde.feed.start-new-feeds-paused` is gone. Use `varde.feed.defaults.start-paused`.
 - **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
   service pushes them.
-- **Breaking:** `VardeAdmin` is split in three. `admin.topic(...)` has what concerns one topic, `admin.tasks(...)` what can be
-  done to tasks, by ids or a `Selector`, and `VardeAdmin` the rest. What the methods do is unchanged. See
+- **Breaking:** `VardeAdmin` is split up. `admin.topic(...)` has what concerns one topic, `admin.tasks(...)` what can be done to
+  tasks, by ids or a `Selector`, `admin.cluster()` what can be read about every topic and node, `admin.batches()` the new
+  [batches](docs/tasks.md#batches), and `VardeAdmin` the rest. What the methods do is unchanged. See
   [operations](docs/operations.md#vardeadmin).
 
   | Before | Now |
@@ -263,6 +264,7 @@ API is smaller, and the sections below say what replaces what is gone.
   | `suspendedTasks(topic, after, limit)` | `topic(topic).queuedTasks(QueueState.SUSPENDED, after, limit)` |
   | `setRateLimit(topic, ...)`, `clearRateLimit(topic)`, `rateLimit(topic)` | `topic(topic).setRateLimit(...)`, `.clearRateLimit()`, `.rateLimit()` |
   | `deleteTopic(topic)` | `topic(topic).delete()` |
+  | `topics()`, `nodes()`, `queueSnapshots()`, `rateLimits()`, `indexStats()`, `outcomeCounts(from, to)` of every topic | the same methods on `cluster()` |
 
 - **Breaking:** `SchemaMigrator` is now in the package `io.github.khopland.varde`, and `script` takes the schema's name.
   Nothing in `io.github.khopland.varde.engine` is part of the API any more.
@@ -324,8 +326,8 @@ API is smaller, and the sections below say what replaces what is gone.
   `Topic.DraftBuilder<T, R>`, where `R` is what a push returns.
 - **Breaking:** Varde no longer rebuilds its own indexes. `Varde.Builder.reindexInterval`, `reindexBloatThreshold` and
   `maintenanceDataSource`, and `varde.reindex-interval` and `varde.reindex-bloat-threshold`, are gone.
-  `VardeAdmin.indexStats()` and the index gauges stay, and [operations](docs/operations.md#indexes) says how to rebuild
-  an index yourself.
+  `VardeAdmin.cluster().indexStats()` and the index gauges stay, and [operations](docs/operations.md#indexes) says how to
+  rebuild an index yourself.
 - **Breaking:** in `varde-workflow`: `stepConcurrent` and `doStepConcurrent` (use `step` and `doStep`), `StepOptions`,
   `StepFailedException`, `ChildHandle`, `RunHandle.outputType()` and `WorkflowOptions.toBuilder()`.
 

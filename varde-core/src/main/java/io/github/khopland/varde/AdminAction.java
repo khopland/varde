@@ -61,7 +61,7 @@ public record AdminAction(
         REPLAY,
         /** {@link TopicAdmin#pushRaw(List)}. */
         PUSH,
-        /** {@link VardeAdmin#cancelBatch(long)}. */
+        /** {@link BatchAdmin#cancel(long)}. */
         CANCEL_BATCH,
         /** {@link TopicAdmin#pause(String, String)}. */
         PAUSE_TOPIC,

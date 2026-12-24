@@ -594,7 +594,7 @@ class VardeAdminEndpointsTest {
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 VardeAdmin admin = ctx.getBean(Varde.class).admin();
-                Map<String, VardeAdmin.TopicInfo> byName = admin.topics().stream()
+                Map<String, VardeAdmin.TopicInfo> byName = admin.cluster().topics().stream()
                     .collect(java.util.stream.Collectors.toMap(VardeAdmin.TopicInfo::name, t -> t));
 
                 assertThat(byName.get("ar-prop-default").deadLetterAutoRevive())

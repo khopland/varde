@@ -8,7 +8,7 @@ mvn install                                           # build and test everythin
 mvn install -DskipTests -DskipFrontend=true           # just build
 mvn -pl varde-junit -am install -DskipTests           # then run one test:
 mvn -pl varde-junit test -Dtest=VardeTesterTest
-mvn verify -f examples/quickstart                     # after mvn install; also examples/shop
+mvn verify -f examples/quickstart                     # after mvn install; the other examples too
 scripts/ci-local.sh                                   # what CI runs, before you push
 ```
 

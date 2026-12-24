@@ -1,0 +1,4 @@
+spring:
+  application:
+    name: varde-fair-queue
+  sql.init.mode: always # runs schema.sql

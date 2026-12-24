@@ -1,0 +1,9 @@
+# `mvn spring-boot:run` starts this and stops it again
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: import
+      POSTGRES_PASSWORD: import
+      POSTGRES_DB: import
+    ports: ["5432"] # any free port. Spring Boot finds it

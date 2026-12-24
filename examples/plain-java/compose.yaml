@@ -1,0 +1,12 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: plain
+      POSTGRES_PASSWORD: plain
+      POSTGRES_DB: plain
+    ports: ["5434:5432"]
+    healthcheck:
+      test: pg_isready -h localhost -U plain # over TCP, which the server takes only when it is set up
+      interval: 1s
+      retries: 30

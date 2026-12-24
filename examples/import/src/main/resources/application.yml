@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: varde-import
+  sql.init.mode: always # runs schema.sql
+
+varde:
+  ui:
+    enabled: true
+    bearer-token: demo # a real one belongs in a secret store

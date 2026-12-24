@@ -76,8 +76,8 @@ The poms on `main` always carry the next snapshot.
    - in `README.md`, point the BOM snippet at the release and drop the note about the unreleased
      version. Bring the note back when `main` breaks the released API;
    - point `varde.version` in `examples/*/pom.xml` at the release. When `main` breaks the API, it goes back to the snapshot.
-     `examples/shop` still has the snapshot, as it uses what 0.2.0 does not have; from then on its `README.md` need not ask
-     for `mvn install`.
+     All but `examples/quickstart` still have the snapshot, as they use what 0.2.0 does not have; from then on their
+     `README.md`s need not ask for `mvn install`.
 
 **If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
 release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven

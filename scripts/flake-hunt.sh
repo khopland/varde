@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Repeats tests under CPU starvation to surface timing-dependent failures before CI does.
 #
-#   scripts/flake-hunt.sh [--fail-fast] [--fast-compile] [--no-stress] [--summary-file PATH] [runs] [modules] [test-filter]
+#   scripts/flake-hunt.sh [--fail-fast] [--fast-compile] [--no-stress] [--lanes N] [--summary-file PATH] [runs] [modules] [test-filter]
 #   scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'
 #
 # Uses the `stress` Maven profile (JVM sized for one CPU) unless --no-stress is passed. On Linux
 # with taskset, the whole Maven process tree, including the forked test JVM and embedded Postgres,
 # is pinned to one core. Elsewhere (macOS), set FLAKE_HUNT_HOGS=N to keep N busy-loop processes
 # running alongside the tests, e.g. FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu).
+#
+# --lanes N shares the runs among N lanes that work at the same time, each on a core of its own. A test filter is split as
+# well, so that a class that takes long doesn't hold up the others.
 set -euo pipefail
 
 fail_fast="${FLAKE_HUNT_FAIL_FAST:-false}"
 fast_compile="${FLAKE_HUNT_FAST_COMPILE:-false}"
 stress=true
+lanes=1
 summary_file=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,6 +31,10 @@ while [ $# -gt 0 ]; do
     --no-stress)
       stress=false
       shift
+      ;;
+    --lanes)
+      lanes="$2"
+      shift 2
       ;;
     --summary-file)
       summary_file="$2"
@@ -53,12 +61,20 @@ args=(-B -ntp)
 if [ "$stress" = "true" ]; then
   args+=(-Pstress)
   if command -v taskset >/dev/null 2>&1; then
-    pin=(taskset -c 0)
+    pin=(taskset -c) # and the lane's core
   fi
 fi
 args+=(-pl "$modules" surefire:test)
-if [ -n "$filter" ]; then
-  args+=("-Dtest=$filter" "-Dsurefire.failIfNoSpecifiedTests=false")
+
+# The classes of the filter, dealt out to as many parts as there are lanes
+parts=()
+if [ -n "$filter" ] && [ "$lanes" -gt 1 ]; then
+  while IFS= read -r part; do
+    parts+=("$part")
+  done < <(tr ',' '\n' <<< "$filter" | awk -v n="$lanes" \
+    '{ k = NR % n; part[k] = part[k] (part[k] ? "," : "") $0 } END { for (k in part) print part[k] }')
+else
+  parts=("$filter")
 fi
 
 # Compile tests and install sibling modules once in parallel so each iteration only invokes Surefire
@@ -73,7 +89,7 @@ stop_hogs() {
   for pid in ${hogs[@]+"${hogs[@]}"}; do kill "$pid" 2>/dev/null || true; done
 }
 trap stop_hogs EXIT
-for _ in $(seq 1 "${FLAKE_HUNT_HOGS:-0}"); do
+for ((n = 0; n < ${FLAKE_HUNT_HOGS:-0}; n++)); do # seq 1 0 counts down on macOS
   (while :; do :; done) &
   hogs+=("$!")
 done
@@ -92,32 +108,64 @@ if [ -n "$summary_file" ]; then
   } >> "$summary_file"
 fi
 
-passed=0
-failed=0
-for i in $(seq 1 "$runs"); do
-  echo "=== flake-hunt iteration $i/$runs ${pin[*]:+(pinned: ${pin[*]})} hogs=${#hogs[@]}"
-  start_s=$(date +%s)
-  if ${pin[@]+"${pin[@]}"} mvn "${args[@]}"; then
-    end_s=$(date +%s)
-    passed=$((passed + 1))
-    if [ -n "$summary_file" ]; then
-      echo "| $i | PASS | $((end_s - start_s))s |" >> "$summary_file"
-    fi
-  else
-    end_s=$(date +%s)
-    failed=$((failed + 1))
-    if [ -n "$summary_file" ]; then
-      echo "| $i | FAIL | $((end_s - start_s))s |" >> "$summary_file"
-    fi
-    mkdir -p "target/flake-hunt/run-$i"
-    grep -rlE "FAILURE|<<< ERROR" --include='*.txt' . 2>/dev/null | grep surefire-reports \
-      | xargs -I{} cp {} "target/flake-hunt/run-$i/" || true
-    if [ "$fail_fast" = "true" ]; then
-      echo "flake-hunt: stopping early on failure (--fail-fast)"
-      break
-    fi
+rm -rf target/flake-hunt
+mkdir -p target/flake-hunt/taken
+
+# run <iteration> <part> <core>: one part of the filter, once
+run() {
+  local i=$1 part=$2 core=$3 name="$1" reports result=PASS begin=$SECONDS
+  if [ "${#parts[@]}" -gt 1 ]; then name="$i.$((part + 1))"; fi
+  reports="target/flake-hunt/run-$name"
+  local command=(${pin[@]+"${pin[@]}" "$core"} mvn "${args[@]}")
+  if [ -n "${parts[$part]}" ]; then
+    command+=("-Dtest=${parts[$part]}" "-Dsurefire.failIfNoSpecifiedTests=false")
   fi
+  echo "=== flake-hunt iteration $name of $runs ${pin[*]:+(pinned: ${pin[*]} $core)} hogs=${#hogs[@]}"
+  if [ "$lanes" -gt 1 ]; then
+    # Its own directory for the reports, because other lanes test the same modules
+    command+=("-Dvarde.test.reports=\${project.build.directory}/flake-hunt-$name")
+    mkdir -p "$reports"
+    "${command[@]}" > "$reports/maven.log" 2>&1 || result=FAIL
+    if [ "$result" = FAIL ]; then cat "$reports/maven.log"; fi
+  else
+    "${command[@]}" || result=FAIL
+  fi
+  echo "=== flake-hunt iteration $name: $result in $((SECONDS - begin)) s"
+  if [ -n "$summary_file" ]; then
+    echo "| $name | $result | $((SECONDS - begin))s |" >> "$summary_file"
+  fi
+  echo "$name" >> "target/flake-hunt/$result"
+  if [ "$result" = FAIL ]; then
+    mkdir -p "$reports"
+    grep -rlE "FAILURE|<<< ERROR" --include='*.txt' . 2>/dev/null \
+      | grep -E "$(if [ "$lanes" -gt 1 ]; then echo "/target/flake-hunt-$name/"; else echo surefire-reports; fi)" \
+      | xargs -I{} cp {} "$reports/" || true
+  fi
+}
+
+# Takes what no other lane has taken, until nothing is left
+lane() {
+  local core=$1 i part
+  for ((i = 1; i <= runs; i++)); do
+    for part in "${!parts[@]}"; do
+      if [ "$fail_fast" = "true" ] && [ -e target/flake-hunt/FAIL ]; then return; fi
+      if mkdir "target/flake-hunt/taken/$i.$part" 2>/dev/null; then run "$i" "$part" "$core"; fi
+    done
+  done
+}
+
+lane_pids=()
+for ((core = 1; core < lanes; core++)); do
+  lane "$core" &
+  lane_pids+=("$!")
 done
+lane 0
+for pid in ${lane_pids[@]+"${lane_pids[@]}"}; do wait "$pid"; done
+
+count() { if [ -e "target/flake-hunt/$1" ]; then wc -l < "target/flake-hunt/$1" | tr -d ' '; else echo 0; fi; }
+passed=$(count PASS)
+failed=$(count FAIL)
+if [ "$fail_fast" = "true" ] && [ "$failed" -gt 0 ]; then echo "flake-hunt: stopped early on failure (--fail-fast)"; fi
 
 if [ -n "$summary_file" ]; then
   {
@@ -127,4 +175,4 @@ if [ -n "$summary_file" ]; then
 fi
 
 echo "flake-hunt: $passed passed, $failed failed (reports in target/flake-hunt/)"
-[ "$failed" -eq 0 ]
+[ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]

@@ -63,6 +63,10 @@
     <!-- Match GitHub Actions 2-vCPU runners locally by default; -Pstress narrows this to 1. -->
     <varde.test.cpus>2</varde.test.cpus>
     <varde.test.forks>1</varde.test.forks>
+    <!-- A test JVM lives for a minute, so the optimizing compiler costs more CPU than it saves. Empty for the JVM's defaults. -->
+    <varde.test.jvm>-XX:TieredStopAtLevel=1 -XX:+UseSerialGC</varde.test.jvm>
+    <!-- Several runs of the same module at once, as in scripts/flake-hunt.sh, need a directory each. -->
+    <varde.test.reports>${project.build.directory}/surefire-reports</varde.test.reports>
     <!-- Empty, unless jacoco:prepare-agent runs first; see "Coverage" in docs/development.md. -->
     <varde.test.agent/>
     <!-- One file for all modules, because the tests of one module also run the code of others. -->
@@ -383,7 +387,8 @@
           <configuration>
             <forkCount>${varde.test.forks}</forkCount>
             <reuseForks>true</reuseForks>
-            <argLine>@{varde.test.agent} -XX:ActiveProcessorCount=${varde.test.cpus}</argLine>
+            <argLine>@{varde.test.agent} ${varde.test.jvm} -XX:ActiveProcessorCount=${varde.test.cpus}</argLine>
+            <reportsDirectory>${varde.test.reports}</reportsDirectory>
             <trimStackTrace>false</trimStackTrace>
             <systemPropertyVariables>
               <org.slf4j.simpleLogger.defaultLogLevel>warn</org.slf4j.simpleLogger.defaultLogLevel>

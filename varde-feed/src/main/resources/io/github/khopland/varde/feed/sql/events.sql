@@ -1,4 +1,5 @@
 -- Events beside a position, with the state of their log. One statement, so that no event is deleted between the two.
+-- The limit is a subselect because of prune_keys.sql.
 SELECT f.trimmed_position, f.last_position, f.created_at, e.*
 FROM varde.feed f
 LEFT JOIN LATERAL (
@@ -6,7 +7,7 @@ LEFT JOIN LATERAL (
     FROM varde.feed_event e
     WHERE e.log = f.id AND e.position > :after::bigint AND e.position <= :upto::bigint
     ORDER BY e.position {{order}}
-    LIMIT :limit::int
+    LIMIT (SELECT :limit::int)
 ) e ON true
 WHERE f.id = :log::bigint
 ORDER BY e.position {{order}}

@@ -280,6 +280,8 @@ API is smaller, and the sections below say what replaces what is gone.
 - A child step in a workflow that uses `continueAsNew` starts a new child in each round.
 - Expired workflow runs are all deleted. Each node deleted at most 1,000 per `runPruneInterval`, an hour by default, so the
   table grew without end when more than that finished.
+- If the deletion of a topic was interrupted, the rest of its finished tasks stayed in the database for good, whatever their
+  retention. The next node that starts now deletes them.
 - A commit hook or follow-up push that fails is a failed attempt. The task used to run again every few seconds without end: it
   used up no attempts, never became a dead letter, and only a log line told of it. Now the topic's `retryPolicy` applies, and
   the hook's own exception is kept with the task.

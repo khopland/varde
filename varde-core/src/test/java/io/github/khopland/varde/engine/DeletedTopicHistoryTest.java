@@ -1,0 +1,63 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** The finished tasks of a deleted topic go too, even if the node that deletes them stops halfway. */
+class DeletedTopicHistoryTest {
+
+    @Test
+    void aNodeThatStartsDeletesWhatAnInterruptedDeletionLeft() throws Exception {
+        try (HikariDataSource ds = TestDb.create(6)) {
+            JdbcProbe network = new JdbcProbe();
+            try (Varde admin = node(network.wrap(ds))) {
+                admin.start();
+                TestDb.seed(ds, "gone", TopicOptions.defaults());
+                TestDb.seed(ds, "kept", TopicOptions.defaults());
+                finish(ds, "gone", 12_000);
+                finish(ds, "kept", 10);
+
+                AtomicInteger pieces = new AtomicInteger();
+                network.before = sql -> {
+                    if (sql.contains("DELETE FROM varde.task_outcome") && pieces.incrementAndGet() > 1) {
+                        throw new SQLException("simulated crash", "XX000");
+                    }
+                };
+                assertThatThrownBy(() -> admin.admin().topic("gone").delete()).hasStackTraceContaining("simulated crash");
+                assertThat(admin.admin().topic("gone").delete()).as("there is no such topic any more").isEmpty();
+                assertThat(count(ds, "")).as("one piece of 5,000 was deleted").isEqualTo(7_010);
+            }
+            try (Varde next = node(ds)) {
+                next.start();
+                TestDb.await(() -> count(ds, "") == 10);
+                assertThat(count(ds, "WHERE topic_id = (SELECT id FROM varde.topic WHERE name = 'kept')")).isEqualTo(10);
+            }
+        }
+    }
+
+    private static Varde node(DataSource ds) {
+        return Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).build();
+    }
+
+    private static void finish(DataSource ds, String topic, int tasks) throws SQLException {
+        TestDb.update(ds, "INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
+            + " SELECT nextval('varde.task_id_seq'), now(), now(), t.id, 1, 1, 6, 'k' || i"
+            + " FROM varde.topic t, generate_series(1, " + tasks + ") i WHERE t.name = '" + topic + "'");
+    }
+
+    private static long count(DataSource ds, String where) {
+        try {
+            return TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome " + where);
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+}

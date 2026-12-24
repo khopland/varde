@@ -214,6 +214,7 @@ class HotStatementPlanTest {
             "completing batches", c -> engine.batchStore.complete(c, null),
             "looking for topics that nothing handles", c ->
                 engine.unhandled.find().list(c, UnhandledTopics.Unhandled::read),
+            "looking for what is left of deleted topics", c -> engine.db.sql(Sql.load("topic/left_behind")).list(c, rs -> rs.getInt(1)),
             "pruning nodes", c -> engine.db.sql(Sql.load("node/prune")).set("retention_ms", 1_000L).update(c),
             "pruning batches", c -> engine.batchStore.prune(c, Duration.ofDays(1), 100));
     }

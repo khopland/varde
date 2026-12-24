@@ -32,6 +32,7 @@ final class Housekeeper {
     private static final Sql PROMOTE = Sql.load("housekeeping/promote");
     private static final Sql NEXT_WAKE = Sql.load("housekeeping/next_wake");
     private static final Sql PURGE = Sql.load("housekeeping/purge");
+    private static final Sql LEFT_BEHIND = Sql.load("topic/left_behind");
     private static final Sql AUTO_REVIVE = Sql.load("task/copy", "source", "{{> task/dead_source}}",
         "pick", "{{> housekeeping/revivable}}", "revives", "COALESCE((o.system_meta ->> 'auto_revives')::int, 0) + 1");
     private static final Sql PRUNE_NODES = Sql.load("node/prune");
@@ -178,6 +179,7 @@ final class Housekeeper {
 
     /** Everything that can wait half a minute. */
     void sweep() {
+        boolean first = !swept;
         attempt("Taking over from stopped nodes", () -> {
             engine.afterSettled(engine.tx.auto(conn -> engine.tasks.settleNodeless(conn, swept ? -1 : 0)));
             swept = true;
@@ -189,6 +191,9 @@ final class Housekeeper {
         attempt("Completing batches", this::completeBatches);
         attempt("Reviving dead letters", this::autoRevive);
         attempt("Purging finished tasks", this::purge);
+        if (first) {
+            attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
+        }
         attempt("Pruning nodes and batches", this::prune);
         attempt("Looking for unhandled topics", () -> engine.unhandled.warn(true));
     }
@@ -251,6 +256,17 @@ final class Housekeeper {
             }
         }
         return rows.size();
+    }
+
+    /** Goes on where a node stopped that was deleting a topic. */
+    private void purgeDeletedTopics() {
+        for (int topic : engine.tx.auto(conn -> engine.db.sql(LEFT_BEHIND).list(conn, rs -> rs.getInt(1)))) {
+            int removed;
+            do {
+                removed = engine.tx.auto(conn -> engine.db.sql(EngineAdmin.DELETE_HISTORY)
+                    .set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();
+            } while (removed == PURGE_BATCH && !engine.isStopping());
+        }
     }
 
     int prune() {

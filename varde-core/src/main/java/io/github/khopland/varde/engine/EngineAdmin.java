@@ -145,7 +145,7 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql SCHEDULES = Sql.load("topic/schedules");
     private static final Sql DELETE_BUCKETS = Sql.load("topic/delete_buckets");
     private static final Sql DELETE_TOPIC = Sql.load("topic/delete");
-    private static final Sql DELETE_HISTORY = Sql.load("topic/delete_history");
+    static final Sql DELETE_HISTORY = Sql.load("topic/delete_history");
 
     private static Sql tasks(String where, String order) {
         return Sql.load("admin/tasks", "where", where, "order", order);

@@ -50,6 +50,7 @@ API is smaller, and the sections below say what replaces what is gone.
   back under a new id.
 - `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
   through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
+- `UnreadablePayloadException` is what a payload that can't be decoded fails with, for use in a `RetryPolicy`.
 - `PublishedFeed.appendAll(events, key)` stores many events with one statement.
 - `varde-feed-web`: `EntryDecoder.json(type)` reads the records of a log as JSON, and `HttpOption.header(name, supplier)`
   works for every web source.
@@ -88,6 +89,10 @@ API is smaller, and the sections below say what replaces what is gone.
   interrupted. See [operations](docs/operations.md#health).
 - `Varde.start()` works after `close()`, so a Spring context that is stopped and started again runs tasks, feeds, schedules
   and workflows again. `VardeScheduler.start()` does too.
+- **Breaking:** a task whose payload can't be decoded is no longer a dead letter at once. In the first hour after its push it is
+  put back without using up an attempt, so that a rolling deploy can push payloads that the old nodes can't read, and after
+  that it fails like after any other exception. Use `deadLetterAt(UnreadablePayloadException.class)` in the topic's retry
+  policy for how it was. See [tasks](docs/tasks.md#decisions).
 - **Breaking:** `Varde.Builder.maxDbInFlight` is no more than the size of a smaller HikariCP pool unless you set it, and
   `VardeProperties.getMaxDbInFlight()` is null then. It used to be 16, also with a pool of 10, and workers then waited for
   connections until they timed out.

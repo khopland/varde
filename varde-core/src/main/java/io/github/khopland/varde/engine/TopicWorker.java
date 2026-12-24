@@ -9,6 +9,7 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimGate;
@@ -43,6 +44,9 @@ final class TopicWorker<T> {
 
     /** How long a slot waits for the rest of a claim to finish, so that one round trip commits them together. */
     private static final long GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
+
+    /** How long after its push a task that this node cannot read may still be from a deploy that rolls out. */
+    private static final Duration UNREADABLE_WAIT = Duration.ofHours(1);
 
     private static final String FORCED_STOP = "This node stopped before the handler was done";
 
@@ -560,9 +564,24 @@ final class TopicWorker<T> {
                 task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;
                 return true;
             } catch (Throwable t) {
-                finish(List.of(task), EngineSupport.isFatalError(t) ? Decision.retryUncounted(t) : Decision.deadLetter(t));
+                finish(List.of(task), unreadable(row, t));
                 return false;
             }
+        }
+
+        /** A newer version of the application may have pushed it, so a young task waits for a node that can read it. */
+        private Decision unreadable(ClaimedRow row, Throwable t) {
+            if (EngineSupport.isFatalError(t)) {
+                return Decision.retryUncounted(t);
+            }
+            Decision decision = classify(
+                new UnreadablePayloadException("Could not read the payload, stored as '" + row.contentType() + "': " + t, t));
+            Duration age = Duration.between(row.createdAt(), engine.now());
+            if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {
+                // As long as it has waited, up to a minute
+                return Decision.retryUncounted(Duration.ofMillis(Math.clamp(age.toMillis(), 1_000L, 60_000L)), retry.cause());
+            }
+            return decision;
         }
 
         private boolean openContexts(List<ActiveTaskHandle<T>> tasks, BatchDeadline deadline) {

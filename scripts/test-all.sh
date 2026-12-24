@@ -77,7 +77,7 @@ compile=(-B -ntp -q -T 1C -Pfast-compile test-compile install -DskipTests)
 echo "Compiled varde-core and varde-junit in $SECONDS s"
 
 # Their tests need nothing else, so they start while the rest compiles. The orders put long test classes first
-start core varde-core -Dvarde.test.forks=3 -Dsurefire.runOrder=alphabetical
+start core varde-core -Dvarde.test.forks=4 -Dsurefire.runOrder=alphabetical
 start junit varde-junit -Dvarde.test.forks=2 -Dsurefire.runOrder=reversealphabetical
 
 failed=false

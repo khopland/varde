@@ -38,6 +38,11 @@ runs:
           varde-maven-v6-${{ runner.os }}-
           varde-maven-v5-${{ runner.os }}-
 
+    # Where embedded Postgres keeps its data. Tests create a database each, which is a lot of small files
+    - name: Keep temporary files in memory
+      shell: bash
+      run: mountpoint -q /tmp || sudo mount -t tmpfs -o mode=1777 tmpfs /tmp
+
     - name: Configure Maven mirror, retries, and offline mode
       shell: bash
       env:
@@ -64,8 +69,6 @@ runs:
           *" -ntp "*|*" --no-transfer-progress "*) ;;
           *) args="${args:+$args }-ntp" ;;
         esac
-        # Embedded Postgres in memory
-        if [ -d /dev/shm ]; then args="${args} -Dot.epg.working-dir=/dev/shm/embedded-pg"; fi
         args="${args} -gs ${GITHUB_WORKSPACE}/.github/maven-settings.xml"
         if [ "$OFFLINE" = "true" ] && [ "$CACHE_HIT" = "true" ]; then
           args="${args} -o"

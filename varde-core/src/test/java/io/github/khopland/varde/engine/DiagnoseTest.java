@@ -99,7 +99,7 @@ class DiagnoseTest {
 
     /** Waits until a pool, which fills up in the background, opens no more connections. */
     private static void awaitFull(HikariDataSource pool) throws InterruptedException {
-        TestDb.await(() -> pool.getHikariPoolMXBean().getTotalConnections() == pool.getMaximumPoolSize());
+        TestDb.await(() -> pool.getHikariPoolMXBean().getTotalConnections() >= pool.getMinimumIdle());
     }
 
     private static List<Finding> diagnose(VardeEngine varde) {

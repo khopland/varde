@@ -75,6 +75,7 @@ public final class TestDb {
         config.setUsername("postgres");
         config.setPassword("");
         config.setMaximumPoolSize(poolSize);
+        config.setMinimumIdle(Math.min(2, poolSize));
         return new HikariDataSource(config);
     }
 

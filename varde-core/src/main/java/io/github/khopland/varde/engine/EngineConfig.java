@@ -27,6 +27,7 @@ public record EngineConfig(
     boolean migrateSchema,
     boolean defaultSynchronousCommit,
     boolean listenNotifications,
+    @Nullable String listenUrl,
     boolean processingEnabled,
     List<String> includeTopicGlobs,
     List<String> excludeTopicGlobs,

@@ -8,6 +8,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -34,6 +35,8 @@ final class WakeUpBus implements AutoCloseable {
     static final Duration LISTEN_WAIT = Duration.ofSeconds(5);
     /** A connection that has been silent for this long is checked, because a network can drop it without telling us. */
     static final Duration LISTEN_CHECK = Duration.ofSeconds(30);
+    /** What a node sends itself to find out whether it hears anything. Others ignore it. */
+    private static final String ECHO = "e";
     /** {@link #LISTEN_WAIT} on a connection from the pool, which an interrupt would break for whoever gets it next. */
     private static final Duration POOLED_LISTEN_WAIT = Duration.ofMillis(100);
 
@@ -49,14 +52,18 @@ final class WakeUpBus implements AutoCloseable {
     private final Set<String> pending = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final PoolInfo.@Nullable Direct direct;
+    /** Whether that is not where the pool connects to. */
+    private final boolean ownUrl;
     private volatile long lastFlush = System.nanoTime() - COALESCE_WINDOW.toNanos();
     private volatile boolean closed;
     private volatile boolean listenFromPool;
     private volatile boolean listening;
+    private volatile boolean deaf;
     private volatile @Nullable Thread listener;
 
+    /** @param listenUrl where to listen if it is not where {@code dataSource} connects to, which may be a pooler */
     WakeUpBus(
-        DataSource dataSource, String channel, long nodeId, boolean notifies, boolean listens, Duration listenCheck,
+        DataSource dataSource, @Nullable String listenUrl, String channel, long nodeId, boolean notifies, boolean listens, Duration listenCheck,
         ScheduledExecutorService scheduler, ObjIntConsumer<Boolean> wake, Runnable onListening
     ) {
         this.dataSource = dataSource;
@@ -67,7 +74,10 @@ final class WakeUpBus implements AutoCloseable {
         this.scheduler = scheduler;
         this.wake = wake;
         this.onListening = onListening;
-        this.direct = listens ? PoolInfo.direct(dataSource).orElse(null) : null;
+        PoolInfo.Direct pool = listens ? PoolInfo.direct(dataSource).orElse(null) : null;
+        this.direct = !listens || listenUrl == null ? pool
+            : new PoolInfo.Direct(listenUrl, pool == null ? new Properties() : pool.properties());
+        this.ownUrl = listens && listenUrl != null;
         this.listenFromPool = direct == null;
         if (listens) {
             if (direct == null && !PoolInfo.unpooled(dataSource)) {
@@ -77,8 +87,14 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
+    /** Whether notifications arrive, which is known from the first one: the node's own. */
     boolean isListening() {
         return listening;
+    }
+
+    /** Whether nothing arrives where it listens, or it can't connect to its own URL. */
+    boolean isDeaf() {
+        return deaf;
     }
 
     boolean usesDirectListenConnection() {
@@ -138,18 +154,23 @@ final class WakeUpBus implements AutoCloseable {
 
     private Connection connect() throws SQLException {
         PoolInfo.Direct target = direct;
-        if (target != null && !listenFromPool) {
-            try {
-                return DriverManager.getConnection(target.url(), target.properties());
-            } catch (SQLException e) {
-                if (e.getSQLState() != null && e.getSQLState().startsWith("08")) {
-                    throw e; // the server cannot be reached now; try again later
-                }
-                listenFromPool = true;
-                log.info("Could not open a LISTEN connection outside the pool ({}); using the pool", e.getMessage());
-            }
+        if (target == null || listenFromPool) {
+            return dataSource.getConnection();
         }
-        return dataSource.getConnection();
+        try {
+            return DriverManager.getConnection(target.url(), target.properties());
+        } catch (SQLException e) {
+            if (ownUrl) {
+                warnDeaf("Can't connect to listenUrl (varde.listen-url in Spring): " + e.getMessage());
+                throw e; // the pool is no way out: it is a pooler that made someone set the URL
+            }
+            if (TransientSql.isTransient(e)) {
+                throw e; // Postgres can't be reached or is starting up; try again later
+            }
+            listenFromPool = true;
+            log.info("Could not open a LISTEN connection outside the pool ({}); using the pool", e.getMessage());
+            return dataSource.getConnection();
+        }
     }
 
     private void listenLoop() {
@@ -162,17 +183,27 @@ final class WakeUpBus implements AutoCloseable {
                     PGConnection pg = conn.unwrap(PGConnection.class);
                     st.execute("LISTEN " + channel);
                     try {
-                        listening = true;
-                        onListening.run();
+                        echo();
                         long heard = System.nanoTime();
                         while (!closed) {
                             PGNotification[] notes = pg.getNotifications(waitMs);
+                            if (notes.length > 0 && !listening) {
+                                listening = true;
+                                deaf = false;
+                                onListening.run();
+                            }
                             for (PGNotification note : notes) {
                                 receive(note.getParameter());
                             }
                             boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();
                             if (check && !conn.isValid(Math.toIntExact(LISTEN_WAIT.toSeconds()))) {
                                 throw new SQLException("the database does not answer on it");
+                            }
+                            if (check && !listening) {
+                                // A pooler that gives each transaction another connection lets LISTEN through, but not what comes of it
+                                warnDeaf("No notifications arrive on the LISTEN connection. If PgBouncer or another pooler in transaction"
+                                    + " mode is in between, set listenUrl (varde.listen-url in Spring) to the JDBC URL of Postgres itself");
+                                echo();
                             }
                             if (check || notes.length > 0) {
                                 heard = System.nanoTime();
@@ -189,12 +220,23 @@ final class WakeUpBus implements AutoCloseable {
                     }
                 }
             } catch (Throwable t) {
-                EngineSupport.rethrowFatal(t);
                 if (!closed) {
                     log.debug("LISTEN connection lost, reconnecting: {}", t.toString());
                     EngineSupport.sleepQuietly(500);
                 }
             }
+        }
+    }
+
+    private void echo() {
+        pending.add(ECHO);
+        scheduleFlush();
+    }
+
+    private void warnDeaf(String why) {
+        if (!deaf) {
+            deaf = true;
+            log.warn("Until node {} hears from other nodes, it finds the tasks that they push by polling, every pollInterval. {}", nodeId, why);
         }
     }
 

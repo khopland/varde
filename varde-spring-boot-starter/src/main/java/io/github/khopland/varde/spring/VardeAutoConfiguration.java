@@ -87,6 +87,7 @@ public class VardeAutoConfiguration {
             .schema(properties.getSchema())
             .synchronousCommit(properties.isSynchronousCommit())
             .listenNotifications(properties.isListenNotifications())
+            .listenUrl(properties.getListenUrl())
             .processingEnabled(properties.getProcessing().isEnabled())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())
             .heartbeatInterval(properties.getHeartbeatInterval())

@@ -33,6 +33,11 @@ public class VardeProperties {
     /** Whether Varde-owned push/claim/commit transactions wait for Postgres WAL fsync (set false for async commit). */
     private boolean synchronousCommit = true;
     private boolean listenNotifications = true;
+    /**
+     * JDBC URL for the connection that listens for notifications, if the data source goes through PgBouncer or another
+     * pooler in transaction mode.
+     */
+    private @Nullable String listenUrl;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
     private Duration nodeRetention = Duration.ofDays(7);
@@ -754,6 +759,14 @@ public class VardeProperties {
 
     public void setListenNotifications(boolean listenNotifications) {
         this.listenNotifications = listenNotifications;
+    }
+
+    public @Nullable String getListenUrl() {
+        return listenUrl;
+    }
+
+    public void setListenUrl(@Nullable String listenUrl) {
+        this.listenUrl = listenUrl;
     }
 
     public Duration getHeartbeatInterval() {

@@ -56,6 +56,7 @@ The poms on `main` always carry the next snapshot.
    missing `## [<version>]` section in `CHANGELOG.md`, on a snapshot dependency, and on any failing
    test or Javadoc error. Central usually serves the release within half an hour of the workflow
    finishing.
+   When it has finished, the `docs` workflow adds the version to the documentation site, if GitHub Pages is on.
 4. **Move `main` past the release** in a pull request:
    - set the next snapshot, for example `0.3.0-SNAPSHOT` after 0.2.0:
 

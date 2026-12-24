@@ -1,0 +1,81 @@
+name: docs
+
+# Builds the documentation site (site/Build.java) and publishes it to GitHub Pages. A pull request only builds it, which
+# finds broken links. Until Pages is turned on with GitHub Actions as its source, nothing is published; see
+# docs/development.md.
+on:
+  pull_request:
+    paths: &paths
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  # A new release adds a version. Not `on: release`, as GitHub lets only the default branch publish to Pages
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.pages.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the releases
+        run: git fetch --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Build and check links
+        run: java site/Build.java
+      - name: Look whether Pages is on
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type || true)
+          if [[ $source == workflow ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not published: GitHub Pages is not on, or its source is not GitHub Actions." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: steps.pages.outputs.publish == 'true'
+        with:
+          path: site/target/site
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

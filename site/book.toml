@@ -1,0 +1,14 @@
+[book]
+title = "Varde"
+language = "en"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/khopland/varde"
+no-section-label = true
+additional-css = ["versions.css"]
+additional-js = ["versions.js"]
+
+[output.html.print]
+enable = false

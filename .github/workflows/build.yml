@@ -159,6 +159,40 @@ jobs:
           path: '**/target/surefire-reports/'
           retention-days: 7
 
+  # Not offline: Playwright's driver is 230 MB, too much for the Maven cache that every job restores.
+  test-browser:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-maven
+        with:
+          offline: 'false'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Restore frontend node_modules
+        id: npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: varde-ui/frontend/node_modules
+          key: varde-npm-v1-${{ runner.os }}-${{ hashFiles('varde-ui/frontend/package-lock.json') }}
+      - name: Mark cached node_modules up to date
+        if: steps.npm-cache.outputs.cache-hit == 'true'
+        run: touch varde-ui/frontend/node_modules/.package-lock.json
+      - name: Test the dashboard in a browser
+        run: .github/scripts/mvn-with-fallback.sh -B -Pfast-compile,browser -pl varde-ui -am verify
+      - name: Upload screenshots and test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-browser
+          path: |
+            varde-ui/target/browser/
+            varde-ui/target/surefire-reports/
+          retention-days: 7
+
   test-bench:
     needs: prepare
     runs-on: ubuntu-latest
@@ -243,7 +277,7 @@ jobs:
 
   # Required status check aggregator for branch protection on main.
   build:
-    needs: [test-core, test-junit, test-modules, test-bench, test-postgres, javadoc-and-examples, changed-tests-under-stress, random-soak]
+    needs: [test-core, test-junit, test-modules, test-browser, test-bench, test-postgres, javadoc-and-examples, changed-tests-under-stress, random-soak]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

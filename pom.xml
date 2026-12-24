@@ -459,6 +459,14 @@
         </pluginManagement>
       </build>
     </profile>
+    <!-- Tests the dashboard in a browser, and nothing else: mvn verify -Pbrowser -pl varde-ui -am. The rest is in varde-ui. -->
+    <profile>
+      <id>browser</id>
+      <properties>
+        <test>DashboardBrowserTest</test>
+        <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
+      </properties>
+    </profile>
     <!--
       Compares the public API with the release before, and writes what changed to target/japicmp in each module. From 1.0
       on, the build fails if a minor or patch version breaks it. The engine package and the experimental modules, which

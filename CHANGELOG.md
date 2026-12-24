@@ -405,6 +405,8 @@ API is smaller, and the sections below say what replaces what is gone.
   The timeout now covers the whole answer instead of only its start, so a large document that takes more than 30 seconds
   to download needs a longer `HttpOption.timeout`.
 - `varde-feed-web`: a `PublishedFeedSource` with a `pageSize` over 1,000 failed each time. It now asks for 1,000 events at a time.
+- The dashboard could not set a rate limit of a whole number, not even the 25 per second it suggests: browsers accepted only
+  0.1, 0.6, 1.1 and so on.
 
 ### Schema
 

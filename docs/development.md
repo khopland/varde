@@ -129,8 +129,8 @@ faults that it saw happen: the node has to say that it got every connection, or 
 set,pool taken"` breaks only these things. `--dir` keeps the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
 class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
 Postgres, in transaction mode. `--standby=async` or `--standby=sync` gives Postgres a standby. Tests do short runs; the nightly
-job does long ones, among them one with the last release on every second node, one with PgBouncer and one with each kind of
-standby.
+job does long ones, among them one with PgBouncer, one with each kind of standby and, once 0.3.0 is out, one with the last
+release on every second node.
 
 An asynchronous standby takes over without the last commits, and the database can't tell what it lacks. So the producer and the
 nodes write down what they were told is committed. In the end, all of it has to be there. Only what was committed while an

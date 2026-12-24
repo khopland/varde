@@ -570,8 +570,9 @@ class DiagnoseTest {
             through.setValidationTimeout(250);
             try (VardeEngine varde = (VardeEngine) Varde.builder(through).migrateSchema(false).listenNotifications(false).build()) {
                 varde.start();
-                network.drop();
+                TestDb.await(() -> through.getHikariPoolMXBean().getTotalConnections() == 4); // one that comes later would work
                 network.startingUp(1_000);
+                network.drop();
                 EngineDiagnosis.Limits hurried = new EngineDiagnosis.Limits(Duration.ofSeconds(5), Duration.ofMinutes(5), 500_000);
                 Finding finding = new EngineDiagnosis(varde, hurried).diagnose().findings().getFirst();
                 assertThat(finding.problem()).isEqualTo(Problem.DATABASE);

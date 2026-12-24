@@ -4,6 +4,8 @@ import static io.github.khopland.varde.engine.TestDb.await;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -11,9 +13,11 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -171,6 +175,46 @@ class NodeOutageTest {
             await(() -> tasks.stream().allMatch(task -> outcome(task) == 1));
             assertThat(errors).hasValueGreaterThan(1);
             assertThat(varde.isHealthy()).isTrue();
+        }
+    }
+
+    @VardeName("import-done")
+    interface ImportDone extends TopicHandler<String> {}
+
+    /** The last task of a batch commits, and then the database fails the statement that completes the batch. */
+    @Test
+    void aBatchThatCouldNotBeCompletedIsCompletedLater() throws Exception {
+        AtomicInteger refused = new AtomicInteger();
+        List<Task<String>> completions = new CopyOnWriteArrayList<>();
+        try (Varde varde = builder("outage-batch", 1, _ -> Decision.success()).handler((ImportDone) task -> {
+            completions.add(task);
+            return Decision.success();
+        }).build()) {
+            varde.start();
+            varde.admin().topic("outage-batch").pause();
+            long batch = varde.batches().create("import").onComplete(ImportDone.class, "import", "p").open();
+            for (int i = 0; i < 3; i++) {
+                varde.push(TaskDraft.builderInternal("outage-batch", TestDb.STRING, "row-" + i).payload("v").batch(batch).build());
+            }
+            varde.batches().seal(batch);
+            network.before = sql -> {
+                if (sql.contains("UPDATE varde.task_batch b\n    SET state = 2")) {
+                    refused.incrementAndGet();
+                    throw new SQLException("connection refused", "08001");
+                }
+            };
+            varde.admin().topic("outage-batch").resume();
+            await(() -> count("SELECT pending_count FROM varde.task_batch WHERE batch_id = " + batch) == 0);
+            await(() -> refused.get() > 0);
+            network.before = JdbcProbe.Hook.NONE;
+            assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.SEALED);
+
+            engine(varde).housekeeper.sweep(); // comes by itself twice a minute
+            engine(varde).housekeeper.sweep();
+            await(() -> !completions.isEmpty());
+            assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.COMPLETED);
+            assertThat(completions).hasSize(1).first()
+                .satisfies(done -> assertThat(done.batchSummary()).isEqualTo(new BatchSummary(batch, "import", 3, 3, 0, 0, 0, 0)));
         }
     }
 

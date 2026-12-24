@@ -4,16 +4,16 @@ What you can rely on, what you can't, and how each promise is checked.
 
 ## In short
 
-| | Varde promises |
-|---|---|
-| A push whose transaction committed | Is never lost, and a push that rolled back never runs |
-| A handler | Runs **at least once** for each task |
-| What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome | Happens **once**, all of it or nothing |
-| `SINGULAR` | One task of a key at a time, in order |
-| `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together |
-| A delayed task or a retry | Never starts early |
-| A schedule | Fires once each time it is due, on one of the nodes |
-| A batch | Pushes its `onComplete` task once, after all its tasks have finished. Up to half a minute after, if a node or the database fails just then |
+| | Varde promises | Test |
+|---|---|---|
+| A push whose transaction committed | Is never lost, and a push that rolled back never runs | [`aPushRunsIfItsTransactionCommitsAndOnlyThen`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
+| A handler | Runs **at least once** for each task | [`whatADeadNodeLeftRunsOnAnother`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
+| What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome | Happens **once**, all of it or nothing | [`whatATaskCommitsHappensOnceAllOfItOrNothing`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`onlyTheNodeWithTheClaimFinishesATask`](../varde-core/src/test/java/io/github/khopland/varde/engine/FailoverTest.java) |
+| `SINGULAR` | One task of a key at a time, in order | [`singularRunsOneTaskOfAKeyAtATimeInOrder`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
+| `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together | [`theLimitHoldsAcrossNodes`](../varde-junit/src/test/java/io/github/khopland/varde/junit/FairOrderingTest.java) |
+| A delayed task or a retry | Never starts early | [`nothingStartsBeforeItIsDue`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`aRetryIsOnTimeAfterTheClocksHaveMovedApart`](../varde-core/src/test/java/io/github/khopland/varde/engine/WrongClockTest.java) |
+| A schedule | Fires once each time it is due, on one of the nodes | [`aScheduleFiresOnceEachTimeItIsDueOnOneOfTheNodes`](../varde-recurring/src/test/java/io/github/khopland/varde/recurring/VardeSchedulerTest.java) |
+| A batch | Pushes its `onComplete` task once, after all its tasks have finished. Up to half a minute after, if a node or the database fails just then | [`membersFinishingConcurrentlyAfterTheSealCompleteOnce`](../varde-junit/src/test/java/io/github/khopland/varde/junit/BatchesConcurrencyTest.java), [`aBatchThatCouldNotBeCompletedIsCompletedLater`](../varde-core/src/test/java/io/github/khopland/varde/engine/NodeOutageTest.java) |
 
 ## Running more than once
 
@@ -52,6 +52,7 @@ each attempt. The exception is a claim that the database lost in a crash or a fa
 
 All times come from the database's clock, so nodes with a wrong clock do no harm. Delayed tasks start when they are due plus the
 time it takes to claim them, usually some milliseconds. If a schedule was due several times while no node ran, it fires once.
+And if the task from the time before still waits, the new one merges into it.
 
 ## What Varde needs from Postgres
 
@@ -75,6 +76,8 @@ time it takes to claim them, usually some milliseconds. If a schedule was due se
 - **[Experimental modules](../README.md#experimental-modules)** may change in any release.
 
 ## How this is checked
+
+Each promise in the table [In short](#in-short) names a test that fails when the promise is broken. On top of those:
 
 | Check | What it finds |
 |---|---|

@@ -12,6 +12,10 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
@@ -40,14 +44,20 @@ class VardeSchedulerTest {
     interface TicksTopic extends TopicSpec<String> {}
 
     private static final class TicksHandler implements TicksTopic, TopicHandler<String> {
+
+        private final AtomicInteger ran = new AtomicInteger();
+
         @Override
         public Decision handle(Task<String> task) {
+            ran.incrementAndGet();
             return Decision.success();
         }
     }
 
+    private final TicksHandler ticks = new TicksHandler();
+
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.handler(new TicksHandler()));
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.handler(ticks));
 
     private VardeScheduler scheduler;
 
@@ -192,6 +202,29 @@ class VardeSchedulerTest {
             await(() -> refused.get() > 1);
             down.set(false);
             await(() -> nextFireAt("hourly").isAfter(Instant.now().plus(ext.clockOffset())));
+        }
+    }
+
+    @Test
+    void aScheduleFiresOnceEachTimeItIsDueOnOneOfTheNodes() throws Exception {
+        registerHourly("hourly");
+        List<VardeScheduler> nodes = List.of(scheduler, scheduler(ext.dataSource()), scheduler(ext.dataSource()));
+        try (ExecutorService threads = Executors.newFixedThreadPool(nodes.size())) {
+            for (int hour = 1; hour <= 12; hour++) {
+                ext.advanceClock(Duration.ofHours(1));
+                CyclicBarrier together = new CyclicBarrier(nodes.size());
+                List<Future<Integer>> passes = nodes.stream().map(node -> threads.submit(() -> {
+                    together.await();
+                    return node.fireDueOnce() + node.fireDueOnce();
+                })).toList();
+                int fired = 0;
+                for (Future<Integer> pass : passes) {
+                    fired += pass.get();
+                }
+                assertThat(fired).as("hour %d", hour).isEqualTo(1);
+                ext.tester().drain("ticks");
+                assertThat(ticks.ran).as("hour %d", hour).hasValue(hour);
+            }
         }
     }
 

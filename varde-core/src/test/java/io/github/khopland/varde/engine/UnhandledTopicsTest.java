@@ -11,6 +11,7 @@ import io.github.khopland.varde.VardeHealth.TopicIssue;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,7 +54,7 @@ class UnhandledTopicsTest {
     @EnumSource(Ordering.class)
     void warnsOnceAtStartAndIsDegradedAfterAMinute(Ordering ordering) throws Exception {
         TopicOptions options = TopicOptions.builder().ordering(ordering).build();
-        TestDb.seed(ds, "old-name", options, "a", "b");
+        List<Long> tasks = TestDb.seed(ds, "old-name", options, "a", "b");
         try (CapturedLog log = new CapturedLog(); VardeEngine varde = node(options, "new-name")) {
             varde.start();
             assertThat(log.lines(WARNING)).singleElement().asString().contains("WARN", "\"old-name\" (2). ", "@VardeName");
@@ -71,6 +72,8 @@ class UnhandledTopicsTest {
                 assertThat(varde.health().topicIssues()).isEmpty();
                 TestDb.await(() -> varde.admin().topic("old-name").stats().ready() == 0);
                 varde.unhandled.warn(true);
+                // Claimed is not enough: a node that closes gives back what it has not started
+                TestDb.await(() -> tasks.stream().allMatch(id -> varde.admin().find(id).isEmpty()));
             }
             TestDb.seed(ds, "old-name", options, "c");
             varde.unhandled.warn(true);

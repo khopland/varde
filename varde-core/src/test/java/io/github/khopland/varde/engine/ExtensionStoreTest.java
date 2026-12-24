@@ -118,6 +118,38 @@ class ExtensionStoreTest {
     }
 
     @Test
+    void aWriteThatIsTriedAgainAnnouncesItsPushesOnce() {
+        List<String> announced = new ArrayList<>();
+        ((VardeEngine) varde).testHooks().addPushCaptureListener((topic, _, _) -> announced.add(topic));
+        Thread self = Thread.currentThread();
+        AtomicInteger inserts = new AtomicInteger();
+        probe.before = sql -> {
+            if (Thread.currentThread() == self && sql.contains("INSERT INTO varde.run_queue") && inserts.getAndIncrement() == 1) {
+                throw new SQLException("try again", "40001");
+            }
+        };
+        store.write(List.of(), List.of(store.prepare(deduplicated("a")), store.prepare(draft(TOPIC, "b"))), _ -> null);
+        assertThat(inserts).as("both topics, twice").hasValue(4);
+        assertThat(announced).containsExactly("other", TOPIC);
+        assertThat(count("run_queue", "identifier = 'a'")).isOne();
+    }
+
+    @Test
+    void aNodeThatIsClosedWritesNothing() {
+        ExtensionStore.Push push = store.prepare(draft("other", "a"));
+        varde.close();
+        assertThatThrownBy(() -> store.write(List.of(), List.of(push), _ -> null)).isInstanceOf(VardeException.class)
+            .hasMessageContaining("this node is fenced or closing");
+        assertThat(count("run_queue", "true")).isZero();
+    }
+
+    @Test
+    void readsOnAConnectionOfItsOwn() {
+        assertThat(store.list(store.sql(Sql.load("topic/find", "lock", "")).set("names", List.of("other")), rs -> rs.getString("name")))
+            .containsExactly("other");
+    }
+
+    @Test
     void aTopicThatWasDeletedIsMadeAgain() {
         varde.push(draft("other", "a"));
         update("DELETE FROM varde.run_queue");

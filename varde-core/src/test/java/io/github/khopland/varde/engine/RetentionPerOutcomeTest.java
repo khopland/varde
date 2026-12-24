@@ -74,6 +74,24 @@ class RetentionPerOutcomeTest {
         }
     }
 
+    @Test
+    void theDatabaseKnowsAllOfThem() throws Exception {
+        Retention retention = new Retention(Duration.ofDays(1), Duration.ofDays(2), Duration.ofDays(3), Duration.ofDays(4),
+            Duration.ofDays(5), Duration.ofDays(6));
+        try (HikariDataSource ds = TestDb.create(2); Connection conn = ds.getConnection()) {
+            VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
+            int topic = engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(2).build());
+            assertThat(TestDb.query(ds, "SELECT (settings->>'succeeded_retention_days' || (settings->>'filtered_retention_days')"
+                + " || (settings->>'cancelled_retention_days') || (settings->>'expired_retention_days')"
+                + " || (settings->>'discarded_retention_days') || (settings->>'dead_letter_retention_days'))::int"
+                + " FROM varde.topic WHERE id = " + topic)).isEqualTo(123_456);
+            for (int version : new int[] {1, 2, 3}) {
+                assertThat(engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(version).build()))
+                    .as("settings version %d", version).isEqualTo(topic);
+            }
+        }
+    }
+
     private static TopicOptions options(Retention retention) {
         return TopicOptions.builder().retention(retention).build();
     }

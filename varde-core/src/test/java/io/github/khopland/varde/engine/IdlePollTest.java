@@ -13,8 +13,10 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
@@ -107,6 +109,51 @@ class IdlePollTest {
             List<Integer> ready = engine.db.sql(Sql.load("claim/ready_topics")).set("topics", all)
                 .set("cursors", Collections.nCopies(all.size(), Long.MIN_VALUE)).list(conn, rs -> rs.getInt(1));
             assertThat(ready).containsExactlyInAnyOrder(engine.topicStore.idOf(conn, "waiting", null), engine.topicStore.idOf(conn, "keyed", null));
+        }
+    }
+
+    /** A topic that is polled often doesn't make the others so. */
+    @Test
+    void aTopicIsPolledAsSeldomAsItAsksFor() throws Exception {
+        Semaphore statements = new Semaphore(0);
+        try (VardeEngine varde = (VardeEngine) Varde.builder(counting(ds, statements)).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
+                .internalTopic(topic("often", TopicOptions.builder().pollInterval(Duration.ofMillis(20)), ConcurrentHashMap.newKeySet()))
+                .internalTopic(topic("seldom", TopicOptions.builder().pollInterval(Duration.ofHours(1)), ConcurrentHashMap.newKeySet())).build()) {
+            varde.start();
+            TestDb.await(() -> varde.workers.values().stream().noneMatch(TopicWorker::isBusy));
+            TopicWorker<?> seldom = varde.workers.get(varde.topicIds.get("seldom"));
+            OptionalLong next = seldom.nextPoll();
+            statements.drainPermits();
+            assertThat(statements.tryAcquire(10, 60, TimeUnit.SECONDS)).isTrue();
+            assertThat(next).isPresent().isEqualTo(seldom.nextPoll());
+        }
+    }
+
+    @Test
+    void aPollThatFailsIsTriedAgainAfterASecond() throws Exception {
+        Set<String> ran = ConcurrentHashMap.newKeySet();
+        List<Long> polls = new CopyOnWriteArrayList<>();
+        JdbcProbe probe = new JdbcProbe();
+        probe.before = sql -> {
+            if (sql.contains("AND t.paused_at IS NULL") && sql.contains(") p(id, cursor)")) {
+                polls.add(System.nanoTime());
+                if (polls.size() <= 2) {
+                    throw new SQLException("the poll is to blame", "XX000");
+                }
+            }
+        };
+        try (CapturedLog log = new CapturedLog(); Varde varde = Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false)
+                .listenNotifications(false)
+                .internalTopic(topic("fifo", TopicOptions.builder().pollInterval(Duration.ofMillis(20)), ran)).build()) {
+            varde.start();
+            TestDb.await(() -> polls.size() == 2);
+            TestDb.update(ds, """
+                INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier)
+                SELECT nextval('varde.task_id_seq'), id, now(), now(), 'k' FROM varde.topic""");
+            TestDb.await(() -> ran.contains("fifo"));
+            assertThat(Duration.ofNanos(polls.get(2) - polls.get(0))).isGreaterThanOrEqualTo(Duration.ofSeconds(2));
+            assertThat(log.lines("Looking for tasks failed", "the poll is to blame")).hasSize(2);
         }
     }
 

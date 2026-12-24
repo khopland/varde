@@ -221,6 +221,56 @@ class PushOrderAndTopicIdTest {
         }
     }
 
+    /** The first two drafts are written by one statement each, and the third could go with either of them. */
+    @Test
+    void aLaterPushOfTheSameKeyStaysBehindAnEarlierOne() throws Exception {
+        String topic = "order-kinds";
+        try (Varde varde = producer("order-kinds", topic)) {
+            varde.start();
+            List<PushResult> results = varde.pushAll(List.of(draft(topic, "other", "a"),
+                draft(topic, "k", "coalesced").toBuilder().insertion(Insertion.COALESCE).build(), draft(topic, "k", "appended")));
+            assertThat(results).extracting(PushResult::taskId).isSorted().doesNotHaveDuplicates();
+            assertThat(waiting(topic, "k")).containsExactly("coalesced", "appended");
+
+            long batch = varde.batches().create("b").open();
+            TaskDraft<String> first = draft(topic, "x", "first").toBuilder().dedupKey("d").build();
+            results = varde.pushAll(List.of(draft(topic, "y", "a"), first, draft(topic, "x", "member").toBuilder().batch(batch).build(),
+                first.toBuilder().identifier("z").payload("second").build()));
+            assertThat(results).extracting(PushResult::status).containsExactly(PushResult.Status.ENQUEUED, PushResult.Status.ENQUEUED,
+                PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
+            assertThat(results.get(3).taskId()).isEqualTo(results.get(1).taskId()).isLessThan(results.get(2).taskId());
+            assertThat(waiting(topic, "x")).containsExactly("first", "member");
+        }
+    }
+
+    /** COALESCE keeps the best of both, and REPLACE only the last. */
+    @Test
+    void whatIsLeftOfTwoPushesOfTheSameKey() throws Exception {
+        String topic = "order-merged";
+        try (Varde varde = producer("order-merged", topic)) {
+            varde.start();
+            for (Insertion insertion : List.of(Insertion.COALESCE, Insertion.REPLACE, Insertion.REPLACE_WAITING)) {
+                String key = insertion.name();
+                TaskDraft<String> urgent = draft(topic, key, "first").toBuilder().priority(5).insertion(insertion).build();
+                varde.pushAll(List.of(urgent, urgent.toBuilder().payload("second").priority(1).build()));
+                assertThat(waiting(topic, key)).containsExactly("second");
+                assertThat(query("SELECT priority FROM varde.run_queue WHERE identifier = '" + key + "'"))
+                    .isEqualTo(insertion == Insertion.COALESCE ? 5 : 1);
+            }
+        }
+    }
+
+    @Test
+    void aSuspendedPushReplacesToo() throws Exception {
+        String topic = "order-suspended";
+        try (Varde varde = producer("order-suspended", topic)) {
+            varde.start();
+            varde.push(draft(topic, "k", "first"));
+            varde.push(TaskDraft.builderInternal(topic, STRING, "k").payload("second").replace().suspended().build());
+            assertThat(waiting(topic, "k")).containsExactly("second");
+        }
+    }
+
     /** Whatever the mix, one {@code pushAll} leaves the same tasks per key as pushing the drafts one by one. */
     @ParameterizedTest
     @EnumSource(Ordering.class)

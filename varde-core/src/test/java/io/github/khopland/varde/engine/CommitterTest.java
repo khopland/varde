@@ -1,0 +1,420 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchContext;
+import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicHealthPolicy;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** What a commit does besides writing down how a task ended, and what it does when it fails. */
+class CommitterTest {
+
+    private static final Duration HOUR = Duration.ofHours(1);
+
+    private static HikariDataSource ds;
+
+    private final JdbcProbe probe = new JdbcProbe();
+    private final BlockingQueue<TaskEvent.Outcome> outcomes = new LinkedBlockingQueue<>();
+    private final BlockingQueue<String> scopes = new LinkedBlockingQueue<>();
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(20);
+    }
+
+    @AfterAll
+    static void closePool() {
+        ds.close();
+    }
+
+    private final VardeObserver observer = new VardeObserver() {
+        @Override
+        public PushScope openPushScope(String topic) {
+            return topic.equals("next") ? new FollowUp() : PushScope.NOOP;
+        }
+
+        @Override
+        public void onEvent(TaskEvent event) {
+            if (event instanceof TaskEvent.Outcome outcome) {
+                outcomes.add(outcome);
+            }
+        }
+    };
+
+    private final class FollowUp implements VardeObserver.PushScope {
+        @Override
+        public Map<String, String> systemMeta() {
+            return Map.of();
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            scopes.add(String.valueOf(error.getMessage()));
+        }
+
+        @Override
+        public void close() {
+            scopes.add("closed");
+        }
+    }
+
+    private static TopicOptions options(UnaryOperator<TopicOptions.Builder> more) {
+        return more.apply(TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20))
+            .retryPolicy(RetryPolicy.standard().withBackoff(HOUR, HOUR))).build();
+    }
+
+    private Varde.Builder node(DataSource source, String topic, TopicOptions options, TaskHandler<String> handler) {
+        return Varde.builder(source).nodeName("n").migrateSchema(false).listenNotifications(false).observer(observer)
+            .heartbeatInterval(Duration.ofMillis(100)).nodeLease(Duration.ofSeconds(30))
+            .internalTopic(InternalTopic.of(topic, TestDb.STRING, options, handler));
+    }
+
+    private VardeEngine start(String topic, TopicOptions options, TaskHandler<String> handler) {
+        VardeEngine varde = (VardeEngine) node(probe.wrap(ds), topic, options, handler).build();
+        varde.start();
+        return varde;
+    }
+
+    private static TaskDraft<String> draft(String topic, String key) {
+        return TaskDraft.ofInternal(topic, TestDb.STRING, key, "v");
+    }
+
+    private TaskEvent.Outcome next() throws InterruptedException {
+        TaskEvent.Outcome outcome = outcomes.poll(20, TimeUnit.SECONDS);
+        assertThat(outcome).as("an outcome").isNotNull();
+        return outcome;
+    }
+
+    private static boolean isCommit(String sql) {
+        return !HotPathTest.isClaim(sql) && (sql.contains("DELETE FROM varde.run_queue") || sql.contains("picked"));
+    }
+
+    @Test
+    void theScopeOfAFollowUpEndsWithTheTasksCommit() throws Exception {
+        try (VardeEngine varde = start("scopes", options(o -> o), task -> {
+            task.push(draft("next", task.identifier()));
+            assertThat(scopes).as("open until the commit").isEmpty();
+            if (task.identifier().equals("fails")) {
+                throw new IllegalStateException("after the push");
+            }
+            return Decision.success();
+        })) {
+            varde.push(draft("scopes", "works"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            varde.push(draft("other", "k")); // whatever the worker still does to the task, it does before the next one
+            assertThat(scopes.poll(20, TimeUnit.SECONDS)).isEqualTo("closed");
+            varde.push(draft("scopes", "fails"));
+            assertThat(next()).isInstanceOf(TaskEvent.Retried.class);
+            assertThat(scopes.poll(20, TimeUnit.SECONDS)).isEqualTo("Staged push was not committed");
+            assertThat(scopes.poll(20, TimeUnit.SECONDS)).isEqualTo("closed");
+            assertThat(scopes).isEmpty();
+        }
+    }
+
+    @Test
+    void aHookThatRunsAgainPushesOnce() throws Exception {
+        AtomicInteger hooks = new AtomicInteger();
+        AtomicReference<Thread> committing = new AtomicReference<>(); // housekeeping and the push of the task insert as well
+        probe.after = sql -> {
+            if (Thread.currentThread() == committing.get() && hooks.get() == 1 && sql.contains("INSERT INTO varde.")) {
+                hooks.incrementAndGet();
+                throw new SQLException("could not serialize access", "40001");
+            }
+        };
+        try (VardeEngine varde = start("hook-again", options(o -> o), task -> {
+            task.push(draft("next", "from the handler"));
+            task.onCommit(_ -> {
+                committing.set(Thread.currentThread());
+                hooks.incrementAndGet();
+                task.push(draft("next", "from the hook"));
+            });
+            return Decision.success();
+        })) {
+            varde.push(draft("hook-again", "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(hooks).as("two attempts, and the failure between them").hasValue(3);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = 'from the hook'")).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = 'from the handler'")).isEqualTo(1);
+            assertThat(scopes).containsExactlyInAnyOrder("Staged push rolled back", "closed", "closed", "closed");
+        }
+    }
+
+    /** What the JVM itself throws says nothing about the task. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aHookThatRunsOutOfMemoryUsesUpNoAttempt(int batchSize) throws Exception {
+        String topic = "memory-" + batchSize;
+        TopicOptions options = options(o -> o.batchSize(batchSize).retryPolicy(RetryPolicy.none()));
+        AtomicBoolean fails = new AtomicBoolean(true);
+        List<Long> ids = TestDb.seed(ds, topic, options, batchSize == 1 ? new String[] { "k" } : new String[] { "k", "other" });
+        try (VardeEngine varde = start(topic, options, task -> {
+            task.onCommit(_ -> {
+                if (task.identifier().equals("k") && fails.getAndSet(false)) {
+                    throw new OutOfMemoryError("simulated");
+                }
+            });
+            return Decision.success();
+        })) {
+            TestDb.await(() -> outcomes.stream().filter(TaskEvent.Completed.class::isInstance).count() == batchSize);
+            assertThat(outcomes).noneMatch(outcome -> outcome instanceof TaskEvent.DeadLettered || outcome instanceof TaskEvent.Retried);
+            assertThat(fails).isFalse();
+            assertThat(varde.admin().attemptErrors(ids.getFirst())).isEmpty();
+        }
+    }
+
+    /** Two nodes may find the same key free. The unique index lets one of them have it, and the other just looks again. */
+    @Test
+    void aClaimThatAnotherNodeWasFasterWithIsNoFailure() throws Exception {
+        AtomicBoolean loses = new AtomicBoolean(true);
+        probe.before = sql -> {
+            if (HotPathTest.isClaim(sql) && loses.getAndSet(false)) {
+                throw new SQLException("duplicate key value violates unique constraint", "23505");
+            }
+        };
+        TopicOptions options = options(o -> o.ordering(Ordering.SINGULAR).pollInterval(HOUR));
+        TestDb.seed(ds, "race", options, "k");
+        try (CapturedLog log = new CapturedLog(); VardeEngine _ = start("race", options, _ -> Decision.success())) {
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(log.lines("Worker on topic")).isEmpty();
+        }
+    }
+
+    /** Slots share round trips, and with them how those fail. */
+    @Test
+    void noSlotIsLostWhenSharedClaimsFail() throws Exception {
+        int slots = 16;
+        AtomicInteger claims = new AtomicInteger();
+        probe.before = sql -> {
+            if (HotPathTest.isClaim(sql)) {
+                Thread.sleep(20); // as over a slow network, so that slots wait for each other
+                if (claims.incrementAndGet() <= 20) {
+                    throw new SQLException("the claim is to blame", "XX000");
+                }
+            }
+        };
+        TopicOptions options = options(o -> o.concurrency(slots).pollInterval(Duration.ofMillis(5)));
+        TestDb.seed(ds, "shared-failure", options, IntStream.range(0, slots).mapToObj(i -> "k" + i).toArray(String[]::new));
+        CountDownLatch all = new CountDownLatch(slots);
+        try (VardeEngine _ = start("shared-failure", options, _ -> {
+            all.countDown();
+            return all.await(20, TimeUnit.SECONDS) ? Decision.success() : Decision.deadLetter(new IllegalStateException("a slot is gone"));
+        })) {
+            for (int i = 0; i < slots; i++) {
+                assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            }
+        }
+    }
+
+    /** A crash of Postgres may undo a claim that did not wait for the disk. That matters where two runs at once break a promise. */
+    @Test
+    void onlyClaimsThatLimitAKeyWaitForTheDisk() throws Exception {
+        TestDb.update(ds, "CREATE TABLE waits (topic_id int, waits text)");
+        TestDb.update(ds, "CREATE FUNCTION waits() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            + "INSERT INTO waits VALUES (NEW.topic_id, current_setting('synchronous_commit')); RETURN NULL; END $$");
+        TestDb.update(ds, "CREATE TRIGGER waits AFTER UPDATE ON varde.run_queue FOR EACH ROW WHEN (NEW.node_id IS NOT NULL) "
+            + "EXECUTE FUNCTION waits()");
+        TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
+        ds.getHikariPoolMXBean().softEvictConnections();
+        try {
+            assertThat(waitsForTheDisk("disk-fifo", options(o -> o))).isFalse();
+            assertThat(waitsForTheDisk("disk-fair", options(o -> o.ordering(Ordering.FAIR)))).isFalse();
+            assertThat(waitsForTheDisk("disk-limit", options(o -> o.ordering(Ordering.FAIR).maxConcurrencyPerKey(1)))).isTrue();
+            assertThat(waitsForTheDisk("disk-singular", options(o -> o.ordering(Ordering.SINGULAR)))).isTrue();
+            assertThat(waitsForTheDisk("disk-careless", options(o -> o.ordering(Ordering.SINGULAR).synchronousCommit(false)))).isFalse();
+        } finally {
+            TestDb.update(ds, "DROP TRIGGER waits ON varde.run_queue");
+        }
+    }
+
+    private boolean waitsForTheDisk(String topic, TopicOptions options) throws Exception {
+        try (VardeEngine varde = start(topic, options, _ -> Decision.success())) {
+            varde.push(draft(topic, "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            String from = " FROM waits WHERE topic_id = (SELECT id FROM varde.topic WHERE name = '" + topic + "')";
+            assertThat(TestDb.query(ds, "SELECT count(*)" + from)).isEqualTo(1);
+            return TestDb.query(ds, "SELECT count(*)" + from + " AND waits = 'on'") == 1;
+        }
+    }
+
+    @Test
+    void theHealthWindowCountsWhatWorkedAndWhatDidNot() throws Exception {
+        TopicOptions options = options(o -> o.healthPolicy(TopicHealthPolicy.maxFailureRate(0.5)));
+        Map<String, Decision> decisions = Map.of(
+            "works", Decision.success(),
+            "fails", Decision.retryAfter(HOUR, new IllegalStateException("no")),
+            "gives up", Decision.deadLetter(new IllegalStateException("no")),
+            "not its fault", Decision.retryUncounted(HOUR, new IllegalStateException("no")),
+            "later", Decision.later(HOUR),
+            "waits", Decision.suspend());
+        try (VardeEngine varde = start("health", options, task -> decisions.get(task.identifier()))) {
+            varde.pushAll(decisions.keySet().stream().map(key -> draft("health", key)).toList());
+            varde.pushAll(List.of(draft("health", "works"), draft("health", "fails")));
+            for (int i = 0; i < 8; i++) {
+                next();
+            }
+            TopicHealthWindow window = varde.workers.get(varde.topicIds.get("health")).health;
+            TestDb.await(() -> window.snapshot(varde.now()).equals(new TopicHealthWindow.Counts(2, 3)));
+        }
+    }
+
+    @Test
+    void aRetryThatIsDueBeforeTheOthersOfItsBatchIsNotLate() throws Exception {
+        TopicOptions options = options(o -> o.concurrency(3).batchSize(3).pollInterval(HOUR));
+        AtomicInteger soon = new AtomicInteger();
+        IllegalStateException no = new IllegalStateException("no");
+        try (VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .observer(observer).internalTopic(InternalTopic.batch("due", TestDb.STRING, options, tasks -> tasks.stream().collect(
+                    Collectors.toMap(Task::id, task -> !task.identifier().equals("soon") ? Decision.retryAfter(HOUR, no)
+                        : soon.incrementAndGet() > 1 ? Decision.success() : Decision.retryAfter(Duration.ofMillis(200), no)))))
+                .build()) {
+            varde.start();
+            TestDb.await(() -> !varde.workers.get(varde.topicIds.get("due")).isBusy());
+            varde.pushAll(List.of(draft("due", "late"), draft("due", "soon"), draft("due", "later")));
+            for (int i = 0; i < 3; i++) {
+                assertThat(next()).isInstanceOf(TaskEvent.Retried.class);
+            }
+            assertThat(next()).isInstanceOfSatisfying(TaskEvent.Completed.class, c -> assertThat(c.run().identifier()).isEqualTo("soon"));
+        }
+    }
+
+    @Test
+    void whoeverLosesATaskIsToldWhy() throws Exception {
+        AtomicReference<String> how = new AtomicReference<>("taken");
+        AtomicBoolean refuse = new AtomicBoolean();
+        probe.before = sql -> {
+            if (isCommit(sql) && refuse.getAndSet(false)) {
+                throw new SQLException("the commit is to blame", "XX000");
+            }
+        };
+        TopicOptions options = options(o -> o);
+        try (CapturedLog log = new CapturedLog(); VardeEngine varde = start("lost", options, task -> {
+            switch (how.getAndSet("works")) {
+                case "taken" -> TestDb.update(ds, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + task.id());
+                case "refused" -> task.onCommit(_ -> {
+                    refuse.set(true);
+                    throw new IllegalStateException("the hook failed first");
+                });
+                default -> { }
+            }
+            return Decision.success();
+        })) {
+            varde.push(draft("lost", "k"));
+            assertThat(next()).isInstanceOfSatisfying(TaskEvent.LostClaim.class, lost ->
+                assertThat(lost.cause()).hasMessageContaining("is no longer owned by this node"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+
+            how.set("refused");
+            varde.push(draft("lost", "k"));
+            assertThat(next()).isInstanceOfSatisfying(TaskEvent.LostClaim.class, lost -> {
+                assertThat(lost.cause()).hasMessageContaining("the commit is to blame");
+                assertThat(lost.cause().getSuppressed()).as("why there was a second commit").singleElement()
+                    .satisfies(e -> assertThat(e).hasMessageContaining("the hook failed first"));
+            });
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(log.lines("Worker on topic lost failed", "the commit is to blame")).hasSize(1);
+        }
+    }
+
+    /** The hook of a context says what the whole batch did, so it must not write that when a task of it is no longer ours. */
+    @Test
+    void aBatchThatLostATaskIsCommittedOneByOne() throws Exception {
+        TopicOptions options = options(o -> o.concurrency(2).batchSize(2));
+        TestDb.update(ds, "CREATE TABLE told (tasks text)");
+        TestDb.seed(ds, "lost-in-batch", options, "lost", "kept");
+        AtomicInteger runs = new AtomicInteger();
+        BatchContextRegistration<Told> context = BatchContextRegistration.<Told>builder("told", (_, _) -> new Told()).bind(Told.class)
+            .topicNames("lost-in-batch").build();
+        try (CapturedLog log = new CapturedLog(); VardeEngine varde = (VardeEngine) node(ds, "lost-in-batch", options, task -> {
+            if (task.identifier().equals("lost") && runs.incrementAndGet() == 1) {
+                TestDb.update(ds, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + task.id());
+            }
+            return Decision.success();
+        }).batchContext(context).build()) {
+            varde.start();
+            TestDb.await(() -> outcomes.stream().filter(TaskEvent.Completed.class::isInstance).count() == 2);
+            assertThat(outcomes.stream().filter(TaskEvent.LostClaim.class::isInstance)).hasSize(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM told WHERE tasks = 'kept'")).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM told WHERE tasks = 'lost'")).as("when it ran again").isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM told")).isEqualTo(2);
+            assertThat(log.lines("Batch commit failed on topic lost-in-batch (io.github.khopland.varde.VardeException: Claim fenced: ",
+                "committing its 2 tasks one by one")).hasSize(1);
+        }
+    }
+
+    private static final class Told implements BatchContext {
+        @Override
+        public CommitHook onCommit(List<? extends Task<?>> succeeded) {
+            String keys = succeeded.stream().map(Task::identifier).collect(Collectors.joining(", "));
+            return conn -> {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("INSERT INTO told VALUES ('" + keys + "')");
+                }
+            };
+        }
+    }
+
+    @Test
+    void whatANodeGivesBackAsItStopsOthersTakeAtOnce() throws Exception {
+        TopicOptions options = options(o -> o.pollInterval(HOUR).listeningPollInterval(HOUR).batchSize(2));
+        AtomicReference<Varde> stopping = new AtomicReference<>();
+        AtomicReference<Thread> closer = new AtomicReference<>();
+        BlockingQueue<String> ran = new LinkedBlockingQueue<>();
+        probe.after = sql -> {
+            Thread close = new Thread(() -> stopping.get().close());
+            if (HotPathTest.isClaim(sql) && closer.compareAndSet(null, close)) {
+                close.start();
+                TestDb.await(() -> ((VardeEngine) stopping.get()).lifecycle.draining);
+            }
+        };
+        try (VardeEngine other = (VardeEngine) node(ds, "given-back", options, task -> {
+            ran.add("other " + task.identifier());
+            return Decision.success();
+        }).listenNotifications(true).build()) {
+            other.start();
+            TestDb.await(() -> other.isListening() && !other.workers.get(other.topicIds.get("given-back")).isBusy());
+            TestDb.seed(ds, "given-back", options, "a");
+            VardeEngine first = (VardeEngine) node(probe.wrap(ds), "given-back", options, task -> {
+                ran.add("first " + task.identifier());
+                return Decision.success();
+            }).listenNotifications(true).build();
+            stopping.set(first);
+            first.start();
+            assertThat(ran.poll(20, TimeUnit.SECONDS)).isEqualTo("other a");
+            closer.get().join(Duration.ofSeconds(20));
+        }
+    }
+}

@@ -82,6 +82,17 @@ class SetupErrorsTest {
     }
 
     @Test
+    void twoProducersForOneTopic() {
+        VardeSetupException e = failure(() -> {
+            Varde varde = node().build();
+            varde.registerProducer(MailHandler.class);
+            varde.registerProducer(MailHandler.class, _ -> { });
+        });
+        assertThat(e.problem()).isEqualTo("The topic \"mail\" is registered twice, by registerProducer(MailHandler.class) and by "
+            + "registerProducer(MailHandler.class).");
+    }
+
+    @Test
     void aLambdaThatNamesNoTopic() {
         TopicHandler<String> lambda = _ -> Decision.success();
         VardeSetupException e = failure(() -> node().handler(lambda).build());

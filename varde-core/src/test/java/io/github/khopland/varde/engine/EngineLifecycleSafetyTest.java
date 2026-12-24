@@ -371,6 +371,30 @@ class EngineLifecycleSafetyTest {
         }));
     }
 
+    /** They run on threads of their own here, because the slot has room for two. */
+    @Test
+    void aForcedShutdownKeepsTheDelayThatAHandlerAsksFor() throws Exception {
+        String topic = "life-forced-delay";
+        TopicOptions options = onlyAttempt().toBuilder().concurrency(2).batchSize(2).build();
+        TestDb.seed(ds, topic, options, "a", "b");
+        CountDownLatch running = new CountDownLatch(2);
+        Varde varde = builder(topic).shutdownDrainTimeout(Duration.ofMillis(100))
+            .internalTopic(InternalTopic.of(topic, TestDb.STRING, options, _ -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException e) {
+                    return Decision.retryAfter(Duration.ofHours(1), e);
+                }
+                return Decision.success();
+            })).build();
+        varde.start();
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(query("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic
+            + "' AND q.stage = 2 AND q.failures = 0 AND q.run_at > now() + interval '50 minutes'")).isEqualTo(2);
+    }
+
     @Test
     void aFailureBeforeTheForcedShutdownStillCounts() throws Exception {
         CountDownLatch running = new CountDownLatch(1);

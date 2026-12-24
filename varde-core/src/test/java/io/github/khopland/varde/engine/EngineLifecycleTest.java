@@ -1,0 +1,347 @@
+package io.github.khopland.varde.engine;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.extension.BatchInterceptor;
+import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TaskInterceptor;
+import io.github.khopland.varde.extension.TopicExtension;
+import java.lang.reflect.Proxy;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class EngineLifecycleTest {
+
+    private static HikariDataSource ds;
+
+    @BeforeAll
+    static void createDatabase() throws Exception {
+        ds = TestDb.create(4);
+    }
+
+    @AfterAll
+    static void closePool() {
+        ds.close();
+    }
+
+    private static Varde.Builder node() {
+        return Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false);
+    }
+
+    private static InternalTopic<String> topic(String name) {
+        return InternalTopic.of(name, TestDb.STRING, TopicOptions.builder().concurrency(2).build(), _ -> Decision.success());
+    }
+
+    private static TopicExtension extension(String name, List<String> events, boolean fails) {
+        return new TopicExtension() {
+            @Override
+            public String name() {
+                return name;
+            }
+
+            @Override
+            public void onStart(ExtensionContext context) {
+                events.add("start " + name);
+            }
+
+            @Override
+            public void onClose() {
+                events.add("close " + name);
+                if (fails) {
+                    throw new IllegalStateException("can't");
+                }
+            }
+
+            @Override
+            public Map<String, String> diagnostics() {
+                return fails ? Map.of() : Map.of("k", name);
+            }
+        };
+    }
+
+    @Test
+    void aNodeWorksOnTheTopicsThatItsPatternsName() {
+        try (VardeEngine varde = (VardeEngine) node().internalTopic(topic("mail")).internalTopic(topic("mail-old")).internalTopic(topic("sms"))
+                .internalTopic(InternalTopic.producerOnly("mail-out", TestDb.STRING, null))
+                .includeTopics(List.of("ma*l*")).excludeTopics(List.of("*-old"))
+                .overrideTopicOptions("mail", options -> options.toBuilder().concurrency(options.concurrency() + 1).build())
+                .overrideTopicOptions("mail", options -> options.toBuilder().concurrency(options.concurrency() * 5).build()).build()) {
+            assertThat(varde.registeredTopicNames()).containsExactlyInAnyOrder("mail", "mail-old", "sms", "mail-out");
+            varde.start();
+            assertThat(varde.registeredTopicNames()).containsExactlyInAnyOrder("mail", "mail-old", "sms", "mail-out");
+            assertThat(varde.lifecycle.workerTopics).containsOnlyKeys("mail");
+            assertThat(varde.lifecycle.workerTopics.get("mail").concurrency()).as("the overrides apply in turn").isEqualTo(15);
+        }
+        try (Varde varde = node().internalTopic(topic("mail")).overrideTopicOptions("mail", _ -> null).build()) {
+            assertThatThrownBy(varde::start).hasMessage("TopicOptions override returned null for mail");
+        }
+    }
+
+    @Test
+    void aPoolThatIsSmallerThanTheNodeNeedsIsNamed() {
+        for (int slots : List.of(4, 5)) {
+            try (CapturedLog log = new CapturedLog(); Varde varde = node().processingEnabled(false).maxDbInFlight(slots).build()) {
+                varde.start();
+                assertThat(log.lines("maxDbInFlight (5) exceeds DataSource maximumPoolSize (4)")).hasSize(slots == 5 ? 1 : 0);
+                assertThat(log.lines("exceeds")).hasSize(slots == 5 ? 1 : 0);
+            }
+        }
+    }
+
+    @Test
+    void anExtensionThatCannotCloseDoesNotKeepOthersFromIt() {
+        List<String> events = new ArrayList<>();
+        try (CapturedLog log = new CapturedLog()) {
+            Varde varde = node().processingEnabled(false).extension(extension("a", events, false)).extension(extension("b", events, true)).build();
+            varde.start();
+            varde.start();
+            assertThat(varde.health().extensionDiagnostics()).isEqualTo(Map.of("a", Map.of("k", "a")));
+            varde.close();
+            assertThat(events).containsExactly("start a", "start b", "close b", "close a");
+            assertThat(log.lines("Extension 'b' onClose() failed")).hasSize(1);
+        }
+    }
+
+    @Test
+    void aNodeCanStartAgainAfterItWasClosed() throws Exception {
+        List<String> events = new ArrayList<>();
+        AtomicReference<ExtensionContext> context = new AtomicReference<>();
+        TopicExtension keeps = new TopicExtension() {
+            @Override
+            public String name() {
+                return "keeps";
+            }
+
+            @Override
+            public void onStart(ExtensionContext started) {
+                context.set(started);
+            }
+        };
+        VardeEngine varde = (VardeEngine) node().internalTopic(topic("again")).extension(extension("a", events, false)).extension(keeps).build();
+        assertThat(varde.isLifecycleActive()).isFalse();
+        for (int run = 0; run < 2; run++) {
+            varde.start();
+            assertThat(varde.isLifecycleActive()).isTrue();
+            assertThat(varde.usesDirectListenConnection()).isFalse();
+            assertThat(context.get().schema()).isEqualTo("varde");
+            assertThat(context.get().nodeId()).isEqualTo(varde.nodeId());
+            assertThat(varde.<Boolean>onWorker("again", TopicWorker::isStopping)).isFalse();
+            assertThat(varde.<Boolean>onWorker("unknown", TopicWorker::isStopping)).isNull();
+            varde.close();
+            assertThat(varde.isLifecycleActive()).isFalse();
+            assertThat(varde.isForcedStop()).isFalse();
+        }
+        assertThat(events).containsExactly("start a", "close a", "start a", "close a");
+    }
+
+    @Test
+    void aClosedNodeLeavesNoConnectionAndNoThread() throws Exception {
+        VardeEngine varde = (VardeEngine) node().internalTopic(topic("leaves")).listenNotifications(true).build();
+        varde.start();
+        TestDb.await(varde::isListening);
+        String timers = "varde-timer-" + varde.nodeId() + "-";
+        assertThat(sessionsThatListen()).isEqualTo(1);
+        assertThat(threads(timers)).isPositive();
+        varde.close();
+        TestDb.await(() -> sessionsThatListen() == 0 && threads(timers) == 0);
+    }
+
+    private static long threads(String name) {
+        return Thread.getAllStackTraces().keySet().stream().filter(thread -> thread.getName().startsWith(name)).count();
+    }
+
+    private static long sessionsThatListen() {
+        try {
+            return TestDb.query(ds, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'LISTEN %'");
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Its slot belongs to a worker of the last run. That one must not go on beside the new one. */
+    @Test
+    void aHandlerThatIgnoresItsInterruptTakesNoTasksAfterARestart() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch go = new CountDownLatch(1);
+        Varde.Builder builder = node().shutdownDrainTimeout(Duration.ofMillis(10)).internalTopic(InternalTopic.of("stubborn", TestDb.STRING,
+            TopicOptions.builder().concurrency(1).pollInterval(Duration.ofMillis(20)).build(), task -> {
+                running.countDown();
+                while (task.identifier().equals("stubborn") && go.getCount() > 0) {
+                    LockSupport.parkNanos(1_000_000);
+                    boolean _ = Thread.interrupted();
+                }
+                return Decision.success();
+            }));
+        try (CapturedLog log = new CapturedLog(); VardeEngine varde = (VardeEngine) builder.build()) {
+            varde.start();
+            varde.push(TaskDraft.ofInternal("stubborn", TestDb.STRING, "stubborn", "v"));
+            assertThat(running.await(20, TimeUnit.SECONDS)).isTrue();
+            TopicWorker<?> old = varde.workers.get(varde.topicIds.get("stubborn"));
+            varde.close();
+            assertThat(varde.isForcedStop()).isTrue();
+            assertThat(log.lines("Some handlers ignored the interrupt of a forced shutdown")).hasSize(1);
+            varde.start();
+            assertThat(varde.isForcedStop()).isFalse();
+            assertThat(varde.workers.get(varde.topicIds.get("stubborn"))).isNotSameAs(old);
+            go.countDown();
+            TestDb.await(() -> !old.isBusy());
+            assertThat(old.nextPoll()).as("when it looks for tasks next").isEmpty();
+        }
+    }
+
+    @Test
+    void anInterruptEndsTheWaitForHandlersAndIsKept() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        VardeEngine varde = (VardeEngine) node().shutdownDrainTimeout(Duration.ofHours(1)).internalTopic(InternalTopic.of("patient",
+            TestDb.STRING, TopicOptions.builder().concurrency(1).build(), _ -> {
+                running.countDown();
+                new CountDownLatch(1).await();
+                return Decision.success();
+            })).build();
+        varde.start();
+        varde.push(TaskDraft.ofInternal("patient", TestDb.STRING, "k", "v"));
+        assertThat(running.await(20, TimeUnit.SECONDS)).isTrue();
+
+        AtomicBoolean kept = new AtomicBoolean();
+        Runnable close = () -> {
+            varde.close();
+            kept.set(Thread.currentThread().isInterrupted());
+        };
+        Thread first = Thread.ofPlatform().start(close);
+        TestDb.await(() -> varde.lifecycle.draining);
+        Thread second = Thread.ofPlatform().start(close);
+        second.interrupt();
+        assertThat(second.join(Duration.ofSeconds(20))).as("does not wait for the first").isTrue();
+        assertThat(kept.getAndSet(false)).isTrue();
+        assertThat(first.isAlive()).isTrue();
+
+        try (CapturedLog log = new CapturedLog()) {
+            first.interrupt();
+            assertThat(first.join(Duration.ofSeconds(20))).isTrue();
+            assertThat(kept).isTrue();
+            assertThat(log.lines("Some handlers ignored the interrupt")).as("this one reacts").isEmpty();
+        }
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = 'k' AND node_id IS NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void whoAsksForTheTopicsDoesNotKeepTheNodeFromStarting() throws Exception {
+        try (Varde varde = node().internalTopic(topic("asked")).build()) {
+            assertThat(((VardeEngine) varde).registeredTopicNames()).containsExactly("asked");
+            assertThat(Thread.ofPlatform().daemon().start(varde::start).join(Duration.ofSeconds(20))).isTrue();
+        }
+    }
+
+    // ---- interceptors ----
+
+    @SuppressWarnings("unchecked")
+    private static Task<String> task(long id, String topic, String payload) {
+        return (Task<String>) Proxy.newProxyInstance(Task.class.getClassLoader(), new Class<?>[] { Task.class },
+            (_, method, _) -> switch (method.getName()) {
+                case "id" -> id;
+                case "topic" -> topic;
+                case "payload" -> payload;
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+    }
+
+    @Test
+    void aTaskInterceptorMayChangeTheTaskButNotForAnother() throws Exception {
+        List<String> ran = new ArrayList<>();
+        TaskHandler<String> handler = task -> {
+            ran.add("handler " + task.payload());
+            return Decision.success();
+        };
+        TaskInterceptor outer = (_, next) -> {
+            ran.add("outer");
+            return next.proceed();
+        };
+        Task<String> original = task(1, "mail", "v");
+        EngineLifecycle.wrap(handler, List.of(outer, (_, next) -> next.proceed(task(1, "mail", "decoded")))).handle(original);
+        assertThat(ran).containsExactly("outer", "handler decoded");
+
+        for (Task<String> other : List.of(task(2, "mail", "v"), task(1, "sms", "v"))) {
+            assertThatThrownBy(() -> EngineLifecycle.wrap(handler, List.<TaskInterceptor>of((_, next) -> next.proceed(other))).handle(original))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("TaskInterceptor must preserve task id and topic (mail#1 -> " + other.topic() + "#" + other.id() + ")");
+        }
+        assertThat(ran).hasSize(2);
+    }
+
+    @Test
+    void aBatchInterceptorKeepsTheTasksAndTheirOrder() throws Exception {
+        List<String> ran = new ArrayList<>();
+        BatchHandler<String> handler = tasks -> {
+            tasks.forEach(task -> ran.add(task.payload()));
+            return tasks.stream().collect(Collectors.toMap(Task::id, _ -> Decision.success()));
+        };
+        Task<String> a = task(1, "mail", "a");
+        Task<String> b = task(2, "mail", "b");
+        assertThat(replacing(handler, List.of(task(1, "mail", "A"), task(2, "mail", "B"))).handle(List.of(a, b))).hasSize(2);
+        assertThat(ran).containsExactly("A", "B");
+        assertThatThrownBy(() -> replacing(handler, List.of(a)).handle(List.of(a, b))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("BatchInterceptor must preserve batch size (2 -> 1)");
+        assertThatThrownBy(() -> replacing(handler, List.of(b, a)).handle(List.of(a, b))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("BatchInterceptor must preserve task identity and order at index 0 (mail#1 -> mail#2)");
+        assertThatThrownBy(() -> replacing(handler, List.of(a, a)).handle(List.of(a, b))).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("BatchInterceptor must preserve task identity and order at index 1 (mail#2 -> mail#1)");
+        assertThat(ran).hasSize(2);
+    }
+
+    private static BatchHandler<String> replacing(BatchHandler<String> handler, List<Task<String>> replacement) {
+        return EngineLifecycle.wrap(handler, List.<BatchInterceptor>of((_, next) -> next.proceed(replacement)));
+    }
+
+    /** Only the parts that an extension has for a topic are used. */
+    @Test
+    void anExtensionCanLeaveATopicAlone() throws Exception {
+        List<String> seen = new ArrayList<>();
+        TopicExtension extension = new TopicExtension() {
+            @Override
+            public String name() {
+                return "x";
+            }
+
+            @Override
+            public boolean appliesTo(String topic, TopicOptions options) {
+                return !topic.equals("alone");
+            }
+
+            @Override
+            public @Nullable TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
+                synchronized (seen) {
+                    seen.add(topic);
+                }
+                return topic.equals("none") ? null : (_, next) -> next.proceed();
+            }
+        };
+        try (Varde varde = node().internalTopic(topic("alone")).internalTopic(topic("none")).internalTopic(topic("both")).extension(extension)
+                .build()) {
+            varde.start();
+            assertThat(seen).containsExactlyInAnyOrder("none", "both");
+        }
+    }
+}

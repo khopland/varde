@@ -65,6 +65,19 @@ class StartSummaryTest {
     }
 
     @Test
+    void saysEachThingThatHoldsATopicBack() throws Exception {
+        TopicOptions.Builder mail = TopicOptions.builder().concurrency(1).retryPolicy(RetryPolicy.standard().forever());
+        try (VardeEngine varde = (VardeEngine) node().internalTopic(topic("mail", mail)).build()) {
+            varde.start();
+            TestDb.seed(ds, "mail", mail.build(), "a");
+            TestDb.await(() -> varde.admin().topic("mail").deadLetters(5).size() == 1);
+            varde.admin().topic("mail").pause();
+            assertThat(new StartSummary(varde).text()).isEqualTo("Varde is running as node " + varde.lease.id
+                + " (shop-1) in schema \"varde\"\n  mail  FIFO  1 at once  retries for ever  paused, 1 dead letter");
+        }
+    }
+
+    @Test
     void saysWhyANodeRunsNothing() {
         try (VardeEngine varde = (VardeEngine) node().internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, null)).build()) {
             varde.start();

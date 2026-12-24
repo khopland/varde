@@ -1,12 +1,17 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 class DbTest {
 
@@ -51,6 +57,32 @@ class DbTest {
                     assertThat(rs.getString(1)).as("the setting ended with its transaction").isEqualTo("on");
                 }
             }
+        }
+    }
+
+    @Test
+    void readsTheResultsInTurnAndClosesTheStatement() throws Exception {
+        List<PreparedStatement> statements = new ArrayList<>();
+        try (HikariDataSource ds = TestDb.create(2); Connection real = ds.getConnection()) {
+            Connection conn = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Connection.class},
+                (_, method, args) -> {
+                    Object result = method.invoke(real, args);
+                    if (result instanceof PreparedStatement statement) {
+                        statements.add(statement);
+                    }
+                    return result;
+                });
+            Db db = new Db(() -> Duration.ofHours(1));
+            Sql pause = Sql.load("topic/pause");
+            TestDb.update(ds, "INSERT INTO varde.topic (name, settings) VALUES ('mail', '{}')");
+            try (Db.Results results = db.run(conn, List.of(db.sql(pause).set("topic", "none").set("reason", null).set("by", null),
+                    db.sql(pause).set("topic", "mail").set("reason", null).set("by", null)))) {
+                assertThat(results.count()).isZero();
+                assertThat(results.count()).isEqualTo(1);
+            }
+            assertThatThrownBy(() -> db.sql(pause).set("topic", "mail").update(conn)).isInstanceOf(IllegalStateException.class);
+            assertThat(db.now(conn)).isCloseTo(Instant.now().plus(Duration.ofHours(1)), within(1, ChronoUnit.MINUTES));
+            assertThat(statements).hasSize(3).allSatisfy(statement -> assertThat(statement.isClosed()).isTrue());
         }
     }
 

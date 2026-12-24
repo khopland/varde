@@ -1,6 +1,7 @@
 package io.github.khopland.varde.bench.lab;
 
 import io.github.khopland.varde.SchemaMigrator;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -12,13 +13,17 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.PushResult;
@@ -36,10 +41,11 @@ import org.jspecify.annotations.Nullable;
  *   java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.FailureLab --duration=5m --nodes=3 --seed=1
  * </pre>
  *
- * <p>Nodes get killed, stopped and frozen; their network goes silent, becomes slow, cuts connections and loses answers;
- * and Postgres crashes. Faults of different nodes and of Postgres overlap. {@code --other-version=<jars>} runs every second node
- * with other versions of the modules, as during a rolling deploy. {@code --pooler=pgbouncer} puts that program between the
- * nodes and Postgres, in transaction mode.
+ * <p>Nodes get killed, stopped and frozen; their network goes silent, becomes slow, cuts connections and loses answers, or
+ * only the connection that listens does; something else takes every connection of their pool; their clock is set hours off;
+ * and Postgres crashes. Faults of different nodes and of Postgres overlap. {@code --faults=<kinds>} breaks only these things,
+ * by the names in {@link Kind}. {@code --other-version=<jars>} runs every second node with other versions of the modules, as
+ * during a rolling deploy. {@code --pooler=pgbouncer} puts that program between the nodes and Postgres, in transaction mode.
  */
 public final class FailureLab {
 
@@ -49,11 +55,33 @@ public final class FailureLab {
     private static final Duration SETTLE = Duration.ofSeconds(20);
     private static final Duration DRAIN = Duration.ofMinutes(2);
 
-    private record Options(Duration duration, int nodes, long seed, @Nullable String otherVersion, @Nullable String pooler, Path dir) {
+    /** What can break. */
+    enum Kind {
+        KILLED, STOPPED, FROZEN, NETWORK_SILENT, NETWORK_SLOW, NETWORK_CUT, ANSWERS_LOST, LISTEN_SILENT, LISTEN_CUT, POOL_TAKEN,
+        CLOCK_SET, POSTGRES_CRASHED;
+
+        static Kind of(String name) {
+            return valueOf(name.strip().replace(' ', '_').toUpperCase(Locale.ROOT));
+        }
+
+        boolean ofNodes() {
+            return this != POSTGRES_CRASHED;
+        }
+
+        @Override
+        public String toString() {
+            return name().toLowerCase(Locale.ROOT).replace('_', ' ');
+        }
+    }
+
+    private record Options(
+        Duration duration, int nodes, long seed, Set<Kind> faults, @Nullable String otherVersion, @Nullable String pooler, Path dir
+    ) {
         static Options parse(String... args) throws IOException {
             Duration duration = Duration.ofMinutes(1);
             int nodes = 3;
             long seed = new Random().nextInt(1_000_000);
+            Set<Kind> faults = EnumSet.allOf(Kind.class);
             String otherVersion = null;
             String pooler = null;
             Path dir = null;
@@ -63,25 +91,32 @@ public final class FailureLab {
                     case "--duration=" -> duration = Duration.parse("PT" + value);
                     case "--nodes=" -> nodes = Integer.parseInt(value);
                     case "--seed=" -> seed = Long.parseLong(value);
+                    case "--faults=" -> faults = EnumSet.copyOf(Arrays.stream(value.split(",")).map(Kind::of).toList());
                     case "--other-version=" -> otherVersion = value;
                     case "--pooler=" -> pooler = value;
                     case "--dir=" -> dir = Files.createDirectories(Path.of(value)).toAbsolutePath();
                     default -> throw new IllegalArgumentException("Unknown option " + arg);
                 }
             }
-            return new Options(duration, nodes, seed, otherVersion, pooler, dir != null ? dir : Files.createTempDirectory("varde-lab"));
+            return new Options(duration, nodes, seed, faults, otherVersion, pooler, dir != null ? dir : Files.createTempDirectory("varde-lab"));
         }
     }
 
-    /** What was broken, and from when to when. */
-    private record Fault(String kind, String target, Instant from, Instant to) {}
+    /** What was broken, and from when to when. {@code happened}: whether the lab saw that it really broke. */
+    private record Fault(Kind kind, String target, Instant from, Instant to, boolean happened) {}
 
-    /** How a run went. */
-    public record Result(int faults, long tasks, List<String> problems, String report) {}
+    /** How a run went. {@code faults} are those that really happened. */
+    public record Result(Map<Kind, Long> faults, long tasks, List<String> problems, String report) {}
 
     @FunctionalInterface
     private interface Step {
         void run() throws Exception;
+    }
+
+    /** Returns whether it broke. */
+    @FunctionalInterface
+    private interface Break {
+        boolean run() throws Exception;
     }
 
     private final Options options;
@@ -115,19 +150,26 @@ public final class FailureLab {
             List<Node> nodes = new ArrayList<>();
             try {
                 for (int i = 0; i < options.nodes(); i++) {
-                    Node node = new Node("node-" + i, new LabNetwork(pooler != null ? pooler.port() : postgres.port()), i % 2 == 1 ? options.otherVersion() : null);
+                    Node node = new Node("node-" + i, new LabNetwork(pooler != null ? pooler.port() : postgres.port()),
+                        pooler != null ? new LabNetwork(postgres.port()) : null, i % 2 == 1 ? options.otherVersion() : null);
                     nodes.add(node);
                     node.start(postgres);
                 }
                 List<Thread> threads = new ArrayList<>();
                 Thread producer = thread("producer", () -> new Producer(postgres).run());
                 Random seeds = new Random(options.seed());
-                for (Node node : nodes) {
+                List<Kind> kinds = new ArrayList<>(options.faults().stream().filter(Kind::ofNodes).toList());
+                Collections.shuffle(kinds, seeds);
+                for (Node node : kinds.isEmpty() ? List.<Node>of() : nodes) {
                     Random random = new Random(seeds.nextLong());
-                    threads.add(thread("faults of " + node.name, () -> breakNode(node, postgres, random)));
+                    List<Kind> own = new ArrayList<>(kinds);
+                    threads.add(thread("faults of " + node.name, () -> breakNode(node, postgres, random, own)));
+                    Collections.rotate(kinds, -1); // so that the nodes together soon had all
                 }
-                Random random = new Random(seeds.nextLong());
-                threads.add(thread("faults of postgres", () -> breakPostgres(postgres, random)));
+                if (options.faults().contains(Kind.POSTGRES_CRASHED)) {
+                    Random random = new Random(seeds.nextLong());
+                    threads.add(thread("faults of postgres", () -> breakPostgres(postgres, random)));
+                }
                 Thread.sleep(options.duration().toMillis());
                 breaking = false;
                 for (Thread thread : threads) {
@@ -144,7 +186,8 @@ public final class FailureLab {
                 if (pooler != null && !pooler.isUp()) {
                     problems.add("The pooler has stopped; see pgbouncer.log");
                 }
-                return new Result(faults.size(), number(postgres, "SELECT count(*) FROM lab.effect"), List.copyOf(problems),
+                return new Result(faults.stream().filter(Fault::happened).collect(Collectors.groupingBy(Fault::kind, TreeMap::new,
+                    Collectors.counting())), number(postgres, "SELECT count(*) FROM lab.effect"), List.copyOf(problems),
                     report(postgres));
             } finally {
                 for (Node node : nodes) {
@@ -161,7 +204,7 @@ public final class FailureLab {
         update(postgres, """
             CREATE SCHEMA lab;
             CREATE TABLE lab.pushed (task_id bigint PRIMARY KEY, topic text, lane text, seq bigint, batch text);
-            CREATE TABLE lab.flow (key text PRIMARY KEY);
+            CREATE TABLE lab.flow (key text PRIMARY KEY, input text);
             CREATE TABLE lab.effect (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, topic text, task_id bigint, lane text,
                 seq bigint, node text, started_at timestamptz, ended_at timestamptz DEFAULT clock_timestamp());
             CREATE INDEX ON lab.effect (topic, task_id);
@@ -231,9 +274,12 @@ public final class FailureLab {
             }
             if (rounds % 5 == 0) {
                 String key = Long.toString(Instant.now().toEpochMilli() * 1_000 + rounds % 1_000);
-                workflows.on(conn).start(LabNode.Flow.class, key, "x");
+                // None of these in the end, or everything would wait for them
+                boolean mayPause = seconds(Instant.now()) + LabNode.LONG_PAUSE.toSeconds() < options.duration().toSeconds();
+                String input = mayPause && rounds % 25 == 0 ? LabNode.LONG : "short";
+                workflows.on(conn).start(LabNode.Flow.class, key, input);
                 try (Statement st = conn.createStatement()) {
-                    st.executeUpdate("INSERT INTO lab.flow VALUES ('" + key + "')");
+                    st.executeUpdate("INSERT INTO lab.flow VALUES ('" + key + "', '" + input + "')");
                 }
             }
         }
@@ -264,12 +310,16 @@ public final class FailureLab {
     private final class Node {
         private final String name;
         private final LabNetwork network;
+        /** What it listens through, if that is not the same. */
+        private final @Nullable LabNetwork listenNetwork;
         private final @Nullable String otherVersion;
         private @Nullable Process process;
+        private long clockAheadMs;
 
-        Node(String name, LabNetwork network, @Nullable String otherVersion) {
+        Node(String name, LabNetwork network, @Nullable LabNetwork listenNetwork, @Nullable String otherVersion) {
             this.name = name;
             this.network = network;
+            this.listenNetwork = listenNetwork;
             this.otherVersion = otherVersion;
         }
 
@@ -277,12 +327,44 @@ public final class FailureLab {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             String classes = System.getProperty("java.class.path");
             // A pooler in transaction mode passes on no notifications, so with one the nodes listen at Postgres itself
-            process = new ProcessBuilder(java, "-Xmx256m", "-XX:+UseSerialGC", "-Dorg.slf4j.simpleLogger.showDateTime=true",
-                    "-Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss.SSS", "-cp",
-                    otherVersion != null ? otherVersion + File.pathSeparator + classes : classes, LabNode.class.getName(), name,
-                    postgres.url(network.port()), options.pooler() != null ? postgres.url(postgres.port()) : "")
-                .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(options.dir().resolve(name + ".log").toFile())).start();
+            List<String> command = new ArrayList<>(List.of(java, "-Xmx256m", "-XX:+UseSerialGC", "-Xshare:off",
+                "-Dorg.slf4j.simpleLogger.showDateTime=true", "-Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss.SSS"));
+            command.addAll(List.of(LabClock.arguments(options.dir(), clockAheadMs)));
+            command.addAll(List.of("-cp", otherVersion != null ? otherVersion + File.pathSeparator + classes : classes,
+                LabNode.class.getName(), name, postgres.url(network.port()),
+                listenNetwork != null ? postgres.url(listenNetwork.port()) : ""));
+            process = new ProcessBuilder(command)
+                .redirectError(ProcessBuilder.Redirect.appendTo(options.dir().resolve(name + ".log").toFile())).start();
+        }
+
+        /** Tells the node to break something of its own. Returns what it says to that, or null if it has died. */
+        @Nullable Long tell(String order) throws IOException {
+            BufferedWriter orders = process().outputWriter();
+            orders.write(order);
+            orders.newLine();
+            orders.flush();
+            String answer = process().inputReader().readLine();
+            return answer == null ? null : Long.valueOf(answer);
+        }
+
+        void setClock(long aheadMs) throws IOException {
+            clockAheadMs = aheadMs;
+            Long off = tell(LabNode.CLOCK + aheadMs);
+            if (off == null || Math.abs(off - aheadMs) > 1_000) {
+                throw new IllegalStateException("The clock of " + name + " is " + off + " ms ahead, not " + aheadMs);
+            }
+        }
+
+        List<LabNetwork> networks() {
+            return listenNetwork == null ? List.of(network) : List.of(network, listenNetwork);
+        }
+
+        LabNetwork listenNetwork() {
+            return listenNetwork == null ? network : listenNetwork;
+        }
+
+        void heal() {
+            networks().forEach(LabNetwork::heal);
         }
 
         Process process() {
@@ -297,36 +379,65 @@ public final class FailureLab {
             if (process != null) {
                 process.destroyForcibly();
             }
-            network.close();
+            for (LabNetwork own : networks()) {
+                own.close();
+            }
         }
     }
 
-    private void breakNode(Node node, LabPostgres postgres, Random random) throws Exception {
-        while (rest(random, 2_000, 6_000)) {
+    /** @param kinds goes through these in their order, then in another one, and so on */
+    private void breakNode(Node node, LabPostgres postgres, Random random, List<Kind> kinds) throws Exception {
+        for (int i = 0; rest(random, 2_000, 6_000); i++) {
+            if (i == kinds.size()) {
+                Collections.shuffle(kinds, random);
+                i = 0;
+            }
+            Kind kind = kinds.get(i);
             // Often shorter than the lease, and often longer
             long ms = random.nextInt(200, (int) LabNode.LEASE.toMillis() * 5 / 2);
-            switch (random.nextInt(7)) {
-                case 0 -> during("killed", node.name, ms, () -> node.process().destroyForcibly().waitFor(), () -> node.start(postgres));
-                case 1 -> during("stopped", node.name, 0, () -> {
+            switch (kind) {
+                case KILLED -> during(kind, node.name, ms, did(() -> node.process().destroyForcibly().waitFor()), () -> node.start(postgres));
+                case STOPPED -> during(kind, node.name, 0, did(() -> {
                     node.process().destroy();
                     if (!node.process().waitFor(30, TimeUnit.SECONDS)) {
                         problems.add(node.name + " did not stop within 30 seconds");
                         node.process().destroyForcibly().waitFor();
                     }
-                }, () -> node.start(postgres));
-                case 2 -> during("frozen", node.name, ms, () -> Signals.send("STOP", node.process().pid()),
+                }), () -> node.start(postgres));
+                case FROZEN -> during(kind, node.name, ms, did(() -> Signals.send("STOP", node.process().pid())),
                     () -> Signals.send("CONT", node.process().pid()));
-                case 3 -> during("network silent", node.name, ms, () -> node.network.silent(true), node.network::heal);
-                case 4 -> during("network slow", node.name, ms, () -> node.network.delay(random.nextInt(20, 400)), node.network::heal);
-                case 5 -> during("answers lost", node.name, ms, () -> node.network.loseAnswers(0.05), node.network::heal);
-                default -> during("network cut", node.name, 0, node.network::cut, () -> { });
+                case NETWORK_SILENT -> during(kind, node.name, ms, did(() -> node.networks().forEach(n -> n.silent(true))), node::heal);
+                case NETWORK_SLOW -> {
+                    int delay = random.nextInt(20, 400);
+                    during(kind, node.name, ms, did(() -> node.networks().forEach(n -> n.delay(delay))), node::heal);
+                }
+                case ANSWERS_LOST -> during(kind, node.name, ms, did(() -> node.networks().forEach(n -> n.loseAnswers(0.05))), node::heal);
+                case NETWORK_CUT -> during(kind, node.name, 0, did(() -> node.networks().forEach(LabNetwork::cut)), () -> { });
+                case LISTEN_SILENT -> during(kind, node.name, ms, node.listenNetwork()::silenceListening, node::heal);
+                case LISTEN_CUT -> during(kind, node.name, 0, node.listenNetwork()::cutListening, () -> { });
+                case POOL_TAKEN -> during(kind, node.name, ms, () -> Long.valueOf(LabNode.POOL).equals(node.tell(LabNode.TAKE)),
+                    () -> node.tell(LabNode.GIVE_BACK));
+                case CLOCK_SET -> {
+                    // From half a second to two hours, ahead or behind. It stays like that, as nothing else sets it right
+                    long ahead = Math.round(Math.pow(10, random.nextDouble(2.7, 6.86))) * (random.nextBoolean() ? 1 : -1);
+                    during(kind, node.name, 0, did(() -> node.setClock(ahead)), () -> { });
+                    say(node.name + ": its clock is " + ahead / 1e3 + " s ahead now");
+                }
+                case POSTGRES_CRASHED -> throw new IllegalArgumentException(kind + " does not happen to a node");
             }
         }
     }
 
+    private static Break did(Step step) {
+        return () -> {
+            step.run();
+            return true;
+        };
+    }
+
     private void breakPostgres(LabPostgres postgres, Random random) throws Exception {
         while (rest(random, 8_000, 20_000)) {
-            during("postgres crashed", "all", random.nextInt(0, (int) LabNode.LEASE.toMillis() * 2), postgres::crash, postgres::startAgain);
+            during(Kind.POSTGRES_CRASHED, "all", random.nextInt(0, (int) LabNode.LEASE.toMillis() * 2), did(postgres::crash), postgres::startAgain);
         }
     }
 
@@ -339,14 +450,15 @@ public final class FailureLab {
         return breaking;
     }
 
-    private void during(String kind, String target, long ms, Step breaks, Step heals) throws Exception {
+    private void during(Kind kind, String target, long ms, Break breaks, Step heals) throws Exception {
         Instant from = Instant.now();
-        breaks.run();
+        boolean happened = breaks.run();
         Thread.sleep(ms);
         heals.run();
-        Fault fault = new Fault(kind, target, from, Instant.now());
+        Fault fault = new Fault(kind, target, from, Instant.now(), happened);
         faults.add(fault);
-        say(target + ": " + kind + " for " + Duration.between(from, fault.to()).toMillis() + " ms");
+        say(target + ": " + kind + " for " + Duration.between(from, fault.to()).toMillis() + " ms"
+            + (happened ? "" : ", but it had no effect"));
     }
 
     private Thread thread(String name, Step work) {
@@ -432,6 +544,11 @@ public final class FailureLab {
             SELECT w.key FROM lab.flow w LEFT JOIN lab.effect f ON f.topic = 'flow-first' AND f.lane = w.key
                 LEFT JOIN lab.effect s ON s.topic = 'flow-second' AND s.lane = w.key
             GROUP BY w.key HAVING count(f.id) <> 1 OR count(s.id) <> 1 OR min(s.id) < min(f.id)""");
+        none(postgres, "workflow runs hardly slept, although they should have for " + LabNode.LONG_PAUSE, """
+            SELECT w.key, s.started_at - f.ended_at AS slept FROM lab.flow w
+                JOIN lab.effect f ON f.topic = 'flow-first' AND f.lane = w.key
+                JOIN lab.effect s ON s.topic = 'flow-second' AND s.lane = w.key
+            WHERE w.input = '%s' AND s.started_at - f.ended_at < interval '1 second'""".formatted(LabNode.LONG));
         none(postgres, "workflow runs did not succeed", "SELECT business_key, status FROM varde.workflow_run WHERE status <> 3");
         none(postgres, "tasks became dead letters", "SELECT task_id FROM varde.task_outcome WHERE outcome = 6");
         long leases = number(postgres, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND expires_at > now()");
@@ -454,8 +571,8 @@ public final class FailureLab {
 
     /** How long it took from the end of each kind of fault until the node, or any for one of Postgres, got something done. */
     private String report(LabPostgres postgres) throws SQLException {
-        Map<String, List<Long>> recoveries = new TreeMap<>();
-        List<Fault> all = List.copyOf(faults);
+        Map<Kind, List<Long>> recoveries = new TreeMap<>();
+        List<Fault> all = faults.stream().filter(Fault::happened).toList();
         StringBuilder slow = new StringBuilder();
         for (Fault fault : all) {
             List<Long> times = recoveries.computeIfAbsent(fault.kind(), _ -> new ArrayList<>());
@@ -469,7 +586,7 @@ public final class FailureLab {
             }
         }
         StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%nSeed %d: %d faults, %d tasks and %d workflow runs%n%n%-18s %6s %12s %12s%n",
-            options.seed(), faults.size(), number(postgres, "SELECT count(*) FROM lab.effect WHERE topic NOT LIKE 'flow%'"),
+            options.seed(), all.size(), number(postgres, "SELECT count(*) FROM lab.effect WHERE topic NOT LIKE 'flow%'"),
             number(postgres, "SELECT count(*) FROM lab.flow"), "fault", "times", "median (ms)", "longest (ms)"));
         recoveries.forEach((kind, times) -> {
             List<Long> sorted = times.stream().filter(ms -> ms >= 0).sorted().toList();

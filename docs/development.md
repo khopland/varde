@@ -89,18 +89,28 @@ mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=c
 ## The failure lab
 
 `FailureLab` in `varde-bench` runs nodes in processes of their own on a real Postgres and breaks things at random, several at
-once: it kills, stops and freezes nodes, makes their network silent or slow, cuts connections, lets Postgres commit but
-loses the answer, and crashes Postgres. Meanwhile it pushes `SINGULAR`, `FAIR` and `FIFO` tasks, batches, follow-ups and
-workflows. Then it checks that every task took effect exactly once, in the order of its key and never beside more than its
-key allows, that every batch and workflow completed, and that every node works again without help.
+once. Meanwhile it pushes `SINGULAR`, `FAIR` and `FIFO` tasks, batches, follow-ups and workflows. Then it checks that every task
+took effect exactly once, in the order of its key and never beside more than its key allows, that every batch and workflow
+completed, that workflows slept when they should, and that every node works again without help.
+
+| Fault | What happens |
+|---|---|
+| `killed`, `stopped`, `frozen` | The node's process ends at once, ends as in a deploy, or stands still |
+| `network silent`, `network slow`, `network cut` | Nothing gets through to Postgres, all of it late, or every connection ends |
+| `answers lost` | Postgres commits, but the connection ends before its answer is through |
+| `listen silent`, `listen cut` | The same for the `LISTEN` connection alone |
+| `pool taken` | Something else in the application takes every connection of the pool and keeps them |
+| `clock set` | The node's clock is set, up to two hours ahead or behind, and stays like that |
+| `postgres crashed` | Every process of the server ends at once, and it starts again up to 6 seconds later |
 
 ```bash
 mvn -pl varde-bench package -DskipTests
 java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.FailureLab --duration=5m --nodes=3 --seed=1
 ```
 
-It prints every fault and how long nodes took to recover, and ends with exit code 1 if anything went wrong. `--dir` keeps
-the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
+It prints every fault and how long nodes took to recover, and ends with exit code 1 if anything went wrong. It counts only the
+faults that it saw happen: the node has to say that it got every connection, or what its clock says now. `--faults="clock
+set,pool taken"` breaks only these things. `--dir` keeps the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
 class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
 Postgres, in transaction mode. Tests do a short run; the nightly job does long ones, one of them with the last release on every
 second node and one with PgBouncer.

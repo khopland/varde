@@ -1,11 +1,14 @@
 package io.github.khopland.varde.bench.lab;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Scanner;
 import java.util.concurrent.ThreadLocalRandom;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -26,7 +29,8 @@ import io.github.khopland.varde.workflow.WorkflowSpec;
 
 /**
  * A node in a process of its own. Its handlers take a while, fail now and then, and write what they did to {@code lab.effect}
- * in the transaction that completes the task.
+ * in the transaction that completes the task. It breaks itself when it is told to on its standard input, and says on its
+ * standard output what came of it.
  */
 public final class LabNode {
 
@@ -38,6 +42,19 @@ public final class LabNode {
     static final int FAIR_LIMIT = 2;
     static final TypeRef<String> TEXT = TypeRef.of(String.class);
     static final Duration LEASE = Duration.ofSeconds(3);
+    static final int POOL = 8;
+    /** Takes every connection of the pool, and says how many it got. */
+    static final String TAKE = "take";
+    static final String GIVE_BACK = "give back";
+    /** Sets the clock so many milliseconds ahead, and says how far off it is. */
+    static final String CLOCK = "clock ";
+
+    /**
+     * What a run sleeps whose input is {@link #LONG}. A node may misjudge the time of the database by as long as an answer takes,
+     * at most the 10 seconds that the driver waits for one, so this is longer.
+     */
+    static final Duration LONG_PAUSE = Duration.ofSeconds(12);
+    static final String LONG = "long";
 
     /** Two transactional steps with a pause between them. */
     interface Flow extends WorkflowSpec<String, String> {}
@@ -48,7 +65,9 @@ public final class LabNode {
     public static void main(String[] args) throws InterruptedException {
         String name = args[0];
         VardeWorkflows workflows = VardeWorkflows.of(flow(name));
-        Varde.Builder builder = builder(name, pool(args[1], 8), pool(args[1], 2), workflows);
+        HikariDataSource pool = pool(args[1], POOL);
+        Thread.ofPlatform().name("lab-orders").daemon().start(() -> obey(pool));
+        Varde.Builder builder = builder(name, pool, pool(args[1], 2), workflows);
         if (!args[2].isEmpty()) {
             builder.listenUrl(args[2]);
         }
@@ -58,11 +77,49 @@ public final class LabNode {
             try {
                 varde.start();
             } catch (RuntimeException e) {
-                System.out.println("Could not start, as Postgres may be gone just now: " + e);
+                System.err.println("Could not start, as Postgres may be gone just now: " + e);
                 Thread.sleep(200);
             }
         }
         Thread.currentThread().join(); // Varde's own threads are virtual, which don't keep a process alive
+    }
+
+    private static void obey(HikariDataSource pool) {
+        List<Connection> taken = new ArrayList<>();
+        Scanner orders = new Scanner(System.in, StandardCharsets.UTF_8);
+        while (orders.hasNextLine()) {
+            String order = orders.nextLine();
+            if (order.equals(TAKE)) {
+                System.out.println(take(pool, taken));
+            } else if (order.equals(GIVE_BACK)) {
+                taken.forEach(LabNode::giveBack);
+                taken.clear();
+                System.out.println(0);
+            } else if (order.startsWith(CLOCK)) {
+                System.setProperty(LabClock.AHEAD, order.substring(CLOCK.length()));
+                System.out.println(Instant.now().toEpochMilli() - System.currentTimeMillis());
+            }
+        }
+    }
+
+    private static int take(HikariDataSource pool, List<Connection> taken) {
+        long end = System.nanoTime() + Duration.ofSeconds(4).toNanos();
+        while (taken.size() < POOL && System.nanoTime() < end) {
+            try {
+                taken.add(pool.getConnection());
+            } catch (SQLException e) {
+                // Postgres is gone, or the handlers had them all
+            }
+        }
+        return taken.size();
+    }
+
+    private static void giveBack(Connection connection) {
+        try {
+            connection.close();
+        } catch (SQLException e) {
+            // Postgres has ended it already
+        }
     }
 
     static HikariDataSource pool(String url, int size) {
@@ -99,7 +156,7 @@ public final class LabNode {
     }
 
     private static Decision handle(String topic, Task<String> task, String node) throws InterruptedException {
-        Instant start = Instant.now();
+        Instant start = LabClock.trueTime();
         work();
         task.onCommit(conn -> effect(conn, topic, task.id(), task.identifier(), Long.parseLong(String.valueOf(task.payload())), node, start));
         if (topic.equals(PLAIN)) {
@@ -127,7 +184,7 @@ public final class LabNode {
                     work();
                     return "worked";
                 })
-                .sleep("pause", Duration.ofMillis(100))
+                .sleep("pause", (run, _) -> LONG.equals(run.input()) ? LONG_PAUSE : Duration.ofMillis(100))
                 .transactBatchVoid("second", (conn, runs, _) -> steps(conn, "flow-second", runs, node))
                 .returns(String.class)
         };
@@ -136,7 +193,7 @@ public final class LabNode {
     private static void steps(Connection conn, String step, List<? extends Workflow.Run<String>> runs, String node) throws SQLException {
         for (Workflow.Run<String> run : runs) {
             long number = Long.parseLong(run.businessKey());
-            effect(conn, step, number, run.businessKey(), number, node, Instant.now());
+            effect(conn, step, number, run.businessKey(), number, node, LabClock.trueTime());
         }
     }
 

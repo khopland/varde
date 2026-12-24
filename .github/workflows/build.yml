@@ -51,7 +51,7 @@ jobs:
           # Match a real test class with a non-existent method so Surefire resolves and caches
           # surefire-junit-platform without executing test bodies. Also warm the embedded binaries
           # of the other Postgres versions that the test-postgres job uses.
-          .github/scripts/mvn-with-fallback.sh -B -pl varde-core surefire:test \
+          .github/scripts/mvn-with-fallback.sh -B -pl varde-core jacoco:prepare-agent surefire:test jacoco:report \
             -Dtest='RetryPolicyTest#nonExistentMethod' -Dsurefire.failIfNoSpecifiedTests=false
           for postgres in $OTHER_POSTGRES; do
             .github/scripts/mvn-with-fallback.sh -B -pl varde-core,varde-junit surefire:test \
@@ -97,7 +97,13 @@ jobs:
       - name: Compile and test varde-core
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-core -am test-compile install -DskipTests
-          mvn -B -ntp -pl varde-core surefire:test -Dvarde.test.forks=2
+          mvn -B -ntp -pl varde-core jacoco:prepare-agent surefire:test -Dvarde.test.forks=2
+      - name: Keep what the tests covered
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-core
+          path: target/jacoco.exec
+          retention-days: 7
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -116,7 +122,13 @@ jobs:
       - name: Compile and test varde-junit
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am test-compile install -DskipTests
-          mvn -B -ntp -pl varde-junit surefire:test -Dvarde.test.forks=2
+          mvn -B -ntp -pl varde-junit jacoco:prepare-agent surefire:test -Dvarde.test.forks=2
+      - name: Keep what the tests covered
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-junit
+          path: target/jacoco.exec
+          retention-days: 7
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -147,7 +159,13 @@ jobs:
       - name: Compile and test addon modules
         run: |
           mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' test-compile install -DskipTests
-          mvn -B -ntp -T 2 -pl '!varde-core,!varde-junit,!varde-bench' surefire:test
+          mvn -B -ntp -T 2 -pl '!varde-core,!varde-junit,!varde-bench,!varde-bom' jacoco:prepare-agent surefire:test
+      - name: Keep what the tests covered
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-modules
+          path: target/jacoco.exec
+          retention-days: 7
       - name: Run frontend unit tests
         working-directory: varde-ui/frontend
         run: npm test
@@ -191,6 +209,32 @@ jobs:
           path: |
             varde-ui/target/browser/
             varde-ui/target/surefire-reports/
+          retention-days: 7
+
+  # How much of the code the tests of those three jobs ran, in the summary of the build. It only tells: no share is required.
+  coverage:
+    needs: [test-core, test-junit, test-modules]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-maven
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: target/coverage
+      - name: Show coverage
+        run: |
+          cat target/coverage/*/jacoco.exec > target/jacoco.exec
+          # The same compilation as in those jobs, because JaCoCo knows a class by its bytes
+          mvn -B -ntp -T 1C -Pfast-compile -pl '!varde-bench' -DskipFrontend=true compile
+          mvn -B -ntp -pl '!varde-bench,!varde-bom' jacoco:report
+          { echo "### Test coverage"; echo; scripts/coverage.sh; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: 'varde-*/target/site/jacoco/'
           retention-days: 7
 
   test-bench:
@@ -278,7 +322,7 @@ jobs:
   # Required status check aggregator for branch protection on main. That goes by the name, so no other workflow may have a
   # job called build.
   build:
-    needs: [test-core, test-junit, test-modules, test-browser, test-bench, test-postgres, javadoc-and-examples, changed-tests-under-stress, random-soak]
+    needs: [test-core, test-junit, test-modules, coverage, test-browser, test-bench, test-postgres, javadoc-and-examples, changed-tests-under-stress, random-soak]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

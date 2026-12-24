@@ -3,6 +3,8 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
@@ -44,4 +46,27 @@ class VardeAdminAndUiPropertiesTest {
         runner.withPropertyValues("varde.ui.request-timeout=0s").run(ctx -> assertThat(ctx).hasFailed());
         runner.withPropertyValues("varde.ui.max-concurrent-requests=0").run(ctx -> assertThat(ctx).hasFailed());
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "varde.ui.port=70000",
+        "varde.ui.port=-1",
+        "varde.max-db-in-flight=0",
+        "varde.max-payload-bytes=-1",
+        "varde.metrics.queue-refresh-interval=0s",
+        "varde.metrics.queue-refresh-interval=-1s",
+        "varde.metrics.queue-query-timeout=-1s",
+        "varde.metrics.queue-backoff-factor=0.5",
+        "varde.metrics.queue-backoff-factor=NaN",
+        "varde.metrics.queue-max-refresh-interval=0s",
+        "varde.metrics.queue-max-refresh-interval=-1s"
+    })
+    void refusesAValueThatMakesNoSense(String property) {
+        String name = property.substring(0, property.indexOf('='));
+        new ApplicationContextRunner().withUserConfiguration(EveryProperty.class).withPropertyValues(property)
+            .run(ctx -> assertThat(ctx).getFailure().rootCause().hasMessageContaining(name));
+    }
+
+    @EnableConfigurationProperties({VardeProperties.class, VardeUiProperties.class, VardeMetricsProperties.class})
+    static class EveryProperty {}
 }

@@ -10,6 +10,7 @@ import io.github.khopland.varde.TopicSpec
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.annotations.ApiStatus.Experimental
 
@@ -33,7 +34,8 @@ public fun <T : Any> topicHandler(
 
 /**
  * A handler of [topic] whose code suspends. Each task runs it in [runBlocking] on the virtual thread that Varde runs the
- * task on, so a suspension parks only that virtual thread, and coroutines it launches end before the task does. [context]
+ * task on, so a suspension parks only that virtual thread, and coroutines it starts in its [CoroutineScope], such as with
+ * `async`, end before the task does. [context]
  * is added to the coroutine's, for example a `CoroutineName` or the elements that a tracing library needs.
  *
  * ```
@@ -45,9 +47,9 @@ public fun <T : Any> suspendHandler(
     topic: KClass<out TopicSpec<T>>,
     options: TopicOptions.Builder.() -> Unit = {},
     context: CoroutineContext = EmptyCoroutineContext,
-    handle: suspend (Task<T>) -> Decision,
+    handle: suspend CoroutineScope.(Task<T>) -> Decision,
 ): TopicHandler<T> = TopicHandler.forTopic(topic.java).configure { it.options() }.handle { task ->
-    runSuspending(context) { handle(task) }
+    runBlocking(context) { handle(task) }
 }
 
 /**

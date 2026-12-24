@@ -12,7 +12,6 @@ import io.github.khopland.varde.workflow.WorkflowSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -57,9 +56,7 @@ class VardeKotlinTest {
     val ext: VardeExtension = VardeExtension.create().manualProcessing().configure { builder ->
         builder.handler(suspendHandler(Orders::class, { concurrency(2) }) { task ->
             onVirtualThreads += Thread.currentThread().isVirtual
-            val parts = coroutineScope {
-                listOf(async { task.identifier() }, async { task.payload() }).map { it.await() }
-            }
+            val parts = listOf(async { task.identifier() }, async { task.payload() }).map { it.await() }
             orders += parts.joinToString("=")
             Decision.success()
         })

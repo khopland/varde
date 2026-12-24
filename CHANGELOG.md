@@ -18,6 +18,21 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Added
 
+- `VardeTester.assertIdempotent(topic, identifier, payload, check)` pushes a task, crashes it just before its first commit,
+  delivers it again with the same `idempotencyKey`, and then runs your check of its effects, which fails if the handler or
+  its `onCommit` hooks did something twice. `runWithSimulatedCrashBeforeCommit(...)` does the same without the check. See
+  [testing](docs/testing.md#idempotency).
+- `@VardeTask(Topic.class)` makes a method of a Spring bean the handler of a topic, taking the payload, the `Task`, both or
+  neither, and `@VardeScheduled(cron = ..., fixedRate = ...)` runs a method on a `varde-recurring` schedule, on a topic
+  `scheduled.<name>` of its own. Both go through the bean's proxy and work in a native image. See
+  [tasks](docs/tasks.md#methods-as-handlers).
+- `varde-opentelemetry` (experimental): `OpenTelemetryVardeObserver` traces pushes, tasks, batches and pipeline steps with
+  nothing but `opentelemetry-api`, with the `messaging.*` attributes, and carries the W3C trace context from the push to the
+  task. A task without one in its `system_meta` continues a `traceparent` header. The starter registers it when there is an
+  `OpenTelemetry` bean, unless `varde.opentelemetry.enabled=false`. See
+  [operations](docs/operations.md#tracing-with-opentelemetry-varde-opentelemetry).
+- `varde-kotlin` (experimental): `varde.push<OrdersHandler>(id, payload)` and other reified pushes, builders for handlers,
+  pipelines and workflows, and `suspend` handlers that run on the task's virtual thread. See [Kotlin](docs/kotlin.md).
 - `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
   default methods, letting codecs inspect the persisted `content_type` (for format evolution, compression, or envelope
   encryption) and select codecs per topic.

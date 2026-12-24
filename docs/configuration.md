@@ -70,12 +70,13 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
 | `varde.ui.allowed-hosts` | empty | Further hosts it is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
-| `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans |
+| `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.feed.enabled` | `true` | Configure `VardeFeeds` |
 | `varde.feed.auto-start` | `true` | Start polling with the engine |
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions, and to delete old deduplication keys, replays and published events |
 | `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
+| `varde.opentelemetry.enabled` | `true` | Trace with [`varde-opentelemetry`](operations.md#tracing-with-opentelemetry-varde-opentelemetry) when it and an `OpenTelemetry` bean are there |
 | `varde.workflow.enabled` | `true` | Configure `VardeWorkflows` |
 | `varde.workflow.run-prune-interval` | `1h` | How often a node looks for expired runs, which it then deletes 1,000 at a time |
 | `varde.workflow.defaults.*`, `varde.workflow.workflows.<name>.*` | unset | `concurrency`, `batch-size`, `step-concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
@@ -93,7 +94,8 @@ The Spring Boot starter works in a GraalVM native image, which you build
 [`examples/shop`](../examples/shop) is built and tried as one every night.
 
 The starter registers what Varde needs, and the payloads that it can see in the types of your beans: those of a
-`TopicHandler<Order>` and its relatives, a `WorkflowHandler<Order, Receipt>`, a `FeedHandler` and a `PublishedFeed`. What only
+`TopicHandler<Order>` and its relatives, a `WorkflowHandler<Order, Receipt>`, a `FeedHandler` and a `PublishedFeed`, and
+the topics of `@VardeTask` methods, which it lets Spring call. What only
 appears inside a method, you register yourself:
 
 ```java

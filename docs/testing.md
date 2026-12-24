@@ -86,6 +86,7 @@ class OrderFlowTest {
 | `step` | Runs one batch of a topic's ready tasks |
 | `failNext` | Makes a topic's next tasks fail |
 | `deliverTwice` | Crashes each task just before its first commit and delivers it again, to check idempotency |
+| `assertIdempotent`, `runWithSimulatedCrashBeforeCommit` | Does that for one task, and [checks its effects](#idempotency) |
 | `assertPushed`, `assertNothingPushed`, `pushed` | Check what was pushed |
 | `assertSucceeded`, `assertDeadLettered`, `assertFiltered`, `assertSuspended`, `assertNoDeadLetters` | Check how tasks ended |
 | `advanceClock` | Moves the database clock, without fencing the node |
@@ -93,6 +94,22 @@ class OrderFlowTest {
 
 A tester you make yourself with `VardeTester.of(varde)` hooks into the engine until you close it, so close it (or use
 try-with-resources) when you make several on one long-lived engine.
+
+## Idempotency
+
+Varde runs a task at least once: a node that dies after the handler and before the commit leaves the task to run again.
+`assertIdempotent` pushes a task, crashes it just before its first commit, and delivers it again. The handler runs twice
+with the same `task.idempotencyKey()`, while only the second run's commit, `onCommit` hooks and pushes take effect. Then it
+runs your check:
+
+```java
+tester.assertIdempotent(ChargeHandler.class, "order-42", charge,
+    () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
+```
+
+It fails if the check fails, if the task doesn't succeed, or if the push was deduplicated, so push an identifier that is
+new. `runWithSimulatedCrashBeforeCommit` does the same without the check. What the handler writes in `onCommit` happens
+once by itself; a call to another system needs the idempotency key.
 
 ## Manual processing
 

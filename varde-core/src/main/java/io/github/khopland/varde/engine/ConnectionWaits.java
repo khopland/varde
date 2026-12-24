@@ -8,6 +8,7 @@ import java.util.Deque;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import javax.sql.DataSource;
 
 /**
@@ -24,12 +25,18 @@ final class ConnectionWaits {
     private record Wait(long endNanos, long nanos) {}
 
     private final DataSource pool;
+    private final LongSupplier nanoTime;
     /** When each call that waits now began to. */
     private final Map<Object, Long> waiting = new ConcurrentHashMap<>();
     private final Deque<Wait> ended = new ArrayDeque<>();
 
     ConnectionWaits(DataSource pool) {
+        this(pool, System::nanoTime);
+    }
+
+    ConnectionWaits(DataSource pool, LongSupplier nanoTime) {
         this.pool = pool;
+        this.nanoTime = nanoTime;
     }
 
     /** @param calls how many calls waited for {@link #LONG} or more within {@link #MEMORY}, those that still wait among them */
@@ -37,13 +44,13 @@ final class ConnectionWaits {
 
     Connection connect(DataSource dataSource) throws SQLException {
         Object call = new Object();
-        long start = System.nanoTime();
+        long start = nanoTime.getAsLong();
         waiting.put(call, start);
         try {
             return dataSource.getConnection();
         } finally {
             waiting.remove(call);
-            long end = System.nanoTime();
+            long end = nanoTime.getAsLong();
             if (end - start >= LONG.toNanos() && !PoolInfo.hasRoom(pool)) {
                 remember(new Wait(end, end - start));
             }
@@ -58,7 +65,7 @@ final class ConnectionWaits {
     }
 
     synchronized Optional<Recent> recent() {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         ended.removeIf(wait -> now - wait.endNanos > MEMORY.toNanos());
         long[] still = waiting.values().stream().mapToLong(start -> now - start)
             .filter(nanos -> nanos >= LONG.toNanos() && !PoolInfo.hasRoom(pool)).toArray();

@@ -33,6 +33,8 @@ class KeyedCursorTest {
     private final KeyedCursor cursor = new KeyedCursor(nanos::get);
     private int topic;
     private int ordering;
+    /** Whether the last claim may have left out tasks. */
+    private boolean passed;
 
     @BeforeAll
     static void createDatabase() throws Exception {
@@ -59,15 +61,18 @@ class KeyedCursorTest {
     void slowClaimsLeaveOutOldTasksButFindThemLater(Ordering ordering) throws Exception {
         useTopic(ordering);
         becomeSlow(1_000);
+        assertThat(cursor.nanosUntilAll()).isEqualTo(SLOW.multipliedBy(10).toNanos());
         push(1_010, "a");
         push(500, "late");
 
         assertThat(claim(SLOW)).as("leaves out what is older").containsExactly(1_010L);
+        assertThat(passed).isTrue();
         assertThat(cursor.startPoll()).isEqualTo(1_000L);
         nanos.addAndGet(SLOW.multipliedBy(9).toNanos());
         assertThat(claim(SLOW)).isEmpty();
         nanos.addAndGet(cursor.nanosUntilAll());
         assertThat(claim(SLOW)).as("looks at all after ten times as long as that took").containsExactly(500L);
+        assertThat(passed).isFalse();
     }
 
     @ParameterizedTest
@@ -122,6 +127,25 @@ class KeyedCursorTest {
     }
 
     @Test
+    void whileClaimsAreFastTheyLookAtAll() throws Exception {
+        useTopic(Ordering.SINGULAR);
+        push(1, "a");
+        claim(FAST);
+        assertThat(passed).isFalse();
+        assertThat(cursor.startPoll()).isEqualTo(KeyedCursor.ALL);
+        assertThat(cursor.nanosUntilAll()).as("no claim has to wait for its turn to do so").isZero();
+    }
+
+    @Test
+    void twentyMillisecondsAreSlow() throws Exception {
+        useTopic(Ordering.SINGULAR);
+        Duration limit = Duration.ofMillis(20);
+        becomeSlow(1_000, limit);
+        claim(limit);
+        assertThat(passed).as("also after a look at all that took as long").isTrue();
+    }
+
+    @Test
     void claimsLookAtAllAgainWhenThatIsFast() throws Exception {
         useTopic(Ordering.SINGULAR);
         becomeSlow(1_000);
@@ -145,6 +169,17 @@ class KeyedCursorTest {
     }
 
     @Test
+    void aPollThatFindsNothingPutsOffTheNextLookAtAll() throws Exception {
+        useTopic(Ordering.SINGULAR);
+        becomeSlow(1_000);
+        nanos.addAndGet(cursor.nanosUntilAll());
+        long after = cursor.startPoll();
+        nanos.addAndGet(Duration.ofMillis(500).toNanos());
+        cursor.polled(after, false);
+        assertThat(cursor.nanosUntilAll()).as("ten times as long as the poll took").isEqualTo(Duration.ofSeconds(5).toNanos());
+    }
+
+    @Test
     void aClaimThatFailsLetsAnotherOneLookAtAllLater() throws Exception {
         useTopic(Ordering.SINGULAR);
         becomeSlow(1_000);
@@ -159,13 +194,17 @@ class KeyedCursorTest {
 
     /** Claims become slow, after a task with this id has been claimed and all have been looked at twice. */
     private void becomeSlow(long newest) throws Exception {
+        becomeSlow(newest, SLOW);
+    }
+
+    private void becomeSlow(long newest, Duration took) throws Exception {
         push(newest, "newest");
         claim(FAST);
         for (int i = 0; i < 3; i++) {
             nanos.addAndGet(Duration.ofSeconds(1).toNanos());
-            claim(SLOW);
+            claim(took);
         }
-        lookAtAll(SLOW);
+        lookAtAll(took);
     }
 
     private void lookAtAll(Duration took) throws Exception {
@@ -183,7 +222,7 @@ class KeyedCursorTest {
         Claim claim = cursor.next(nextClaim(limit));
         try (Connection conn = ds.getConnection()) {
             Committed got = engine.tasks.commit(conn, List.of(), claim, true);
-            cursor.claimed(claim, new Committed(got.settled(), got.claimed(), got.cursor(), got.wrapped(), took.toNanos(), got.oldest()));
+            passed = cursor.claimed(claim, new Committed(got.settled(), got.claimed(), got.cursor(), got.wrapped(), took.toNanos(), got.oldest()));
             return got.claimed().stream().map(ClaimedRow::taskId).toList();
         }
     }

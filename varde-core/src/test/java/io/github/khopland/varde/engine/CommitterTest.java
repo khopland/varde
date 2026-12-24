@@ -145,8 +145,12 @@ class CommitterTest {
         }
     }
 
-    @Test
-    void aHookThatRunsAgainPushesOnce() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aHookThatRunsAgainPushesOnce(boolean handlerPushes) throws Exception {
+        String topic = "hook-again-" + handlerPushes;
+        String key = "from the hook, " + handlerPushes;
+        String handlers = "from the handler, " + handlerPushes;
         AtomicInteger hooks = new AtomicInteger();
         AtomicReference<Thread> committing = new AtomicReference<>(); // housekeeping and the push of the task insert as well
         probe.after = sql -> {
@@ -155,21 +159,25 @@ class CommitterTest {
                 throw new SQLException("could not serialize access", "40001");
             }
         };
-        try (VardeEngine varde = start("hook-again", options(o -> o), task -> {
-            task.push(draft("next", "from the handler"));
+        try (VardeEngine varde = start(topic, options(o -> o), task -> {
+            if (handlerPushes) {
+                task.push(draft("next", handlers));
+            }
             task.onCommit(_ -> {
                 committing.set(Thread.currentThread());
                 hooks.incrementAndGet();
-                task.push(draft("next", "from the hook"));
+                task.push(draft("next", key));
             });
             return Decision.success();
         })) {
-            varde.push(draft("hook-again", "k"));
+            varde.push(draft(topic, "k"));
             assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
             assertThat(hooks).as("two attempts, and the failure between them").hasValue(3);
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = 'from the hook'")).isEqualTo(1);
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = 'from the handler'")).isEqualTo(1);
-            assertThat(scopes).containsExactlyInAnyOrder("Staged push rolled back", "closed", "closed", "closed");
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = '" + key + "'")).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = '" + handlers + "'"))
+                .isEqualTo(handlerPushes ? 1 : 0);
+            assertThat(scopes).containsExactlyInAnyOrderElementsOf(handlerPushes
+                ? List.of("Staged push rolled back", "closed", "closed", "closed") : List.of("Staged push rolled back", "closed", "closed"));
         }
     }
 

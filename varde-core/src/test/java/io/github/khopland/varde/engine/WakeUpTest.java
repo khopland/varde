@@ -261,6 +261,13 @@ class WakeUpTest {
                 closed.set(false);
                 context.get().wakeTopic("mail");
             });
+            closed.set(true);
+            varde.push(draft("mail", "gated too").build());
+            TestDb.await(() -> varde.testHooks().claimGateDeferDelay("mail").isPresent());
+            runs(varde, "gated too", () -> {
+                closed.set(false);
+                context.get().announceReady("mail");
+            });
             context.get().wakeTopic("unknown"); // nothing to wake
         }
     }

@@ -300,7 +300,7 @@ final class EngineLifecycle {
     }
 
     /** Lets it finish what it does, since an interrupt breaks the connection that it uses. */
-    private static void stopLoop(Thread loop) {
+    static void stopLoop(Thread loop) {
         try {
             loop.join(Duration.ofSeconds(1));
         } catch (InterruptedException e) {

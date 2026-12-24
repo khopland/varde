@@ -248,6 +248,57 @@ class EngineLifecycleTest {
     }
 
     @Test
+    void whatAlsoFailsWhenAStartIsUndoneIsKept() throws Exception {
+        HikariDataSource own = TestDb.create(4);
+        TopicExtension fails = new TopicExtension() {
+            @Override
+            public String name() {
+                return "fails";
+            }
+
+            @Override
+            public void onStart(ExtensionContext context) {
+                own.close(); // so that the node can't end its lease
+                throw new IllegalStateException("can't start");
+            }
+        };
+        try (own; Varde varde = Varde.builder(own).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .internalTopic(topic("undone")).extension(fails).build()) {
+            assertThatThrownBy(varde::start).hasStackTraceContaining("can't start")
+                .satisfies(e -> assertThat(e.getSuppressed()).hasSize(1));
+        }
+    }
+
+    /** When the connection ends because Postgres crashed, commits may be gone that it had not flushed. */
+    @Test
+    void aNodeThatStopsHearingSuspectsThatItLostTasks() throws Exception {
+        try (VardeEngine varde = (VardeEngine) node().internalTopic(topic("hears")).listenNotifications(true)
+                .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5)).build()) {
+            varde.start();
+            TestDb.await(varde::isListening);
+            varde.lease.suspectLost = false;
+            varde.lifecycle.bus.close(); // for good, so that it doesn't hear again in between
+            TestDb.await(() -> varde.lease.suspectLost);
+        }
+    }
+
+    @Test
+    void anInterruptWhileALoopEndsIsKept() throws Exception {
+        CountDownLatch ended = new CountDownLatch(1);
+        Thread loop = Thread.ofVirtual().start(() -> {
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                ended.countDown();
+            }
+        });
+        Thread.currentThread().interrupt();
+        EngineLifecycle.stopLoop(loop);
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(ended.await(20, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
     void whoAsksForTheTopicsDoesNotKeepTheNodeFromStarting() throws Exception {
         try (Varde varde = node().internalTopic(topic("asked")).build()) {
             assertThat(((VardeEngine) varde).registeredTopicNames()).containsExactly("asked");

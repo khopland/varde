@@ -53,7 +53,10 @@ class ClaimGateCoordinatorTest {
         assertThat(grant.deferDelay()).isNull();
         grant.release(2);
         grant.release(2);
-        gates.batchFinished(2);
+        try (CapturedLog log = new CapturedLog()) {
+            gates.batchFinished(2);
+            assertThat(log.lines("onBatchFinished failed")).isEmpty();
+        }
         assertThat(heard).containsExactly("a asked for 5", "b asked for 5", "b allowed 3, 2 claimed", "a allowed 5, 2 claimed",
             "b: 2 finished", "a: 2 finished");
     }

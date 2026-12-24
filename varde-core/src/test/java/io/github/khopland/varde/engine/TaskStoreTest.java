@@ -21,7 +21,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
@@ -374,6 +376,105 @@ class TaskStoreTest {
             .anySatisfy(index -> assertThat(index.name()).isEqualTo("run_queue_ready_idx"));
     }
 
+    // ---- batches ----
+
+    @Test
+    void aMemberThatJoinsAndStartsWhileItsBatchIsCancelledIsAskedToStop() throws Exception {
+        int topic = topic(TopicOptions.builder());
+        long batch = engine.batchStore.create(conn, "import", null, null);
+        long node = node();
+        conn.setAutoCommit(false);
+        EncodedPush member = new EncodedPush("k", "text", null, null, null, Insertion.APPEND, (short) 0, null, null,
+            null, null, null, null, null, false, null, batch, true);
+        long task = push(topic, member).getFirst().taskId();
+        assertThat(claim(topic, 0, node, 1)).hasSize(1);
+        CompletableFuture<Boolean> cancelling = CompletableFuture.supplyAsync(() -> engine.batches().cancel(batch));
+        TestDb.awaitLockWait(ds);
+        conn.commit();
+        conn.setAutoCommit(true);
+        assertThat(cancelling.get(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE cancel_requested_at IS NOT NULL AND task_id = " + task)).isEqualTo(1);
+    }
+
+    // ---- one round trip ----
+
+    @Test
+    void pushesThatAStatementCanWriteTogether() {
+        EncodedPush plain = append("a");
+        EncodedPush once = deduplicated("a", "once", null);
+        assertThat(TaskStore.isSingleStatement(List.of(plain, append("a")))).isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", null)))).isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
+        assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", 1L)))).as("the same dedup key").isFalse();
+
+        assertThat(TaskStore.isPlain(Collections.nCopies(PushPath.CHUNK, plain))).isTrue();
+        assertThat(TaskStore.isPlain(Collections.nCopies(PushPath.CHUNK + 1, plain))).isFalse();
+        assertThat(TaskStore.isPlain(List.of(plain, once))).isFalse();
+    }
+
+    @Test
+    void onlyTopicsWithChangedTasksAreWoken() {
+        TaskStore.Effect sum = TaskStore.Effect.of(List.of(new TaskStore.Effect(0, Set.of(7), List.of(3L)),
+            new TaskStore.Effect(2, Set.of(8), List.of(3L)), new TaskStore.Effect(1, Set.of(9), List.of(3L))));
+        assertThat(sum).isEqualTo(new TaskStore.Effect(3, Set.of(8, 9), List.of(3L)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "1, 1, 256", "1, 500, 256", "2, 1, 16", "2, 100, 200" })
+    void howManyKeysAClaimLooksAt(int ordering, int limit, int keys) {
+        assertThat(new TaskStore.Claim(1, ordering, false, 1, limit, "").visit()).isEqualTo(keys);
+    }
+
+    /** The next one goes on from there, or else a key that gets tasks all the time would keep the others waiting. */
+    @Test
+    void aFullClaimDoesNotStartOver() throws SQLException {
+        int topic = topic(TopicOptions.builder().ordering(Ordering.FAIR));
+        push(topic, append("k"), append("k"));
+        TaskStore.Committed full = engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, 2, false, node(), 2, ""), true);
+        assertThat(full.claimed()).hasSize(2);
+        assertThat(full.wrapped()).isFalse();
+        assertThat(full.cursor()).isEqualTo("k");
+        TaskStore.Committed rest = engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, 2, false, node(), 2, "k"), true);
+        assertThat(rest.claimed()).isEmpty();
+        assertThat(rest.wrapped()).isTrue();
+        assertThat(rest.cursor()).isEmpty();
+    }
+
+    /** A node that lost a task and got it back may commit both attempts at once. */
+    @ParameterizedTest
+    @CsvSource({ "1, 2", "2, 1" })
+    void theLatestClaimOfATaskCounts(int first, int second) throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long task = push(topic, append("k")).getFirst().taskId();
+        long node = node();
+        claim(topic, 0, node, 1);
+        settle(task, 1, -2, 0L);
+        assertThat(claim(topic, 0, node, 1)).hasSize(1);
+        Instant created = Instant.EPOCH.plus(count("SELECT extract(epoch FROM created_at) * 1000000 FROM varde.run_queue WHERE task_id = " + task),
+            ChronoUnit.MICROS);
+        List<TaskStore.Decided> both = IntStream.of(first, second).mapToObj(claims ->
+            new TaskStore.Decided(new TaskStore.Held(task, node, claims, created), (short) 1, null, null, null, true)).toList();
+        assertThat(engine.tasks.commit(conn, both, null, true).settled()).containsOnlyKeys(task);
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE task_id = " + task)).isZero();
+    }
+
+    /** They would hold for the caller's own statements. */
+    @Test
+    void aClaimInATransactionChangesNoPlannerSettings() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, append("k"));
+        long node = node();
+        String before = TestDb.show(conn, "plan_cache_mode") + TestDb.show(conn, "enable_seqscan");
+        conn.setAutoCommit(false);
+        try {
+            assertThat(claim(topic, 0, node, 1)).hasSize(1);
+            assertThat(TestDb.show(conn, "plan_cache_mode") + TestDb.show(conn, "enable_seqscan")).isEqualTo(before);
+        } finally {
+            conn.rollback();
+            conn.setAutoCommit(true);
+        }
+    }
+
     // ---- helpers ----
 
     private int topic(TopicOptions.Builder options) throws SQLException {
@@ -394,6 +495,11 @@ class TaskStoreTest {
 
     private static EncodedPush coalesce(String key) {
         return encoded(key, "v", Insertion.COALESCE, null);
+    }
+
+    private static EncodedPush deduplicated(String key, String dedupKey, @Nullable Long batch) {
+        return new EncodedPush(key, "text", null, null, null, Insertion.APPEND, (short) 0, dedupKey, null,
+            null, null, null, null, null, false, null, batch, false);
     }
 
     private static EncodedPush encoded(String key, String payload, Insertion insertion, @Nullable Long delayMicros) {

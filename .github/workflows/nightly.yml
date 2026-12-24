@@ -112,3 +112,24 @@ jobs:
             lab.txt
             ${{ runner.temp }}/lab/*.log
           retention-days: 14
+
+  # Makes an image of examples/shop, and uses it. A hint that is missing in the starter shows nowhere else
+  native-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-maven
+        with:
+          offline: 'false' # the cache has nothing of what only this job uses
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Build modules
+        run: mvn -B -ntp -T 1C -Pfast-compile install -DskipTests
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        with:
+          java-version: '25'
+          distribution: 'graalvm-community'
+      - name: Build the image and use it
+        run: scripts/native-image.sh

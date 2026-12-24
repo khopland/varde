@@ -86,6 +86,28 @@ Each module binds its own properties bean, which you can inject: `VardePropertie
 `VardeMetricsProperties` (`varde.metrics.*`). Feed enums such as `poison-policy` and `health-on-error` bind to their
 types, so a misspelt value fails at startup and your IDE completes the values.
 
+## Native images
+
+The Spring Boot starter works in a GraalVM native image, which you build
+[as for any Spring Boot application](https://docs.spring.io/spring-boot/reference/packaging/native-image/index.html).
+[`examples/shop`](../examples/shop) is built and tried as one every night.
+
+The starter registers what Varde needs, and the payloads that it can see in the types of your beans: those of a
+`TopicHandler<Order>` and its relatives, a `WorkflowHandler<Order, Receipt>`, a `FeedHandler` and a `PublishedFeed`. What only
+appears inside a method, you register yourself:
+
+```java
+@Configuration
+@RegisterReflectionForBinding({Packed.class, Receipt.class})
+class OrderFlowConfiguration { ... }
+```
+
+These are the results of workflow steps, signals, handlers in a `TopicHandlers.of(...)`, and payloads of topics that this
+application only pushes to. A `FeedHandler` that is not a bean needs `@RegisterReflection`, or the application doesn't start.
+
+Without Spring, you have to write the [metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) yourself,
+also for Varde's SQL files.
+
 ## Schema migration
 
 With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of

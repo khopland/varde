@@ -60,6 +60,10 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-feed-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-micrometer</artifactId>
     </dependency>
     <dependency>
@@ -100,6 +104,11 @@
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+      <!-- mvn -Pnative native:compile, see the README -->
+      <plugin>
+        <groupId>org.graalvm.buildtools</groupId>
+        <artifactId>native-maven-plugin</artifactId>
       </plugin>
     </plugins>
   </build>

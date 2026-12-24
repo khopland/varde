@@ -100,7 +100,7 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
         }
     }
 
-    /** Lets a native image make the proxies that implement the interfaces. */
+    /** Lets a native image make the proxies that implement the interfaces, and write their events. */
     static final class AotProcessor implements BeanRegistrationAotProcessor {
 
         @Override
@@ -109,8 +109,10 @@ final class PublishedFeedRegistrar implements ImportBeanDefinitionRegistrar {
                 return null;
             }
             Class<?> feed = bean.getBeanType().resolveGeneric(0);
-            return feed == null ? null : (GenerationContext context, BeanRegistrationCode _) ->
+            return feed == null ? null : (GenerationContext context, BeanRegistrationCode _) -> {
                 context.getRuntimeHints().proxies().registerJdkProxy(feed);
+                HandlerHints.register(context.getRuntimeHints(), HandlerHints.payloadsOf(ResolvableType.forClass(feed)));
+            };
         }
     }
 }

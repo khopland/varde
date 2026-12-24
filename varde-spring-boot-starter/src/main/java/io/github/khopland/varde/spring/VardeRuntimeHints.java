@@ -161,7 +161,10 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             "io.github.khopland.varde.feed.PartitionStatus",
             "io.github.khopland.varde.feed.FeedHistoryEntry",
             "io.github.khopland.varde.feed.ReplayStatus",
-            "io.github.khopland.varde.feed.PeekPage"
+            "io.github.khopland.varde.feed.PeekPage",
+            // What SequenceJsonFormat writes and PublishedFeedSource reads
+            "io.github.khopland.varde.feed.web.SequenceJsonFormat$Document",
+            "io.github.khopland.varde.feed.web.PublishedEntry"
         );
 
         // Optional varde-workflow DTOs served by VardeWorkflowAdminController and VardeWorkflowHealthIndicator
@@ -169,6 +172,10 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
 
         // Optional varde-ui DTOs written by the dashboard's JSON API
         registerOptionalDtoTypes(reflection, UI_DTO_TYPES);
+
+        // A feed looks up which methods its handler has, also when the handler is Varde's own. See HandlerHints for others
+        reflection.registerType(TypeReference.of("io.github.khopland.varde.feed.FeedHandler"));
+        reflection.registerType(TypeReference.of("io.github.khopland.varde.feed.RelayHandler"));
 
         hints.proxies()
             .registerJdkProxy(DataSource.class)

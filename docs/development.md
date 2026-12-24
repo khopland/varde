@@ -107,6 +107,20 @@ second node and one with PgBouncer.
 
 A seed gives the same faults, but not the same run: what the nodes do meanwhile is up to the machine.
 
+## Native images
+
+`scripts/native-image.sh` makes a [native image](configuration.md#native-images) of `examples/shop`, starts it with a real
+Postgres, and uses a workflow, topics, a feed, a schedule, the dashboard and the metrics. The nightly job does the same. A build takes
+some minutes and about 6 GB of memory:
+
+```bash
+mvn install -DskipTests
+GRAALVM_HOME=<a GraalVM for Java 25> scripts/native-image.sh
+```
+
+What Varde itself needs is in `VardeRuntimeHints`, and `HandlerHints` finds what the application's handlers need. A new resource,
+proxy or JSON type goes in the first. `VardeRuntimeHintsTest` finds most that are forgotten.
+
 ## The public API
 
 Everything public outside `io.github.khopland.varde.engine` is what applications build on. `PublicApiTest` fails if any of it
@@ -128,7 +142,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), and stress repeats on pull requests |
 | `bench-cost` | Pull requests that touch `varde-core` or `varde-bench`: [database cost](benchmarks.md#comparing-two-versions) against the base |
 | `model` | Changes to `model/`, and weekly |
-| `nightly` | Every night: the random test, and the [failure lab](#the-failure-lab) |
+| `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and a [native image](#native-images) |
 | `bench`, `flake-hunt` | By hand |
 | `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |

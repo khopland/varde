@@ -55,7 +55,28 @@ mvn -pl '!varde-bom' jacoco:report && scripts/coverage.sh
 open varde-core/target/site/jacoco/index.html
 ```
 
-A line that ran is not a line that is checked.
+A line that ran is not a line that is checked. For that, see the next section.
+
+## Would the tests notice?
+
+`scripts/mutate.sh` changes one thing at a time, such as a `<` into a `<=`, and runs the tests that say something about it. If
+none of them fails, the change *survived*, and the tests would miss that mistake.
+
+```bash
+scripts/mutate.sh sql --only=claim/fair                 # the claim statements, in engine/sql/claim
+scripts/mutate.sh java --only='^Committer$'             # the engine's code, with PIT
+scripts/mutate.sh java --only='^Committer$' --tests=TaskStoreTest,FailoverTest    # quicker, while you write a test
+```
+
+A change that survives needs one of two things:
+
+- **A test**, if the change breaks something that a user, or another part of the engine, relies on.
+- **A reason**, in `sql-changes-explained.txt` or `java-changes-explained.txt` in `varde-junit/src/test/mutation`, if it doesn't:
+  the result is the same, or only a bit slower.
+
+The script fails if a surviving change has no reason, and also if a reason is no longer needed. All of it takes hours, so no
+pull request runs it. Run it for the statement or class that you change, and start the workflow `mutation` before a release or
+after a larger change.
 
 ## Schema changes
 
@@ -176,6 +197,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `bench-cost` | Every pull request, but it measures the [database cost](benchmarks.md#comparing-two-versions) against the base only for those that touch `varde-core` or `varde-bench` |
 | `model` | Changes to `model/`, and weekly |
 | `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and a [native image](#native-images) |
+| `mutation` | By hand: [would the tests notice?](#would-the-tests-notice) |
 | `bench`, `flake-hunt` | By hand |
 | `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |

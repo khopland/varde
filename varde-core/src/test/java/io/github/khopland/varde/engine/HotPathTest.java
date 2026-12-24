@@ -247,7 +247,7 @@ class HotPathTest {
         return TopicOptions.builder().concurrency(slots * batch).batchSize(batch).pollInterval(Duration.ofHours(1));
     }
 
-    private static boolean isClaim(String sql) {
+    static boolean isClaim(String sql) {
         return sql.contains("claims = q.claims + 1");
     }
 

@@ -139,8 +139,7 @@ final class TaskStore {
     /** Pushes that one statement can write. */
     private record Kind(Insertion insertion, boolean dedup, @Nullable Long batchId, boolean batchMember) {
         static Kind of(EncodedPush push) {
-            return new Kind(push.suspended() && push.insertion() == Insertion.COALESCE ? Insertion.APPEND : push.insertion(),
-                push.dedupKey() != null, push.batchId(), push.batchMember());
+            return new Kind(push.insertion(), push.dedupKey() != null, push.batchId(), push.batchMember());
         }
 
         boolean replaces() {

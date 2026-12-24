@@ -1,0 +1,41 @@
+# Changes to the engine's code that no test notices, and why that is fine. See "Would the tests notice?" in
+# docs/development.md. A change is named by its class and method, what it does, and the line it is on.
+
+EngineSupport.micros: changed conditional boundary [Duration d = delay.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : delay;]
+EngineSupport.formatText: changed conditional boundary [return clean.length() > MAX_TEXT ? clean.substring(0, MAX_TEXT) : clean;]
+EncodedPush.coalesce: changed conditional boundary [delay != null && (nextDelay == null || delay < nextDelay) ? delay : nextDelay, next.ttlMicros,]
+FifoCursor.claimed: changed conditional boundary [last = position(row) > position(last) ? row : last;]
+    At the boundary, both sides give the same.
+
+HeadersJson.decode: changed conditional boundary [if (json == null || json.length() <= 2) {]
+    Only a shortcut: {} has no entries to find either.
+
+SchemaJdbc.Handler.invoke: changed conditional boundary [if (args != null && args.length > 0 && args[0] instanceof String sql && rewritesSql(name)) {]
+SchemaJdbc.Handler.invoke: negated conditional [if (name.equals("hashCode") && (args == null || args.length == 0)) {] #3
+QueryTimeouts.Handler.invoke: negated conditional [if (method.getName().equals("hashCode") && (args == null || args.length == 0)) {] #3
+    A JDK proxy gets null, never an empty array, when a method takes no arguments.
+
+PoolInfo.maximumSize: changed conditional boundary [return size instanceof Integer value && value > 0 ? OptionalInt.of(value) : OptionalInt.empty();]
+    HikariCP refuses a size of 0, and has -1 until one is set.
+
+SqlSchema.render: changed conditional boundary [if (cache.size() < CACHE_LIMIT) {]
+TransientSql.unreachable: changed conditional boundary [for (Throwable cur = throwable; cur != null && depth++ < 32; cur = cur.getCause()) {]
+TransientSql.matches: changed conditional boundary [while (cur != null && depth++ < 32) {]
+TransientSql.matches: changed conditional boundary [while (next != null && chain++ < 32) {]
+    One more or less makes no difference. The limit is only there so that it ends.
+
+SqlSchema.hashCode: replaced int return with 0 [return name.hashCode();]
+    Any number is right, if it is the same for equal schemas.
+
+TopicHealthWindow.<init>: negated conditional [for (int i = 0; i < BUCKETS; i++) {]
+    The buckets would then be those of 1 January 1970, which no window reaches.
+
+TopicHealthWindow.record: changed conditional boundary [if (succeededDelta <= 0 && failedDelta <= 0) {]
+TopicHealthWindow.record: changed conditional boundary [if (succeededDelta <= 0 && failedDelta <= 0) {] #2
+    Adds nothing to a bucket, which changes no sum.
+
+FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
+    The position is the start anyway until the first claim has found something.
+
+FifoCursor.claimed: changed conditional boundary [} else if (next == START && reached > position) {]
+    The cursor gets to a task a second after the push at the earliest, so what it reaches again is not new.

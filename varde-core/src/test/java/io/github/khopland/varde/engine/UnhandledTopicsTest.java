@@ -66,6 +66,8 @@ class UnhandledTopicsTest {
                 new TopicIssue("old-name", IssueKind.NO_HANDLER, "2 tasks wait, but no running node handles this topic"));
             varde.unhandled.warn(true);
             assertThat(log.lines(WARNING)).hasSize(1);
+            varde.unhandled.warn(false);
+            assertThat(log.lines(WARNING)).as("a node that starts again says it again").hasSize(2);
 
             try (VardeEngine other = node(options, "old-name")) {
                 other.start();
@@ -77,7 +79,7 @@ class UnhandledTopicsTest {
             }
             TestDb.seed(ds, "old-name", options, "c");
             varde.unhandled.warn(true);
-            assertThat(log.lines(WARNING)).as("too early to tell").hasSize(1);
+            assertThat(log.lines(WARNING)).as("too early to tell").hasSize(2);
             age("61 seconds");
             varde.unhandled.warn(true);
             assertThat(log.lines(WARNING, "\"old-name\" (1). ")).as("again, because it was handled in between").hasSize(1);
@@ -99,6 +101,12 @@ class UnhandledTopicsTest {
             TestDb.update(ds, "UPDATE varde.topic SET paused_at = NULL");
             assertThat(varde.health().topicIssues()).extracting(TopicIssue::topic).containsExactly("topic");
         }
+    }
+
+    @Test
+    void aTopicIsAProblemAfterAMinute() {
+        assertThat(new UnhandledTopics.Unhandled("topic", 1, Duration.ofMillis(59_999)).isProblem()).isFalse();
+        assertThat(new UnhandledTopics.Unhandled("topic", 1, Duration.ofMinutes(1)).isProblem()).isTrue();
     }
 
     @Test

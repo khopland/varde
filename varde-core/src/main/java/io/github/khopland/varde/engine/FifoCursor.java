@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Where the next claim on a FIFO topic starts. Tasks that finished stay in the index until a vacuum, so a claim that
@@ -16,12 +17,22 @@ final class FifoCursor {
     /** Ids are given out before the push commits. The cursor stays this far behind, so that few tasks end up behind it. */
     private static final long LAG_NANOS = TimeUnit.SECONDS.toNanos(1);
 
+    private final LongSupplier nanoTime;
     private long position = START;
     /** Becomes the position at {@code nextAt}. */
     private long next = START;
     private long nextAt;
-    private long startOverAt = System.nanoTime();
+    private long startOverAt;
     private long startedOver;
+
+    FifoCursor() {
+        this(System::nanoTime);
+    }
+
+    FifoCursor(LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
+        startOver();
+    }
 
     /** Where a task stands in line, as the index run_queue_ready_idx has it. */
     private static long position(ClaimedRow row) {
@@ -30,7 +41,7 @@ final class FifoCursor {
 
     /** The cursor for a claim. */
     synchronized long next() {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         if (now - startOverAt >= 0) {
             startedOver = now;
             startOverAt = now + START_OVER_NANOS;
@@ -45,7 +56,7 @@ final class FifoCursor {
 
     /** Takes in what a claim found. Returns whether tasks may be left that it did not look at. */
     synchronized boolean claimed(long from, List<ClaimedRow> rows, int limit, Instant clock) {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         if (from == START) {
             // A claim that takes long to start over does it less often
             startOverAt = now + Math.max(START_OVER_NANOS, 10 * (now - startedOver));
@@ -69,7 +80,7 @@ final class FifoCursor {
         return from != START;
     }
 
-    synchronized void startOver() {
-        startOverAt = System.nanoTime();
+    final synchronized void startOver() {
+        startOverAt = nanoTime.getAsLong();
     }
 }

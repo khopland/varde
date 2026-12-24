@@ -6,6 +6,7 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
@@ -191,6 +192,15 @@ class TaskStoreTest {
             settling.get(10, TimeUnit.SECONDS);
         }
         assertThat(TestDb.query(ds, "SELECT outcome FROM varde.task_outcome WHERE task_id = " + task)).isEqualTo(outcome);
+    }
+
+    /** The task is then finished by a statement that writes no outcome, so what other outcomes keep must not count. */
+    @ParameterizedTest
+    @CsvSource({ "PT0S, P1D, true", "P1D, PT0S, false" })
+    void aClaimSaysWhetherASuccessLeavesNothingBehind(Duration succeeded, Duration others, boolean nothing) throws SQLException {
+        int topic = topic(TopicOptions.builder().retention(Retention.allOutcomes(others).withSucceeded(succeeded)));
+        push(topic, append("k"));
+        assertThat(claim(topic, 0, node(), 1)).singleElement().extracting(ClaimedRow::lean).isEqualTo(nothing);
     }
 
     // ---- limits per key ----

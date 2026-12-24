@@ -90,9 +90,13 @@ public final class TestDb {
 
     /** Waits until a statement in this database waits for a lock. */
     static void awaitLockWait(DataSource ds) throws InterruptedException {
+        awaitQuery(ds, "SELECT sign(count(*)) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()", 1);
+    }
+
+    static void awaitQuery(DataSource ds, String sql, long result) throws InterruptedException {
         await(() -> {
             try {
-                return query(ds, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()") > 0;
+                return query(ds, sql) == result;
             } catch (SQLException e) {
                 throw new AssertionError(e);
             }

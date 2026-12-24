@@ -1,0 +1,77 @@
+# Changes to the claim statements that no test notices, and why that is fine. See "Would the tests notice?" in
+# docs/development.md. A change is named by its statement and the line, with [old -> new] where it changes.
+
+# ---- claim/context
+
+claim/context: WHERE n.id = :node::bigint AND n.stopped_at IS NULL AND n.expires_at [> -> >=] :clock)
+    It makes no difference in the one microsecond in which a lease ends: the others take over only after it.
+
+# ---- the lock on a key
+
+claim/fair: WHEN k.active < ctx.cap THEN pg_try_advisory_xact_lock([1001 -> 1002], hashtext(k.lane_key) # :topic::int) END AS free
+claim/singular_free: ELSE pg_try_advisory_xact_lock([1001 -> 1002], hashtext(h.lane_key) # :topic::int)
+    Any number will do that all claims use. The lock only sends them to different keys; run_queue_lane_uq guards a key.
+
+# ---- claim/fair
+
+claim/fair: SELECT :cursor::text COLLATE "C", [0 -> 1]::smallint, 0::bigint, 0, 0, 0 FROM ctx
+claim/fair: SELECT :cursor::text COLLATE "C", 0::smallint, [0 -> 1]::bigint, 0, 0, 0 FROM ctx
+    The first row of the walk only says where to start. Nobody reads its priority and task, and candidate leaves it out.
+
+claim/fair: WHEN [k.active < ctx.cap -> true] THEN pg_try_advisory_xact_lock(1001, hashtext(k.lane_key) # :topic::int) END AS free
+claim/fair: WHEN k.active [< -> <=] ctx.cap THEN pg_try_advisory_xact_lock(1001, hashtext(k.lane_key) # :topic::int) END AS free
+    A key that runs as many tasks as it may gets none in any case: picked takes at most s.cap - s.active of them. It takes no
+    share from others either, since it only gets one when all of them reach the limit too.
+
+claim/fair: ORDER BY n.slot[ -> DESC]) AS open
+claim/fair: SELECT s.lane_key, o.tid, o.task_id, row_number() OVER (PARTITION BY s.lane_key ORDER BY o.priority [DESC -> ASC], o.task_id) AS turn
+claim/fair: SELECT s.lane_key, o.tid, o.task_id, row_number() OVER (PARTITION BY s.lane_key ORDER BY o.priority DESC, o.task_id[ -> DESC]) AS turn
+    Any task may have any free slot.
+
+claim/fair: ARRAY(SELECT n.slot FROM generate_series(1, [LEAST -> GREATEST](s.cap, s.active + s.tasks)) AS n(slot)
+    It finds more free slots than the claim needs, in the same order. picked takes no more tasks than there are below the limit.
+
+claim/fair: SELECT count(*) AS keys, max(l.running) + :limit::int AS total FROM line l WHERE l.place * l.active - l.running [< -> <=] :limit::int
+    A key right at the limit runs as many tasks as the others will after this claim, so its share is 0.
+
+claim/fair: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true] AND q.lane_key = s.lane_key
+    The next condition leaves out NULL as well.
+
+claim/fair: AND k.active + got.tasks < COALESCE((SELECT ctx.cap FROM ctx), [2147483647 -> 2147483648])))) AS ended
+    It stands for no limit. No key runs that many tasks.
+
+# ---- claim/fifo
+
+claim/fifo: AND q.task_id - (q.priority::bigint << 47) >= r.low AND q.task_id - (q.priority::bigint << 47) [< -> <=] r.high
+claim/ready_topics: AND q.task_id - (q.priority::bigint << 47) [< -> <=] (p.cursor >> 47) << 47 OFFSET 0)
+    Only a task with the id 0 could stand right at the boundary, and ids start at 1.
+
+# ---- claim/singular, and the same in claim/fair
+
+claim/fair: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true]
+claim/singular: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true]
+    The next condition, q.lane_key > w.lane_key, leaves out NULL as well.
+
+claim/singular_free: OR (b.stage = 2 AND (b.priority > h.priority OR (b.priority = h.priority AND b.task_id [< -> <=] h.task_id)))
+    b waits for a retry and h is ready, so they are never the same task.
+
+claim/lane_check: WHERE b.topic_id = :topic::int AND b.lane_key = h.lane_key AND b.lane_slot < [0 -> 1] AND b.stage > 2)))
+claim/lane_check: WHERE b.topic_id = :topic::int AND b.lane_key = h.lane_key AND b.lane_slot [< -> <=] 0 AND b.stage > 2)))
+claim/lane_check: WHERE b.topic_id = :topic::int AND b.lane_key = h.lane_key AND [b.lane_slot < 0 -> true] AND b.stage > 2)))
+    A suspended task always has a slot below 0 here. The condition is there for the index run_queue_lane_uq.
+
+# ---- claim/urgent
+
+claim/urgent: LIMIT [4 -> 5] * :limit::int) u
+    How many urgent tasks to look at is a matter of speed. The other keys get their turn from the walk.
+
+claim/urgent: ORDER BY u.lane_key[ -> DESC], u.priority DESC, u.task_id
+    DISTINCT ON needs the tasks of a key next to each other. Whatever reads urgent puts the keys in an order of its own.
+
+# ---- claims that leave out older tasks: claim/after, claim/first_of_key and claim/oldest
+
+claim/first_of_key: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true] AND q.lane_key = k.lane_key
+    The next condition leaves out NULL as well.
+
+claim/oldest: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true] AND q.task_id > :after::bigint
+    Every task of a SINGULAR or FAIR topic has a key here. The condition is there for the index run_queue_keyed_ready_idx.

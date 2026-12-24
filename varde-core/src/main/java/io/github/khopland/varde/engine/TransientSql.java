@@ -75,7 +75,7 @@ final class TransientSql {
     }
 
     static boolean isTransientState(@Nullable String state) {
-        if (state == null || state.length() < 2) {
+        if (state == null) {
             return false;
         }
         // Class 08: connection exceptions
@@ -96,7 +96,7 @@ final class TransientSql {
     }
 
     static boolean isGuaranteedRolledBackState(@Nullable String state) {
-        if (state == null || state.length() < 2) {
+        if (state == null) {
             return false;
         }
         return switch (state) {

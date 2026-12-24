@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.sql.Connection;
@@ -16,7 +17,6 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
@@ -105,6 +105,7 @@ class WakeUpBusThrottleTest {
         bus.receive("7:1,2,g3,x");
         bus.receive("42:5");
         bus.receive("nonsense");
+        bus.receive(":6");
         assertThat(woken).containsExactly("1", "2", "g3");
     }
 
@@ -131,26 +132,135 @@ class WakeUpBusThrottleTest {
         TestDb.await(() -> sessions("LISTEN own") == 0);
     }
 
-    @Test
-    void aListenerOnAPooledConnectionGivesItBackIntact() throws Exception {
-        AtomicReference<Connection> physical = new AtomicReference<>();
-        DataSource unknownPool = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class},
-            (_, method, args) -> {
-                if (method.getName().equals("isWrapperFor")) {
-                    return false;
-                }
-                Connection conn = (Connection) method.invoke(ds, args);
-                physical.set((Connection) conn.unwrap(PGConnection.class));
-                return conn;
-            });
-        WakeUpBus other = listening(unknownPool, "pooled");
-        assertThat(other.usesDirectListenConnection()).isFalse();
-        other.close();
-        TestDb.await(() -> !other.isListening() && ds.getHikariPoolMXBean().getActiveConnections() == 1); // that of this test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aListenerOnAPooledConnectionGivesItBackIntact(boolean autoCommit) throws Exception {
+        try (HikariDataSource own = new HikariDataSource()) {
+            own.setJdbcUrl(ds.getJdbcUrl());
+            own.setUsername("postgres");
+            own.setMaximumPoolSize(2);
+            own.setAutoCommit(autoCommit);
+            UnknownPool pool = new UnknownPool(own);
+            String channel = "pooled_" + autoCommit;
+            List<String> changes = new CopyOnWriteArrayList<>();
+            WakeUpBus other = new WakeUpBus(pool.source, null, channel, 43, false, true, WakeUpBus.LISTEN_CHECK, scheduler,
+                (_, topic) -> woken.add("" + topic), () -> changes.add(woken.isEmpty() ? "starts" : "ends"));
+            TestDb.await(other::isListening);
+            assertThat(other.usesDirectListenConnection()).isFalse();
+            notify(channel, "7:5");
+            TestDb.await(() -> woken.contains("5"));
+            other.close();
+            assertThat(other.isListening()).isFalse();
+            assertThat(changes).as("whoever polls hears of it").containsExactly("starts", "ends");
+            assertThat(pool.modes).isEqualTo(autoCommit ? List.of(true) : List.of(true, false));
 
-        try (Statement st = physical.get().createStatement(); ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_listening_channels()")) {
-            assertThat(rs.next()).isTrue();
-            assertThat(rs.getInt(1)).isZero();
+            TestDb.await(() -> own.getHikariPoolMXBean().getActiveConnections() == 0);
+            try (Connection one = own.getConnection(); Connection two = own.getConnection()) {
+                Connection back = one.unwrap(PGConnection.class).getBackendPID() == pool.listenerPid ? one : two;
+                assertThat(back.unwrap(PGConnection.class).getBackendPID()).as("nothing broke it").isEqualTo(pool.listenerPid);
+                try (Statement st = back.createStatement(); ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_listening_channels()")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getInt(1)).isZero();
+                }
+            }
+        }
+    }
+
+    @Test
+    void aConnectionIsCheckedOnlyWhenItHasBeenSilentForAWhile() throws Exception {
+        UnknownPool pool = new UnknownPool(ds);
+        Duration silence = Duration.ofMillis(400);
+        try (WakeUpBus _ = listening(pool.source, "silent", silence)) {
+            long sent = System.nanoTime();
+            notify("silent", "7:5");
+            TestDb.await(() -> woken.contains("5"));
+            int before = pool.checks.size();
+            TestDb.await(() -> pool.checks.size() >= before + 2);
+            assertThat(Duration.ofNanos(pool.checks.get(before) - sent)).isGreaterThanOrEqualTo(silence);
+            assertThat(Duration.ofNanos(pool.checks.get(before + 1) - pool.checks.get(before))).isGreaterThanOrEqualTo(silence);
+        }
+    }
+
+    @Test
+    void aListenerThatWasDeafNoticesWhenItHears() throws Exception {
+        UnknownPool pool = new UnknownPool(ds);
+        pool.losesNotifications = true;
+        try (WakeUpBus other = bus(pool.source, null, "deaf", Duration.ofMillis(100))) {
+            TestDb.await(other::isDeaf);
+            pool.losesNotifications = false;
+            TestDb.await(other::isListening);
+            assertThat(other.isDeaf()).isFalse();
+        }
+    }
+
+    @Test
+    void aListenerThatGetsNoConnectionTriesAgainNowAndThen() throws Exception {
+        List<Long> tries = new CopyOnWriteArrayList<>();
+        DataSource refuses = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, method, _) -> {
+            if (method.getName().equals("isWrapperFor")) {
+                return false;
+            }
+            tries.add(System.nanoTime());
+            throw new SQLException("connection refused", "08001");
+        });
+        try (WakeUpBus _ = bus(refuses, null, "refused", Duration.ofMillis(100))) {
+            TestDb.await(() -> tries.size() >= 3);
+            assertThat(Duration.ofNanos(tries.get(2) - tries.get(0))).isGreaterThanOrEqualTo(Duration.ofSeconds(1));
+        }
+    }
+
+    @Test
+    void closingKeepsAnInterruptForTheCaller() throws Exception {
+        WakeUpBus other = listening(new UnknownPool(ds).source, "interrupted");
+        Thread.currentThread().interrupt();
+        other.close();
+        assertThat(Thread.interrupted()).isTrue();
+    }
+
+    /** A pool of a kind that Varde doesn't know, so that it listens on one of the pool's connections. */
+    private static final class UnknownPool {
+        final DataSource source;
+        /** What the listener set the connection's autocommit to. */
+        final List<Boolean> modes = new CopyOnWriteArrayList<>();
+        /** When the listener asked if its connection still works, as nanoTime. */
+        final List<Long> checks = new CopyOnWriteArrayList<>();
+        volatile int listenerPid;
+        volatile boolean losesNotifications;
+
+        UnknownPool(DataSource pool) {
+            this.source = (DataSource) proxy(DataSource.class, (method, args) -> method.getName().equals("isWrapperFor") ? false
+                : connection((Connection) method.invoke(pool, args)));
+        }
+
+        private Connection connection(Connection conn) {
+            if (!Thread.currentThread().getName().startsWith("varde-listen")) {
+                return conn;
+            }
+            return (Connection) proxy(Connection.class, (method, args) -> {
+                switch (method.getName()) {
+                    case "setAutoCommit" -> modes.add((Boolean) args[0]);
+                    case "isValid" -> checks.add(System.nanoTime());
+                    case "unwrap" -> {
+                        PGConnection pg = conn.unwrap(PGConnection.class);
+                        listenerPid = pg.getBackendPID();
+                        return proxy(PGConnection.class, (called, with) -> {
+                            Object result = called.invoke(pg, with);
+                            return losesNotifications && result instanceof PGNotification[] ? new PGNotification[0] : result;
+                        });
+                    }
+                    default -> { }
+                }
+                return method.invoke(conn, args);
+            });
+        }
+
+        @FunctionalInterface
+        private interface Call {
+            @Nullable Object on(Method method, Object[] args) throws Throwable;
+        }
+
+        private static Object proxy(Class<?> type, Call call) {
+            return Proxy.newProxyInstance(UnknownPool.class.getClassLoader(), new Class<?>[] {type}, (_, method, args) -> call.on(method, args));
         }
     }
 

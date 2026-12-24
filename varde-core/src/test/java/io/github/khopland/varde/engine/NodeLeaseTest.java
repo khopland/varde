@@ -1,0 +1,225 @@
+package io.github.khopland.varde.engine;
+
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** What a heartbeat does. No other one comes in between here, and workers look for tasks by themselves only once an hour. */
+class NodeLeaseTest {
+
+    private static final Duration LEASE = Duration.ofMinutes(5);
+
+    private HikariDataSource ds;
+    private final BlockingQueue<String> ran = new LinkedBlockingQueue<>();
+    private final List<Duration> heartbeats = new CopyOnWriteArrayList<>();
+    private volatile TaskHandler<String> handler = _ -> Decision.success();
+
+    @BeforeEach
+    void createDatabase() throws Exception {
+        ds = TestDb.create(10);
+    }
+
+    @AfterEach
+    void closePool() {
+        ds.close();
+    }
+
+    private VardeEngine node(boolean processes) {
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
+            .processingEnabled(processes).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+            .shutdownDrainTimeout(Duration.ofMillis(10))
+            .observer(new VardeObserver() {
+                @Override
+                public void onHeartbeat(boolean alive, Duration duration) {
+                    heartbeats.add(duration);
+                }
+            })
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> {
+                TaskHandler<String> now = handler; // whoever hears that it runs may set the next one
+                ran.add(task.identifier());
+                return now.handle(task);
+            })).internalTopic(InternalTopic.producerOnly("done", TestDb.STRING, null)).build();
+        varde.start();
+        return varde;
+    }
+
+    private static TopicWorker<?> worker(VardeEngine varde) {
+        return varde.workers.values().iterator().next();
+    }
+
+    private void pushWithSql(String key) throws SQLException {
+        TestDb.update(ds, "INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, content_type, payload)"
+            + " SELECT nextval('varde.task_id_seq'), id, now(), now(), '" + key + "', 'json', '\"v\"' FROM varde.topic WHERE name = 'mail'");
+    }
+
+    /** As if no heartbeat had succeeded for a while. */
+    private static void silent(VardeEngine varde, Duration since) {
+        varde.lease.renewed(System.nanoTime() - since.toNanos());
+    }
+
+    private void assertRuns(String key) throws InterruptedException {
+        assertThat(ran.poll(10, TimeUnit.SECONDS)).isEqualTo(key);
+    }
+
+    @Test
+    void aNodeThatHeardNothingForAlmostItsWholeLeaseWaitsForAnAnswer() throws Exception {
+        try (VardeEngine varde = node(true); CapturedLog log = new CapturedLog()) {
+            long id = varde.nodeId();
+            silent(varde, LEASE.minusMinutes(2));
+            assertThat(varde.lease.isFenced()).isFalse();
+            assertThat(varde.mayCommit()).isTrue();
+
+            TestDb.await(() -> !worker(varde).isBusy());
+            silent(varde, LEASE);
+            assertThat(varde.lease.isFenced()).isTrue();
+            assertThat(varde.mayCommit()).isFalse();
+            assertThat(log.lines("Varde node " + id + " is FENCED", "no heartbeat succeeded for almost its whole lease")).hasSize(1);
+
+            pushWithSql("meanwhile");
+            varde.lease.heartbeat();
+            assertRuns("meanwhile");
+            assertThat(varde.nodeId()).isEqualTo(id);
+            assertThat(heartbeats).singleElement().satisfies(d -> assertThat(d).isBetween(Duration.ZERO, Duration.ofMinutes(1)));
+        }
+    }
+
+    @Test
+    void aNodeWhoseLeaseIsGoneRunsWhatItFindsUnderItsNewId() throws Exception {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        try (VardeEngine varde = node(true); CapturedLog log = new CapturedLog()) {
+            long id = varde.nodeId();
+            handler = _ -> {
+                try {
+                    new CountDownLatch(1).await();
+                } finally {
+                    interrupted.countDown();
+                }
+                return Decision.success();
+            };
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "lost", "v"));
+            assertRuns("lost");
+            handler = _ -> Decision.success();
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
+            varde.lease.heartbeat();
+            assertThat(varde.nodeId()).isGreaterThan(id);
+            assertThat(interrupted.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(log.lines("Varde node " + id + " is FENCED", "its lease expired or another node stopped it")).hasSize(1);
+            assertThat(log.lines("goes on as node " + varde.nodeId() + "; the 1 task(s) that it was running run again")).hasSize(1);
+            assertRuns("lost");
+
+            TestDb.await(() -> !worker(varde).isBusy());
+            silent(varde, LEASE);
+            assertThat(varde.lease.isFenced()).isTrue(); // so that the worker waits for the lease, and for nothing else
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
+            pushWithSql("meanwhile");
+            varde.lease.heartbeat();
+            assertRuns("meanwhile");
+        }
+    }
+
+    @Test
+    void aHeartbeatLearnsHowTheTopicIsOrdered() throws Exception {
+        try (VardeEngine varde = node(true)) {
+            assertThat(worker(varde).ordering).isEqualTo(Ordering.FIFO.code());
+            TestDb.update(ds, "UPDATE varde.topic SET settings = settings || '{\"ordering\": \"SINGULAR\", \"lane_blocking\": \"ON_DEAD_LETTER\"}' WHERE name = 'mail'");
+            varde.lease.heartbeat();
+            assertThat(worker(varde).ordering).isEqualTo(Ordering.SINGULAR.code());
+            assertThat(worker(varde).laneBlocking).isTrue();
+        }
+    }
+
+    /** The database says that this node runs the task, but it does not know of it. */
+    @Test
+    void aTaskThatTheNodeLostTrackOfRunsAgain() throws Exception {
+        try (VardeEngine varde = node(true)) {
+            TestDb.await(() -> !worker(varde).isBusy());
+            pushWithSql("lost");
+            TestDb.update(ds, "UPDATE varde.run_queue SET stage = 1, claims = 1, node_id = " + varde.nodeId());
+            varde.lease.suspectLost = true;
+            varde.lease.heartbeat();
+            assertThat(ran).isEmpty();
+            varde.lease.heartbeat();
+            assertRuns("lost");
+        }
+    }
+
+    @Test
+    void aNodeWithoutWorkersHasNoLease() throws Exception {
+        try (VardeEngine varde = node(false)) {
+            silent(varde, LEASE);
+            assertThat(varde.lease.isFenced()).isFalse();
+            varde.lease.heartbeat();
+            assertThat(heartbeats).isEmpty();
+            assertThat(varde.nodeId()).isZero();
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node")).isZero();
+        }
+    }
+
+    /** What still runs when a node gives up on it is put back by the node itself, and its batch may be complete by that. */
+    @Test
+    void aNodeThatStopsFinishesWhatIsCancelled() throws Exception {
+        CountDownLatch finish = new CountDownLatch(1);
+        VardeEngine varde = node(true);
+        try {
+            handler = _ -> {
+                while (true) {
+                    try {
+                        finish.await();
+                        return Decision.success();
+                    } catch (InterruptedException _) {
+                        // goes on, as a handler should not
+                    }
+                }
+            };
+            long batch = varde.batches().pushAll("b", List.of(TaskDraft.ofInternal("mail", TestDb.STRING, "k", "v")),
+                TaskDraft.ofInternal("done", TestDb.STRING, "done", "v")).batchId();
+            assertRuns("k");
+            assertThat(varde.admin().searchByIdentifier("k", 1)).singleElement()
+                .satisfies(task -> assertThat(varde.admin().tasks(task.taskId()).cancel()).isEqualTo(1));
+            varde.close();
+            assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.COMPLETED);
+            assertThat(varde.lease.lock.isLocked()).as("or it could not start again").isFalse();
+        } finally {
+            finish.countDown();
+            varde.close();
+        }
+    }
+
+    /** A heartbeat that is under way might register the node again after it had stopped. */
+    @Test
+    void aNodeDoesNotStopDuringAHeartbeat() throws Exception {
+        VardeEngine varde = node(true);
+        Thread closing;
+        varde.lease.lock.lock();
+        try {
+            closing = Thread.ofVirtual().start(varde::close);
+            TestDb.await(varde.lease.lock::hasQueuedThreads);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL")).isEqualTo(1);
+        } finally {
+            varde.lease.lock.unlock();
+        }
+        assertThat(closing.join(Duration.ofSeconds(20))).isTrue();
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL")).isZero();
+    }
+}

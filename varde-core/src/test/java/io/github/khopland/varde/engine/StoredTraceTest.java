@@ -49,6 +49,15 @@ class StoredTraceTest {
     }
 
     @Test
+    void aCauseMayHaveNoLinesOfItsOwn() {
+        Exception root = thrown(new IllegalArgumentException("bad row"), Stream.of(HANDLER));
+        assertThat(StoredTrace.of(thrown(new RuntimeException("same place", root), Stream.of(HANDLER))))
+            .endsWith("Caused by: java.lang.IllegalArgumentException: bad row");
+        assertThat(StoredTrace.of(thrown(new RuntimeException("further in", root), Stream.of(frame("com.shop.Rows", "read", 7), HANDLER))))
+            .endsWith("Caused by: java.lang.IllegalArgumentException: bad row");
+    }
+
+    @Test
     void isShortHoweverLongTheFailureIs() {
         Exception e = thrown(new IllegalStateException("root cause"), IntStream.range(0, 500).mapToObj(i -> frame("com.shop.Tree", "walk", i)));
         for (int i = 0; i < 20; i++) {
@@ -57,6 +66,24 @@ class StoredTraceTest {
         String trace = StoredTrace.of(e);
         assertThat(trace).hasSizeLessThanOrEqualTo(StoredTrace.MAX_LENGTH)
             .startsWith("java.lang.RuntimeException: mmm").contains("\n...\n").contains("Caused by: java.lang.IllegalStateException: root cause");
+    }
+
+    @Test
+    void keepsAsMuchAsTheLimitsSay() {
+        Exception deep = thrown(new RuntimeException("deep"), IntStream.range(0, 20).mapToObj(i -> frame("com.shop.Tree", "walk", i)));
+        assertThat(StoredTrace.of(deep).lines().filter(line -> line.contains("Tree.walk"))).hasSize(12);
+        assertThat(StoredTrace.of(deep)).endsWith("\t... 10 more");
+
+        assertThat(StoredTrace.title(new RuntimeException("m".repeat(500)))).endsWith("m");
+        assertThat(StoredTrace.title(new RuntimeException("m".repeat(501)))).endsWith("m...").hasSize("java.lang.RuntimeException: ".length() + 503);
+
+        Exception wide = new RuntimeException("");
+        wide.setStackTrace(new StackTraceElement[] {new StackTraceElement("x", "y", null, -1)});
+        int room = StoredTrace.MAX_LENGTH - StoredTrace.of(wide).length();
+        wide.setStackTrace(new StackTraceElement[] {new StackTraceElement("x".repeat(1 + room), "y", null, -1)});
+        assertThat(StoredTrace.of(wide)).hasSize(StoredTrace.MAX_LENGTH).doesNotContain("...");
+        wide.setStackTrace(new StackTraceElement[] {new StackTraceElement("x".repeat(2 + room), "y", null, -1)});
+        assertThat(StoredTrace.of(wide)).hasSize(StoredTrace.MAX_LENGTH).contains("...");
     }
 
     @Test

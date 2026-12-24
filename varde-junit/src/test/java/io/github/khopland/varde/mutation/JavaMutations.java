@@ -32,6 +32,8 @@ public final class JavaMutations {
     private static final String ENGINE = "io.github.khopland.varde.engine.";
     /** The hooks are there for tests only. */
     private static final Set<String> LEFT_ALONE = Set.of("EngineTestHooks", "package-info");
+    /** Nested classes that count as a class of their own, because one shard takes too long for them and the class around them. */
+    private static final Set<String> APART = Set.of("TopicWorker$Slot");
     /** They look at the statements, not at the code. */
     private static final String TESTS_LEFT_OUT = ENGINE + "SqlResourcesTest," + ENGINE + "HotStatementPlanTest";
 
@@ -63,7 +65,7 @@ public final class JavaMutations {
         Set<String> survived = new LinkedHashSet<>();
         read(report.resolve("mutations.xml"), sources, ran, survived);
         Explained explained = new Explained(Path.of(options.get("explained", "varde-junit/src/test/mutation/java-changes-explained.txt")));
-        List<String> gone = explained.unknown(ran).stream().filter(name -> classes.contains(name.split("[.:]", 2)[0])).toList();
+        List<String> gone = explained.unknown(ran).stream().filter(name -> isIn(name, classes)).toList();
         boolean agree = explained.check(ran, survived);
         if (!gone.isEmpty()) {
             System.out.println("\nThese changes are explained, but the code doesn't have them anymore:");
@@ -78,8 +80,15 @@ public final class JavaMutations {
             return files.filter(file -> file.toString().endsWith(".java"))
                 .sorted(Comparator.comparingLong((Path file) -> -file.toFile().length()).thenComparing(Path::toString))
                 .map(file -> file.getFileName().toString().replace(".java", ""))
+                .flatMap(name -> Stream.concat(Stream.of(name), APART.stream().filter(nested -> nested.startsWith(name + "$"))))
                 .filter(name -> !LEFT_ALONE.contains(name) && only.matcher(name).find()).toList();
         }
+    }
+
+    /** Whether a change, by its name in the report, is in one of these classes. */
+    private static boolean isIn(String change, List<String> classes) {
+        String nested = APART.stream().filter(name -> change.startsWith(name.replace('$', '.') + ".")).findFirst().orElse(null);
+        return classes.contains(nested != null ? nested : change.split("[.:]", 2)[0]);
     }
 
     private static int runPit(Options options, Path core, List<String> classes, Path tmp, Path report) throws Exception {
@@ -93,6 +102,8 @@ public final class JavaMutations {
             "--mutableCodePaths", core.resolve("target/classes").toString(),
             "--sourceDirs", core.resolve("src/main/java").toString(),
             "--targetClasses", classes.stream().map(name -> ENGINE + name + "," + ENGINE + name + "$*").collect(Collectors.joining(",")),
+            "--excludedClasses", APART.stream().filter(name -> !classes.contains(name)).map(name -> ENGINE + name + "*")
+                .collect(Collectors.joining(",")),
             "--excludedMethods", "toString",
             "--targetTests", Stream.of(options.get("tests", "*Test").split(",")).map("io.github.khopland.varde.*."::concat)
                 .collect(Collectors.joining(",")),

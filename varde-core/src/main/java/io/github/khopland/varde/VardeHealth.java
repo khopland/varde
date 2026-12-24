@@ -12,10 +12,17 @@ import org.jspecify.annotations.Nullable;
 /**
  * Snapshot of node health, rolling-deploy topic configuration parity, per-topic SLA health issues,
  * and optional informational diagnostics reported by {@link io.github.khopland.varde.extension.TopicExtension}s.
+ *
+ * @param nodeId       this node's id in {@code varde.node}, or 0 on a producer-only node, which has none
+ * @param producerOnly whether this node only pushes tasks ({@link Varde.Builder#producerOnly()}). Such a node has no
+ *                     heartbeat, and lists {@link IssueKind#NO_HANDLER} issues without being {@link Status#DEGRADED} by
+ *                     them: they are for the nodes that run tasks, and a producer that stopped taking requests would
+ *                     not help
  */
 public record VardeHealth(
     Status status,
     long nodeId,
+    boolean producerOnly,
     boolean running,
     boolean fenced,
     boolean lastHeartbeatOk,

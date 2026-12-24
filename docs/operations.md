@@ -163,6 +163,33 @@ which claim on their own. To share one topic's workers fairly between tenants, u
 The topic goes first and its finished tasks after it, in batches. If that is interrupted, the next node that starts and runs
 tasks deletes the rest.
 
+## Producers and worker pools
+
+Every node of an application has the same handlers, but needn't run all of them. A web tier that only pushes tasks can leave
+them to a worker deployment, and heavy topics can have nodes of their own, so that a burst of reports doesn't hold up mail.
+
+| Deployment | Spring | `Varde.Builder` |
+|---|---|---|
+| Web tier: pushes, runs nothing | `varde.mode=producer-only` | `producerOnly()` |
+| Workers for heavy topics | `varde.worker.include-topics=reports.*` | `includeTopics(List.of("reports.*"))` |
+| Workers for the rest | `varde.worker.exclude-topics=reports.*` | `excludeTopics(List.of("reports.*"))` |
+
+A pattern is a topic's name, where `*` stands for any characters, so `reports.*` matches every topic whose name starts with
+`reports.`. Exclude wins over include. Each pattern must match a topic of the application, or the node refuses to start.
+
+**A producer-only node** pushes tasks, creates and seals batches, and serves `VardeAdmin`, its endpoints and the dashboard. It
+starts no workers, opens no `LISTEN` connection, writes no row in `varde.node` and does no housekeeping, so it costs the
+database nothing while it doesn't push. It can't be given include or exclude topics. Its `health()` has `producerOnly`
+and `nodeId` 0. It lists topics that [no node handles](#health) in `topicIssues`, but they don't make it `DEGRADED`: they are
+for the nodes that run tasks, and a web tier that stopped taking requests would not help.
+
+**Which node runs what:** `admin.cluster().nodes()` and the dashboard's Cluster page list the topics of each node that runs
+tasks, and each node logs them when it starts, with those it leaves to others. When tasks wait on a topic that no node runs,
+`diagnose()` reports `NO_HANDLER` (or `NO_NODE` if no node that runs tasks is up), and `explain()` says the same. Asked on a
+node that doesn't run the topic, `explain()` says whether that is because the node is producer-only, has no handler for it,
+or leaves it out with its include and exclude topics, and that one of the nodes that run it has to be asked about rate limits
+and concurrency.
+
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows [what is wrong](#something-is-wrong), topics, tasks and
@@ -275,8 +302,9 @@ delete the topic. A paused topic is left out.
 - **`UP`**: running, with a valid lease.
 - **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, a topic
   breached its `TopicHealthPolicy`, or tasks have waited for a minute on a topic that no running node handles
-  (`IssueKind.NO_HANDLER`). The last two are in `topicIssues`. Actuator shows `UP` with `degraded: true` and any
-  `topicIssues`.
+  (`IssueKind.NO_HANDLER`; not on a [producer-only node](#producers-and-worker-pools), which only lists them). The last two
+  are in `topicIssues`. Actuator shows `UP` with `degraded: true` and any `topicIssues`, and `producerOnly: true` on a
+  producer-only node.
 - **`DOWN`**: not running, the last heartbeat failed, or the node is fenced because it couldn't renew its lease.
 
 A node that is `DOWN` because it lost its database gets well by itself. Once a heartbeat gets through, it renews its lease,

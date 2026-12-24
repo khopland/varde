@@ -69,6 +69,8 @@ export interface NodeSummary {
   lastSeenAt: string;
   startedAt: string;
   live: boolean;
+  /** The topics the node runs: those it has handlers for, less what its include and exclude topics leave out. */
+  topics: string[];
 }
 
 export interface TaskSummary {

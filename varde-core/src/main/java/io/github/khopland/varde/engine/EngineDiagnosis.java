@@ -223,11 +223,12 @@ final class EngineDiagnosis {
         }
         if (!withoutNode.isEmpty()) {
             Waiting first = withoutNode.getFirst();
-            findings.add(new Finding(Problem.NO_NODE, "No node is running. " + first.describe(engine.now())
+            findings.add(new Finding(Problem.NO_NODE, "No node that runs tasks is running"
+                + (engine.config.processingEnabled() ? "" : ", and this one is producer-only") + ". " + first.describe(engine.now())
                 + (withoutNode.size() == 1 ? "" : withoutNode.size() == 2 ? ". So do those of 1 other topic"
                     : ". So do those of " + (withoutNode.size() - 1) + " other topics"),
                 "Start the application that runs the tasks. If it is running, look in its log for why Varde did not start, and check that "
-                + "it has processing enabled and uses this database.", null, null, first.since));
+                + "it uses this database and is not producer-only (varde.mode, or Varde.Builder.producerOnly()).", null, null, first.since));
         }
         return findings;
     }
@@ -241,9 +242,11 @@ final class EngineDiagnosis {
         return switch (cause) {
             case TOPIC_PAUSED -> new Finding(Problem.TOPIC_PAUSED, waits + ". " + because,
                 "Resume the topic when what it was paused for is over.", topic.topic, null, reason != null ? reason.at() : null);
-            case NO_HANDLER -> new Finding(Problem.NO_HANDLER, waits + ". Nodes are running, but none of them has a handler for it",
-                "If the handler was renamed, give it the topic's name with @VardeName(\"" + topic.topic + "\"). Otherwise start a node "
-                + "that has the handler, or delete the topic if nobody needs it any more.", topic.topic, null, topic.since);
+            case NO_HANDLER -> new Finding(Problem.NO_HANDLER, waits + ". Nodes are running, but none of them runs it",
+                "If the handler was renamed, give it the topic's name with @VardeName(\"" + topic.topic + "\"). If the nodes that have "
+                + "the handler are told which topics to run (varde.worker.include-topics and exclude-topics), let one of them run it. "
+                + "Otherwise start a node that has the handler, or delete the topic if nobody needs it any more. ClusterAdmin.nodes() "
+                + "lists which topics each node runs.", topic.topic, null, topic.since);
             case KEY_DEAD_LETTER -> new Finding(Problem.KEY_BLOCKED, waits + ". " + because,
                 "Look at why task " + other + " failed. Revive it once that is fixed, or discard it to let the others go on without it.",
                 topic.topic, other, topic.since);

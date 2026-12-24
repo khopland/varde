@@ -113,6 +113,19 @@ API is smaller, and the sections below say what replaces what is gone.
   doesn't say which topic it is for, or a database that can't be reached. Spring Boot shows the two parts in place of a stack
   trace, and also says why there is no `Varde` bean when `varde.enabled` is `false` or there is no `DataSource`.
 
+- **Producer-only nodes**, for a web tier whose tasks a separate worker deployment runs: `Varde.Builder.producerOnly()`, or
+  `varde.mode=producer-only` with the starter. Such a node pushes tasks, manages batches and serves `VardeAdmin`, but starts
+  no workers, opens no `LISTEN` connection, writes no row in `varde.node` and does no housekeeping. `VardeHealth.producerOnly()`
+  says so, and topics that no node handles are listed in its `topicIssues` without making it `DEGRADED`, so readiness probes of
+  the web tier don't fail while the workers are down. It no longer warns at start about such topics, and `diagnose()`,
+  `explain()` and the start-up log say that the node is producer-only. See [operations](docs/operations.md#producers-and-worker-pools).
+- **Worker pools for some topics:** `varde.worker.include-topics` and `varde.worker.exclude-topics` let deployments of the
+  same code run different topics, such as `reports.*` on nodes for heavy work. `VardeAdmin.NodeInfo.topics()`,
+  `/varde/admin/nodes` and the dashboard's Cluster page list which topics each node runs. `explain()` says when a node's
+  include and exclude topics leave the topic out, and `diagnose()`, `explain()` and the warning about topics without a handler
+  mention them. The start-up log lists such topics apart from those that the node has no handler for. See
+  [operations](docs/operations.md#producers-and-worker-pools).
+
 ### Changed
 
 - **Breaking:** `task.idempotencyKey()` also contains when the task was pushed, because ids start over in a new or restored
@@ -314,6 +327,13 @@ API is smaller, and the sections below say what replaces what is gone.
 - `varde-micrometer`: spans are named after what they do, such as `push orders`, `process orders` and the name of a step,
   instead of `varde.push`, `varde.task` and `varde.step`, and have OpenTelemetry's `messaging.*` attributes. The names and tags
   of meters are unchanged.
+- **Breaking:** `VardeHealth` and `VardeAdmin.NodeInfo` have a new component each, `producerOnly` and `topics`, so code that
+  constructs them, as a test might, has to pass it.
+
+### Deprecated
+
+- `varde.processing.enabled`, `varde.processing.include` and `varde.processing.exclude`. They still work; use `varde.mode`,
+  `varde.worker.include-topics` and `varde.worker.exclude-topics`.
 
 ### Removed
 

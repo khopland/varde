@@ -88,7 +88,7 @@ public class VardeAutoConfiguration {
             .synchronousCommit(properties.isSynchronousCommit())
             .listenNotifications(properties.isListenNotifications())
             .listenUrl(properties.getListenUrl())
-            .processingEnabled(properties.getProcessing().isEnabled())
+            .processingEnabled(!properties.producerOnly())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())
             .heartbeatInterval(properties.getHeartbeatInterval())
             .nodeLease(properties.getNodeLease())
@@ -102,12 +102,8 @@ public class VardeAutoConfiguration {
         if (properties.getMaxDbInFlight() != null) {
             builder.maxDbInFlight(properties.getMaxDbInFlight());
         }
-        if (!properties.getProcessing().getInclude().isEmpty()) {
-            builder.includeTopics(properties.getProcessing().getInclude());
-        }
-        if (!properties.getProcessing().getExclude().isEmpty()) {
-            builder.excludeTopics(properties.getProcessing().getExclude());
-        }
+        builder.includeTopics(properties.includeTopics());
+        builder.excludeTopics(properties.excludeTopics());
         if (!properties.getMdcHeaders().isEmpty()) {
             builder.observer(VardeObserver.mdc(properties.getMdcHeaders()));
         }

@@ -34,8 +34,9 @@ properties are applied, in `@Order`.
 
 | Property | Default | Description |
 |---|---|---|
-| `varde.processing.enabled` | `true` | `false` makes a push-only node |
-| `varde.processing.include`, `.exclude` | `[]` | Topic names or `*` patterns this deployment runs; `exclude` wins |
+| `varde.mode` | `worker` | `producer-only` makes a node that pushes tasks but runs none; see [operations](operations.md#producers-and-worker-pools) |
+| `varde.worker.include-topics`, `.exclude-topics` | `[]` | Topic names or `*` patterns this node runs, or doesn't; `exclude-topics` wins. See [operations](operations.md#producers-and-worker-pools) |
+| `varde.processing.enabled`, `.include`, `.exclude` | | Deprecated names of the three above; `enabled=false` is `varde.mode=producer-only` |
 | `varde.defaults.*` | unset | Defaults for every topic, applied before the handler's `configure(...)` |
 | `varde.topics.<name>.*` | unset | Overrides for one topic, applied after it |
 

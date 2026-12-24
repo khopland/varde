@@ -278,7 +278,7 @@ class VardeUiTest {
             String found = get(client, base + "/api/tasks/search?identifier=dl-1").body();
             assertThat(found).contains("\"taskId\":" + poisoned.taskId(), "\"state\":\"discarded\"");
             assertThat(get(client, base + "/api/tasks/search").statusCode()).isEqualTo(400);
-            assertThat(get(client, base + "/api/nodes").body()).contains("\"alive\":true");
+            assertThat(get(client, base + "/api/nodes").body()).contains("\"alive\":true", "\"topics\":[\"");
         }
     }
 

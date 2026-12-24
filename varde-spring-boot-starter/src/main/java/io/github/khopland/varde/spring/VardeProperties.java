@@ -16,6 +16,7 @@ import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.DeprecatedConfigurationProperty;
 
 /**
  * Spring Boot configuration properties under {@code varde.*}.
@@ -50,6 +51,9 @@ public class VardeProperties {
     private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
     private List<String> mdcHeaders = new ArrayList<>();
+    /** Whether this node runs tasks (worker) or only pushes them (producer-only). */
+    private Mode mode = Mode.WORKER;
+    private final Worker worker = new Worker();
     private final Processing processing = new Processing();
     private final Health health = new Health();
     private final TopicOverride defaults = new TopicOverride();
@@ -71,8 +75,71 @@ public class VardeProperties {
         this.mdcHeaders = mdcHeaders != null ? new ArrayList<>(mdcHeaders) : new ArrayList<>();
     }
 
+    public Mode getMode() {
+        return mode;
+    }
+
+    public void setMode(Mode mode) {
+        this.mode = mode;
+    }
+
+    public Worker getWorker() {
+        return worker;
+    }
+
     public Processing getProcessing() {
         return processing;
+    }
+
+    /** Whether this node only pushes tasks, by {@code varde.mode} or the older {@code varde.processing.enabled}. */
+    boolean producerOnly() {
+        return mode == Mode.PRODUCER_ONLY || !processing.isEnabled();
+    }
+
+    /** {@code varde.worker.include-topics} and the older {@code varde.processing.include}. */
+    List<String> includeTopics() {
+        List<String> all = new ArrayList<>(worker.getIncludeTopics());
+        all.addAll(processing.getInclude());
+        return all;
+    }
+
+    /** {@code varde.worker.exclude-topics} and the older {@code varde.processing.exclude}. */
+    List<String> excludeTopics() {
+        List<String> all = new ArrayList<>(worker.getExcludeTopics());
+        all.addAll(processing.getExclude());
+        return all;
+    }
+
+    /** What a node does with tasks. */
+    public enum Mode {
+        /** Runs the tasks of the topics it has handlers for, as {@code varde.worker.*} allows. */
+        WORKER,
+        /** Only pushes tasks, as {@code Varde.Builder.producerOnly()}: no workers, {@code LISTEN}, node row or housekeeping. */
+        PRODUCER_ONLY
+    }
+
+    /** Which of its topics a worker node runs, so that deployments of the same code can run different topics. */
+    public static final class Worker {
+        /** Topics this node runs, by name or with * for any characters; all if empty. */
+        private List<String> includeTopics = new ArrayList<>();
+        /** Topics this node doesn't run, by name or with * for any characters; wins over include-topics. */
+        private List<String> excludeTopics = new ArrayList<>();
+
+        public List<String> getIncludeTopics() {
+            return includeTopics;
+        }
+
+        public void setIncludeTopics(List<String> includeTopics) {
+            this.includeTopics = includeTopics != null ? new ArrayList<>(includeTopics) : new ArrayList<>();
+        }
+
+        public List<String> getExcludeTopics() {
+            return excludeTopics;
+        }
+
+        public void setExcludeTopics(List<String> excludeTopics) {
+            this.excludeTopics = excludeTopics != null ? new ArrayList<>(excludeTopics) : new ArrayList<>();
+        }
     }
 
     public Health getHealth() {
@@ -87,12 +154,13 @@ public class VardeProperties {
         return topics;
     }
 
-    /** Controls which registered topics this node actively processes (push-only and include/exclude routing). */
+    /** The older names of {@code varde.mode} and {@code varde.worker.*}, which still work. */
     public static final class Processing {
         private boolean enabled = true;
         private List<String> include = new ArrayList<>();
         private List<String> exclude = new ArrayList<>();
 
+        @DeprecatedConfigurationProperty(replacement = "varde.mode", reason = "varde.mode=producer-only says what it does", since = "0.3.0")
         public boolean isEnabled() {
             return enabled;
         }
@@ -101,6 +169,7 @@ public class VardeProperties {
             this.enabled = enabled;
         }
 
+        @DeprecatedConfigurationProperty(replacement = "varde.worker.include-topics", since = "0.3.0")
         public List<String> getInclude() {
             return include;
         }
@@ -109,6 +178,7 @@ public class VardeProperties {
             this.include = include != null ? new ArrayList<>(include) : new ArrayList<>();
         }
 
+        @DeprecatedConfigurationProperty(replacement = "varde.worker.exclude-topics", since = "0.3.0")
         public List<String> getExclude() {
             return exclude;
         }

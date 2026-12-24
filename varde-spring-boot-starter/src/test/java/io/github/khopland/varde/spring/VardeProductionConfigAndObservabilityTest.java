@@ -36,6 +36,8 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.TypeReference;
@@ -155,21 +157,23 @@ class VardeProductionConfigAndObservabilityTest {
 
             runner
                 .withPropertyValues(
-                    "varde.processing.include[0]=reports.*",
-                    "varde.processing.exclude[0]=reports.heavy"
+                    "varde.worker.include-topics[0]=reports.*",
+                    "varde.worker.exclude-topics[0]=reports.heavy"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
                     assertThat(engine.processingTopicNames()).containsExactly("reports.fast");
+                    assertThat(engine.admin().cluster().nodes()).singleElement()
+                        .satisfies(node -> assertThat(node.topics()).containsExactly("reports.fast"));
 
                     engine.push(TaskDraft.of(ReportsFast.class, "f1", "ok"));
                     engine.push(TaskDraft.of(ReportsHeavy.class, "h1", "wait"));
                     engine.push(TaskDraft.of(OrdersSync.class, "o1", "wait"));
 
                     assertThat(fastDone.await(5, TimeUnit.SECONDS)).isTrue();
-                    Thread.sleep(100);
 
+                    // This node has no workers for the others, so they wait for a node that runs them
                     assertThat(processed).containsExactly("fast:ok");
                     assertThat(engine.admin().topic(ReportsHeavy.class).stats().ready()).isEqualTo(1);
                     assertThat(engine.admin().topic(OrdersSync.class).stats().ready()).isEqualTo(1);
@@ -177,7 +181,7 @@ class VardeProductionConfigAndObservabilityTest {
 
             // Unmatched pattern fails startup fast
             runner
-                .withPropertyValues("varde.processing.include[0]=nonexistent.*")
+                .withPropertyValues("varde.worker.include-topics[0]=nonexistent.*")
                 .run(ctx -> {
                     assertThat(ctx).hasFailed();
                     assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(VardeSetupException.class);
@@ -186,27 +190,51 @@ class VardeProductionConfigAndObservabilityTest {
     }
 
     @Test
-    void pushOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming() {
+    void theOlderNamesOfTheWorkerTopicsStillWork() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            baseRunner(db)
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
+                .withBean(OrdersSync.class, () -> new OrdersSync(_ -> Decision.success()))
+                .withPropertyValues("varde.processing.include[0]=orders.*", "varde.worker.exclude-topics[0]=reports.*")
+                .run(ctx -> assertThat(((VardeEngine) ctx.getBean(Varde.class)).processingTopicNames()).containsExactly("orders.sync"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"varde.mode=producer-only", "varde.processing.enabled=false"})
+    void producerOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming(String property) {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             List<String> processed = new CopyOnWriteArrayList<>();
-            baseRunner(db)
+            ApplicationContextRunner runner = baseRunner(db)
                 .withBean(ReportsFast.class, () -> new ReportsFast(task -> {
                     processed.add(task.identifier());
                     return Decision.success();
-                }))
-                .withPropertyValues("varde.processing.enabled=false")
+                }));
+            runner
+                .withPropertyValues(property)
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
                     assertThat(engine.isRunning()).isTrue();
                     assertThat(engine.isHealthy()).isTrue();
+                    assertThat(engine.health().producerOnly()).isTrue();
+                    assertThat(new VardeHealthIndicator(engine).health().getDetails()).containsEntry("producerOnly", true);
                     assertThat(engine.processingTopicNames()).isEmpty();
                     assertThat(engine.usesDirectListenConnection()).isFalse();
+                    assertThat(engine.admin().cluster().nodes()).as("no row in varde.node").isEmpty();
 
                     engine.push(TaskDraft.of(ReportsFast.class, "p1", "payload"));
-                    Thread.sleep(100);
                     assertThat(processed).isEmpty();
                     assertThat(engine.admin().topic(ReportsFast.class).stats().ready()).isEqualTo(1);
+                });
+
+            // A producer-only node runs no topics, so it can't be told which
+            runner
+                .withPropertyValues(property, "varde.worker.include-topics[0]=reports.*")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(VardeSetupException.class)
+                        .rootCause().hasMessageContaining("producer-only");
                 });
         }
     }

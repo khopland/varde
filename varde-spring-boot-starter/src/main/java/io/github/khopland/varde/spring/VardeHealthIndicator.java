@@ -32,6 +32,9 @@ public final class VardeHealthIndicator extends AbstractHealthIndicator {
             case DOWN -> builder.down().withDetail("degraded", false);
         }
         builder.withDetail("nodeId", h.nodeId());
+        if (h.producerOnly()) {
+            builder.withDetail("producerOnly", true);
+        }
         builder.withDetail("running", h.running());
         builder.withDetail("fenced", h.fenced());
         builder.withDetail("lastHeartbeatOk", h.lastHeartbeatOk());

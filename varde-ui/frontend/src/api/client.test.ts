@@ -244,3 +244,30 @@ describe('diagnosis', () => {
     expect(countProblems(undefined)).toBe(0);
   });
 });
+
+describe('nodes', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('lists which topics each node runs, and none from a server that does not say', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify([
+              { id: 2, name: 'reports-1', alive: true, startedAt: 'a', heartbeatAt: 'b', topics: ['reports.render'] },
+              { id: 1, name: '', alive: false, startedAt: 'c', heartbeatAt: 'd' },
+            ]),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    expect(await api.nodes()).toEqual([
+      { nodeId: 'reports-1', lastSeenAt: 'b', startedAt: 'a', live: true, topics: ['reports.render'] },
+      { nodeId: 'node-1', lastSeenAt: 'd', startedAt: 'c', live: false, topics: [] },
+    ]);
+  });
+});

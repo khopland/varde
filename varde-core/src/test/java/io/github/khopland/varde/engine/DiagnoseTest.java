@@ -160,7 +160,7 @@ class DiagnoseTest {
         try (VardeEngine off = (VardeEngine) builder().processingEnabled(false).build()) {
             off.start();
             assertThat(only(off).problem()).as("one finding for all topics").isEqualTo(Problem.NO_NODE);
-            assertThat(only(off).message()).startsWith("No node is running. ").endsWith("So do those of 1 other topic");
+            assertThat(only(off).message()).startsWith("No node that runs tasks is running, and this one is producer-only. ").endsWith("So do those of 1 other topic");
 
             try (VardeEngine _ = started(DEFAULTS, "new-name")) {
                 assertThat(diagnose(off)).extracting(Finding::problem, Finding::topic)

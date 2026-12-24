@@ -492,7 +492,7 @@ public final class ExtensionHarness implements AutoCloseable {
             Instant t = now.get();
             List<VardeAdmin.NodeInfo> out = new ArrayList<>();
             for (int i = liveNodes.get(); i >= 1; i--) {
-                out.add(new VardeAdmin.NodeInfo(i, "harness-node-" + i, t, t, t.plus(Duration.ofSeconds(30)), null, true));
+                out.add(new VardeAdmin.NodeInfo(i, "harness-node-" + i, t, t, t.plus(Duration.ofSeconds(30)), null, true, List.of()));
             }
             return out;
         }

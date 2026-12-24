@@ -360,15 +360,19 @@ class FairOrderingTest {
             singular.close();
             assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = identifier")).isEqualTo(6);
 
-            Varde backToFair = orderingNode(pool, Ordering.FAIR, 3, handled, true);
+            Varde backToFair = orderingNode(pool, Ordering.FAIR, 3, handled, false);
             backToFair.start();
+            backToFair.close();
+            // The pushed fairness key outlives the switch through SINGULAR
+            assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = 't1'")).isEqualTo(5);
+
+            Varde working = orderingNode(pool, Ordering.FAIR, 3, handled, true);
+            working.start();
             try {
-                // The pushed fairness key outlives the switch through SINGULAR
-                assertThat(count(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = 't1'")).isEqualTo(5);
-                VardeTester.of(backToFair).drain(TenantTopic.class);
+                VardeTester.of(working).drain(TenantTopic.class);
                 assertThat(handled).hasSize(6);
             } finally {
-                backToFair.close();
+                working.close();
             }
         }
     }

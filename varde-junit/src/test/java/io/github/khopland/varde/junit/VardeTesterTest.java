@@ -50,6 +50,9 @@ class VardeTesterTest {
     @VardeName("tester-idempotent")
     interface IdempotentTopic extends TopicHandler<String> {}
 
+    @VardeName("tester-sends-email")
+    interface SendsEmailTopic extends TopicHandler<String> {}
+
     @VardeName("ext-ds-topic")
     interface ExtDsTopic extends TopicHandler<String> {}
 
@@ -58,6 +61,7 @@ class VardeTesterTest {
     private final List<String> step2Handled = new CopyOnWriteArrayList<>();
     private final List<String> idempotentKeys = new CopyOnWriteArrayList<>();
     private final List<Integer> idempotentFailures = new CopyOnWriteArrayList<>();
+    private final AtomicInteger emailsSent = new AtomicInteger();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
@@ -133,6 +137,13 @@ class VardeTesterTest {
                     }
                 });
                 task.push(Step2Topic.class, task.identifier(), "after-idempotent");
+                return Decision.success();
+            }
+        })
+        .handler(new SendsEmailTopic() {
+            @Override
+            public Decision handle(Task<String> task) {
+                emailsSent.incrementAndGet(); // outside the transaction, so a second delivery sends it again
                 return Decision.success();
             }
         })
@@ -329,6 +340,62 @@ class VardeTesterTest {
         // Staged downstream push committed ONCE (first delivery was rolled back!)
         tester.assertPushed(Step2Topic.class, 1);
         assertThat(step2Handled).containsExactly("after-idempotent");
+    }
+
+    @Test
+    void assertIdempotentRunsTheHandlerTwiceWithOneKeyAndChecksEffectsHappenedOnce() throws Exception {
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE public.idempotent_ledger (id serial PRIMARY KEY, ident text NOT NULL)");
+        }
+        VardeTester tester = ext.tester();
+
+        VardeAdmin.TaskSummary task = tester.assertIdempotent(IdempotentTopic.class, "idem-2", "x",
+            () -> assertThat(ledgerRows("idem-2")).isEqualTo(1));
+
+        assertThat(task.state()).isEqualTo("succeeded");
+        assertThat(idempotentKeys).hasSize(2).first().isEqualTo(idempotentKeys.get(1));
+        tester.assertPushed(Step2Topic.class, 1);
+
+        // Only that task was delivered twice
+        ext.varde().push(TaskDraft.of(IdempotentTopic.class, "idem-3", "x"));
+        tester.drain(IdempotentTopic.class);
+        assertThat(idempotentKeys).hasSize(3);
+    }
+
+    @Test
+    void assertIdempotentFailsWhenAnEffectHappensTwice() {
+        VardeTester tester = ext.tester();
+
+        assertThatThrownBy(() -> tester.assertIdempotent(SendsEmailTopic.class, "mail-1", "hello",
+            () -> assertThat(emailsSent).hasValue(1)))
+            .isInstanceOf(AssertionError.class)
+            .hasMessageContaining("Task 'mail-1' on 'tester-sends-email' is not idempotent")
+            .hasMessageContaining("second delivery");
+        assertThat(emailsSent).hasValue(2);
+    }
+
+    @Test
+    void simulatedCrashNeedsANewTask() {
+        VardeTester tester = ext.tester();
+        TaskDraft<String> draft = TaskDraft.builder(SendsEmailTopic.class, "mail-2").payload("x")
+            .dedupKey("mail-2", Duration.ofHours(1)).build();
+        tester.runWithSimulatedCrashBeforeCommit(draft);
+        assertThat(emailsSent).hasValue(2);
+
+        assertThatThrownBy(() -> tester.runWithSimulatedCrashBeforeCommit(draft))
+            .isInstanceOf(AssertionError.class)
+            .hasMessageContaining("was DEDUPLICATED");
+    }
+
+    private int ledgerRows(String ident) throws Exception {
+        try (Connection conn = ext.dataSource().getConnection();
+             PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM public.idempotent_ledger WHERE ident = ?")) {
+            ps.setString(1, ident);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
     }
 
     @Test

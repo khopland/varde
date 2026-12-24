@@ -101,6 +101,16 @@ public final class WorkflowTester {
         }
     }
 
+    /**
+     * Goes through the journal of a run that another version of the code has left, with the code that is registered now,
+     * and says whether it fits. It executes no step and changes nothing.
+     */
+    public ReplayResult replay(RunSnapshot snapshot) {
+        WorkflowDefinition<?, ?> definition = workflows.definitions().get(snapshot.workflowName());
+        Checks.that(definition != null, "Workflow '" + snapshot.workflowName() + "' is not registered");
+        return Replay.of(Objects.requireNonNull(definition), workflows.engine().values(), snapshot);
+    }
+
     public void advance(Duration duration) {
         tester.advanceClock(duration);
     }

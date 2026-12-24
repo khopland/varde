@@ -143,6 +143,20 @@ API is smaller, and the sections below say what replaces what is gone.
   `POST /varde/admin/dead-letters/{taskId}/revive-with-payload`, `POST /varde/admin/topics/{topic}/dead-letters/decode-check`,
   and the dashboard's **Edit & revive** (for users who may change things and see payloads) and **Check payloads**. See
   [operations](docs/operations.md#fix-a-dead-letters-payload).
+- Workflow steps can change while runs are under way: `patched("change-id", steps)` runs the new steps in runs that get there
+  with the new code, and nothing, or the old steps of `patched(id, steps, before)`, in runs that had already gone past. The run's
+  journal keeps the choice. See [workflows](docs/workflows.md#changing-a-workflow-while-runs-are-under-way).
+- Tests can check new workflow code against runs that are in production: `WorkflowAdmin.snapshot(runId)` or the dashboard gives
+  a run's input and journal as text, and `WorkflowTester.replay(snapshot)` or `Workflow.runner(handler).replay(snapshot, codecs)`
+  goes through it with the new code, without executing a step. `ReplayResult.assertCompatible()` fails if the code cannot read
+  what the run stored, lacks a step the run has done, or would do a step before one the run has already done.
+  `WorkflowAdmin.replay(runId)` does the same with the code of the node.
+- `WorkflowAdmin.signal(runId, signalName, payload, dedupKey)` sends a signal by its name, with a payload that the codec of its
+  class reads, and `signalNames(workflow)` lists those a workflow waits for.
+- The dashboard's workflow page shows a run's steps on a timeline and in its graph, with the step where the run goes on or
+  failed, and opens a step to show what it read and stored and the error it ended with. Operators can send a signal with a JSON
+  payload and a deduplication key, reset an ended or stuck run to a step, and download a run's snapshot. The page warns when the
+  code of the node does not fit the run. See [operations](docs/operations.md#workflow-runs).
 
 - **Producer-only nodes**, for a web tier whose tasks a separate worker deployment runs: `Varde.Builder.producerOnly()`, or
   `varde.mode=producer-only` with the starter. Such a node pushes tasks, manages batches and serves `VardeAdmin`, but starts

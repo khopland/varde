@@ -93,6 +93,7 @@ that it is cancelled. A node takes up to `batchSize` runs of a workflow at a tim
 | `sameKey`, `push` | Pushes a Varde task together with the record of the step |
 | `publish`, `clearState` | Sets what `run.query(...)` answers |
 | `continueAsNew` | Starts the run over with a new input and an empty journal |
+| `patched` | Steps for runs that get there with this code, and others for runs that had gone past: see [changing a workflow](#changing-a-workflow-while-runs-are-under-way) |
 | `apply` | Adds the steps of a reusable fragment |
 
 These apply to the step before them:
@@ -153,6 +154,9 @@ cancels it with its parent; change that with `businessKey(...)` and `onParentCan
 - **`workflows.admin()`** (`WorkflowAdmin`) lists runs, shows a workflow's steps (`stepGraph`) and everything about one run
   (`details`), and can `cancel`, `terminate`, `revive`, `retryFromFailure`, `rerunFromStart` and
   `resetToStep(runId, stepPath)`. A run is `STUCK` when what it has stored cannot be read; fix the code, then `revive` it.
+  `signal(runId, signalName, payload, dedupKey)` sends a signal by its name, with a payload that the codec of its class
+  reads, and `snapshot` and `replay` check code against a run (see [testing](#testing-new-code-against-runs-in-production)).
+  The [dashboard](operations.md#workflow-runs) does all this too.
 - **Finished runs** are deleted after `WorkflowOptions.retention`, 30 days by default.
 
 ### Limits
@@ -164,6 +168,35 @@ cancels it with its parent; change that with `businessKey(...)` and `onParentCan
 - `continueAsNew` starts a new journal, so the steps of the round before are gone.
 - `await` on a node that did not finish the run asks the database now and then, so it may hear a little later.
 
+## Changing a workflow while runs are under way
+
+Runs that sleep or wait for a signal go on with the code that is deployed when they wake up. A run finds its steps by their
+paths, so code that adds steps after the ones a run has done, or changes what a step does, is fine. But a run that has gone
+past a new step would now do it, and a run that has done a step that is gone loses what it stored. Put such a change in
+`patched`:
+
+```java
+.step("charge", Charge.class, ...)
+.patched("fraud-check", steps -> steps
+    .step("score", Score.class, (run, ctx) -> fraud.score(run.input())))
+.sleep("cool-off", Duration.ofHours(1))
+```
+
+A run that gets to `fraud-check` with this code runs `score`. One that had already recorded a step after it (completed it, or
+waits for its timer or timeout) runs nothing there. A run that waits after the patch for a signal without a timeout has
+recorded nothing there yet, so it takes the new steps. The journal keeps the choice, and the run keeps to it.
+
+To change steps that runs have already done, give the old ones as the second branch; a step may be in both, with other code:
+
+```java
+.patched("invoice", steps -> steps.step("bill", Invoice.class, ...),
+                    before -> before.step("pay", Receipt.class, ...))
+```
+
+The steps of both branches have the paths they would have without the patch. When no run that needs the old steps is left,
+replace the patch with its new steps, and runs that took them go on as before. `WorkflowOptions.version`, which a run keeps from
+when it started (`run.workflowVersion()`), is for changes that only new runs should see.
+
 ## Testing
 
 - **In memory (no Postgres):** `Workflow.runner(handler)` runs one run or a batch (`run`, `runBatch`) in milliseconds. It
@@ -171,3 +204,26 @@ cancels it with its parent; change that with `businessKey(...)` and `onParentCan
 - **With Postgres:** `WorkflowTester.of(workflows, ext.tester())` drives runs on the [test clock](testing.md):
   `drive`, `driveAll`, `runToEnd` and `crashAfterEachStep`. With `@VardeTest` in Spring, `WorkflowTester` is a bean and
   runs are deleted between tests.
+
+### Testing new code against runs in production
+
+Before you deploy a change, check that the runs under way still fit it. Take a snapshot of some of them with
+`workflows.admin().snapshot(runId)` (`RunSnapshot.text()`) or the dashboard's **Snapshot** button, and keep them with your
+tests:
+
+```java
+@ParameterizedTest
+@ValueSource(strings = {"order-42.run", "order-77.run"})
+void newCodeFitsRunsInProduction(String file) throws IOException {
+    RunSnapshot run = RunSnapshot.parse(Files.readString(Path.of("src/test/resources/runs", file)));
+    Workflow.runner(new OrderFlow(...)).replay(run, codecs).assertCompatible();
+}
+```
+
+`replay` goes through the run's journal with the new code and executes no step. `assertCompatible` fails if the code cannot read
+the input or a stored result (the run would be `STUCK`), lacks a step the run has done (`UNKNOWN_STEP`), or would do a step
+before one the run has already done (`OUT_OF_ORDER`: put it in `patched`). The `ReplayResult` also says where the run would go
+on (`resumesAt`) and what each patch chose. `codecs` are those of the application; `typeAlias` on the runner reads classes that
+have moved. `WorkflowTester.replay(snapshot)` does the same with the registered workflows and the engine's codecs.
+
+A snapshot holds the run's input and what its steps stored, so treat it like the data it came from.

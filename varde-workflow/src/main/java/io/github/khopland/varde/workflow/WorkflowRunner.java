@@ -1,6 +1,7 @@
 package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.workflow.Journal.Entry;
@@ -33,6 +34,7 @@ public final class WorkflowRunner<I, O> {
     private final List<Entry> signals = new ArrayList<>();
     private final List<TaskDraft<?>> pushed = new ArrayList<>();
     private final Map<String, Object> states = new HashMap<>();
+    private final Map<String, Class<?>> aliases = new HashMap<>();
     private Instant clock = Instant.parse("2026-01-01T00:00:00Z");
 
     WorkflowRunner(WorkflowHandler<I, O> handler) {
@@ -63,6 +65,20 @@ public final class WorkflowRunner<I, O> {
     ) {
         children.put(WorkflowDescriptor.nameOf(childSpec), input -> child.apply((CI) input));
         return this;
+    }
+
+    /** Reads values recorded as {@code recordedName} as {@code type} in a {@link #replay}: the class has been renamed or moved. */
+    public WorkflowRunner<I, O> typeAlias(String recordedName, Class<?> type) {
+        aliases.put(Checks.notBlank(recordedName, "recordedName"), Objects.requireNonNull(type, "type"));
+        return this;
+    }
+
+    /**
+     * Goes through the journal of a run that another version of the code has left, with this code, and says whether this
+     * code fits it. It executes no step. {@code codecs} are those of the application, which wrote the values.
+     */
+    public ReplayResult replay(RunSnapshot snapshot, PayloadCodecs codecs) {
+        return Replay.of(definition, new Values(Map.copyOf(aliases), Objects.requireNonNull(codecs, "codecs")), snapshot);
     }
 
     public List<TaskDraft<?>> pushedTasks() {

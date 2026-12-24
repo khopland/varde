@@ -233,7 +233,8 @@ class DashboardBrowserTest {
             kari.open("Overview", "the card was refused").main().getByText("the card was refused").click();
             assertThat(kari.dialog()).containsText(SECRET);
             kari.closeDialog();
-            kari.open("Flows", "Execution graph").page.getByRole(AriaRole.TAB, new Page.GetByRoleOptions().setName("Events")).click();
+            kari.open("Flows", "Execution graph").page.getByRole(AriaRole.TAB, new Page.GetByRoleOptions().setName("Timeline")).click();
+            kari.main().getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("look up")).click();
             assertThat(kari.main().getByText("card " + SECRET)).isVisible();
             kari.open("Feeds", "1 partition(s)").button("Peek entries").click();
             kari.button("Beginning").click();

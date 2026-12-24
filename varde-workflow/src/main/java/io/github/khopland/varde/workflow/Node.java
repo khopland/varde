@@ -46,6 +46,12 @@ final class Node<I> {
     /** Runs the first branch if the condition holds, and the second if not. */
     record When<I>(RunStep<I, Boolean> condition) implements Body<I> {}
 
+    /**
+     * Runs the first branch in runs that get here with the code that has it, and the second in runs that had already gone
+     * past. The steps of both have the paths they would have without it, so that it can go once no run needs the second.
+     */
+    record Patch<I>() implements Body<I> {}
+
     /** Runs every branch, or the only branch once for each item. The first branch to complete ends a race. */
     record Fork<I>(@Nullable Items<I> items, boolean race) implements Body<I> {}
 
@@ -102,6 +108,7 @@ final class Node<I> {
     String branchPrefix(String path, int branch) {
         return switch (body) {
             case When<I> _ -> path + (branch == 0 ? "/then/" : "/else/");
+            case Patch<I> _ -> path.substring(0, path.length() - name.length());
             case Fork<I>(Items<I> items, _) when items != null -> path + "[" + branch + "]/";
             default -> path + "/" + branch + "/";
         };
@@ -109,17 +116,29 @@ final class Node<I> {
 
     /** Numbers the nodes, checks their names, and describes them. */
     static <I> List<StepDescriptor> describe(List<Node<I>> nodes, String prefix, int[] count) {
+        return describe(nodes, prefix, count, new HashSet<>());
+    }
+
+    /** {@code names} are those that the nodes have beside them: the branches of a patch share the names of their level. */
+    private static <I> List<StepDescriptor> describe(List<Node<I>> nodes, String prefix, int[] count, Set<String> names) {
         List<StepDescriptor> out = new ArrayList<>();
-        Set<String> names = new HashSet<>();
         for (Node<I> node : nodes) {
             String path = prefix + node.name;
             Checks.that(names.add(node.name), "Duplicate workflow step path: '" + path + "'");
             node.order = count[0]++;
             List<StepDescriptor> children = new ArrayList<>();
+            Set<String> inBranches = new HashSet<>();
             for (int i = 0; i < node.branches.size(); i++) {
+                if (node.body instanceof Patch<I>) { // a run takes one branch, so both may have a step of the same name
+                    Set<String> own = new HashSet<>(names);
+                    children.addAll(describe(node.branches.get(i), prefix, count, own));
+                    inBranches.addAll(own);
+                    continue;
+                }
                 String branch = node.body instanceof Fork<I> f && f.items() != null ? path + "[*]/" : node.branchPrefix(path, i);
-                children.addAll(describe(node.branches.get(i), branch, count));
+                children.addAll(describe(node.branches.get(i), branch, count, new HashSet<>()));
             }
+            names.addAll(inBranches);
             out.add(new StepDescriptor(path, node.name, node.kind, node.isBatch(),
                 node.undo == null ? null : node.undo.name(), children));
         }

@@ -271,3 +271,46 @@ describe('nodes', () => {
     ]);
   });
 });
+
+describe('workflow operations', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts a signal with its payload as the body, and a reset with its step', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown; csrf: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        const headers = init.headers as Record<string, string>;
+        calls.push({ url, method: String(init.method), body: init.body, csrf: headers['X-Varde-Csrf'] ?? null });
+        const body = url.includes('/signal') ? { delivery: 'DELIVERED' } : { updated: true };
+        return new Response(JSON.stringify(body), { status: 200 });
+      }),
+    );
+
+    expect(await api.flowSignal('r 1', { name: ' approval ', payloadJson: ' {"by":"ann"} ', dedupKey: ' t-9 ' })).toEqual({
+      delivery: 'DELIVERED',
+    });
+    expect(await api.flowSignal('r1', { name: 'go', payloadJson: '' })).toEqual({ delivery: 'DELIVERED' });
+    expect(await api.flowResetToStep('r1', 'loop[2]/charge')).toEqual({ updated: true });
+    expect(calls).toEqual([
+      {
+        url: '/api/flows/runs/r%201/signal?name=approval&dedupKey=t-9',
+        method: 'POST',
+        body: '{"by":"ann"}',
+        csrf: '1',
+      },
+      { url: '/api/flows/runs/r1/signal?name=go', method: 'POST', body: '', csrf: '1' },
+      { url: '/api/flows/runs/r1/reset?step=loop%5B2%5D%2Fcharge', method: 'POST', body: undefined, csrf: '1' },
+    ]);
+  });
+
+  it('reads the server error of a signal that no step waits for', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: "No step waits for signal 'x'" }), { status: 400 })),
+    );
+    await expect(api.flowSignal('r1', { name: 'x', payloadJson: '{}' })).rejects.toThrow("No step waits for signal 'x'");
+  });
+});

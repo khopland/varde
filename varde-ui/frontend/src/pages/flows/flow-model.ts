@@ -78,10 +78,81 @@ export const ACTION_META: Record<
   },
 };
 
-/** The execution graph of a run: the run, each journal event under the step it follows, and child runs. */
+/** A step of a run as the timeline, the graph and the inspector show it. */
+export interface TimelineItem {
+  /** Unique in the run. */
+  key: string;
+  stepPath: string;
+  name: string;
+  kind: string;
+  /** The journal's status, or empty for a step the run has not recorded. */
+  status: string;
+  /** What `StatusBadge` shows. */
+  state: string;
+  branchPath: string;
+  durationMs?: number;
+  payloadJson: string | null;
+  createdAt: string | null;
+  /** A step the run goes on at, which it has not done. */
+  frontier: boolean;
+  /** The run's error, on the step that it ended at. */
+  error: string | null;
+  isCompensation: boolean;
+}
+
+/**
+ * The steps of a run in the order it recorded them, and then the steps that it goes on at when it resumes, which the
+ * server finds by going through the run with its code. A run that has failed or is stuck failed at one of those: they
+ * carry its error.
+ */
+export function buildTimeline(detail: FlowRunDetail): TimelineItem[] {
+  const failed = ATTENTION_STATES.has(detail.run.state.toUpperCase()) ? detail.run.error : null;
+  const items: TimelineItem[] = detail.events.map((ev) => ({
+    key: `event-${ev.seq}`,
+    stepPath: ev.stepPath,
+    name: ev.stepName,
+    kind: ev.kind,
+    status: ev.status,
+    state: inferEventState(ev.kind, ev.status),
+    branchPath: ev.kind === 'COMPENSATION' ? 'comp' : ev.branchPath,
+    durationMs: ev.durationMs,
+    payloadJson: ev.payloadJson,
+    createdAt: ev.createdAt,
+    frontier: false,
+    error: null,
+    isCompensation: ev.kind === 'COMPENSATION',
+  }));
+  for (const path of detail.replay?.resumesAt ?? []) {
+    const pending = items.find((item) => !item.isCompensation && item.stepPath === path);
+    if (pending) {
+      pending.frontier = true;
+      pending.error = failed;
+      if (failed) pending.state = 'FAILED';
+      continue;
+    }
+    const slash = path.lastIndexOf('/');
+    items.push({
+      key: `resume-${path}`,
+      stepPath: path,
+      name: path.slice(slash + 1),
+      kind: 'NEXT',
+      status: '',
+      state: failed ? 'FAILED' : TERMINAL_STATES.has(detail.run.state.toUpperCase()) ? 'CANCELLED' : 'PENDING',
+      branchPath: slash > 0 ? path.slice(0, slash) : '',
+      payloadJson: null,
+      createdAt: null,
+      frontier: true,
+      error: failed,
+      isCompensation: false,
+    });
+  }
+  return items;
+}
+
+/** The execution graph of a run: the run, each step under the one it follows, the steps it goes on at, and child runs. */
 export function buildFlowGraph(detail: FlowRunDetail): { nodes: Node<DagNodeData>[]; edges: Edge[] } {
   if (!detail) return { nodes: [], edges: [] };
-  const { run, events, children } = detail;
+  const { run, children } = detail;
   const nodes: Node<DagNodeData>[] = [];
   const edges: Edge[] = [];
 
@@ -111,48 +182,46 @@ export function buildFlowGraph(detail: FlowRunDetail): { nodes: Node<DagNodeData
 
   const childStartNodeIds: string[] = [];
 
-  for (const ev of events) {
-    const nodeId = `node-${ev.seq}`;
-    const evState = inferEventState(ev.kind, ev.status);
-    const isComp = ev.kind === 'COMPENSATION';
-    const branch = isComp ? 'comp' : ev.branchPath;
+  for (const item of buildTimeline(detail)) {
+    const nodeId = `node-${item.key}`;
+    const branch = item.branchPath;
     const parentNodeId = resolveParent(branch);
 
-    const subtitleParts: string[] = [ev.kind];
-    if (branch) subtitleParts.push(isComp ? 'saga comp' : `branch ${branch}`);
+    const subtitleParts: string[] = [item.frontier && item.kind === 'NEXT' ? 'resumes here' : item.kind];
+    if (branch) subtitleParts.push(item.isCompensation ? 'saga comp' : `branch ${branch}`);
 
     nodes.push({
       id: nodeId,
       type: 'varde',
       position: { x: 0, y: 0 },
       data: {
-        title: ev.stepName,
+        title: item.name,
         subtitle: subtitleParts.join(' · '),
-        state: evState,
-        meta: ev.durationMs ? formatDurationMs(ev.durationMs) : formatRelativeTime(ev.createdAt),
-        error: null,
-        kind: evState === 'WAITING' ? 'wait' : 'step',
+        state: item.state,
+        meta: item.durationMs
+          ? formatDurationMs(item.durationMs)
+          : item.createdAt
+            ? formatRelativeTime(item.createdAt)
+            : 'not done yet',
+        error: item.error,
+        kind: item.state === 'WAITING' || item.state === 'PENDING' ? 'wait' : 'step',
+        stepKey: item.key,
       },
     });
     edges.push({
       id: `fe-${parentNodeId}-${nodeId}`,
       source: parentNodeId,
       target: nodeId,
-      animated: evState === 'RUNNING' || evState === 'WAITING',
+      animated: item.state === 'RUNNING' || item.state === 'WAITING' || item.state === 'PENDING',
       markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15 },
       style: {
-        stroke:
-          evState === 'FAILED'
-            ? '#ef4444'
-            : isComp
-              ? '#f59e0b'
-              : 'var(--muted-foreground)',
+        stroke: item.state === 'FAILED' ? '#ef4444' : item.isCompensation ? '#f59e0b' : 'var(--muted-foreground)',
         strokeWidth: 1.5,
-        strokeDasharray: isComp ? '5 3' : undefined,
+        strokeDasharray: item.isCompensation || (item.frontier && item.kind === 'NEXT') ? '5 3' : undefined,
       },
     });
     lastOfBranch.set(branch, nodeId);
-    if (ev.kind === 'CHILD_START') childStartNodeIds.push(nodeId);
+    if (item.kind === 'CHILD_START') childStartNodeIds.push(nodeId);
   }
 
   // Hang each child run off a child-start step, in order, or off the root

@@ -1,75 +1,100 @@
 import * as React from 'react';
 import { ExternalLink, GitBranch, Undo2 } from 'lucide-react';
-import type { FlowEvent, FlowRunDetail } from '@/api/types';
-import { formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
+import type { FlowRunDetail } from '@/api/types';
+import { cn, formatDurationMs, formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DagCanvas } from '@/components/varde/DagCanvas';
 import { JsonCodeBlock } from '@/components/varde/JsonCodeBlock';
 import { StatusBadge } from '@/components/varde/StatusBadge';
-import { buildFlowGraph, runDurationMs } from './flow-model';
+import { buildFlowGraph, buildTimeline, runDurationMs, type TimelineItem } from './flow-model';
+import { FlowStepInspector } from './FlowStepInspector';
 
 /**
- * A run's execution graph, journal, children, and state and signals. Its filters start over for each run: give it
- * the run id as its key.
+ * A run's execution graph, timeline of steps, children, and state and signals. A step chosen in the graph or the timeline
+ * opens in an inspector. Its filters start over for each run: give it the run id as its key.
  */
 export function FlowRunTabs({
   detail,
   setSelectedRunId,
   setSelectedTaskId,
+  canMutate,
+  onResetToStep,
 }: {
   detail: FlowRunDetail;
   setSelectedRunId: (runId: string) => void;
   setSelectedTaskId: (taskId: number) => void;
+  canMutate: boolean;
+  onResetToStep: (stepPath: string) => void;
 }) {
   const [branchFilter, setBranchFilter] = React.useState<string>('all');
   const [kindFilter, setKindFilter] = React.useState<string>('all');
 
+  const timeline = React.useMemo(() => buildTimeline(detail), [detail]);
+  // The step the run ended at, if it ended at one, else none
+  const [selectedKey, setSelectedKey] = React.useState<string | null>(
+    () => timeline.find((item) => item.error)?.key ?? null,
+  );
+  const selected = timeline.find((item) => item.key === selectedKey) ?? null;
+
   const branches = React.useMemo(() => {
     const set = new Set<string>();
-    for (const ev of detail.events) set.add(ev.branchPath);
+    for (const item of timeline) set.add(item.branchPath);
     return Array.from(set).sort();
-  }, [detail]);
+  }, [timeline]);
 
   const eventKinds = React.useMemo(() => {
     const set = new Set<string>();
-    for (const ev of detail.events) set.add(ev.kind);
+    for (const item of timeline) set.add(item.kind);
     return Array.from(set).sort();
-  }, [detail]);
+  }, [timeline]);
 
-  const visibleEvents = React.useMemo<FlowEvent[]>(() => {
-    return detail.events.filter((ev) => {
-      if (branchFilter !== 'all' && ev.branchPath !== branchFilter) return false;
-      if (kindFilter !== 'all' && ev.kind !== kindFilter) return false;
+  const visibleItems = React.useMemo<TimelineItem[]>(() => {
+    return timeline.filter((item) => {
+      if (branchFilter !== 'all' && item.branchPath !== branchFilter) return false;
+      if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
       return true;
     });
-  }, [detail, branchFilter, kindFilter]);
+  }, [timeline, branchFilter, kindFilter]);
 
   const flowGraph = React.useMemo(() => buildFlowGraph(detail), [detail]);
   const stateEntries = Object.entries(detail.state);
+
+  const inspector = (item: TimelineItem) => (
+    <FlowStepInspector item={item} detail={detail} canMutate={canMutate} onResetToStep={onResetToStep} />
+  );
 
   return (
         <Tabs defaultValue="graph">
           <TabsList>
             <TabsTrigger value="graph">Execution graph</TabsTrigger>
-            <TabsTrigger value="timeline">Events ({detail.events.length})</TabsTrigger>
+            <TabsTrigger value="timeline">Timeline ({timeline.length})</TabsTrigger>
             <TabsTrigger value="children">Children ({detail.children.length})</TabsTrigger>
             <TabsTrigger value="state">State &amp; signals</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="graph">
+          <TabsContent value="graph" className="space-y-3">
             <DagCanvas
               rawNodes={flowGraph.nodes}
               rawEdges={flowGraph.edges}
               height="h-[460px]"
               onNodeSelect={(data) => {
-                if (data.taskId != null) {
+                if (data.stepKey) {
+                  setSelectedKey(data.stepKey);
+                } else if (data.taskId != null) {
                   setSelectedTaskId(data.taskId);
                 } else if (data.runId && data.runId !== detail.run.runId) {
                   setSelectedRunId(data.runId);
                 }
               }}
             />
+            {selected ? (
+              inspector(selected)
+            ) : (
+              <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                Choose a step to see what it read and stored.
+              </div>
+            )}
           </TabsContent>
 
           <TabsContent value="timeline" className="space-y-2">
@@ -120,41 +145,69 @@ export function FlowRunTabs({
             )}
 
             <Card>
-              <CardContent className="divide-y divide-border p-0">
-                {visibleEvents.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-muted-foreground">No events match the filter.</div>
+              <CardContent className="p-3">
+                {visibleItems.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted-foreground">No steps match the filter.</div>
                 ) : (
-                  visibleEvents.map((ev) => {
-                    const isComp = ev.kind === 'COMPENSATION';
-                    return (
-                      <div key={ev.seq} className="flex items-start justify-between gap-3 p-3 text-xs">
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              #{ev.seq}
-                              {ev.branchPath ? ` (${ev.branchPath})` : ''}
-                            </span>
-                            {isComp && <Undo2 className="h-3 w-3 text-amber-500" />}
-                            <span className="font-mono font-semibold">{ev.kind}</span>
-                            {ev.status && <StatusBadge state={ev.status} showDot={false} />}
-                            {ev.stepName && <span className="font-mono text-primary">{ev.stepName}</span>}
-                            {Boolean(ev.durationMs) && (
+                  <ol className="relative space-y-1 border-l border-border pl-4">
+                    {visibleItems.map((item) => {
+                      const open = item.key === selectedKey;
+                      return (
+                        <li key={item.key} className="relative">
+                          <span
+                            className={cn(
+                              'absolute -left-[21px] top-3 h-2.5 w-2.5 rounded-full border-2 border-card',
+                              item.state === 'FAILED'
+                                ? 'bg-red-500'
+                                : item.isCompensation
+                                  ? 'bg-amber-500'
+                                  : item.frontier
+                                    ? 'bg-primary'
+                                    : item.state === 'WAITING'
+                                      ? 'bg-amber-400'
+                                      : 'bg-teal-500',
+                            )}
+                          />
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            onClick={() => setSelectedKey(open ? null : item.key)}
+                            className={cn(
+                              'flex w-full cursor-pointer items-start justify-between gap-3 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/40',
+                              open && 'bg-muted/40',
+                            )}
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              {item.isCompensation && <Undo2 className="h-3 w-3 text-amber-500" />}
+                              <span className="font-mono font-semibold text-primary">{item.name}</span>
+                              <StatusBadge state={item.state} showDot={false} />
                               <span className="font-mono text-[10px] text-muted-foreground">
-                                {formatDurationMs(ev.durationMs)}
+                                {item.kind === 'NEXT' ? 'resumes here' : item.kind}
+                                {item.branchPath ? ` · ${item.branchPath}` : ''}
+                              </span>
+                              {Boolean(item.durationMs) && (
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  {formatDurationMs(item.durationMs)}
+                                </span>
+                              )}
+                              {item.error && (
+                                <span className="truncate font-mono text-[10px] text-red-500">{item.error}</span>
+                              )}
+                            </div>
+                            {item.createdAt && (
+                              <span
+                                className="shrink-0 font-mono text-[11px] text-muted-foreground"
+                                title={formatTimestamp(item.createdAt)}
+                              >
+                                {formatRelativeTime(item.createdAt)}
                               </span>
                             )}
-                          </div>
-                          {ev.payloadJson && <JsonCodeBlock value={ev.payloadJson} maxHeight="max-h-28" />}
-                        </div>
-                        <span
-                          className="shrink-0 font-mono text-[11px] text-muted-foreground"
-                          title={formatTimestamp(ev.createdAt)}
-                        >
-                          {formatRelativeTime(ev.createdAt)}
-                        </span>
-                      </div>
-                    );
-                  })
+                          </button>
+                          {open && <div className="pb-2 pl-2 pt-1">{inspector(item)}</div>}
+                        </li>
+                      );
+                    })}
+                  </ol>
                 )}
               </CardContent>
             </Card>

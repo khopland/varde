@@ -52,6 +52,8 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.workflow.WorkflowAdmin$StateEntry",
         "io.github.khopland.varde.workflow.WorkflowAdmin$RunQuery",
         "io.github.khopland.varde.workflow.WorkflowError",
+        "io.github.khopland.varde.workflow.ReplayResult$Problem",
+        "io.github.khopland.varde.workflow.ReplayResult$Kind",
         "io.github.khopland.varde.workflow.RunStatus",
         "io.github.khopland.varde.workflow.StepStatus",
         "io.github.khopland.varde.workflow.EventKind"
@@ -68,6 +70,8 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.FlowsUiHandler$StateDto",
         "io.github.khopland.varde.ui.FlowsUiHandler$SignalDto",
         "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$ReplayDto",
+        "io.github.khopland.varde.ui.FlowsUiHandler$SnapshotDto",
         "io.github.khopland.varde.ui.UiJson$TopicRow",
         "io.github.khopland.varde.ui.UiJson$DeadLetterRow",
         "io.github.khopland.varde.ui.UiJson$HealthDto",

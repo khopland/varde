@@ -1,5 +1,6 @@
 package io.github.khopland.varde.ui;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Arrays;
@@ -11,7 +12,10 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
+import io.github.khopland.varde.workflow.ReplayResult;
+import io.github.khopland.varde.workflow.RunSnapshot;
 import io.github.khopland.varde.workflow.RunStatus;
+import io.github.khopland.varde.workflow.SignalDelivery;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowAdmin;
 import io.github.khopland.varde.workflow.WorkflowError;
@@ -25,6 +29,7 @@ final class FlowsUiHandler implements UiEndpoint {
     private static final int MAX_RELATED = 200;
     private static final int MAX_PAYLOAD_PREVIEW_BYTES = 16 * 1024;
     private static final String RUNS = "/api/flows/runs";
+    private static final String SNAPSHOT = "/snapshot";
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final VardeWorkflows flows;
@@ -51,14 +56,36 @@ final class FlowsUiHandler implements UiEndpoint {
                 .page(call.limit(50), UiHttp.parseQueryOffset(call.query(), "offset"));
             return UiAnswer.ok(UiJson.write(admin().runs(runs).stream().map(RunDto::of).toList()));
         }
-        if (!call.path().startsWith(RUNS + "/") || call.path().indexOf('/', RUNS.length() + 1) >= 0) {
+        if (!call.path().startsWith(RUNS + "/")) {
             return null;
         }
-        UUID runId = parseUuid(call.path().substring(RUNS.length() + 1));
+        String rest = call.path().substring(RUNS.length() + 1);
+        int slash = rest.indexOf('/');
+        if (slash >= 0 && !rest.substring(slash).equals(SNAPSHOT)) {
+            return null;
+        }
+        UUID runId = parseUuid(slash < 0 ? rest : rest.substring(0, slash));
         if (runId == null) {
             return UiAnswer.error(400, "bad run id");
         }
+        if (slash >= 0) {
+            return snapshot(runId, call.user());
+        }
         return detail(runId, call.user().seesPayloads()).map(run -> UiAnswer.ok(UiJson.write(run))).orElse(UiAnswer.NOT_FOUND);
+    }
+
+    /** The run's input and journal as text, for a test of new code: payloads, so only for those who may see them. */
+    private UiAnswer snapshot(UUID runId, UiUser user) {
+        if (!user.seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        return admin().snapshot(runId).map(snapshot -> UiAnswer.ok(UiJson.write(new SnapshotDto(
+            fileName(snapshot), snapshot.text())))).orElse(UiAnswer.NOT_FOUND);
+    }
+
+    private static String fileName(RunSnapshot snapshot) {
+        String name = (snapshot.workflowName() + "-" + snapshot.businessKey()).replaceAll("[^A-Za-z0-9._-]+", "_");
+        return name.substring(0, Math.min(name.length(), 100)) + ".run";
     }
 
     /** Runs by status of every workflow that has runs, and of the registered ones that have none. */
@@ -74,16 +101,20 @@ final class FlowsUiHandler implements UiEndpoint {
         return admin.details(runId).map(run -> {
             Map<String, byte[]> payloads = showPayloads ? run.payloads() : Map.of();
             WorkflowAdmin.RunQuery children = WorkflowAdmin.RunQuery.all().parentRunId(runId).page(MAX_RELATED, 0);
+            String workflow = run.run().workflowName();
+            ReplayResult replay = admin.replay(runId).orElse(null);
             return new RunDetailDto(RunDto.of(run.run()), text(payloads, "input", null), text(payloads, "output", null),
-                run.journal().stream().limit(MAX_JOURNAL).map(e -> new JournalDto(branchOf(e.stepPath()), e.kind().name(),
-                    e.name(), e.status().name(), e.durationMs(), text(payloads, "step/" + e.stepPath(), e.contentType()),
-                    e.createdAt())).toList(),
+                run.journal().stream().limit(MAX_JOURNAL).map(e -> new JournalDto(e.stepPath(), branchOf(e.stepPath()),
+                    e.kind().name(), e.name(), e.status().name(), e.durationMs(),
+                    text(payloads, "step/" + e.stepPath(), e.contentType()), e.createdAt())).toList(),
                 run.state().stream().map(s -> new StateDto(s.stateKey(),
                     text(payloads, "state/" + s.stateKey(), s.contentType()), s.updatedAt())).toList(),
                 run.signals().stream().limit(MAX_RELATED).map(s -> new SignalDto(s.id(), s.signalName(), s.dedupKey(),
                     text(payloads, "signal/" + s.id(), s.contentType()), s.receivedAt(), s.consumedAt(), s.consumedStepPath()))
                     .toList(),
-                admin.runs(children).stream().map(RunDto::of).toList());
+                admin.runs(children).stream().map(RunDto::of).toList(),
+                admin.signalNames(workflow).orElse(List.of()),
+                replay == null ? null : new ReplayDto(replay.resumesAt(), replay.patches(), replay.problems()));
         });
     }
 
@@ -120,6 +151,11 @@ final class FlowsUiHandler implements UiEndpoint {
                 case "rerun" -> updated(admin.rerunFromStart(runId));
                 case "terminate" -> updated(admin.terminate(runId, call.reason()));
                 case "cancel" -> updated(admin.cancel(runId, call.reason()));
+                case "reset" -> {
+                    String step = call.param("step");
+                    yield step == null ? UiAnswer.error(400, "step is required") : updated(admin.resetToStep(runId, step));
+                }
+                case "signal" -> signal(admin, runId, call);
                 default -> null;
             };
         } catch (IllegalStateException e) {
@@ -127,6 +163,22 @@ final class FlowsUiHandler implements UiEndpoint {
                 throw e;
             }
             return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "business_key_in_use"));
+        }
+    }
+
+    /** Sends the signal that {@code name} names, with the body as its payload: none if the body is empty. */
+    private static UiAnswer signal(WorkflowAdmin admin, UUID runId, UiCall call) {
+        String name = call.param("name");
+        if (name == null) {
+            return UiAnswer.error(400, "name is required");
+        }
+        String body = call.body();
+        try {
+            SignalDelivery delivery = admin.signal(runId, name.strip(),
+                body == null || body.isBlank() ? null : body.getBytes(StandardCharsets.UTF_8), call.param("dedupKey"));
+            return UiAnswer.done("delivery", delivery.name());
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_signal"));
         }
     }
 
@@ -158,14 +210,21 @@ final class FlowsUiHandler implements UiEndpoint {
         }
     }
 
-    record JournalDto(String branchPath, String kind, String name, String status, int durationMs, @Nullable String payloadText,
-                      Instant createdAt) {}
+    record JournalDto(String stepPath, String branchPath, String kind, String name, String status, int durationMs,
+                      @Nullable String payloadText, Instant createdAt) {}
 
     record StateDto(String key, @Nullable String payloadText, Instant updatedAt) {}
 
     record SignalDto(long id, String name, @Nullable String dedupKey, @Nullable String payloadText, Instant receivedAt,
                      @Nullable Instant consumedAt, @Nullable String consumedStepPath) {}
 
+    /** Where the run would go on with the code of this node, and what of its journal that code does not fit. */
+    record ReplayDto(List<String> resumesAt, Map<String, Boolean> patches, List<ReplayResult.Problem> problems) {}
+
+    record SnapshotDto(String fileName, String snapshot) {}
+
+    /** {@code signalNames} are those the workflow waits for; {@code replay} is null if this node does not have it. */
     record RunDetailDto(RunDto run, @Nullable String inputText, @Nullable String outputText, List<JournalDto> journal,
-                        List<StateDto> state, List<SignalDto> signals, List<RunDto> children) {}
+                        List<StateDto> state, List<SignalDto> signals, List<RunDto> children, List<String> signalNames,
+                        @Nullable ReplayDto replay) {}
 }

@@ -3,6 +3,7 @@ package io.github.khopland.varde.recurring;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -89,6 +90,27 @@ class CronExpressionTest {
             "nightly", "reports", TypeRef.of(String.class), "nightly", "p", Map.of("a", "b"),
             CronExpression.parse("0 4 * * *"), null, ZoneId.of("Europe/Oslo"));
         assertThat(first).isNotEqualTo(other);
+    }
+
+    /** On 25 October 2026 the clock in Oslo goes from 03:00 back to 02:00, at 01:00 UTC. */
+    @ParameterizedTest
+    @CsvSource({
+        "'*/15 * * * *', 2026-10-25T00:45:00Z, 2026-10-25T01:00:00Z 2026-10-25T01:15:00Z 2026-10-25T01:30:00Z 2026-10-25T01:45:00Z 2026-10-25T02:00:00Z",
+        "'*/15 * * * *', 2026-10-25T01:29:59Z, 2026-10-25T01:30:00Z",
+        "'0 * * * *',    2026-10-24T23:30:00Z, 2026-10-25T00:00:00Z 2026-10-25T01:00:00Z 2026-10-25T02:00:00Z",
+        "'*/30 2 * * *', 2026-10-24T22:00:00Z, 2026-10-25T00:00:00Z 2026-10-25T00:30:00Z 2026-10-25T01:00:00Z 2026-10-25T01:30:00Z 2026-10-26T01:00:00Z",
+        "'30 2 * * *',   2026-10-24T22:00:00Z, 2026-10-25T00:30:00Z 2026-10-26T01:30:00Z",
+        "'30 2 * * *',   2026-10-25T01:10:00Z, 2026-10-26T01:30:00Z",
+        "'0 * * * 1',    2026-10-25T00:00:00Z, 2026-10-25T23:00:00Z",
+    })
+    void frequentSchedulesGoOnWhenTheClocksGoBackAndFixedTimesFireOnce(String expression, Instant after, String fires) {
+        Instant last = after;
+        List<Instant> next = new ArrayList<>();
+        for (int i = fires.split(" ").length; i > 0; i--) {
+            last = CronExpression.parse(expression).nextAfter(last, ZoneId.of("Europe/Oslo"));
+            next.add(last);
+        }
+        assertThat(next).isEqualTo(Arrays.stream(fires.split(" ")).map(Instant::parse).toList());
     }
 
     private static Instant next(String expression) {

@@ -93,6 +93,8 @@ API is smaller, and the sections below say what replaces what is gone.
   put back without using up an attempt, so that a rolling deploy can push payloads that the old nodes can't read, and after
   that it fails like after any other exception. Use `deadLetterAt(UnreadablePayloadException.class)` in the topic's retry
   policy for how it was. See [tasks](docs/tasks.md#decisions).
+- **Breaking:** when clocks go back, a cron schedule whose minute or hour starts with `*`, such as `*/10 * * * *`, fires in
+  the repeated hour too. It used to stop for an hour. Schedules at a fixed time still fire once.
 - **Breaking:** `Varde.Builder.maxDbInFlight` is no more than the size of a smaller HikariCP pool unless you set it, and
   `VardeProperties.getMaxDbInFlight()` is null then. It used to be 16, also with a pool of 10, and workers then waited for
   connections until they timed out.

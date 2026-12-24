@@ -25,7 +25,9 @@ import org.jspecify.annotations.Nullable;
  *   <li>A day that no selected month has, such as {@code 0 0 31 2 *}, is rejected by {@link #parse}.</li>
  *   <li>When both {@code dayOfMonth} and {@code dayOfWeek} are restricted (neither is {@code *}),
  *       standard Vixie OR semantics apply (matches if either field matches).</li>
- *   <li>DST fall-back overlaps fire once at the earlier offset (never twice).</li>
+ *   <li>When the clocks go back, an expression whose minute or hour starts with {@code *}, such as
+ *       {@code *}{@code /15 * * * *}, goes on through the repeated hour. One with a fixed time, such as
+ *       {@code 30 2 * * *}, fires once, the first time that the clock shows it (Vixie behavior).</li>
  *   <li>DST spring-forward gaps fire once at the post-transition instant (Vixie behavior).</li>
  * </ul>
  */
@@ -39,6 +41,8 @@ public final class CronExpression {
     private final BitSet daysOfWeek;
     private final boolean domWildcard;
     private final boolean dowWildcard;
+    /** Whether it fires both times when the clock shows an hour twice. */
+    private final boolean repeats;
 
     private CronExpression(
         String expression,
@@ -48,7 +52,8 @@ public final class CronExpression {
         BitSet months,
         BitSet daysOfWeek,
         boolean domWildcard,
-        boolean dowWildcard
+        boolean dowWildcard,
+        boolean repeats
     ) {
         this.expression = expression;
         this.minutes = minutes;
@@ -58,6 +63,7 @@ public final class CronExpression {
         this.daysOfWeek = daysOfWeek;
         this.domWildcard = domWildcard;
         this.dowWildcard = dowWildcard;
+        this.repeats = repeats;
     }
 
     public static CronExpression parse(String expression) {
@@ -79,7 +85,8 @@ public final class CronExpression {
             throw new IllegalArgumentException("Cron expression never matches: no selected month has day "
                 + doms.nextSetBit(0) + ": " + expression);
         }
-        return new CronExpression(trimmed, mins, hrs, doms, mons, dows, domWildcard, dowWildcard);
+        boolean repeats = parts[0].startsWith("*") || parts[1].startsWith("*");
+        return new CronExpression(trimmed, mins, hrs, doms, mons, dows, domWildcard, dowWildcard, repeats);
     }
 
     private static boolean anyDateExists(BitSet daysOfMonth, BitSet months) {
@@ -93,13 +100,15 @@ public final class CronExpression {
 
     /**
      * Two expressions are equal when they select the same minutes, hours, days of month, months and days of week,
-     * and restrict the same day fields: {@code 0 0 * * 0} equals {@code 0 0 * * 7}, and spacing does not matter.
+     * restrict the same day fields and treat a repeated hour alike: {@code 0 0 * * 0} equals {@code 0 0 * * 7}, and
+     * spacing does not matter.
      */
     @Override
     public boolean equals(@Nullable Object o) {
         return this == o || (o instanceof CronExpression other
             && domWildcard == other.domWildcard
             && dowWildcard == other.dowWildcard
+            && repeats == other.repeats
             && minutes.equals(other.minutes)
             && hours.equals(other.hours)
             && daysOfMonth.equals(other.daysOfMonth)
@@ -109,7 +118,7 @@ public final class CronExpression {
 
     @Override
     public int hashCode() {
-        return Objects.hash(minutes, hours, daysOfMonth, months, daysOfWeek, domWildcard, dowWildcard);
+        return Objects.hash(minutes, hours, daysOfMonth, months, daysOfWeek, domWildcard, dowWildcard, repeats);
     }
 
     /** The expression as parsed, trimmed. */
@@ -123,6 +132,30 @@ public final class CronExpression {
         Objects.requireNonNull(after, "after");
         Objects.requireNonNull(zone, "zone");
         ZoneRules rules = zone.getRules();
+        Instant next = nextOnce(after, zone, rules);
+        Instant repeated = repeats ? nextRepeated(after, next, rules) : null;
+        return repeated != null ? repeated : next;
+    }
+
+    /** The first match between {@code after} and {@code before} in an hour that the clock showed for the second time. */
+    private @Nullable Instant nextRepeated(Instant after, Instant before, ZoneRules rules) {
+        ZoneOffsetTransition last = rules.previousTransition(before);
+        if (last == null || !last.isOverlap()) {
+            return null;
+        }
+        ZoneOffset offset = last.getOffsetAfter();
+        LocalDateTime from = last.getInstant().isAfter(after) ? last.getDateTimeAfter()
+            : LocalDateTime.ofInstant(after, offset).truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
+        for (LocalDateTime time = from; time.isBefore(last.getDateTimeBefore()); time = time.plusMinutes(1)) {
+            if (months.get(time.getMonthValue()) && matchesDay(time) && hours.get(time.getHour()) && minutes.get(time.getMinute())) {
+                return time.toInstant(offset);
+            }
+        }
+        return null;
+    }
+
+    /** The next match if the clock never showed an hour twice: a time in such an hour counts the first time only. */
+    private Instant nextOnce(Instant after, ZoneId zone, ZoneRules rules) {
         ZonedDateTime afterZdt = after.atZone(zone);
         // Start from the wall-clock minute following `after` (or `after`'s minute if sub-minute truncated)
         LocalDateTime cursor = afterZdt.toLocalDateTime().truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
@@ -150,7 +183,7 @@ public final class CronExpression {
             if (resolved.isAfter(after)) {
                 return resolved;
             }
-            // During DST fall-back overlap, the canonical (earlier-offset) firing already passed -> advance
+            // The first time that the clock showed it has passed
             cursor = cursor.plusMinutes(1);
         }
         throw new IllegalStateException("No matching execution time within 8 years for cron: " + expression);
@@ -176,7 +209,7 @@ public final class CronExpression {
      * Resolves a local wall-clock time to its single canonical firing {@link Instant}:
      * <ul>
      *   <li>Normal time: exact offset.</li>
-     *   <li>DST fall-back overlap: earlier offset (fires once, never twice).</li>
+     *   <li>DST fall-back overlap: earlier offset.</li>
      *   <li>DST spring-forward gap: post-transition instant (Vixie behavior).</li>
      * </ul>
      */

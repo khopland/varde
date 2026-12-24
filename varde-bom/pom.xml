@@ -103,6 +103,16 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-opentelemetry</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-kotlin</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-resilience</artifactId>
         <version>${project.version}</version>
       </dependency>

@@ -31,6 +31,29 @@ TopicHandlers orderHandlers(OrderService orders) {
 }
 ```
 
+### Methods as handlers
+
+With Spring, a method of a bean can be the handler of a topic. The topic is still a `TopicSpec` interface, which names
+it and gives the type of its payload, so producers push to it as to any other:
+
+```java
+interface SendWelcomeEmail extends TopicSpec<Signup> {}
+
+@Service
+class Emails {
+    @VardeTask(SendWelcomeEmail.class)
+    @Transactional
+    void sendWelcome(Signup signup) { ... }
+}
+
+varde.push(SendWelcomeEmail.class, signup.userId(), signup);
+```
+
+The method takes the payload, the `Task`, both or neither, and returns nothing, which succeeds, or a `Decision`. What it
+throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. The topic's
+options come from `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than
+the payload's, fails the start. For options in code, batches and pipelines, write a handler class.
+
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
 and leaves queued tasks on the old one. Put `@VardeName("...")` on anything you run in production.
@@ -317,6 +340,20 @@ RecurringSchedule<String> nightlyDigest() {
         "0 3 * * *", ZoneId.of("Europe/Oslo"));
 }
 ```
+
+With Spring, `@VardeScheduled` runs a method of a bean on a schedule, once per time in the whole cluster:
+
+```java
+@VardeScheduled(cron = "0 7 * * 1-5", zone = "Europe/Oslo")
+void sendDailyDigest() { ... }
+
+@VardeScheduled(name = "refresh-rates", fixedRate = "${rates.refresh:15m}")
+void refreshRates() { ... }
+```
+
+Each such method has a topic `scheduled.<name>` of its own, with the default options and retries. The name is by default
+the bean's class and the method, such as `report-service.send-daily-digest`; give one that stays put with `name`, since
+a new name starts a new schedule. The method takes nothing or the `Task`.
 
 `RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields. A time skipped by a
 daylight-saving change fires once after the change. When clocks go back, a time in the repeated hour fires once, such as

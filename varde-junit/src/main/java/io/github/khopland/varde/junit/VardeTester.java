@@ -29,6 +29,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.function.Executable;
 
 /**
  * Deterministic test helpers for one or more {@link Varde} engines sharing a Postgres database:
@@ -40,7 +41,8 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@link #claimOnly(Class)} and {@link #drainOnly(Class)} hold back all other topics
  *       in memory so tests can verify one hop of a multi-topic pipeline in isolation.</li>
  *   <li>{@link #deliverTwice(Class)} simulates a pre-commit crash (rolling back completion,
- *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery.</li>
+ *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery;
+ *       {@link #assertIdempotent(Class, String, Object, Executable)} does it for one task and checks its effects.</li>
  *   <li>{@link #pushed(Class)}, {@link #assertPushed(Class, int)}, and
  *       {@link #assertNothingPushed(Class)} assert on committed pushes (direct and staged).</li>
  *   <li>{@link #step(Class)} runs exactly one claimed batch; {@link #failNext} fails the next
@@ -447,6 +449,81 @@ public final class VardeTester implements AutoCloseable {
         for (VardeEngine engine : engines) {
             engine.testHooks().setLoseCommitPredicate(predicate);
         }
+    }
+
+    /**
+     * Pushes task {@code identifier} on {@code topic}, crashes it just before its first commit and delivers it again, as
+     * {@link #deliverTwice(Class)} does for one task: the handler runs twice with the same {@link Task#idempotencyKey()},
+     * and only the second run's commit, {@code onCommit} hooks and pushes take effect. Then it drains the topic, so check
+     * your own side effects afterwards, or use {@link #assertIdempotent(TaskDraft, Executable)}.
+     *
+     * @return the task, which succeeded
+     * @throws AssertionError if the push was deduplicated or coalesced, the task never reached its commit, or it did not
+     *     succeed in the end
+     */
+    public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(
+        Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload
+    ) {
+        return runWithSimulatedCrashBeforeCommit(TaskDraft.of(topic, identifier, payload));
+    }
+
+    /** Like {@link #runWithSimulatedCrashBeforeCommit(Class, String, Object)}, for a draft with options of its own. */
+    public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(TaskDraft<T> draft) {
+        Objects.requireNonNull(draft, "draft");
+        String topic = draft.topicName();
+        boolean alreadyTwice = !deliverTwiceTopics.add(topic);
+        updateLoseCommitPredicate();
+        PushResult pushed;
+        try {
+            pushed = engines.getFirst().push(draft);
+            if (pushed.status() != PushResult.Status.ENQUEUED) {
+                throw new AssertionError("Task '" + draft.identifier() + "' on '" + topic + "' was " + pushed.status()
+                    + " with a task that was there already, so it can't be checked for idempotency; push a new identifier");
+            }
+            drain(topic);
+        } finally {
+            if (!alreadyTwice) {
+                deliverOnce(topic);
+            }
+        }
+        VardeAdmin.TaskSummary task = task(topic, draft.identifier());
+        if (!alreadyLostTaskIds.contains(pushed.taskId())) {
+            throw new AssertionError("Task '" + draft.identifier() + "' on '" + topic + "' never reached its commit, so "
+                + "no crash could be simulated; it is " + task.state()
+                + (task.lastError() != null ? " (lastError=" + task.lastError() + ")" : ""));
+        }
+        return assertState(topic, draft.identifier(), "succeeded");
+    }
+
+    /**
+     * Runs task {@code identifier} as {@link #runWithSimulatedCrashBeforeCommit(Class, String, Object)} does, and then
+     * {@code check}, which should assert that the task's effects happened once, for example that one row was written or
+     * one email sent. A failure of {@code check} says that the handler is not idempotent.
+     *
+     * {@snippet :
+     * tester.assertIdempotent(ChargeHandler.class, "order-42", charge,
+     *     () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
+     * }
+     */
+    public <T> VardeAdmin.TaskSummary assertIdempotent(
+        Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload, Executable check
+    ) {
+        return assertIdempotent(TaskDraft.of(topic, identifier, payload), check);
+    }
+
+    /** Like {@link #assertIdempotent(Class, String, Object, Executable)}, for a draft with options of its own. */
+    public <T> VardeAdmin.TaskSummary assertIdempotent(TaskDraft<T> draft, Executable check) {
+        Objects.requireNonNull(check, "check");
+        VardeAdmin.TaskSummary task = runWithSimulatedCrashBeforeCommit(draft);
+        try {
+            check.execute();
+        } catch (Throwable failure) {
+            AssertionError error = new AssertionError("Task '" + draft.identifier() + "' on '" + draft.topicName()
+                + "' is not idempotent: after a crash just before its commit and a second delivery, " + failure.getMessage(),
+                failure);
+            throw error;
+        }
+        return task;
     }
 
     // ---------------------------------------------------------------------------------------------

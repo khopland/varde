@@ -410,6 +410,34 @@ An observer of your own can't disturb what it observes: what it throws is logged
 `Varde.close()` can be followed by `start()`, and so can a Spring context's `stop()`, such as when CRaC takes a checkpoint: the
 node then starts again under a new id, with its feeds, schedules, workflows and dashboard.
 
+## Tracing with OpenTelemetry (`varde-opentelemetry`)
+
+> **Experimental.** See [experimental modules](../README.md#experimental-modules).
+
+`varde-opentelemetry` traces Varde with nothing but `opentelemetry-api`, for applications that use OpenTelemetry without
+Micrometer, such as with the Java agent:
+
+```java
+Varde varde = Varde.builder(ds)
+    .observer(OpenTelemetryVardeObserver.create(GlobalOpenTelemetry.get()))
+    .build();
+```
+
+With Spring, the starter registers it when there is an `OpenTelemetry` bean. Where Micrometer Observation already sends
+Varde's spans to the same backend, turn one off, for example with `varde.opentelemetry.enabled=false`.
+
+| Span | Kind | When |
+|---|---|---|
+| `push orders` | `PRODUCER` | A push, as a child of what was current |
+| `process orders` | `CONSUMER` | A task, as a child of its push, or a batch with a link to each task's push |
+| The step's name | `INTERNAL` | A named `Pipeline` step, inside the task's span |
+
+Spans have `messaging.system=varde`, `messaging.destination.name`, `messaging.operation.name` and `.type`, and a task's
+also `messaging.message.id`, `varde.task.identifier` and `varde.task.failures`. A failure marks the span as an error. The
+push stores the trace's context, as W3C `traceparent`, `tracestate` and `baggage` or what your propagators write, in the
+task's `system_meta`, so the handler continues the producer's trace on whichever node runs it. A task whose `system_meta`
+has none continues the `traceparent` in its headers, which a system outside Varde may set.
+
 ## Indexes
 
 Varde does not rebuild its indexes. After a large backlog has drained, those on `varde.run_queue` keep their size until

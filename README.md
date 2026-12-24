@@ -111,6 +111,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
+| [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers, pipelines and workflows, and `suspend` handlers (`varde-kotlin`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
@@ -127,6 +128,8 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-spring-boot-starter` | Auto-configuration, `@Transactional` pushes, health and `@VardeTest` |
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
+| `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
+| `varde-kotlin` | Reified pushes, builders and `suspend` handlers for Kotlin ([experimental](#experimental-modules)) |
 | `varde-workflow` | Durable workflows ([experimental](#experimental-modules)) |
 | `varde-feed` | Durable feed reading and publishing, with SQL sources built in ([experimental](#experimental-modules)) |
 | `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits ([experimental](#experimental-modules)) |
@@ -137,9 +140,9 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 ### Experimental modules
 
-`varde-workflow` and the `varde-feed` modules are experimental. They are tested like the rest and fine to try, but their
-API and behaviour may change in any release, also after 1.0, until they lose this label. The [changelog](CHANGELOG.md)
-says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
+`varde-workflow`, the `varde-feed` modules, `varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like
+the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
+label. The [changelog](CHANGELOG.md) says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
 queue itself does not depend on them.
 
 ## Contributing

@@ -1,0 +1,237 @@
+package io.github.khopland.varde.spring;
+
+import java.lang.annotation.Annotation;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.time.Duration;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeSetupException;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.SpecResolver;
+
+import org.jspecify.annotations.Nullable;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.convert.DurationStyle;
+import org.springframework.context.EmbeddedValueResolverAware;
+import org.springframework.core.MethodIntrospector;
+import org.springframework.core.ResolvableType;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.annotation.AnnotationUtils;
+import org.springframework.util.ClassUtils;
+import org.springframework.util.ReflectionUtils;
+import org.springframework.util.StringValueResolver;
+
+/**
+ * Finds the {@link VardeTask} and {@link VardeScheduled} methods of beans as they are made, and turns them into handlers
+ * that {@link VardeAutoConfiguration} registers on {@link Varde} together with the handler beans.
+ */
+final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResolverAware {
+
+    static final String SCHEDULED_TOPIC_PREFIX = "scheduled.";
+    private static final String SCHEDULER = "io.github.khopland.varde.recurring.VardeScheduler";
+    private static final Pattern WORD = Pattern.compile("(?<=[\\p{Ll}\\d])(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})|[_$]+");
+    private static final List<Class<? extends Annotation>> ANNOTATIONS =
+        List.of(VardeTask.class, VardeScheduled.class);
+
+    /** A {@link VardeScheduled} method, without the types of {@code varde-recurring}, which may be missing. */
+    record ScheduledMethod(String name, String topicName, @Nullable String cron, @Nullable Duration interval, ZoneId zone) {}
+
+    private final Set<Class<?>> plain = ConcurrentHashMap.newKeySet();
+    private final List<TopicSpec<?>> handlers = new CopyOnWriteArrayList<>();
+    private final List<InternalTopic<Void>> scheduledTopics = new CopyOnWriteArrayList<>();
+    private final List<ScheduledMethod> schedules = new CopyOnWriteArrayList<>();
+    private volatile boolean registered;
+    private @Nullable StringValueResolver values;
+
+    @Override
+    public void setEmbeddedValueResolver(StringValueResolver resolver) {
+        this.values = resolver;
+    }
+
+    @Override
+    public Object postProcessAfterInitialization(Object bean, String beanName) {
+        Class<?> type = AopUtils.getTargetClass(bean);
+        if (plain.contains(type) || !AnnotationUtils.isCandidateClass(type, ANNOTATIONS)) {
+            return bean;
+        }
+        Map<Method, VardeTask> tasks = MethodIntrospector.selectMethods(type,
+            (MethodIntrospector.MetadataLookup<VardeTask>) m -> AnnotatedElementUtils.findMergedAnnotation(m, VardeTask.class));
+        Map<Method, VardeScheduled> scheduled = MethodIntrospector.selectMethods(type,
+            (MethodIntrospector.MetadataLookup<VardeScheduled>) m -> AnnotatedElementUtils.findMergedAnnotation(m, VardeScheduled.class));
+        if (tasks.isEmpty() && scheduled.isEmpty()) {
+            plain.add(type);
+            return bean;
+        }
+        if (registered) {
+            throw new VardeSetupException("Bean '" + beanName + "' has @VardeTask or @VardeScheduled methods, but was made after "
+                + "Varde had registered its handlers, so they would never run.", "Make it a singleton that is not lazy.");
+        }
+        for (Map.Entry<Method, VardeTask> entry : tasks.entrySet()) {
+            if (scheduled.containsKey(entry.getKey())) {
+                throw setupError(entry.getKey(), "has both @VardeTask and @VardeScheduled", "Keep one of them.");
+            }
+            handlers.add(taskHandler(bean, entry.getKey(), entry.getValue().value()));
+        }
+        for (Map.Entry<Method, VardeScheduled> entry : scheduled.entrySet()) {
+            addSchedule(bean, type, entry.getKey(), entry.getValue());
+        }
+        return bean;
+    }
+
+    /** Registers what was found so far on {@code varde}; later beans with such methods fail. */
+    void registerOn(Varde varde) {
+        registered = true;
+        if (!schedules.isEmpty() && !ClassUtils.isPresent(SCHEDULER, VardeMethodHandlers.class.getClassLoader())) {
+            throw new VardeSetupException("@VardeScheduled methods need varde-recurring, which is not on the class path: "
+                + schedules.stream().map(ScheduledMethod::name).toList() + ".", "Add io.github.khopland.varde:varde-recurring.");
+        }
+        handlers.forEach(varde::register);
+        scheduledTopics.forEach(varde::registerInternal);
+    }
+
+    List<ScheduledMethod> schedules() {
+        return List.copyOf(schedules);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static TopicSpec<?> taskHandler(Object bean, Method method, Class<? extends TopicSpec<?>> topic) {
+        Class<?> payload = payloadClass(method, topic);
+        Invoker invoker = invoker(bean, method, payload, "@VardeTask(" + topic.getSimpleName() + ")");
+        return TopicHandler.forTopic((Class) topic, (TaskHandler) invoker::call);
+    }
+
+    private void addSchedule(Object bean, Class<?> type, Method method, VardeScheduled annotation) {
+        String name = resolve(annotation.name());
+        if (name.isEmpty()) {
+            name = kebab(ClassUtils.getUserClass(type).getSimpleName()) + "." + kebab(method.getName());
+        }
+        String cron = resolve(annotation.cron());
+        String rate = resolve(annotation.fixedRate());
+        if (cron.isEmpty() == rate.isEmpty()) {
+            throw setupError(method, "needs either cron or fixedRate in @VardeScheduled", "Set exactly one of them.");
+        }
+        Duration interval;
+        ZoneId zone;
+        try {
+            interval = rate.isEmpty() ? null : DurationStyle.detectAndParse(rate);
+            zone = ZoneId.of(resolve(annotation.zone()));
+        } catch (RuntimeException e) {
+            throw new VardeSetupException("@VardeScheduled on " + describe(method) + " has a fixedRate or zone that can't be read: "
+                + e.getMessage() + ".", "Write a duration such as 15m or PT15M, and a zone such as UTC or Europe/Oslo.", e);
+        }
+        String topicName = SCHEDULED_TOPIC_PREFIX + name;
+        Invoker invoker = invoker(bean, method, null, "@VardeScheduled");
+        scheduledTopics.add(InternalTopic.configured(topicName, TypeRef.of(Void.class), _ -> {}, invoker::call));
+        schedules.add(new ScheduledMethod(name, topicName, cron.isEmpty() ? null : cron, interval, zone));
+    }
+
+    private String resolve(String value) {
+        StringValueResolver resolver = values;
+        String resolved = resolver == null || value.isEmpty() ? value : resolver.resolveStringValue(value);
+        return resolved == null ? "" : resolved.strip();
+    }
+
+    /** The class of the topic's payload, which the method must take if it takes a payload. */
+    private static Class<?> payloadClass(Method method, Class<? extends TopicSpec<?>> topic) {
+        try {
+            TypeRef<?> type = SpecResolver.resolveTopicRaw(topic).payloadType();
+            return ResolvableType.forType(type.type()).toClass();
+        } catch (IllegalArgumentException e) {
+            throw new VardeSetupException("@VardeTask on " + describe(method) + " names " + topic.getName()
+                + ", which is not a topic: " + e.getMessage() + ".", "Name an interface that extends TopicSpec<Payload>.", e);
+        }
+    }
+
+    /**
+     * Works out what to pass to {@code method}: the task where it takes a {@link Task}, and the payload elsewhere, which is
+     * not allowed when {@code payload} is null.
+     */
+    private static Invoker invoker(Object bean, Method method, @Nullable Class<?> payload, String what) {
+        if (Modifier.isStatic(method.getModifiers())) {
+            throw setupError(method, "is static, but has " + what, "Make it an instance method.");
+        }
+        Class<?> returns = method.getReturnType();
+        if (returns != void.class && returns != Void.class && !Decision.class.isAssignableFrom(returns)) {
+            throw setupError(method, "returns " + returns.getSimpleName() + ", but has " + what, "Return void or a Decision.");
+        }
+        Class<?>[] parameters = method.getParameterTypes();
+        List<Boolean> isTask = new ArrayList<>(parameters.length);
+        int payloads = 0;
+        for (int i = 0; i < parameters.length; i++) {
+            isTask.add(Task.class.isAssignableFrom(parameters[i]));
+            if (isTask.get(i)) {
+                continue;
+            }
+            payloads++;
+            if (payload == null) {
+                throw setupError(method, "takes a " + parameters[i].getSimpleName() + ", but has " + what
+                    + ", whose tasks have no payload", "Take nothing, or the Task.");
+            }
+            if (!ClassUtils.isAssignable(parameters[i], payload)) {
+                throw setupError(method, "takes a " + parameters[i].getSimpleName() + ", but the payload of its topic is a "
+                    + payload.getSimpleName(), "Take the payload's type, or the Task.");
+            }
+        }
+        if (payloads > 1 || parameters.length - payloads > 1) {
+            throw setupError(method, "takes more than one payload or task", "Take at most the payload and the Task.");
+        }
+        Method invocable = AopUtils.selectInvocableMethod(method, bean.getClass());
+        ReflectionUtils.makeAccessible(invocable);
+        return new Invoker(bean, invocable, List.copyOf(isTask));
+    }
+
+    /** Calls {@code method}, passing the task where {@code isTask} is true and the payload elsewhere. */
+    private record Invoker(Object bean, Method method, List<Boolean> isTask) {
+        Decision call(Task<?> task) throws Exception {
+            @Nullable Object[] arguments = new Object[isTask.size()];
+            for (int i = 0; i < arguments.length; i++) {
+                arguments[i] = isTask.get(i) ? task : task.payload();
+            }
+            Object result;
+            try {
+                result = method.invoke(bean, arguments);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception exception) {
+                    throw exception;
+                }
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                throw e;
+            }
+            return result instanceof Decision decision ? decision : Decision.success();
+        }
+    }
+
+    private static String kebab(String name) {
+        String words = WORD.matcher(name).replaceAll("-");
+        return (words.startsWith("-") ? words.substring(1) : words).toLowerCase(Locale.ROOT);
+    }
+
+    private static String describe(Method method) {
+        return ClassUtils.getUserClass(method.getDeclaringClass()).getSimpleName() + "." + method.getName();
+    }
+
+    private static VardeSetupException setupError(Method method, String problem, String action) {
+        return new VardeSetupException(describe(method) + " " + problem + ".", action);
+    }
+}

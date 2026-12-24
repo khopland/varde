@@ -1,0 +1,110 @@
+# Kotlin (`varde-kotlin`)
+
+> **Experimental.** The API of this module may change in any release; see
+> [experimental modules](../README.md#experimental-modules).
+
+`varde-kotlin` makes Varde read like Kotlin. It adds nothing to `varde-core`: it is extension functions and builders over
+the Java API, so everything else in these guides holds. Add it next to `varde-core` or the starter:
+
+```xml
+<dependency>
+  <groupId>io.github.khopland.varde</groupId>
+  <artifactId>varde-kotlin</artifactId>
+</dependency>
+```
+
+## Pushing
+
+```kotlin
+interface Orders : TopicSpec<Order>
+
+varde.push<Orders>("order-42", order)      // the topic as a type argument
+varde.push(Orders::class, "order-42", order) // the same, and the compiler checks the payload's type
+varde.push<Recalculate>("customer-7")        // a topic without payload
+varde.replace<Orders>("order-42", changed)
+varde.coalesce<Orders>("order-42", order)
+```
+
+Kotlin can't tell the type of the payload from a type argument alone, so `push<Orders>` checks it when it runs and throws
+`IllegalArgumentException` for a payload of another type. Inside a handler, `task.push<Shipments>(id, payload)` and
+`task.sameKey<Shipments>(payload)` push when the task commits.
+
+## Handlers
+
+```kotlin
+val orders = topicHandler(Orders::class, { concurrency(8) }) { task ->
+    fulfil(task.payload()!!)
+    Decision.success()
+}
+```
+
+A handler whose code suspends:
+
+```kotlin
+val orders = suspendHandler(Orders::class) { task ->
+    val customer = async { customers.find(task.payload()!!.customerId) }
+    shipping.ship(task.payload()!!, customer.await())
+    Decision.success()
+}
+
+class ShipOrderHandler(private val shipping: ShippingClient) : SuspendTopicHandler<Order>() {
+    override suspend fun handleSuspending(task: Task<Order>): Decision {
+        shipping.ship(task.payload()!!)
+        return Decision.success()
+    }
+}
+```
+
+Varde runs each task on a virtual thread of its own. A suspend handler runs in `runBlocking` on that thread, so a
+suspension parks only the virtual thread, coroutines that the handler starts end before the task does, and the task ends
+as the handler returns or throws. `withContext(Dispatchers.IO)` and others work as anywhere. The optional `context`
+argument, or `coroutineContext` in a `SuspendTopicHandler`, adds elements such as a `CoroutineName`. Register them as
+beans or with `Varde.Builder.handler(...)`, as any [handler](tasks.md#handlers).
+
+## Pipelines
+
+```kotlin
+val invoices = pipeline(Invoices::class) {
+    configure { batchSize(100) }
+    skipIf("paid") { task, _ -> ledger.isPaid(task.identifier()) }
+    step("charge") { task, _ -> payments.charge(task.payload()!!); Decision.success() }
+    suspendStep("notify", concurrency = 8) { task, _ -> mail.send(task.payload()!!); Decision.success() }
+    each("receipt") { task, _ -> task.push<Receipts>(task.identifier(), receiptOf(task)) }
+}
+```
+
+`suspendStep` with a `concurrency` above 1 runs that many tasks of a batch at the same time, each on a virtual thread of
+its own. `java { ... }` gives the Java `Pipeline.TopicBuilder` for what the builder lacks, such as `prefetch` and batch
+steps. See [pipelines](pipelines.md).
+
+## Workflows
+
+With `varde-workflow` on the class path:
+
+```kotlin
+interface Greeting : WorkflowSpec<String, String>
+
+val greeting = workflow(Greeting::class) {
+    configure { batchSize(50) }
+    step<Charge>("charge") { run, _ -> payments.charge(run.input()!!, run.idempotencyKey()) }
+    retry(RetryPolicy.standard().attempts(5))
+    sleep("cooldown", Duration.ofHours(1))
+    suspendStep<Receipt>("receipt") { run, ctx -> receipts.issue(ctx.require(run, Charge::class.java)) }
+    returns { run, ctx -> ctx.require(run, Receipt::class.java).text }
+}
+```
+
+`retry` and `timeout` apply to the step before them, as in Java. A workflow without `returns` returns nothing.
+`java { ... }` gives the Java `Workflow.Builder`. See [workflows](workflows.md).
+
+## Testing
+
+`VardeExtension` and `VardeTester` work as in Java. A JUnit extension in Kotlin is a `@JvmField`:
+
+```kotlin
+@JvmField
+@RegisterExtension
+val ext: VardeExtension = VardeExtension.create().configure { it.handler(orders) }
+```
+
+See [testing](testing.md).

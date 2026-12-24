@@ -72,8 +72,8 @@ override and the cluster-wide rate-limit buckets kept for it. It throws `TopicIn
 registers the topic, while another running node handles it, while tasks are queued, while a schedule targets it, or while
 a batch that has not completed would push its `onComplete` task to it. Postgres does not know which nodes only push to a
 topic, so redeploy those without it first: a node that still pushes to it creates it again.
-Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker
-loop, which polls on its own. To share one topic's workers fairly between tenants, use
+Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own workers,
+which claim on their own. To share one topic's workers fairly between tenants, use
 [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.
 
 ## Dashboard (`varde-ui`)

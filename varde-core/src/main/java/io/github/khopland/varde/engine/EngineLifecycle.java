@@ -71,6 +71,7 @@ final class EngineLifecycle {
     private @Nullable ScheduledExecutorService scheduler;
     private @Nullable ExecutorService slots;
     private @Nullable Thread housekeeper;
+    private @Nullable Thread idlePoll;
 
     EngineLifecycle(VardeEngine engine) {
         this.engine = engine;
@@ -172,9 +173,9 @@ final class EngineLifecycle {
         EngineConfig config = engine.config;
         resolveTopics();
         OptionalInt poolSize = PoolInfo.maximumSize(config.dataSource());
-        if (poolSize.isPresent() && config.maxDbInFlight() > poolSize.getAsInt()) {
+        if (poolSize.isPresent() && config.databaseSlots() > poolSize.getAsInt()) {
             VardeEngine.log.warn("maxDbInFlight ({}) exceeds DataSource maximumPoolSize ({}); workers may queue on the connection pool",
-                config.maxDbInFlight(), poolSize.getAsInt());
+                config.databaseSlots(), poolSize.getAsInt());
         }
         if (config.migrateSchema()) {
             SchemaMigrator.migrate(config.dataSource(), config.schema());
@@ -222,6 +223,7 @@ final class EngineLifecycle {
             engine.workers.put(worker.topicId, worker);
             worker.start(executor);
         }
+        idlePoll = Thread.ofVirtual().name("varde-idle-poll-" + id).start(engine.idlePoll::loop);
     }
 
     void close() {
@@ -269,6 +271,9 @@ final class EngineLifecycle {
         }
         if (housekeeper != null) {
             stopLoop(housekeeper);
+        }
+        if (idlePoll != null) {
+            stopLoop(idlePoll);
         }
         engine.lease.stop();
     }

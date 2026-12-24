@@ -199,8 +199,8 @@ be called more than once meanwhile, but their writes are committed once.
 | `retryPolicy` | `standard()` | See above |
 | `deadLetterAutoRevive` | unset | Automatically revive dead letters after a delay (`DeadLetterAutoRevive.after(...)` or `forever(...)`) |
 | `retention` | see below | How long finished tasks are kept |
-| `pollInterval` | 250 ms | Polling while the node's `LISTEN` connection is down |
-| `listeningPollInterval` | 2 s | Safety-net polling while it is up |
+| `pollInterval` | 250 ms | How often to look for tasks while the node's `LISTEN` connection is down. One statement looks for all idle topics that are due |
+| `listeningPollInterval` | 2 s | The same while it is up, as a safety net |
 | `synchronousCommit` | engine's | `false` trades the flush on commit for throughput; see below |
 | `startPaused` | `false` | Create the topic paused |
 | `settingsVersion` | 0 | See below |

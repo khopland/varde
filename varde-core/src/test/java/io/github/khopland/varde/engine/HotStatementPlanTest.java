@@ -13,6 +13,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -159,6 +160,10 @@ class HotStatementPlanTest {
             hot.put("claim singular with lane blocking", new Hot(Settings.PLAN, 320, c -> claim(engine, c, blocked, 1, true, node, "k1")));
             hot.put("claim fair", new Hot(Settings.PLAN, 300, c -> claim(engine, c, fair, 2, false, node, "")));
             hot.put("claim fair with a limit per key", new Hot(Settings.PLAN, 310, c -> claim(engine, c, capped, 2, false, node, "")));
+            // Postgres goes to the table for each running task that is ahead of the first waiting one
+            hot.put("look for tasks on idle topics", new Hot(Settings.PLAN, 80, c -> assertThat(engine.db.sql(Sql.load("claim/ready_topics"))
+                .set("topics", List.of(fifo, singular, blocked, fair, capped, kept)).set("cursors", Collections.nCopies(6, finished))
+                .list(c, rs -> 1)).hasSize(6)));
             hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, running, 1, true)));
             hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, runningKept, 1, false)));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, running, 0, false)));

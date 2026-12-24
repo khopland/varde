@@ -95,10 +95,12 @@ public class VardeAutoConfiguration {
             .nodeRetention(properties.getNodeRetention())
             .batchRetention(properties.getBatchRetention())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
-            .maxDbInFlight(properties.getMaxDbInFlight())
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
 
+        if (properties.getMaxDbInFlight() != null) {
+            builder.maxDbInFlight(properties.getMaxDbInFlight());
+        }
         if (!properties.getProcessing().getInclude().isEmpty()) {
             builder.includeTopics(properties.getProcessing().getInclude());
         }

@@ -101,7 +101,8 @@ it is sealed moves to completed and pushes its `onComplete` task in a single sta
 happen once. Rows without `batch_id` skip all of it.
 
 **Wake up.** After a commit, a node sends at most one `NOTIFY` per 10 ms, and other nodes wake the workers concerned.
-Polling is only a safety net. The housekeeper sleeps until the next delayed task is due.
+Polling is only a safety net: one statement per node looks at every idle topic (`IdlePoll`), and wakes the workers of
+those that have something. The housekeeper sleeps until the next delayed task is due.
 
 **Plans.** Hot statements run on generic plans, with bitmap scans and JIT turned off for that transaction only, because
 statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` checks the plans on a million rows.

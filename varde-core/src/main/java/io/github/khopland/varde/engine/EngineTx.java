@@ -9,7 +9,7 @@ import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 
-/** Runs the engine's database work, at most {@code maxDbInFlight} calls at a time. */
+/** Runs the engine's database work, at most {@link EngineConfig#databaseSlots} calls at a time. */
 final class EngineTx {
 
     @FunctionalInterface
@@ -25,7 +25,7 @@ final class EngineTx {
     final Semaphore slots;
 
     EngineTx(VardeEngine engine) {
-        this(engine, engine.dataSource, new Semaphore(engine.config.maxDbInFlight()));
+        this(engine, engine.dataSource, new Semaphore(engine.config.databaseSlots()));
     }
 
     private EngineTx(VardeEngine engine, DataSource dataSource, Semaphore slots) {

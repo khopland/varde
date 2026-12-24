@@ -44,7 +44,8 @@ public class VardeProperties {
     /** How long finished (completed or cancelled) batches are kept. */
     private Duration batchRetention = Duration.ofDays(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
-    private int maxDbInFlight = 16;
+    /** Most database operations at once; by default 16, or the size of the connection pool if that is smaller. */
+    private @Nullable Integer maxDbInFlight;
     private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
     private List<String> mdcHeaders = new ArrayList<>();
@@ -809,12 +810,12 @@ public class VardeProperties {
         this.shutdownDrainTimeout = shutdownDrainTimeout;
     }
 
-    public int getMaxDbInFlight() {
+    public @Nullable Integer getMaxDbInFlight() {
         return maxDbInFlight;
     }
 
-    public void setMaxDbInFlight(int maxDbInFlight) {
-        if (maxDbInFlight < 1) {
+    public void setMaxDbInFlight(@Nullable Integer maxDbInFlight) {
+        if (maxDbInFlight != null && maxDbInFlight < 1) {
             throw new IllegalArgumentException("varde.max-db-in-flight must be >= 1");
         }
         this.maxDbInFlight = maxDbInFlight;

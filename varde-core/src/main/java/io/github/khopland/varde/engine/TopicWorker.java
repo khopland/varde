@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadFactory;
@@ -158,6 +159,37 @@ final class TopicWorker<T> {
         }
     }
 
+    /** When {@link IdlePoll} is to look for tasks, as nanoTime, if a slot waits for any. */
+    OptionalLong nextPoll() {
+        lock.lock();
+        try {
+            return idle.isEmpty() ? OptionalLong.empty() : OptionalLong.of(nextPollAt);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns where the poll is to start, on FIFO. */
+    long startPoll(long now) {
+        lock.lock();
+        try {
+            nextPollAt = now + EngineSupport.micros(pollInterval()) * 1_000L;
+        } finally {
+            lock.unlock();
+        }
+        return committer.fifoCursor.next();
+    }
+
+    void polled(long cursor, boolean found) {
+        boolean passed = committer.fifoCursor.claimed(cursor, List.of(), 1, engine.now());
+        if (found) {
+            if (!passed) {
+                startOver(); // it may be a task that the next claim would go by
+            }
+            wake();
+        }
+    }
+
     /** Whether any slot does something else than wait for tasks. */
     boolean isBusy() {
         lock.lock();
@@ -180,7 +212,7 @@ final class TopicWorker<T> {
         }
     }
 
-    private Duration pollInterval() {
+    Duration pollInterval() {
         return engine.isListening() ? options.effectiveListeningPollInterval() : options.pollInterval();
     }
 
@@ -334,9 +366,6 @@ final class TopicWorker<T> {
                 }
                 release(done);
             }
-            if (turn.passed() && timeout.toNanos() > FifoCursor.START_OVER_NANOS) {
-                timeout = Duration.ofNanos(FifoCursor.START_OVER_NANOS);
-            }
             if (isStopping() && !turn.claimed().isEmpty()) {
                 giveBack(turn.claimed());
                 return true;
@@ -357,7 +386,7 @@ final class TopicWorker<T> {
             if (again) {
                 return true;
             }
-            await(wait, wait == Wait.GATE_OR_TIMEOUT ? gateWakeUpsSeen : wakeUpsSeen, timeout);
+            await(wait, wait == Wait.GATE_OR_TIMEOUT ? gateWakeUpsSeen : wakeUpsSeen, timeout, turn.passed());
             return true;
         }
 
@@ -409,16 +438,20 @@ final class TopicWorker<T> {
             }
         }
 
-        private void await(Wait wait, long wakeUpsSeen, Duration timeout) {
+        /** {@code passed}: the claim knows of tasks that it went by, so this slot looks again soon, by itself. */
+        private void await(Wait wait, long wakeUpsSeen, Duration timeout, boolean passed) {
             lock.lock();
             try {
-                long until = System.nanoTime() + EngineSupport.micros(timeout) * 1_000L;
+                long start = System.nanoTime();
+                long limit = EngineSupport.micros(timeout) * 1_000L;
+                long patience = passed ? Math.min(limit, FifoCursor.START_OVER_NANOS) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
                 if (wait == Wait.WAKE_UP_OR_POLL) {
                     if (wakeUps != wakeUpsSeen) {
                         return; // something came after the claim had looked
                     }
-                    nextPollAt = until;
+                    nextPollAt = start + limit;
                     idle.add(this);
+                    engine.idlePoll.dueAt(nextPollAt);
                 } else if (wait == Wait.GATE_OR_TIMEOUT && gateWakeUps != wakeUpsSeen) {
                     return;
                 }
@@ -433,13 +466,11 @@ final class TopicWorker<T> {
                         if (signalled || isStopping()) {
                             return;
                         }
-                        // Idle slots share one poll per interval
-                        left = Math.min(left, (wait == Wait.WAKE_UP_OR_POLL ? nextPollAt : until) - now);
+                        left = Math.min(left, patience == Long.MAX_VALUE ? patience : start + patience - now);
                     } else if (running.isEmpty()) {
                         return;
                     }
                     if (left <= 0) {
-                        nextPollAt = now + EngineSupport.micros(timeout) * 1_000L;
                         return;
                     }
                     parked = running.isEmpty();

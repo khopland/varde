@@ -123,6 +123,10 @@ final class TopicWorker<T> {
         return !stopping && engine.mayClaim();
     }
 
+    PayloadCodec<T> codec() {
+        return codec;
+    }
+
     boolean takesBatches() {
         return batchHandler != null;
     }
@@ -254,7 +258,7 @@ final class TopicWorker<T> {
                 return Decision.cancelled();
             }
             if (deadline.isPassed()) {
-                return classify(new VardeException(deadline.exceededMessage(), t));
+                return classify(deadline.exceeded(t));
             }
         }
         return classifyUnlessStopped(t);
@@ -500,7 +504,7 @@ final class TopicWorker<T> {
             if (rows.isEmpty()) {
                 return;
             }
-            BatchDeadline deadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
+            BatchDeadline deadline = new BatchDeadline(options.batchDeadline(), options.executionTimeout(), InstantSource.system());
             Instant claimedAt = engine.now();
             List<ActiveTaskHandle<T>> tasks = rows.stream()
                 .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();

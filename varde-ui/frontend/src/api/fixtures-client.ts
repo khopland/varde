@@ -30,6 +30,11 @@ export const fixturesClient: ApiClient = {
   taskTree: async (id) => fixtures.getFixtureTree(id),
   retryTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),
   discardTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'CANCELED')),
+  reviveWithPayload: async (id) => {
+    if (!fixtures.mutateFixtureTaskState(id, 'READY')) throw new ApiError(404, 'not_found');
+    return { taskId: id };
+  },
+  decodeCheck: async (topic) => fixtures.getFixtureDecodeChecks(topic),
   cancelTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'CANCELED')),
   runNowTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),
   suspendTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'SUSPENDED')),

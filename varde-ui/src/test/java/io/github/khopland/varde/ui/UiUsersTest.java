@@ -1,6 +1,9 @@
 package io.github.khopland.varde.ui;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
@@ -9,8 +12,11 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -20,9 +26,44 @@ class UiUsersTest {
 
     private static final TypeRef<String> STRING = TypeRef.of(String.class);
 
+    /** Reads only payloads that do not start with "bad", like a handler whose payload type has changed. */
+    private static final PayloadCodec<String> STRICT = new PayloadCodec<>() {
+        @Override
+        public String contentType() {
+            return "text";
+        }
+
+        @Override
+        public byte[] encode(String payload) {
+            return payload.getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public String decode(byte[] bytes) {
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            if (text.startsWith("bad")) {
+                throw new IllegalArgumentException("cannot read " + text);
+            }
+            return text;
+        }
+    };
+
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+        .codecs(new PayloadCodecs() {
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+                return null;
+            }
+
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+                return topic.equals("strict") ? STRICT : null;
+            }
+        })
         .internalTopic(InternalTopic.of("mail", STRING, TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
+            _ -> Decision.deadLetter(new IllegalStateException("boom"))))
+        .internalTopic(InternalTopic.of("strict", STRING, TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
             _ -> Decision.deadLetter(new IllegalStateException("boom")))));
 
     /** Takes the name of the user from a header, as behind a proxy that signs people in. */
@@ -32,6 +73,7 @@ class UiUsersTest {
             return switch (name) {
                 case null -> null;
                 case "anna" -> UiUser.operator(name);
+                case "carl" -> new UiUser(name, true, false);
                 default -> UiUser.viewer(name);
             };
         }).build();
@@ -120,5 +162,60 @@ class UiUsersTest {
             ext.varde().admin().cluster().topics().stream().filter(topic -> topic.name().equals("mail")).findFirst().orElseThrow();
         assertThat(mail.pausedReason()).isEqualTo("outage");
         assertThat(mail.pausedBy()).isEqualTo("anna");
+    }
+
+    @Test
+    void anOperatorEditsADeadLettersPayloadAndRevivesIt() throws Exception {
+        long id = push("secret");
+        ext.tester().drain("mail");
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna"); UiClient blind = new UiClient(server, "carl");
+                 UiClient viewer = new UiClient(server, "bob")) {
+                String path = "/api/dead-letters/" + id + "/revive-with-payload?contentType=text";
+                assertThat(viewer.post(path, "fixed").statusCode()).isEqualTo(403);
+                assertThat(blind.post(path, "fixed").statusCode()).isEqualTo(403); // may change, but not see payloads
+                HttpResponse<String> revived = operator.post(path, "fixed");
+                assertThat(revived.statusCode()).isEqualTo(200);
+                long newId = Long.parseLong(revived.body().replaceAll("\\D", ""));
+                assertThat(operator.get("/api/tasks/" + newId).body()).contains("\"payloadText\":\"fixed\"");
+                assertThat(operator.post(path, "again").statusCode()).isEqualTo(404);
+            }
+        }
+        assertThat(ext.varde().admin().history().ofTask(id, null, 5)).anySatisfy(action -> {
+            assertThat(action.kind()).isEqualTo(AdminAction.Kind.REVIVE);
+            assertThat(action.who()).isEqualTo("anna");
+        });
+    }
+
+    @Test
+    void aDecodeCheckTellsWhichDeadLettersStillDecodeWithoutShowingPayloadsToViewers() throws Exception {
+        long good = ext.varde().push(TaskDraft.ofInternal("strict", STRING, "s-1", "good")).taskId();
+        long bad = ext.varde().push(TaskDraft.ofInternal("strict", STRING, "s-2", "fine")).taskId();
+        ext.tester().drain("strict");
+        try (var conn = ext.dataSource().getConnection();
+             var st = conn.prepareStatement("UPDATE varde.task_outcome SET payload = ? WHERE task_id = ?")) {
+            st.setBytes(1, "bad secret".getBytes(StandardCharsets.UTF_8)); // as if its type had changed since
+            st.setLong(2, bad);
+            assertThat(st.executeUpdate()).isEqualTo(1);
+        }
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna"); UiClient viewer = new UiClient(server, "bob")) {
+                assertThat(operator.get("/api/topics/strict/dead-letters/decode-check").body())
+                    .contains("{\"taskId\":" + good + ",\"contentType\":\"text\",\"decodes\":true,\"error\":null}")
+                    .contains("\"taskId\":" + bad, "\"decodes\":false", "cannot read bad secret");
+                assertThat(viewer.get("/api/topics/strict/dead-letters/decode-check").body())
+                    .contains("\"decodes\":false", "does not decode").doesNotContain("secret");
+                assertThat(viewer.get("/api/topics/nobody/dead-letters/decode-check").statusCode()).isEqualTo(409);
+
+                // A payload that its handler could not read is refused
+                HttpResponse<String> refused =
+                    operator.post("/api/dead-letters/" + good + "/revive-with-payload?contentType=text", "bad idea");
+                assertThat(refused.statusCode()).isEqualTo(400);
+                assertThat(refused.body()).contains("cannot read this payload");
+            }
+        }
+        assertThat(ext.varde().admin().topic("strict").deadLetters(5)).hasSize(2);
     }
 }

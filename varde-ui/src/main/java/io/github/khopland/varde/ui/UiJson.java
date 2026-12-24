@@ -61,8 +61,14 @@ final class UiJson {
         int failures,
         Instant runAt,
         @Nullable String node,
-        boolean cancelRequested
+        boolean cancelRequested,
+        @Nullable Integer progressPercent,
+        @Nullable String progressDetail,
+        @Nullable Instant progressAt
     ) {}
+
+    /** Whether a dead letter's payload decodes; {@code error} only for those who see payloads, since it may quote them. */
+    record DecodeCheckDto(long taskId, String contentType, boolean decodes, @Nullable String error) {}
 
     record TaskPayloadDto(
         String contentType,
@@ -138,6 +144,11 @@ final class UiJson {
         return write(batch);
     }
 
+    static String decodeChecks(List<VardeAdmin.DecodeCheck> checks, boolean seesPayloads) {
+        return write(checks.stream().map(c -> new DecodeCheckDto(c.taskId(), c.contentType(), c.decodes(),
+            seesPayloads ? c.error() : c.decodes() ? null : "does not decode")).toList());
+    }
+
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
         return write(list.stream()
             .map(t -> new QueuedTaskDto(
@@ -149,7 +160,10 @@ final class UiJson {
                 t.failures(),
                 t.runAt(),
                 t.nodeName(),
-                t.cancelRequestedAt() != null
+                t.cancelRequestedAt() != null,
+                t.progress() != null ? t.progress().percent() : null,
+                t.progress() != null ? t.progress().detail() : null,
+                t.progress() != null ? t.progress().reportedAt() : null
             ))
             .toList());
     }

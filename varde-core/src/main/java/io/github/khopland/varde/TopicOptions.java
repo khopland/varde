@@ -19,6 +19,11 @@ import org.jspecify.annotations.Nullable;
  *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
  *       and failed, unless extended with {@link Task#extendDeadline(Duration)}. A deadline over two seconds may
  *       be noticed up to a quarter of a second late.</li>
+ *   <li>{@code executionTimeout}: optional hard limit on one handler execution, which
+ *       {@link Task#extendDeadline(Duration)} cannot move past. When it passes, the handler's virtual thread is
+ *       interrupted and the attempt fails with a {@link TaskTimeoutException}, which the topic's {@link RetryPolicy}
+ *       classifies like any other failure. {@code null} (the default) leaves only {@code batchDeadline}. Not stored
+ *       in {@code varde.topic}.</li>
  *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long the topic is idle before its node looks for
  *       tasks again, with one statement for all idle topics that are due. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
  *       housekeeping on any node wake workers directly, so an idle topic is only polled every
@@ -65,7 +70,8 @@ public record TopicOptions(
     @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
     @Nullable TopicHealthPolicy healthPolicy,
     LaneBlocking laneBlocking,
-    @Nullable Integer maxConcurrencyPerKey
+    @Nullable Integer maxConcurrencyPerKey,
+    @Nullable Duration executionTimeout
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -93,6 +99,9 @@ public record TopicOptions(
         Checks.positive(pollInterval, "pollInterval");
         Checks.positive(batchDeadline, "batchDeadline");
         Checks.positive(listeningPollInterval, "listeningPollInterval");
+        if (executionTimeout != null) {
+            Checks.positive(executionTimeout, "executionTimeout");
+        }
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -126,7 +135,8 @@ public record TopicOptions(
             .deadLetterAutoRevive(deadLetterAutoRevive)
             .healthPolicy(healthPolicy)
             .laneBlocking(laneBlocking)
-            .maxConcurrencyPerKey(maxConcurrencyPerKey);
+            .maxConcurrencyPerKey(maxConcurrencyPerKey)
+            .executionTimeout(executionTimeout);
     }
 
     public static final class Builder {
@@ -146,6 +156,7 @@ public record TopicOptions(
         private @Nullable TopicHealthPolicy healthPolicy;
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
         private @Nullable Integer maxConcurrencyPerKey;
+        private @Nullable Duration executionTimeout;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -273,10 +284,23 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * A hard limit on how long one handler execution may run, or {@code null} for none (default). Unlike
+         * {@link #batchDeadline}, a handler cannot extend it with {@link Task#extendDeadline(Duration)}. When it passes,
+         * the handler's virtual thread is interrupted and the attempt fails with a {@link TaskTimeoutException}, which
+         * the topic's {@link RetryPolicy} classifies: retried, or dead-lettered once the attempts are used up. A timeout
+         * over two seconds may be noticed up to a quarter of a second late, and a handler that ignores the interrupt
+         * runs on until it returns.
+         */
+        public Builder executionTimeout(@Nullable Duration executionTimeout) {
+            this.executionTimeout = executionTimeout;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
-                healthPolicy, laneBlocking, maxConcurrencyPerKey);
+                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout);
         }
     }
 }

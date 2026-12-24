@@ -3,6 +3,7 @@ package io.github.khopland.varde.ui;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.Collection;
@@ -230,7 +231,7 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
             return;
         }
-        // No endpoint reads a body: refuse one that would take long to drain before the connection is reused
+        // Only an edited payload comes as a body, and a short one: refuse one that would take long to read or drain
         if (ex.getRequestHeaders().containsKey("Transfer-Encoding")) {
             UiHttp.sendJson(ex, 411, "{\"error\":\"length_required\"}");
             return;
@@ -271,11 +272,21 @@ public final class VardeUiServer implements AutoCloseable {
             return;
         }
         try {
-            UiAnswer answer = answer(method, UiCall.of(user, path, ex.getRequestURI().getRawQuery()));
+            String body = post ? readBody(ex) : null;
+            UiAnswer answer = answer(method, UiCall.of(user, path, ex.getRequestURI().getRawQuery(), body));
             UiHttp.sendJson(ex, answer.status(), answer.json());
         } finally {
             inFlightRequests.release();
         }
+    }
+
+    /** The body of a {@code POST}, which the checks above have bounded, or null if it has none. */
+    private static @Nullable String readBody(HttpExchange ex) throws IOException {
+        byte[] bytes = ex.getRequestBody().readNBytes(MAX_REQUEST_BODY_BYTES + 1);
+        if (bytes.length > MAX_REQUEST_BODY_BYTES) {
+            throw new IllegalArgumentException("The body is too large");
+        }
+        return bytes.length == 0 ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
     private UiAnswer answer(String method, UiCall call) {

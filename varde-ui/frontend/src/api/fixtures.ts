@@ -5,6 +5,7 @@ import type {
   BulkAction,
   BulkPreview,
   Capabilities,
+  DecodeCheck,
   FeedDetail,
   FeedPeekPage,
   FeedSummary,
@@ -89,6 +90,7 @@ const fixtureTasksData: TaskDetail[] = [
     parentId: 1001,
     rootId: 1001,
     lastError: 'Temporary lock timeout on warehouse_oslo_02',
+    progress: { percent: 60, detail: 'Reserved 3 of 4 SKUs', at: iso(-2) },
     payload: JSON.stringify({ orderId: 'ORD-88412', warehouse: 'oslo-02', skus: ['SKU-11', 'SKU-24', 'SKU-90', 'SKU-99'] }),
     headers: JSON.stringify({ traceId: 'tr-991a7c' }),
   },
@@ -467,6 +469,21 @@ export function getFixtureTasks(params: { topic?: string; state?: string; identi
 
 export function getFixtureTaskDetail(id: number): TaskDetail | null {
   return fixtureTasksData.find((t) => t.id === id) ?? null;
+}
+
+/** The fixtures' dead letters: those whose payload is not JSON do not decode. */
+export function getFixtureDecodeChecks(topic: string): DecodeCheck[] {
+  return fixtureTasksData
+    .filter((t) => t.topic === topic && t.state === 'FAILED')
+    .map((t) => {
+      let error: string | null = null;
+      try {
+        if (t.payload != null) JSON.parse(t.payload);
+      } catch (e) {
+        error = e instanceof Error ? e.message : 'does not decode';
+      }
+      return { taskId: t.id, contentType: t.contentType ?? 'json', decodes: error == null, error };
+    });
 }
 
 export function getFixtureReasons(id: number): TaskReason[] {

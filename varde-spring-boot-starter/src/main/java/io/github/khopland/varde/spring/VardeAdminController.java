@@ -194,6 +194,42 @@ public class VardeAdminController {
         return Map.of("revived", revived);
     }
 
+    /**
+     * Revives a dead letter with the payload in the body, stored as {@code contentType} (that of the dead letter's codec,
+     * {@code json} unless said otherwise). 404 if it is not a dead letter, 400 if this node runs the topic's handler and it
+     * cannot read the payload.
+     */
+    @PostMapping("/dead-letters/{taskId}/revive-with-payload")
+    public ResponseEntity<Map<String, Long>> reviveWithPayload(
+        @PathVariable long taskId,
+        @RequestBody RevivePayloadRequest body
+    ) {
+        if (body == null) {
+            throw new IllegalArgumentException("A body with the new payload is required");
+        }
+        return caller().reviveWithPayload(taskId, body.contentType() != null ? body.contentType() : "json",
+                body.payload() != null ? body.payload().getBytes(StandardCharsets.UTF_8) : null)
+            .map(id -> ResponseEntity.ok(Map.of("taskId", id)))
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Whether the payloads of the selected dead letters decode with the codec of this node's handler, changing nothing.
+     * 409 if this node does not run the topic's handler.
+     */
+    @PostMapping("/topics/{topic}/dead-letters/decode-check")
+    public ResponseEntity<?> decodeCheck(
+        @PathVariable String topic,
+        @RequestBody(required = false) @Nullable BulkActionRequest body
+    ) {
+        try {
+            return ResponseEntity.ok(admin.checkDecode(toSelector(topic, body)));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "unknown_codec")));
+        }
+    }
+
     @PostMapping("/topics/{topic}/dead-letters/discard")
     public Map<String, Integer> discardDeadLetters(
         @PathVariable String topic,
@@ -598,6 +634,8 @@ public class VardeAdminController {
         @Nullable String reason,
         @Nullable String discardedBy
     ) implements SelectorFields {}
+
+    public record RevivePayloadRequest(@Nullable String contentType, @Nullable String payload) {}
 
     public record ManualTaskRequest(
         @Nullable String identifier,

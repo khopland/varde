@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.engine.TaskStore.Held;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +25,9 @@ final class NodeLease {
     private static final Sql CLOCK = Sql.load("node/clock");
     private static final Sql HELD = Sql.load("node/held");
     private static final Sql STOP = Sql.load("node/stop");
+
+    /** The most tasks whose progress one heartbeat sends. */
+    private static final int MAX_PROGRESS_ENTRIES = 1_000;
 
     private final VardeEngine engine;
     /** Held while the lease is written, so that a stop or a test clock change never meets a heartbeat. */
@@ -127,7 +131,8 @@ final class NodeLease {
             Instant serverNow = engine.tx.<@Nullable Instant>heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
                 try (Db.Results results = engine.db.run(conn, List.of(
-                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis()),
+                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
+                            .set("progress", progress(id)),
                         engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
                         engine.db.sql(ORDERINGS).set("topics", List.copyOf(engine.workers.keySet()))))) {
                     List<Instant> renewed = results.list(rs -> {
@@ -201,6 +206,32 @@ final class NodeLease {
             before, id, interrupted);
         engine.wakeAll();
         engine.observe(() -> engine.config.observer().onRejoin(before, id));
+    }
+
+    /**
+     * What the tasks this node runs last said about their progress, as JSON by task id, or null if none said anything. The
+     * claim count in each entry tells a reader whether it is about the attempt that holds the task now.
+     */
+    @Nullable String progress(long node) {
+        StringBuilder json = null;
+        int entries = 0;
+        for (ActiveTaskHandle<?> task : engine.activeTasks.values()) {
+            TaskProgress progress = task.progress();
+            if (progress == null || task.node != node || task.replaced) {
+                continue;
+            }
+            json = json == null ? new StringBuilder("{") : json.append(',');
+            json.append('"').append(task.id()).append("\":{\"c\":").append(task.row.claimToken())
+                .append(",\"p\":").append(progress.percent()).append(",\"t\":").append(progress.reportedAt().toEpochMilli());
+            if (progress.detail() != null) {
+                HeadersJson.appendString(json.append(",\"d\":"), progress.detail());
+            }
+            json.append('}');
+            if (++entries == MAX_PROGRESS_ENTRIES) {
+                break;
+            }
+        }
+        return json == null ? null : json.append('}').toString();
     }
 
     private void observe(boolean alive, long startNanos) {

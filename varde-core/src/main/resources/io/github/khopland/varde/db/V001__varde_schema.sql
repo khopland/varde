@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS varde.node (
     heartbeat_at  timestamptz NOT NULL,
     expires_at    timestamptz NOT NULL,
     stopped_at    timestamptz,
-    topics        int[] -- the ids of those it runs tasks of
+    topics        int[], -- the ids of those it runs tasks of
+    progress      jsonb  -- what the tasks it runs last said about their progress, by task id, as of its last heartbeat
 ) WITH (fillfactor = 50, autovacuum_vacuum_scale_factor = 0.0, autovacuum_vacuum_threshold = 50);
 
 CREATE SEQUENCE IF NOT EXISTS varde.task_id_seq AS bigint;

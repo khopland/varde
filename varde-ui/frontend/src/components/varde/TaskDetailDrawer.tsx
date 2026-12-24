@@ -1,16 +1,18 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, PauseCircle, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, PauseCircle, Pencil, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
 import { useAppContext } from '@/lib/app-context';
-import { taskActions } from '@/lib/task-actions';
+import { editPayloadBlocker, taskActions } from '@/lib/task-actions';
 import { formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { ActionHistory } from './ActionHistory';
+import { EditReviveDialog } from './EditReviveDialog';
 import { StatusBadge } from './StatusBadge';
 import { JsonCodeBlock } from './JsonCodeBlock';
 
@@ -103,6 +105,8 @@ export function TaskDetailDrawer() {
 
   const canMutate = capabilities?.canMutate ?? false;
   const isDeadLetter = task?.state === 'FAILED';
+  const [editing, setEditing] = useState(false);
+  const editBlocker = editPayloadBlocker(task, capabilities);
   const actions = taskActions(task?.state);
   const canRunNow = actions.runNow;
   const canCancel = actions.cancel;
@@ -165,6 +169,27 @@ export function TaskDetailDrawer() {
                       <Trash2 className="h-3.5 w-3.5 text-red-500" />
                       Discard
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={editBlocker != null}
+                      title={editBlocker ?? 'Edit the payload and revive with it'}
+                      onClick={() => setEditing(true)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit &amp; revive
+                    </Button>
+                    {editBlocker == null && (
+                      <EditReviveDialog
+                        task={task}
+                        open={editing}
+                        onOpenChange={setEditing}
+                        onRevived={(newId) => {
+                          invalidateAll();
+                          setSelectedTaskId(newId);
+                        }}
+                      />
+                    )}
                   </>
                 )}
                 {canRunNow && (

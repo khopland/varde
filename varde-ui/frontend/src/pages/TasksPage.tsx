@@ -7,7 +7,7 @@ import { api, QUEUE_STATES, resolveBulkTarget } from '@/api/client';
 import type { BulkAction, TaskState } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
 import { useCapabilities } from '@/lib/use-capabilities';
-import { taskActions } from '@/lib/task-actions';
+import { progressLabel, taskActions } from '@/lib/task-actions';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { StatusBadge } from '@/components/varde/StatusBadge';
+import { DecodeCheckPanel } from '@/components/varde/DecodeCheckPanel';
 
 const STATES: Array<{ value: '' | TaskState; label: string }> = [
   { value: '', label: 'All' },
@@ -323,7 +324,20 @@ export function TasksPage() {
                       {t.attempt}
                     </TableCell>
                     <TableCell className="max-w-xs">
-                      {t.lastError ? (
+                      {t.progress ? (
+                        <div className="space-y-1" title={progressLabel(t.progress) ?? undefined}>
+                          <div
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                            role="progressbar"
+                            aria-valuenow={t.progress.percent}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div className="h-full bg-primary" style={{ width: `${t.progress.percent}%` }} />
+                          </div>
+                          <p className="truncate font-mono text-[11px] text-muted-foreground">{progressLabel(t.progress)}</p>
+                        </div>
+                      ) : t.lastError ? (
                         <p
                           className={cn(
                             'truncate font-mono text-[11px]',
@@ -455,6 +469,16 @@ export function TasksPage() {
               <span className="font-mono">{state || 'ALL'}</span> (capped at 500 tasks per batch).
             </DialogDescription>
           </DialogHeader>
+
+          {bulkAction === 'retry' && topic && (
+            <DecodeCheckPanel
+              topic={topic}
+              onSelectTask={(id) => {
+                setBulkAction(null);
+                setSelectedTaskId(id);
+              }}
+            />
+          )}
 
           <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
             {previewLoading ? (

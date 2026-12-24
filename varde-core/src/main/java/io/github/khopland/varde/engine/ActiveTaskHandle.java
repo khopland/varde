@@ -6,6 +6,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
@@ -26,6 +27,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /** A push that waits for the task's success, with the observer scope to close then. */
     record Staged(PushPath.Prepared push, VardeObserver.PushScope scope) {}
 
+    static final int MAX_PROGRESS_DETAIL = 200;
+
     private final VardeEngine engine;
     private final String topic;
     final ClaimedRow row;
@@ -43,6 +46,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private volatile boolean cancelRequested;
     /** This node has claimed another task with the same id, so a failover has lost this one or its claim. */
     volatile boolean replaced;
+    /** What the handler last said with {@link #reportProgress}; the heartbeat sends it. */
+    private volatile @Nullable TaskProgress progress;
 
     // guarded by this
     private @Nullable Thread thread;
@@ -272,6 +277,23 @@ final class ActiveTaskHandle<T> implements Task<T> {
     @Override
     public Instant extendDeadline(Duration atLeast) {
         return deadline.extend(atLeast);
+    }
+
+    @Override
+    public void reportProgress(int percent, @Nullable String detail) {
+        String text = detail;
+        if (text != null) {
+            text = text.replace('\0', ' ');
+            if (text.length() > MAX_PROGRESS_DETAIL) {
+                text = text.substring(0, MAX_PROGRESS_DETAIL);
+            }
+        }
+        progress = new TaskProgress(percent, text, engine.now());
+    }
+
+    @Override
+    public @Nullable TaskProgress progress() {
+        return progress;
     }
 
     @Override

@@ -1,4 +1,5 @@
 import type {
+  AdminAction,
   BatchSummary,
   AttemptSummary,
   BulkAction,
@@ -272,6 +273,12 @@ export const httpClient = {
   },
 
   diagnosis: async (): Promise<Diagnosis> => request<Diagnosis>('/api/diagnose'),
+
+  /** What was done by hand to a task, to a topic, or to anything, latest first. */
+  history: async (params: { taskId?: number; topic?: string; before?: number; limit: number }): Promise<AdminAction[]> =>
+    request<AdminAction[]>(
+      `/api/history${qs({ task: params.taskId, topic: params.topic, before: params.before, limit: params.limit })}`,
+    ),
 
   batches: async (runningOnly = false): Promise<BatchSummary[]> =>
     request<BatchSummary[]>(`/api/batches?running=${runningOnly}&limit=200`),

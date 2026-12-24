@@ -10,6 +10,7 @@ import { formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
+import { ActionHistory } from './ActionHistory';
 import { StatusBadge } from './StatusBadge';
 import { JsonCodeBlock } from './JsonCodeBlock';
 
@@ -48,6 +49,7 @@ export function TaskDetailDrawer() {
     void queryClient.invalidateQueries({ queryKey: ['task-detail', selectedTaskId] });
     void queryClient.invalidateQueries({ queryKey: ['task-reasons', selectedTaskId] });
     void queryClient.invalidateQueries({ queryKey: ['task-attempts', selectedTaskId] });
+    void queryClient.invalidateQueries({ queryKey: ['history'] });
     void queryClient.invalidateQueries({ queryKey: ['tasks'] });
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
   };
@@ -324,6 +326,7 @@ export function TaskDetailDrawer() {
                 <TabsList>
                   <TabsTrigger value="payload">Payload &amp; headers</TabsTrigger>
                   <TabsTrigger value="attempts">Failed attempts ({attempts.length})</TabsTrigger>
+                  <TabsTrigger value="history">History</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="payload" className="space-y-3">
@@ -379,6 +382,9 @@ export function TaskDetailDrawer() {
                   )}
                 </TabsContent>
 
+                <TabsContent value="history">
+                  <ActionHistory taskId={task.id} onOpenTask={setSelectedTaskId} />
+                </TabsContent>
               </Tabs>
             </div>
           )}

@@ -75,6 +75,32 @@ class UiUsersTest {
     }
 
     @Test
+    void theHistoryTellsWhoDidWhatToATaskOrATopic() throws Exception {
+        long id = push("secret");
+        long other = ext.varde().push(TaskDraft.ofInternal("mail", STRING, "m-2", "secret")).taskId();
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna"); UiClient viewer = new UiClient(server, "bob")) {
+                operator.post("/api/tasks/" + id + "/suspend?reason=look%20at%20it");
+                operator.post("/api/topics/mail/tasks/cancel");
+                operator.post("/api/topics/mail/pause");
+                assertThat(viewer.post("/api/tasks/" + id + "/cancel").statusCode()).isEqualTo(403);
+
+                assertThat(viewer.get("/api/history?task=" + id).body()).startsWith("[{").doesNotContain("secret", "PAUSE_TOPIC")
+                    .contains("\"kind\":\"SUSPEND\",\"topic\":\"mail\",\"batchId\":null,\"who\":\"anna\"",
+                        "\"detail\":\"look at it\",\"tasks\":1,\"taskIds\":[" + id + "]")
+                    .contains("\"kind\":\"CANCEL\"", "\"tasks\":2,\"taskIds\":[" + id + "]");
+                String topic = viewer.get("/api/history?topic=mail").body();
+                assertThat(topic).contains("\"kind\":\"PAUSE_TOPIC\"", "\"taskIds\":[" + id + "," + other + "]");
+                assertThat(viewer.get("/api/history").body()).isEqualTo(topic);
+                assertThat(viewer.get("/api/history?topic=other").body()).isEqualTo("[]");
+                String last = ext.varde().admin().history().latest(null, 1).getFirst().id() + "";
+                assertThat(viewer.get("/api/history?limit=1&before=" + last).body()).contains("CANCEL").doesNotContain("SUSPEND", "PAUSE");
+            }
+        }
+    }
+
+    @Test
     void whatAnOperatorDoesIsRecordedUnderTheirName() throws Exception {
         long id = push("secret");
         ext.tester().drain("mail");

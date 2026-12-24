@@ -1,6 +1,7 @@
 package io.github.khopland.varde.feed;
 
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -87,7 +88,7 @@ public final class FeedClient<E> {
     /** Stops reading, for good unless it is sought. */
     public void complete() {
         store.complete(feed.name(), partition, "COMPLETE", null);
-        feeds.engine().admin().tasks(feeds.keeper().polls(feed, partition)).cancel();
+        VardeEngine.unrecordedAdmin(feeds.engine()).tasks(feeds.keeper().polls(feed, partition)).cancel();
     }
 
     /** Reads now, new partitions too, rather than after the poll interval or a retry's backoff. */

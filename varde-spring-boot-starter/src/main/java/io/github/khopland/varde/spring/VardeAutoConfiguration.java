@@ -94,6 +94,7 @@ public class VardeAutoConfiguration {
             .nodeLease(properties.getNodeLease())
             .nodeRetention(properties.getNodeRetention())
             .batchRetention(properties.getBatchRetention())
+            .adminHistoryRetention(properties.getAdminHistoryRetention())
             .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));

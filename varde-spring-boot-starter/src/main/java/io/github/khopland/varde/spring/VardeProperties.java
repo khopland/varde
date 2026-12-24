@@ -43,6 +43,7 @@ public class VardeProperties {
     private Duration nodeRetention = Duration.ofDays(7);
     /** How long finished (completed or cancelled) batches are kept. */
     private Duration batchRetention = Duration.ofDays(30);
+    private Duration adminHistoryRetention = Duration.ofDays(30);
     private Duration shutdownDrainTimeout = Duration.ofSeconds(30);
     /** Most database operations at once; by default 16, or the size of the connection pool if that is smaller. */
     private @Nullable Integer maxDbInFlight;
@@ -800,6 +801,14 @@ public class VardeProperties {
 
     public void setBatchRetention(Duration batchRetention) {
         this.batchRetention = batchRetention;
+    }
+
+    public Duration getAdminHistoryRetention() {
+        return adminHistoryRetention;
+    }
+
+    public void setAdminHistoryRetention(Duration adminHistoryRetention) {
+        this.adminHistoryRetention = adminHistoryRetention;
     }
 
     public Duration getShutdownDrainTimeout() {

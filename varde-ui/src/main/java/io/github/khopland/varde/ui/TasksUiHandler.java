@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -74,6 +75,7 @@ final class TasksUiHandler implements UiEndpoint {
                 feedAdmin, call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
             case "health" -> UiAnswer.ok(UiJson.health(varde.health()));
             case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));
+            case "history" -> history(admin.history(), call);
             case "topics" -> UiAnswer.ok(UiJson.topics(topicSummaries()));
             case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.queueSnapshots()));
             case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.indexStats()));
@@ -117,6 +119,17 @@ final class TasksUiHandler implements UiEndpoint {
         return json.map(UiAnswer::ok).orElse(UiAnswer.NOT_FOUND);
     }
 
+    /** What was done by hand to a {@code task}, to a {@code topic}, or to anything. */
+    private static UiAnswer history(AdminHistory history, UiCall call) {
+        String task = call.param("task");
+        String topic = call.param("topic");
+        String page = call.param("before");
+        Long before = page == null ? null : Long.valueOf(page);
+        int limit = call.limit(50);
+        return UiAnswer.ok(UiJson.actions(task != null ? history.ofTask(Long.parseLong(task), before, limit)
+            : topic != null ? history.ofTopic(topic, before, limit) : history.latest(before, limit)));
+    }
+
     private UiAnswer search(UiCall call) {
         String identifier = call.param("identifier");
         return identifier == null ? UiAnswer.error(400, "missing identifier")
@@ -153,8 +166,8 @@ final class TasksUiHandler implements UiEndpoint {
     /** A bulk action changes at most 500 tasks for each request; the dashboard repeats it until none is left. */
     @Override
     public @Nullable UiAnswer post(UiCall call) {
-        VardeAdmin admin = admin();
         String by = call.user().name();
+        VardeAdmin admin = admin().by(by);
         return switch (call.route()) {
             case "dead-letters/*/revive" -> UiAnswer.done("revived", admin.tasks(call.id()).revive());
             case "dead-letters/*/discard" -> UiAnswer.done("discarded", admin.tasks(call.id()).discard(call.reason(), by));

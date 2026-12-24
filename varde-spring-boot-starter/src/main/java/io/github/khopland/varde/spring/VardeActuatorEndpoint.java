@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,6 +10,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
+import org.springframework.boot.actuate.endpoint.SecurityContext;
 import org.springframework.boot.actuate.endpoint.annotation.DeleteOperation;
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.actuate.endpoint.annotation.ReadOperation;
@@ -59,9 +61,11 @@ public class VardeActuatorEndpoint {
         @Nullable Duration per,
         @Nullable Integer burst,
         @Nullable Integer limit,
-        VardeAdmin.@Nullable SelectorScope scope
+        VardeAdmin.@Nullable SelectorScope scope,
+        SecurityContext security
     ) {
         Objects.requireNonNull(action, "action");
+        VardeAdmin admin = caller(security);
         int effectiveLimit = limit != null ? limit : 100;
         return switch (action) {
             case "pause" -> Map.of("paused", admin.topic(topic).pause());
@@ -90,7 +94,13 @@ public class VardeActuatorEndpoint {
     }
 
     @DeleteOperation
-    public Map<String, Boolean> clearRateLimit(@Selector String topic) {
-        return Map.of("cleared", admin.topic(topic).clearRateLimit());
+    public Map<String, Boolean> clearRateLimit(@Selector String topic, SecurityContext security) {
+        return Map.of("cleared", caller(security).topic(topic).clearRateLimit());
+    }
+
+    /** The admin API for whoever sent the request, whose name goes into its history if they are signed in. */
+    private VardeAdmin caller(SecurityContext security) {
+        Principal user = security.getPrincipal();
+        return user == null || user.getName() == null || user.getName().isBlank() ? admin : admin.by(user.getName());
     }
 }

@@ -38,6 +38,19 @@ public interface VardeAdmin {
      */
     VardeAdmin withQueryTimeout(Duration timeout);
 
+    /**
+     * This API for someone, whose name goes into {@link #history()} with everything they change, and to where a pause, a
+     * discard or a rate limit says who did it, unless that call has another name:
+     *
+     * <pre>{@code
+     * admin.by("kari").tasks(4711).cancel();
+     * }</pre>
+     */
+    VardeAdmin by(String name);
+
+    /** Who did what by hand, and when. */
+    AdminHistory history();
+
     /** One topic: its tasks, its history, its rate limit, and whether it is paused. */
     default TopicAdmin topic(Class<? extends TopicSpec<?>> topic) {
         return topic(SpecResolver.topicName(topic));

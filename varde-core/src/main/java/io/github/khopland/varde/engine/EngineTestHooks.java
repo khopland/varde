@@ -116,7 +116,7 @@ public final class EngineTestHooks {
 
     /** Removes every task and batch, and resumes paused topics. */
     public void purgeTaskStateForTests() {
-        deleteAllRowsForTests(List.of("run_queue", "task_outcome", "task_batch"));
+        deleteAllRowsForTests(List.of("run_queue", "task_outcome", "task_batch", "admin_action"));
         engine.tx.tx(conn -> {
             try (var st = conn.createStatement()) {
                 try (var rs = st.executeQuery("SELECT to_regclass('varde.rate_limit_bucket') IS NOT NULL")) {

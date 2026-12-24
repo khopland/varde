@@ -54,7 +54,7 @@ class VardeSchemaMigrationTest {
                 SELECT table_name FROM information_schema.tables
                  WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
                  ORDER BY table_name""")).containsExactly(
-                "feed", "feed_event", "feed_seen_key", "node", "rate_limit_bucket", "run_queue",
+                "admin_action", "feed", "feed_event", "feed_seen_key", "node", "rate_limit_bucket", "run_queue",
                 "schedule", "schema_version", "task_batch", "task_outcome", "topic", "workflow_run");
         }
     }

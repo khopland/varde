@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -140,6 +141,16 @@ class TaskStoreTest {
         assertThat(List.of(holds, stopped, crashed, recent, live))
             .filteredOn(id -> count("SELECT count(*) FROM varde.node WHERE id = " + id) == 1)
             .containsExactly(holds, recent, live);
+    }
+
+    @Test
+    void whatWasDoneByHandIsForgottenOnceItsRetentionHasPassed() throws SQLException {
+        for (int days : new int[] {60, 31, 29, 0}) {
+            TestDb.update(ds, "INSERT INTO varde.admin_action (at, action, node, tasks) VALUES (now() - interval '" + days
+                + " days', 'OTHER', 'n" + days + "', 0)");
+        }
+        engine.housekeeper.prune();
+        assertThat(engine.admin().history().latest(null, 10)).extracting(AdminAction::node).containsExactly("n0", "n29");
     }
 
     // ---- settling ----

@@ -7,7 +7,7 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
-The core's schema and engine are rewritten: 6 tables instead of 11, about half the code, and much less work per task. So
+The core's schema and engine are rewritten: 7 tables instead of 11, about half the code, and much less work per task. So
 are the feed modules: 3 tables instead of 6, a bit over half the code, and pages that are read many times faster.
 **Varde 0.3 cannot read the tables of an older version** and refuses to start on them. Let the old version finish its
 tasks first, then drop the schema or give this version another schema name. See
@@ -56,6 +56,11 @@ API is smaller, and the sections below say what replaces what is gone.
   transaction that keeps Postgres from cleaning up, a connection pool that is too small, settings that differ between nodes,
   notifications that don't arrive, and what it could not check. So do `GET /varde/admin/diagnose` and the dashboard's new
   Diagnosis page. See [operations](docs/operations.md#something-is-wrong).
+- `VardeAdmin.history()` tells who did what by hand to a task, a topic or a batch, when, and to how many tasks. `VardeAdmin.by(name)`
+  says who it is; the dashboard, `/varde/admin` and `/actuator/varde` give the name of whoever is signed in. So do
+  `GET /varde/admin/history` and the dashboard's panel for a task and its Topics page. Kept for
+  `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`, 30 days). See
+  [operations](docs/operations.md#who-did-what).
 - `VardeAdmin.explain(taskId)` says why a task does not run: no node handles its topic, the topic is paused, another task of
   its key runs or blocks the key, a rate limit holds it back, and so on. So do `GET /varde/admin/tasks/{id}/explain` and the
   dashboard. See [operations](docs/operations.md#why-doesnt-this-task-run).
@@ -404,7 +409,7 @@ API is smaller, and the sections below say what replaces what is gone.
 ### Schema
 
 - **Breaking (direct SQL consumers):** `V001__varde_schema.sql` is new and is the core's only script. It creates
-  `run_queue`, `task_outcome`, `task_batch`, `topic`, `node` and `schema_version`:
+  `run_queue`, `task_outcome`, `task_batch`, `topic`, `node`, `admin_action` and `schema_version`:
   - Dead letters are rows in `task_outcome` with outcome 6, attempt errors are in the `errors` column of a task's own row,
     and dedup windows in its `dedup_until`. `dead_letter`, `task_attempt_error`, `singular_shard`, `maintenance_lock` and
     `topic_rate_limit` are gone.

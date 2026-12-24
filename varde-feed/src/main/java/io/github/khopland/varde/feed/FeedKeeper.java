@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -180,7 +181,7 @@ final class FeedKeeper {
 
     /** Reads a partition, or all if null, now rather than after the poll interval or a retry's backoff. */
     void pollNow(Feed<?> feed, @Nullable String partition, Collection<String> partitions) {
-        engine.admin().tasks(polls(feed, partition)).runNow();
+        VardeEngine.unrecordedAdmin(engine).tasks(polls(feed, partition)).runNow();
         seed(feed, partitions, true);
     }
 

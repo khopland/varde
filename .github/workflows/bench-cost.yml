@@ -4,13 +4,11 @@ name: bench-cost
 # and at the PR head, runs the `cost` scenario alternately on one Postgres, and fails when WAL, round trips,
 # statements, commits, index inserts or buffers per task get worse by more than the noise and the thresholds in
 # Compare.java. These counts don't depend on runner speed, so a hosted runner is enough.
+#
+# Other pull requests get a green cost-ab that has measured nothing. Without it, cost-ab could not be a required check: GitHub
+# waits forever for one whose workflow was left out by a `paths` filter.
 on:
   pull_request:
-    paths:
-      - 'varde-core/src/main/**'
-      - 'varde-bench/src/main/**'
-      - 'scripts/bench-ab.sh'
-      - '.github/workflows/bench-cost.yml'
   workflow_dispatch:
     inputs:
       base:
@@ -20,7 +18,7 @@ on:
       runs:
         description: 'Runs per side'
         type: number
-        default: 3
+        default: 5
 
 permissions:
   contents: read
@@ -37,15 +35,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: See if this can change the cost
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # Without a base ref, someone started this by hand
+          if [ -n "$BASE_REF" ]; then
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- \
+              varde-core/src/main varde-bench/src/main scripts/bench-ab.sh .github/workflows/bench-cost.yml)
+            if [ -z "$files" ]; then
+              echo "Nothing changed that a task's cost depends on, so nothing was measured." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "measure=true" >> "$GITHUB_OUTPUT"
       # Keep Maven online (against Google's GCS mirror) because bench-ab.sh also builds
       # origin/$BASE in a separate worktree, whose pom.xml may differ from the PR head.
       - uses: ./.github/actions/setup-maven
+        if: steps.changed.outputs.measure == 'true'
         with:
           offline: 'false'
+      # Docker Hub sometimes refuses hosted runners. Google keeps a copy of its popular images
+      - name: Fetch Postgres
+        if: steps.changed.outputs.measure == 'true'
+        run: |
+          for image in postgres:17 mirror.gcr.io/library/postgres:17 postgres:17; do
+            if docker pull --quiet "$image"; then
+              docker tag "$image" postgres:17
+              exit 0
+            fi
+            echo "::warning::Could not pull $image"
+            sleep 10
+          done
+          exit 1
       - name: Cost A/B against the base
+        if: steps.changed.outputs.measure == 'true'
         env:
           BASE: ${{ github.base_ref || inputs.base }}
-          RUNS: ${{ inputs.runs || 3 }}
+          # With 3 runs a side, about 1 in 15 comparisons of a build with itself failed. With 5 it was 1 in 500
+          RUNS: ${{ inputs.runs || 5 }}
         run: |
           scripts/bench-ab.sh --runs="$RUNS" --fail --out="$PWD/target/bench-ab" \
             --markdown="$RUNNER_TEMP/compare.md" "origin/$BASE"
@@ -54,7 +83,7 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/compare.md" ]; then cat "$RUNNER_TEMP/compare.md" >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.changed.outputs.measure == 'true'
         with:
           name: bench-cost-ab
           path: target/bench-ab/

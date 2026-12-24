@@ -56,6 +56,19 @@ jobs:
         if: steps.changed.outputs.measure == 'true'
         with:
           offline: 'false'
+      # Docker Hub sometimes refuses hosted runners. Google keeps a copy of its popular images
+      - name: Fetch Postgres
+        if: steps.changed.outputs.measure == 'true'
+        run: |
+          for image in postgres:17 mirror.gcr.io/library/postgres:17 postgres:17; do
+            if docker pull --quiet "$image"; then
+              docker tag "$image" postgres:17
+              exit 0
+            fi
+            echo "::warning::Could not pull $image"
+            sleep 10
+          done
+          exit 1
       - name: Cost A/B against the base
         if: steps.changed.outputs.measure == 'true'
         env:

@@ -396,14 +396,14 @@ final class TopicWorker<T> {
             return true;
         }
 
-        /** Leaves out what this node claimed before it lost its lease, since that runs again. */
+        /** Leaves out what this node claimed before it lost its lease, or before a failover, since that runs again or is gone. */
         private List<ActiveTaskHandle<T>> stillOurs(List<ActiveTaskHandle<T>> done, long node) {
             boolean mayCommit = engine.mayCommit();
-            if (mayCommit && done.stream().allMatch(task -> task.node == node)) {
+            if (mayCommit && done.stream().allMatch(task -> task.node == node && !task.replaced)) {
                 return done;
             }
             Map<Boolean, List<ActiveTaskHandle<T>>> ours =
-                done.stream().collect(Collectors.partitioningBy(task -> mayCommit && task.node == node));
+                done.stream().collect(Collectors.partitioningBy(task -> mayCommit && task.node == node && !task.replaced));
             committer.abandon(Objects.requireNonNull(ours.get(false)));
             return Objects.requireNonNull(ours.get(true));
         }
@@ -504,7 +504,13 @@ final class TopicWorker<T> {
             Instant claimedAt = Instant.now();
             List<ActiveTaskHandle<T>> tasks = rows.stream()
                 .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();
-            tasks.forEach(task -> engine.activeTasks.put(task.id(), task));
+            for (ActiveTaskHandle<T> task : tasks) {
+                ActiveTaskHandle<?> before = engine.activeTasks.put(task.id(), task);
+                if (before != null) {
+                    before.replaced = true;
+                    before.interrupt();
+                }
+            }
             if (engine.lease.id != node) { // the lease got lost meanwhile, so these may run elsewhere
                 tasks.forEach(task -> engine.activeTasks.remove(task.id(), task));
                 giveBack(rows);

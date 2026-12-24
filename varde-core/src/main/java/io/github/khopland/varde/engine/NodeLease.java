@@ -1,7 +1,9 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.engine.TaskStore.Held;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +34,9 @@ final class NodeLease {
     private volatile long renewedNanos;
     /** A claim or commit failed without an answer: the database may hold tasks for this node that it does not run. */
     volatile boolean suspectLost;
-    private Map<Long, Integer> lost = Map.of();
+    private Map<Long, Held> lost = Map.of();
+    /** When the Postgres started that this node last heard from; guarded by lock once the node runs. */
+    private @Nullable Instant server;
 
     NodeLease(VardeEngine engine) {
         this.engine = engine;
@@ -44,7 +48,10 @@ final class NodeLease {
         long registered = !processes ? 0 : engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
             .set("name", engine.config.nodeName())
             .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
-            .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> rs.getLong(1))).getFirst();
+            .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
+                server = Db.time(rs, "server_started");
+                return rs.getLong("id");
+            })).getFirst();
         renewed(start); // first, or the new id would be fenced for the silence of the old one
         id = registered;
         fenced = false;
@@ -92,13 +99,13 @@ final class NodeLease {
                 return;
             }
             boolean wasFenced = isFenced();
-            boolean alive = engine.tx.heartbeat(conn -> {
+            Instant serverNow = engine.tx.<@Nullable Instant>heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
                 try (Db.Results results = engine.db.run(conn, List.of(
                         engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis()),
                         engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
                         engine.db.sql(ORDERINGS).set("topics", List.copyOf(engine.workers.keySet()))))) {
-                    boolean renewed = results.count() == 1;
+                    List<Instant> renewed = results.list(rs -> Db.time(rs, "server_started"));
                     for (long taskId : results.list(rs -> rs.getLong(1))) {
                         ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
                         if (task != null) {
@@ -113,11 +120,11 @@ final class NodeLease {
                         }
                         return rs;
                     });
-                    return renewed;
+                    return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });
-            observe(alive, start);
-            if (!alive) {
+            observe(serverNow != null, start);
+            if (serverNow == null) {
                 fence("its lease expired or another node stopped it");
                 if (!engine.isStopping()) {
                     rejoin();
@@ -130,6 +137,11 @@ final class NodeLease {
                 fenced = false;
                 VardeEngine.log.info("Varde node {} renewed its lease in time and goes on", id);
                 engine.wakeAll();
+            }
+            if (!serverNow.equals(server)) {
+                server = serverNow;
+                suspectLost = true; // it may lack the last commits, and hold what this node had finished
+                VardeEngine.log.info("Postgres has restarted, or another server has taken over");
             }
             requeueLost();
         } catch (Throwable e) { // the timer would not run a heartbeat that throws again
@@ -182,12 +194,15 @@ final class NodeLease {
     }
 
     private void putBackLost() {
-        Map<Long, Integer> held = new HashMap<>();
-        Map<Long, Integer> twice = new HashMap<>();
+        Map<Long, Held> held = new HashMap<>();
+        List<Held> twice = new ArrayList<>();
         engine.tx.heartbeat(conn -> engine.db.sql(HELD).set("node", id).set("ids", List.copyOf(engine.activeTasks.keySet()))
-            .list(conn, rs -> Map.entry(rs.getLong("task_id"), rs.getInt("claims")))).forEach(task -> {
-                boolean seen = task.getValue().equals(lost.get(task.getKey())) && !engine.activeTasks.containsKey(task.getKey());
-                (seen ? twice : held).put(task.getKey(), task.getValue());
+            .list(conn, rs -> new Held(rs.getLong("task_id"), id, rs.getInt("claims"), Db.time(rs, "created_at")))).forEach(task -> {
+                if (task.equals(lost.get(task.taskId())) && !engine.activeTasks.containsKey(task.taskId())) {
+                    twice.add(task);
+                } else {
+                    held.put(task.taskId(), task);
+                }
             });
         lost = held;
         if (!twice.isEmpty()) {

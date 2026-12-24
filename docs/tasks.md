@@ -234,7 +234,7 @@ id order: if two open transactions push for one key, the later push can commit a
 **What is flushed.** With `synchronousCommit`, a push and a finished task are on disk before the call or the round trip
 returns, so a Postgres crash loses neither. A claim alone is not waited for on `FIFO` topics, or on `FAIR` ones without
 `maxConcurrencyPerKey`: if Postgres crashes within a fraction of a second after it, the task may start a second time
-while the first run is still going. The run that commits first then counts, and the other's commit is refused. `SINGULAR`
+while the first run is still going. The second run then counts, and the first one's commit is refused. `SINGULAR`
 topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
 
 **Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable`

@@ -36,7 +36,7 @@ often the task is retried or revived.
 **Two attempts can overlap.** A node that stood still doesn't know that another one has taken over its task. As soon as it finds
 out, it interrupts the handler, and the attempt can't commit. But a call that it has already sent to another system goes
 through, also on a `SINGULAR` topic. If the other system can refuse old writers, send it `task.claimToken()`, which is higher for
-each attempt.
+each attempt. The exception is a claim that the database lost in a crash or a failover: the attempt after it gets the same number.
 
 ## Order
 
@@ -56,8 +56,9 @@ time it takes to claim them, usually some milliseconds. If a schedule was due se
 ## What Varde needs from Postgres
 
 - **Commits that last.** Varde is as durable as your database. After a failover to an asynchronous standby, or a restore from a
-  backup, the last commits may be gone: tasks pushed in them are lost and tasks finished in them run again. Your own tables lose
-  the same commits, so the two still agree. Stop all nodes before you restore a backup.
+  backup, the last commits may be gone: tasks pushed in them are lost and tasks finished in them run again. So do tasks claimed
+  in them, while their first attempt may still be running; that one can't commit. Your own tables lose the same commits, so the
+  two still agree. Nodes can stay up during a failover. Stop all nodes before you restore a backup.
 - **`synchronous_commit`** as you have it. `varde.synchronous-commit=false` gives up the last fraction of a second when
   Postgres crashes, for a higher throughput.
 - **A connection pooler is fine**, also PgBouncer in transaction mode; see [JDBC settings](configuration.md#jdbc-settings).

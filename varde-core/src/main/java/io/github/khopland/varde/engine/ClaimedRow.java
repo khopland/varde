@@ -4,10 +4,11 @@ import java.time.Instant;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
-/** A task this node claimed. {@code claimToken} counts its claims, and fences every write about it. */
+/** A task this node claimed, under the id {@code node}. {@code claimToken} counts its claims, and fences every write about it. */
 @SuppressWarnings("ArrayRecordComponent")
 record ClaimedRow(
     long taskId,
+    long node,
     Instant createdAt,
     String identifier,
     int claimToken,
@@ -25,9 +26,13 @@ record ClaimedRow(
     /** System meta key holding a FAIR task's fairness key when it is not the identifier. */
     static final String FAIRNESS_KEY = "fairness_key";
 
+    TaskStore.Held claim() {
+        return new TaskStore.Held(taskId, node, claimToken, createdAt);
+    }
+
     /** This row without its encoded payload, for holding on to after the payload has been decoded. */
     ClaimedRow withoutPayload() {
-        return payload == null ? this : new ClaimedRow(taskId, createdAt, identifier, claimToken, failures, priority,
+        return payload == null ? this : new ClaimedRow(taskId, node, createdAt, identifier, claimToken, failures, priority,
             contentType, null, headers, systemMeta, parentId, rootId, batchId, lean);
     }
 }

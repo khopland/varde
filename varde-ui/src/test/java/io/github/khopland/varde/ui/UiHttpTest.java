@@ -100,10 +100,10 @@ class UiHttpTest {
     void outcomeScansReachBackAMonthAtMost() {
         Instant anchor = Instant.parse("2026-03-01T00:00:00Z");
         Duration day = Duration.ofDays(1);
-        assertThat(VardeUiServer.outcomesFrom(null, anchor, day)).isEqualTo(anchor.minus(day));
-        assertThat(VardeUiServer.outcomesFrom(anchor.minus(Duration.ofDays(20)), anchor, day))
+        assertThat(TasksUiHandler.outcomesFrom(null, anchor, day)).isEqualTo(anchor.minus(day));
+        assertThat(TasksUiHandler.outcomesFrom(anchor.minus(Duration.ofDays(20)), anchor, day))
             .isEqualTo(anchor.minus(Duration.ofDays(20)));
-        assertThat(VardeUiServer.outcomesFrom(Instant.EPOCH, anchor, day)).isEqualTo(anchor.minus(Duration.ofDays(31)));
+        assertThat(TasksUiHandler.outcomesFrom(Instant.EPOCH, anchor, day)).isEqualTo(anchor.minus(Duration.ofDays(31)));
     }
 
     @Test

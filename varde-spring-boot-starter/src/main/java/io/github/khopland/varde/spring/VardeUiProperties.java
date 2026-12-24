@@ -13,7 +13,10 @@ public class VardeUiProperties {
     private boolean enabled = false;
     private String host = "127.0.0.1";
     private int port = 8085;
+    /** Token of those who may do everything. */
     private @Nullable String bearerToken;
+    /** Token of those who may only look, and not at payloads. */
+    private @Nullable String viewerToken;
     /**
      * Further hosts the dashboard is opened at, such as varde.example.com or 10.0.0.5:8085. Needed
      * behind a proxy, and to listen on every interface (0.0.0.0 or ::).
@@ -57,6 +60,14 @@ public class VardeUiProperties {
 
     public void setBearerToken(@Nullable String bearerToken) {
         this.bearerToken = bearerToken;
+    }
+
+    public @Nullable String getViewerToken() {
+        return viewerToken;
+    }
+
+    public void setViewerToken(@Nullable String viewerToken) {
+        this.viewerToken = viewerToken;
     }
 
     public List<String> getAllowedHosts() {

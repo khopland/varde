@@ -8,8 +8,10 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUiServer;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -21,6 +23,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 
 /**
  * Auto-configures {@link VardeUiServer} when {@code varde-ui} is on the classpath and
@@ -53,17 +56,23 @@ public class VardeUiAutoConfiguration {
             .allowedHosts(ui.getAllowedHosts())
             .requestTimeout(ui.getRequestTimeout())
             .maxConcurrentRequests(ui.getMaxConcurrentRequests());
-        String token = ui.getBearerToken();
-        if (token != null && !token.isBlank()) {
-            byte[] expected = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
-            builder.authorizer(ex -> {
-                String auth = ex.getRequestHeaders().getFirst("Authorization");
-                return auth != null && MessageDigest.isEqual(expected, auth.getBytes(StandardCharsets.UTF_8));
+        boolean operators = StringUtils.hasText(ui.getBearerToken());
+        boolean viewers = StringUtils.hasText(ui.getViewerToken());
+        if (operators || viewers) {
+            builder.users(request -> {
+                String given = request.getRequestHeaders().getFirst("Authorization");
+                return operators && isToken(ui.getBearerToken(), given) ? UiUser.operator("dashboard")
+                    : viewers && isToken(ui.getViewerToken(), given) ? UiUser.viewer("viewer") : null;
             });
         }
         customizers.orderedStream().forEach(customizer -> customizer.accept(builder));
         configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
         return builder.build();
+    }
+
+    private static boolean isToken(@Nullable String token, @Nullable String given) {
+        return given != null && MessageDigest.isEqual(("Bearer " + token).getBytes(StandardCharsets.UTF_8),
+            given.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Adjusts the {@link VardeUiServer.Builder} before the server is built; used to keep optional modules optional. */

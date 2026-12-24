@@ -58,6 +58,13 @@ public interface VardeAdmin {
     Optional<TaskSummary> find(long taskId);
 
     /**
+     * Why a task does not run, or what it does instead: that its topic is paused, that another task of its key runs, that a
+     * rate limit holds it back, and so on. What concerns nodes is about this one. Empty if the task is unknown or no longer
+     * kept.
+     */
+    Optional<TaskExplanation> explain(long taskId);
+
+    /**
      * The failed attempts recorded for a task, newest first: the latest 20 per task. Kept while the task
      * is queued or dead-lettered, and for the topic's retention after it finishes. A revived dead letter
      * gets a new task id; its earlier history stays under the old id.

@@ -9,6 +9,7 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -73,6 +74,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.UiJson$TaskDetailDto",
         "io.github.khopland.varde.ui.UiJson$RateLimitDto",
         "io.github.khopland.varde.ui.UiJson$PreviewDto",
+        "io.github.khopland.varde.ui.UiJson$DeletedTopicDto",
         "io.github.khopland.varde.ui.UiQueries$Capabilities",
         "io.github.khopland.varde.ui.UiQueries$TaskPayload",
         "io.github.khopland.varde.ui.UiQueries$ScheduleRow",
@@ -127,7 +129,10 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             VardeAdmin.AttemptKind.class,
             VardeAdmin.IndexStats.class,
             BatchInfo.class,
-            BatchInfo.State.class
+            BatchInfo.State.class,
+            TaskExplanation.class,
+            TaskExplanation.Reason.class,
+            TaskExplanation.Cause.class
         );
 
         // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)

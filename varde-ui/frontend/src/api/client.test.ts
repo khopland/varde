@@ -174,7 +174,7 @@ describe('feed admin client methods', () => {
         calls.push({ url, method: String(init?.method ?? 'GET'), csrf: headers['X-Varde-Csrf'] ?? null });
         if (url === '/api/capabilities') {
           return new Response(
-            JSON.stringify({ flow: false, feed: true, feedAdmin: true, recurring: false, writable: true }),
+            JSON.stringify({ flow: false, feed: true, feedAdmin: true, recurring: false, writable: true, payloads: true }),
             { status: 200 },
           );
         }

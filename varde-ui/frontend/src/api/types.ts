@@ -8,6 +8,8 @@ export interface Capabilities {
   feedAdmin?: boolean;
   schedules: boolean;
   canMutate: boolean;
+  /** Whether payloads are shown to this user. */
+  seesPayloads: boolean;
 }
 
 export interface TopicStats {
@@ -75,7 +77,7 @@ export interface TaskSummary {
   state: TaskState;
   attempt: number;
   priority: number;
-  dedupKey: string | null;
+  identifier: string | null;
   runAt: string;
   lockedBy: string | null;
   createdAt: string;
@@ -88,13 +90,20 @@ export interface TaskSummary {
 export interface TaskDetail extends TaskSummary {
   payload: string | null;
   headers: string | null;
+  completedAt: string | null;
+}
+
+/** One reason that the server gives for where a task is, such as that its topic is paused. */
+export interface TaskReason {
+  cause: string;
+  message: string;
+  taskId: number | null;
 }
 
 export interface AttemptSummary {
   attempt: number;
   nodeId: string;
-  startedAt: string;
-  finishedAt: string | null;
+  failedAt: string;
   outcome: string;
   error: string | null;
   /** The stack trace, of the latest failed attempt only. */

@@ -1,6 +1,5 @@
 package io.github.khopland.varde.ui;
 
-import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Arrays;
@@ -17,11 +16,10 @@ import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowAdmin;
 import io.github.khopland.varde.workflow.WorkflowError;
 
-import com.sun.net.httpserver.HttpExchange;
 import org.jspecify.annotations.Nullable;
 
 /** HTTP handler for {@code /api/flows/*} endpoints backed by {@link WorkflowAdmin}. */
-final class FlowsUiHandler implements FlowsUiEndpoint {
+final class FlowsUiHandler implements UiEndpoint {
 
     private static final int MAX_JOURNAL = 1000;
     private static final int MAX_RELATED = 200;
@@ -40,40 +38,27 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
     }
 
     @Override
-    public boolean handleGet(HttpExchange ex, String path) throws IOException {
-        String query = ex.getRequestURI().getRawQuery();
-        if ("/api/flows/counts".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.write(counts()));
-            return true;
+    public @Nullable UiAnswer get(UiCall call) {
+        if ("/api/flows/counts".equals(call.path())) {
+            return UiAnswer.ok(UiJson.write(counts()));
         }
-        if (RUNS.equals(path)) {
-            String status = given(query, "status");
+        if (RUNS.equals(call.path())) {
+            String status = call.param("status");
             WorkflowAdmin.RunQuery runs = WorkflowAdmin.RunQuery.all()
-                .workflowName(given(query, "workflow"))
-                .businessKeyPrefix(given(query, "businessKey"))
-                .statuses(status == null ? List.of() : List.of(RunStatus.valueOf(status.trim().toUpperCase(Locale.ROOT))))
-                .page(UiHttp.parseQueryInt(query, "limit", 50), UiHttp.parseQueryOffset(query, "offset"));
-            UiHttp.sendJson(ex, 200, UiJson.write(admin().runs(runs).stream().map(RunDto::of).toList()));
-            return true;
+                .workflowName(call.param("workflow"))
+                .businessKeyPrefix(call.param("businessKey"))
+                .statuses(status == null ? List.of() : List.of(RunStatus.valueOf(status.strip().toUpperCase(Locale.ROOT))))
+                .page(call.limit(50), UiHttp.parseQueryOffset(call.query(), "offset"));
+            return UiAnswer.ok(UiJson.write(admin().runs(runs).stream().map(RunDto::of).toList()));
         }
-        if (!path.startsWith(RUNS + "/") || path.indexOf('/', RUNS.length() + 1) >= 0) {
-            return false;
+        if (!call.path().startsWith(RUNS + "/") || call.path().indexOf('/', RUNS.length() + 1) >= 0) {
+            return null;
         }
-        UUID runId = parseUuid(path.substring(RUNS.length() + 1));
-        Optional<RunDetailDto> detail = runId == null ? Optional.empty() : detail(runId);
-        if (detail.isPresent()) {
-            UiHttp.sendJson(ex, 200, UiJson.write(detail.get()));
-        } else if (runId == null) {
-            UiHttp.sendJson(ex, 400, "{\"error\":\"bad run id\"}");
-        } else {
-            UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+        UUID runId = parseUuid(call.path().substring(RUNS.length() + 1));
+        if (runId == null) {
+            return UiAnswer.error(400, "bad run id");
         }
-        return true;
-    }
-
-    private static @Nullable String given(@Nullable String query, String name) {
-        String value = UiHttp.parseQueryParam(query, name);
-        return value == null || value.isBlank() ? null : value;
+        return detail(runId, call.user().seesPayloads()).map(run -> UiAnswer.ok(UiJson.write(run))).orElse(UiAnswer.NOT_FOUND);
     }
 
     /** Runs by status of every workflow that has runs, and of the registered ones that have none. */
@@ -84,10 +69,10 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
         return counts.entrySet().stream().map(e -> new CountsDto(e.getKey(), e.getValue())).toList();
     }
 
-    private Optional<RunDetailDto> detail(UUID runId) {
+    private Optional<RunDetailDto> detail(UUID runId, boolean showPayloads) {
         WorkflowAdmin admin = admin();
         return admin.details(runId).map(run -> {
-            Map<String, byte[]> payloads = run.payloads();
+            Map<String, byte[]> payloads = showPayloads ? run.payloads() : Map.of();
             WorkflowAdmin.RunQuery children = WorkflowAdmin.RunQuery.all().parentRunId(runId).page(MAX_RELATED, 0);
             return new RunDetailDto(RunDto.of(run.run()), text(payloads, "input", null), text(payloads, "output", null),
                 run.journal().stream().limit(MAX_JOURNAL).map(e -> new JournalDto(branchOf(e.stepPath()), e.kind().name(),
@@ -114,43 +99,39 @@ final class FlowsUiHandler implements FlowsUiEndpoint {
     }
 
     @Override
-    public boolean handlePost(HttpExchange ex, String path) throws IOException {
-        if (!path.startsWith(RUNS + "/")) {
-            return false;
+    public @Nullable UiAnswer post(UiCall call) {
+        if (!call.path().startsWith(RUNS + "/")) {
+            return null;
         }
-        String rest = path.substring(RUNS.length() + 1);
+        String rest = call.path().substring(RUNS.length() + 1);
         int slash = rest.indexOf('/');
         if (slash <= 0 || slash == rest.length() - 1) {
-            return false;
+            return null;
         }
         UUID runId = parseUuid(rest.substring(0, slash));
         if (runId == null) {
-            UiHttp.sendJson(ex, 400, "{\"error\":\"bad run id\"}");
-            return true;
+            return UiAnswer.error(400, "bad run id");
         }
-        String reason = UiHttp.parseQueryParam(ex.getRequestURI().getRawQuery(), "reason");
         WorkflowAdmin admin = admin();
         try {
-            boolean updated;
-            switch (rest.substring(slash + 1)) {
-                case "revive" -> updated = admin.revive(runId);
-                case "retry" -> updated = admin.retryFromFailure(runId);
-                case "rerun" -> updated = admin.rerunFromStart(runId);
-                case "terminate" -> updated = admin.terminate(runId, reason);
-                case "cancel" -> updated = admin.cancel(runId, reason);
-                default -> {
-                    return false;
-                }
-            }
-            UiHttp.sendJson(ex, 200, "{\"updated\":" + updated + "}");
+            return switch (rest.substring(slash + 1)) {
+                case "revive" -> updated(admin.revive(runId));
+                case "retry" -> updated(admin.retryFromFailure(runId));
+                case "rerun" -> updated(admin.rerunFromStart(runId));
+                case "terminate" -> updated(admin.terminate(runId, call.reason()));
+                case "cancel" -> updated(admin.cancel(runId, call.reason()));
+                default -> null;
+            };
         } catch (IllegalStateException e) {
             if (!(e.getCause() instanceof SQLException sql) || !UNIQUE_VIOLATION.equals(sql.getSQLState())) {
                 throw e;
             }
-            String message = Objects.requireNonNullElse(e.getMessage(), "business_key_in_use");
-            UiHttp.sendJson(ex, 409, "{\"error\":" + UiJson.quote(message) + "}");
+            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "business_key_in_use"));
         }
-        return true;
+    }
+
+    private static UiAnswer updated(boolean updated) {
+        return UiAnswer.done("updated", updated);
     }
 
     private static @Nullable UUID parseUuid(String s) {

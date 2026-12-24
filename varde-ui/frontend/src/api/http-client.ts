@@ -18,6 +18,7 @@ import type {
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
+  TaskReason,
   TaskSummary,
 } from './types';
 import { ApiError, getAuthToken, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './shared';
@@ -156,7 +157,7 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
     state: mapBackendState(r.state),
     attempt: Math.max(r.claims, r.failures),
     priority: 0,
-    dedupKey: r.identifier || null,
+    identifier: r.identifier || null,
     runAt: r.createdAt,
     lockedBy: null,
     createdAt: r.createdAt,
@@ -175,6 +176,7 @@ export const httpClient = {
       feedAdmin?: boolean;
       recurring: boolean;
       writable: boolean;
+      payloads: boolean;
     }>('/api/capabilities');
     return {
       flows: raw.flow,
@@ -182,6 +184,7 @@ export const httpClient = {
       feedAdmin: Boolean(raw.feedAdmin),
       schedules: raw.recurring,
       canMutate: raw.writable,
+      seesPayloads: raw.payloads,
     };
   },
 
@@ -290,13 +293,13 @@ export const httpClient = {
   tasks: async (params: {
     topic?: string;
     state?: string;
-    dedupKey?: string;
+    identifier?: string;
     limit?: number;
     after?: number;
   }): Promise<TaskSummary[]> => {
-    if (params.dedupKey) {
+    if (params.identifier) {
       const found = await request<RawTaskSummary[]>(
-        `/api/tasks/search${qs({ identifier: params.dedupKey, limit: params.limit ?? 50 })}`,
+        `/api/tasks/search${qs({ identifier: params.identifier, limit: params.limit ?? 50 })}`,
       );
       return found.map(adaptTaskSummary);
     }
@@ -342,7 +345,7 @@ export const httpClient = {
             state: 'FAILED',
             attempt: d.failures,
             priority: 0,
-            dedupKey: d.identifier || null,
+            identifier: d.identifier || null,
             runAt: d.deadAt,
             lockedBy: null,
             createdAt: d.deadAt,
@@ -380,7 +383,7 @@ export const httpClient = {
             state: mapped,
             attempt: o.failures,
             priority: 0,
-            dedupKey: o.identifier || null,
+            identifier: o.identifier || null,
             runAt: o.completedAt,
             lockedBy: null,
             createdAt: o.completedAt,
@@ -411,7 +414,7 @@ export const httpClient = {
             state: mapBackendState(q.state),
             attempt: q.claims,
             priority: q.priority,
-            dedupKey: q.identifier || null,
+            identifier: q.identifier || null,
             runAt: q.runAt,
             lockedBy: q.node,
             createdAt: q.runAt,
@@ -446,8 +449,12 @@ export const httpClient = {
       lockedBy: raw.payload?.lockedBy ?? base.lockedBy,
       payload: raw.payload?.payloadText ?? null,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
+      completedAt: raw.summary.completedAt,
     };
   },
+
+  taskReasons: async (id: number): Promise<TaskReason[]> =>
+    (await request<{ reasons: TaskReason[] }>(`/api/tasks/${id}/explain`)).reasons,
 
   taskAttempts: async (id: number): Promise<AttemptSummary[]> => {
     const raw = await request<
@@ -463,8 +470,7 @@ export const httpClient = {
     return raw.map((a) => ({
       attempt: a.attempt,
       nodeId: a.node ?? 'unknown',
-      startedAt: a.failedAt,
-      finishedAt: a.failedAt,
+      failedAt: a.failedAt,
       outcome: a.kind,
       error: a.error,
       trace: a.trace,

@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
@@ -76,6 +77,8 @@ final class UiJson {
 
     record RateLimitDto(String topic, int permits, long perMs, int burst, Instant updatedAt) {}
 
+    record DeletedTopicDto(boolean deleted, long deadLetters, long outcomes) {}
+
     record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
 
     static String health(VardeHealth h) {
@@ -91,6 +94,10 @@ final class UiJson {
 
     static String topics(List<TopicRow> rows) {
         return write(rows);
+    }
+
+    static String explanation(TaskExplanation explanation) {
+        return write(explanation);
     }
 
     static String attempts(List<VardeAdmin.AttemptError> list) {
@@ -141,12 +148,13 @@ final class UiJson {
         return write(list);
     }
 
-    static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload) {
+    /** @param showPayload whether the payload may be seen, or only how large it is */
+    static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload, boolean showPayload) {
         TaskPayloadDto payloadDto = payload == null
             ? null
             : new TaskPayloadDto(
                 payload.contentType(),
-                payload.payloadText(),
+                showPayload ? payload.payloadText() : null,
                 payload.payloadBytes(),
                 payload.payloadTruncated(),
                 parseRawJson(payload.headersJson()),
@@ -159,6 +167,10 @@ final class UiJson {
 
     static String capabilities(UiQueries.Capabilities c) {
         return write(c);
+    }
+
+    static String deletedTopic(DeletedTopicDto deleted) {
+        return write(deleted);
     }
 
     static String snapshots(List<VardeAdmin.TopicQueueSnapshot> list) {
@@ -183,10 +195,6 @@ final class UiJson {
 
     static String schedules(List<UiQueries.ScheduleRow> list) {
         return write(list);
-    }
-
-    static String quote(String s) {
-        return MAPPER.writeValueAsString(s);
     }
 
     private static RateLimitDto toRateLimit(VardeAdmin.RateLimitOverride r) {

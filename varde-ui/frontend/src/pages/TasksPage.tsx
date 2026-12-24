@@ -38,11 +38,11 @@ export function TasksPage() {
   const { refreshMs, setSelectedTaskId } = useAppContext();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const search = useSearch({ strict: false }) as { topic?: string; state?: string; dedupKey?: string };
+  const search = useSearch({ strict: false }) as { topic?: string; state?: string; identifier?: string };
 
   const [topic, setTopic] = React.useState(search.topic ?? '');
   const [state, setState] = React.useState(search.state ?? '');
-  const [dedupKey, setDedupKey] = React.useState(search.dedupKey ?? '');
+  const [identifier, setIdentifier] = React.useState(search.identifier ?? '');
   const [cursorStack, setCursorStack] = React.useState<number[]>([]);
   const limit = 50;
   const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
@@ -52,9 +52,9 @@ export function TasksPage() {
   React.useEffect(() => {
     setTopic(search.topic ?? '');
     setState(search.state ?? '');
-    setDedupKey(search.dedupKey ?? '');
+    setIdentifier(search.identifier ?? '');
     setCursorStack([]);
-  }, [search.topic, search.state, search.dedupKey]);
+  }, [search.topic, search.state, search.identifier]);
 
   const { data: capabilities } = useCapabilities();
 
@@ -64,12 +64,12 @@ export function TasksPage() {
   });
 
   const { data: tasks = [], isLoading } = useQuery({
-    queryKey: ['tasks', topic, state, dedupKey, after],
+    queryKey: ['tasks', topic, state, identifier, after],
     queryFn: () =>
       api.tasks({
         topic: topic || undefined,
         state: state || undefined,
-        dedupKey: dedupKey.trim() || undefined,
+        identifier: identifier.trim() || undefined,
         limit,
         after,
       }),
@@ -156,7 +156,7 @@ export function TasksPage() {
   const canBulkDelete = canMutate && Boolean(topic) && resolveBulkTarget('delete', state || undefined) != null;
   const canBulkSuspend = canMutate && Boolean(topic) && resolveBulkTarget('suspend', state || undefined) != null;
   const canBulkResume = canMutate && Boolean(topic) && resolveBulkTarget('resume', state || undefined) != null;
-  const canPage = Boolean(topic) && !dedupKey.trim() && (state === '' || QUEUE_STATES.includes(state));
+  const canPage = Boolean(topic) && !identifier.trim() && (state === '' || QUEUE_STATES.includes(state));
 
   return (
     <div className="space-y-4">
@@ -164,7 +164,7 @@ export function TasksPage() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight">Tasks</h1>
           <p className="text-xs text-muted-foreground">
-            Filter by topic, state, or dedup key. Click any row to inspect payload, attempts, and checkpoints.
+            Filter by topic, state, or identifier. Click any row to inspect payload, attempts, and checkpoints.
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -263,12 +263,12 @@ export function TasksPage() {
         <div className="relative w-56">
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
-            value={dedupKey}
+            value={identifier}
             onChange={(e) => {
-              setDedupKey(e.target.value);
+              setIdentifier(e.target.value);
               setCursorStack([]);
             }}
-            placeholder="Exact dedup key..."
+            placeholder="Exact identifier..."
             className="pl-8 font-mono text-xs"
           />
         </div>
@@ -312,8 +312,8 @@ export function TasksPage() {
                     <TableCell className="font-mono font-medium">#{t.id}</TableCell>
                     <TableCell>
                       <div className="font-mono font-medium">{t.topic}</div>
-                      {t.dedupKey && (
-                        <div className="font-mono text-[10px] text-muted-foreground">{t.dedupKey}</div>
+                      {t.identifier && (
+                        <div className="font-mono text-[10px] text-muted-foreground">{t.identifier}</div>
                       )}
                     </TableCell>
                     <TableCell>

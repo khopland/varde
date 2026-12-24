@@ -4,16 +4,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -22,14 +17,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.SqlSchema;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -43,10 +36,10 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Security defaults:
  * <ul>
- *   <li>Refuses to start on non-loopback interfaces without an explicit {@code authorizer}.</li>
- *   <li>When an {@code authorizer} is configured, enforces it on ALL {@code /api/*} read and write routes.</li>
- *   <li>When bound to loopback without an authorizer, permits read-only {@code GET /api/*} (with Host/Origin checks)
- *       and rejects all {@code POST} mutations with HTTP 403.</li>
+ *   <li>Refuses to start on non-loopback interfaces unless told who its {@linkplain Builder#users users} are.</li>
+ *   <li>Refuses every read and write of {@code /api/*} that is not from one of them.</li>
+ *   <li>On loopback without users, permits read-only {@code GET /api/*} (with Host/Origin checks) and refuses every
+ *       {@code POST}.</li>
  *   <li>Refuses to start on every interface ({@code 0.0.0.0}, {@code ::}) without
  *       {@linkplain Builder#allowedHosts allowed hosts}.</li>
  *   <li>Validates {@code Host} and {@code Origin} headers (blocking DNS rebinding and cross-site requests)
@@ -59,40 +52,31 @@ import org.slf4j.LoggerFactory;
 public final class VardeUiServer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(VardeUiServer.class);
+    /** Who changed what, one line for each change. */
+    private static final Logger changes = LoggerFactory.getLogger("io.github.khopland.varde.ui.changes");
     private static final String STATIC_PREFIX = "/io/github/khopland/varde/ui/static";
     private static final String CSRF_HEADER = "X-Varde-Csrf";
-    private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
-    private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
-    /** The most of the outcome history one request scans, back from where it starts reading. */
-    private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
     private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
-    private static final Duration CAPABILITIES_TTL = Duration.ofSeconds(30);
+    /** Who asks when nobody has to say who they are, which is only so on loopback. */
+    private static final UiUser ANYONE = new UiUser("anyone", false, true);
     static final Duration ADMIN_QUERY_TIMEOUT = Duration.ofSeconds(10);
 
-    private final Varde varde;
-    private final DataSource dataSource;
-    private final UiFeeds uiFeeds;
-    private final @Nullable FlowsUiEndpoint flowsEndpoint;
-    private final @Nullable FeedsUiEndpoint feedsEndpoint;
+    private final List<UiEndpoint> endpoints;
     private final String host;
     private final boolean configuredIsLoopback;
     private final List<String> allowedHosts;
     private final UiHosts hosts;
     private final Duration requestTimeout;
     private final int configuredPort;
-    private final @Nullable Predicate<HttpExchange> authorizer;
+    private final @Nullable Function<HttpExchange, @Nullable UiUser> users;
     private final Semaphore inFlightRequests;
     private final byte @Nullable [] indexHtml;
     private final ConcurrentHashMap<String, byte[]> staticCache = new ConcurrentHashMap<>();
-    private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
 
     private volatile @Nullable HttpServer server;
     private volatile @Nullable ExecutorService executor;
     private volatile @Nullable ScheduledExecutorService deadlines;
     private volatile int boundPort;
-    private volatile @Nullable CachedCapabilities cachedCapabilities;
-
-    private record CachedCapabilities(UiQueries.Capabilities value, long readAtNanos) {}
 
     /** Interrupts the thread it is made on if the request it handles runs out of time before {@link #finish}. */
     private static final class Deadline {
@@ -120,18 +104,16 @@ public final class VardeUiServer implements AutoCloseable {
     }
 
     private VardeUiServer(Builder b) {
-        this.varde = b.varde;
-        this.dataSource = SqlSchema.of(varde.schema()).wrap(b.dataSource);
-        this.uiFeeds = new UiFeeds(dataSource, varde);
-        this.flowsEndpoint = b.flowsEndpoint;
-        this.feedsEndpoint = b.feedsEndpoint;
+        UiEndpoint tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
+            b.workflows != null, b.feeds != null);
+        this.endpoints = Stream.of(b.workflows, b.feeds, tasks).filter(Objects::nonNull).toList();
         this.host = b.host;
         this.configuredIsLoopback = UiHttp.isLoopbackHost(b.host);
         this.allowedHosts = b.allowedHosts;
         this.hosts = new UiHosts(b.host, b.allowedHosts);
         this.requestTimeout = b.requestTimeout;
         this.configuredPort = b.port;
-        this.authorizer = b.authorizer;
+        this.users = b.users;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
         this.indexHtml = UiHttp.loadResourceOrNull(STATIC_PREFIX + "/index.html");
     }
@@ -144,9 +126,9 @@ public final class VardeUiServer implements AutoCloseable {
         if (server != null) {
             return;
         }
-        if (authorizer == null && !configuredIsLoopback) {
+        if (users == null && !configuredIsLoopback) {
             throw new IllegalStateException(
-                "Refusing to start VardeUiServer on non-loopback host '" + host + "' without an explicit authorizer");
+                "Refusing to start VardeUiServer on non-loopback host '" + host + "' without users or an authorizer");
         }
         if (allowedHosts.isEmpty() && UiHosts.isWildcard(host)) {
             throw new IllegalStateException("Refusing to start VardeUiServer on every interface ('" + host
@@ -270,72 +252,59 @@ public final class VardeUiServer implements AutoCloseable {
             return;
         }
 
-        // Enforce authorizer on ALL /api/* reads and writes; require explicit authorizer + CSRF header for POST
-        if ("POST".equals(method)) {
+        boolean post = "POST".equals(method);
+        if (post) {
             String csrf = ex.getRequestHeaders().getFirst(CSRF_HEADER);
             if (csrf == null || csrf.isBlank()) {
                 UiHttp.sendJson(ex, 403, "{\"error\":\"missing_csrf_header\"}");
                 return;
             }
-            if (authorizer == null || !authorizer.test(ex)) {
-                UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
-                return;
-            }
-        } else if (authorizer != null && !authorizer.test(ex)) {
+        }
+        UiUser user = users == null ? ANYONE : users.apply(ex);
+        if (user == null || (post && !user.mayChange())) {
             UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden\"}");
             return;
         }
-
-        FeedPath feed = FeedPath.of(path);
         // Bound concurrent API requests so dashboard refreshes can never starve the DB pool
         if (!inFlightRequests.tryAcquire(2, TimeUnit.SECONDS)) {
             UiHttp.sendJson(ex, 503, "{\"error\":\"too_many_requests\"}");
             return;
         }
         try {
-            if ("GET".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handleGet(ex, path))
-                    || (feed != null && feedsEndpoint != null && feedsEndpoint.handleGet(ex, feed))
-                    || handleGet(ex, path, feed))) {
-                return;
-            }
-            if ("POST".equals(method) && ((flowsEndpoint != null && flowsEndpoint.handlePost(ex, path))
-                    || (feed != null && feedsEndpoint != null && feedsEndpoint.handlePost(ex, feed))
-                    || handlePost(ex, path, feed))) {
-                return;
-            }
-            UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
+            UiAnswer answer = answer(method, UiCall.of(user, path, ex.getRequestURI().getRawQuery()));
+            UiHttp.sendJson(ex, answer.status(), answer.json());
         } finally {
             inFlightRequests.release();
         }
     }
 
-    private VardeAdmin admin() {
-        return varde.admin().withQueryTimeout(ADMIN_QUERY_TIMEOUT);
-    }
-
-    /** Which modules have tables. Those found stay; the missing ones are looked for again after a while. */
-    private UiQueries.Capabilities capabilities() {
-        CachedCapabilities cached = cachedCapabilities;
-        if (cached != null) {
-            UiQueries.Capabilities found = cached.value();
-            if ((found.feed() && found.recurring())
-                || System.nanoTime() - cached.readAtNanos() < CAPABILITIES_TTL.toNanos()) {
-                return found;
+    private UiAnswer answer(String method, UiCall call) {
+        boolean post = "POST".equals(method);
+        if (!post && !"GET".equals(method)) {
+            return UiAnswer.NOT_FOUND;
+        }
+        for (UiEndpoint endpoint : endpoints) {
+            UiAnswer answer = post ? change(endpoint, call) : endpoint.get(call);
+            if (answer != null) {
+                return answer;
             }
         }
-        UiQueries.Capabilities read = UiQueries.detectCapabilities(
-            dataSource, varde.schema(), flowsEndpoint != null, authorizer != null, feedsEndpoint != null);
-        cachedCapabilities = new CachedCapabilities(read, System.nanoTime());
-        return read;
+        return UiAnswer.NOT_FOUND;
     }
 
-    /** Where a scan of outcomes that reads back from {@code anchor} ends. */
-    static Instant outcomesFrom(@Nullable Instant asked, Instant anchor, Duration defaultWindow) {
-        if (asked == null) {
-            return anchor.minus(defaultWindow);
+    private static @Nullable UiAnswer change(UiEndpoint endpoint, UiCall call) {
+        String asked = call.query() == null ? call.path() : call.path() + "?" + call.query();
+        try {
+            UiAnswer answer = endpoint.post(call);
+            if (answer != null) {
+                changes.info("{} did {}: {} {}", call.user().name(), asked, answer.status(), answer.json());
+            }
+            return answer;
+        } catch (RuntimeException e) {
+            // One that timed out may have taken effect
+            changes.info("{} tried {}: {}", call.user().name(), asked, e.toString());
+            throw e;
         }
-        Instant earliest = anchor.minus(MAX_OUTCOMES_WINDOW);
-        return asked.isBefore(earliest) ? earliest : asked;
     }
 
     private boolean serveStatic(HttpExchange ex, String path) throws IOException {
@@ -377,411 +346,14 @@ public final class VardeUiServer implements AutoCloseable {
         return loaded;
     }
 
-    private boolean handleGet(HttpExchange ex, String path, @Nullable FeedPath feed) throws IOException {
-        if ("/api/capabilities".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.capabilities(capabilities()));
-            return true;
-        }
-        if ("/api/health".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.health(varde.health()));
-            return true;
-        }
-        if ("/api/topics".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.topics(listTopicSummariesCoalesced()));
-            return true;
-        }
-        if ("/api/snapshots".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.snapshots(admin().queueSnapshots()));
-            return true;
-        }
-        if ("/api/index-stats".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.indexStats(admin().indexStats()));
-            return true;
-        }
-        if ("/api/rate-limits".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.rateLimits(admin().rateLimits()));
-            return true;
-        }
-        if ("/api/nodes".equals(path)) {
-            UiHttp.sendJson(ex, 200, UiJson.nodes(admin().nodes()));
-            return true;
-        }
-        if ("/api/batches".equals(path)) {
-            String query = ex.getRequestURI().getRawQuery();
-            boolean running = "true".equals(UiHttp.parseQueryParam(query, "running"));
-            String before = UiHttp.parseQueryParam(query, "before");
-            int limit = UiHttp.parseQueryInt(query, "limit", 100);
-            UiHttp.sendJson(ex, 200, UiJson.batches(
-                admin().batches(running, before != null && !before.isBlank() ? parseId(before) : null, limit)));
-            return true;
-        }
-        if (path.startsWith("/api/batches/") && path.indexOf('/', "/api/batches/".length()) < 0) {
-            long id = parseId(path.substring("/api/batches/".length()));
-            Optional<BatchInfo> batch = admin().batch(id);
-            if (batch.isEmpty()) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.batch(batch.get()));
-            return true;
-        }
-        if ("/api/feeds".equals(path)) {
-            UiHttp.sendJson(ex, 200, capabilities().feed() ? uiFeeds.list() : "[]");
-            return true;
-        }
-        if (feed != null && feed.partition() == null && feed.action().isEmpty()) {
-            String detail = capabilities().feed() ? uiFeeds.detail(feed.feed()) : null;
-            UiHttp.sendJson(ex, detail != null ? 200 : 404, detail != null ? detail : "{\"error\":\"not_found\"}");
-            return true;
-        }
-        if ("/api/schedules".equals(path)) {
-            UiQueries.Capabilities caps = capabilities();
-            if (!caps.recurring()) {
-                UiHttp.sendJson(ex, 200, "[]");
-                return true;
-            }
-            UiHttp.sendJson(ex, 200, UiJson.schedules(UiQueries.listSchedules(dataSource)));
-            return true;
-        }
-        if ("/api/tasks/search".equals(path)) {
-            String query = ex.getRequestURI().getRawQuery();
-            String ident = UiHttp.parseQueryParam(query, "identifier");
-            if (ident == null || ident.isBlank()) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"missing identifier\"}");
-                return true;
-            }
-            int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(admin().searchByIdentifier(ident, limit)));
-            return true;
-        }
-        String lineageId = UiHttp.extractMiddle(path, "/api/tasks/", "/lineage");
-        if (lineageId != null) {
-            long id = parseId(lineageId);
-            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 500);
-            UiHttp.sendJson(ex, 200, UiJson.taskSummaries(admin().lineage(id, limit)));
-            return true;
-        }
-        String attemptsId = UiHttp.extractMiddle(path, "/api/tasks/", "/attempts");
-        if (attemptsId != null) {
-            long id = parseId(attemptsId);
-            UiHttp.sendJson(ex, 200, UiJson.attempts(admin().attemptErrors(id)));
-            return true;
-        }
-        if (path.startsWith("/api/tasks/") && path.indexOf('/', "/api/tasks/".length()) < 0) {
-            long id = parseId(path.substring("/api/tasks/".length()));
-            Optional<VardeAdmin.TaskSummary> summary = admin().find(id);
-            if (summary.isEmpty()) {
-                UiHttp.sendJson(ex, 404, "{\"error\":\"not_found\"}");
-                return true;
-            }
-            UiQueries.TaskPayload payload = UiQueries.loadTaskPayload(dataSource, id);
-            UiHttp.sendJson(ex, 200, UiJson.taskDetail(summary.get(), payload));
-            return true;
-        }
-        String previewTopic = UiHttp.extractMiddle(path, "/api/topics/", "/preview");
-        if (previewTopic != null) {
-            String topic = UiHttp.decodePathSegment(previewTopic);
-            String query = ex.getRequestURI().getRawQuery();
-            String scopeParam = UiHttp.parseQueryParam(query, "scope");
-            VardeAdmin.SelectorScope scope = scopeParam == null || scopeParam.isBlank()
-                ? VardeAdmin.SelectorScope.DEAD_LETTER
-                : VardeAdmin.SelectorScope.valueOf(scopeParam.toUpperCase(Locale.ROOT));
-            VardeAdmin.Selector sel = buildSelectorFromQuery(topic, query, 20);
-            long count = admin().count(scope, sel);
-            List<VardeAdmin.TaskSummary> samples = count > 0 ? admin().preview(scope, sel) : List.of();
-            UiHttp.sendJson(ex, 200, UiJson.preview(count, samples));
-            return true;
-        }
-        String deadLetterTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters");
-        if (deadLetterTopic != null) {
-            String topic = UiHttp.decodePathSegment(deadLetterTopic);
-            int limit = UiHttp.parseQueryInt(ex.getRequestURI().getRawQuery(), "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.deadLetterRows(UiQueries.listDeadLetterSummaries(dataSource, topic, limit)));
-            return true;
-        }
-        String outcomeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/outcomes");
-        if (outcomeTopic != null) {
-            String topic = UiHttp.decodePathSegment(outcomeTopic);
-            String query = ex.getRequestURI().getRawQuery();
-            int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            String outcomeParam = UiHttp.parseQueryParam(query, "outcome");
-            VardeAdmin.Outcome outcome = outcomeParam == null || outcomeParam.isBlank()
-                ? null
-                : VardeAdmin.Outcome.valueOf(outcomeParam.toUpperCase(Locale.ROOT));
-            Instant beforeAt = UiHttp.parseQueryInstant(query, "beforeAt");
-            String beforeId = UiHttp.parseQueryParam(query, "beforeId");
-            VardeAdmin.OutcomeCursor before = beforeAt == null
-                ? null
-                : new VardeAdmin.OutcomeCursor(beforeAt, beforeId == null ? Long.MAX_VALUE : Long.parseLong(beforeId));
-            Instant now = Instant.now();
-            Instant rawFrom = UiHttp.parseQueryInstant(query, "from");
-            Instant rawTo = UiHttp.parseQueryInstant(query, "to");
-            Instant anchor = now;
-            if (rawTo != null && rawTo.isBefore(anchor)) {
-                anchor = rawTo;
-            }
-            if (beforeAt != null && beforeAt.isBefore(anchor)) {
-                anchor = beforeAt;
-            }
-            Instant from = outcomesFrom(rawFrom, anchor, DEFAULT_OUTCOMES_WINDOW);
-            Instant to = rawTo != null ? rawTo : OPEN_END;
-            UiHttp.sendJson(ex, 200, UiJson.outcomes(admin().topic(topic).outcomes(from, to, outcome, before, limit)));
-            return true;
-        }
-        String tasksTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks");
-        if (tasksTopic != null) {
-            String topic = UiHttp.decodePathSegment(tasksTopic);
-            String query = ex.getRequestURI().getRawQuery();
-            String stateParam = UiHttp.parseQueryParam(query, "state");
-            VardeAdmin.QueueState state = stateParam == null || stateParam.isBlank()
-                ? null
-                : VardeAdmin.QueueState.valueOf(stateParam.toUpperCase(Locale.ROOT));
-            String afterParam = UiHttp.parseQueryParam(query, "after");
-            long after = afterParam == null || afterParam.isBlank() ? 0L : Long.parseLong(afterParam);
-            int limit = UiHttp.parseQueryInt(query, "limit", 50);
-            UiHttp.sendJson(ex, 200, UiJson.queuedTasks(admin().topic(topic).queuedTasks(state, after, limit)));
-            return true;
-        }
-        return false;
-    }
-
-    private boolean handlePost(HttpExchange ex, String path, @Nullable FeedPath feed) throws IOException {
-        VardeAdmin admin = admin();
-        // Bulk dead-letter actions: one bounded batch per request (limit <= 500); the dashboard repeats
-        // the request until it returns 0
-        String bulkReviveTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/revive");
-        String bulkDiscardTopic = UiHttp.extractMiddle(path, "/api/topics/", "/dead-letters/discard");
-        String bulkTopic = bulkReviveTopic != null ? bulkReviveTopic : bulkDiscardTopic;
-        if (bulkTopic != null) {
-            boolean revive = bulkReviveTopic != null;
-            String topic = UiHttp.decodePathSegment(bulkTopic);
-            String query = ex.getRequestURI().getRawQuery();
-            String ident = UiHttp.parseQueryParam(query, "identifier");
-            VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic)
-                .identifier(ident == null || ident.isBlank() ? null : ident)
-                .limit(UiHttp.parseQueryInt(query, "limit", 500))
-                .build();
-            int n = revive
-                ? admin.tasks(selector).revive()
-                : admin.tasks(selector).discard();
-            UiHttp.sendJson(ex, 200, "{\"" + (revive ? "revived" : "discarded") + "\":" + n + "}");
-            return true;
-        }
-        String reviveIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/revive");
-        if (reviveIdStr != null) {
-            int revived = admin.tasks(Long.parseLong(reviveIdStr)).revive();
-            UiHttp.sendJson(ex, 200, "{\"revived\":" + revived + "}");
-            return true;
-        }
-        String discardIdStr = UiHttp.extractMiddle(path, "/api/dead-letters/", "/discard");
-        if (discardIdStr != null) {
-            int discarded = admin.tasks(Long.parseLong(discardIdStr)).discard();
-            UiHttp.sendJson(ex, 200, "{\"discarded\":" + discarded + "}");
-            return true;
-        }
-        String cancelBatchId = UiHttp.extractMiddle(path, "/api/batches/", "/cancel");
-        if (cancelBatchId != null) {
-            boolean cancelled = admin.cancelBatch(parseId(cancelBatchId));
-            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
-            return true;
-        }
-        String cancelIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/cancel");
-        if (cancelIdStr != null) {
-            int cancelled = admin.tasks(Long.parseLong(cancelIdStr)).cancel();
-            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + cancelled + "}");
-            return true;
-        }
-        String suspendIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/suspend");
-        if (suspendIdStr != null) {
-            int suspended = admin.tasks(parseId(suspendIdStr)).suspend(UiHttp.reason(ex.getRequestURI().getRawQuery()));
-            UiHttp.sendJson(ex, 200, "{\"suspended\":" + suspended + "}");
-            return true;
-        }
-        String resumeIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/resume");
-        if (resumeIdStr != null) {
-            int resumed = admin.tasks(parseId(resumeIdStr)).resume();
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
-            return true;
-        }
-        String runNowIdStr = UiHttp.extractMiddle(path, "/api/tasks/", "/run-now");
-        if (runNowIdStr != null) {
-            int promoted = admin.tasks(Long.parseLong(runNowIdStr)).runNow();
-            UiHttp.sendJson(ex, 200, "{\"promoted\":" + promoted + "}");
-            return true;
-        }
-        String pauseTopic = UiHttp.extractMiddle(path, "/api/topics/", "/pause");
-        if (pauseTopic != null) {
-            boolean paused = admin.topic(UiHttp.decodePathSegment(pauseTopic)).pause();
-            UiHttp.sendJson(ex, 200, "{\"paused\":" + paused + "}");
-            return true;
-        }
-        String deleteTopic = UiHttp.extractMiddle(path, "/api/topics/", "/delete");
-        if (deleteTopic != null) {
-            try {
-                Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(UiHttp.decodePathSegment(deleteTopic)).delete();
-                UiHttp.sendJson(ex, deleted.isPresent() ? 200 : 404, deleted
-                    .map(d -> "{\"deleted\":true,\"deadLetters\":" + d.deadLetters() + ",\"outcomes\":" + d.outcomes() + "}")
-                    .orElse("{\"error\":\"not_found\"}"));
-            } catch (VardeAdmin.TopicInUseException e) {
-                UiHttp.sendJson(ex, 409, "{\"error\":" + UiJson.quote(Objects.requireNonNullElse(e.getMessage(), "topic_in_use")) + "}");
-            }
-            return true;
-        }
-        String resumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/resume");
-        if (resumeTopic != null) {
-            boolean resumed = admin.topic(UiHttp.decodePathSegment(resumeTopic)).resume();
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + resumed + "}");
-            return true;
-        }
-        String rateLimitClearTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit/clear");
-        if (rateLimitClearTopic != null) {
-            boolean cleared = admin.topic(UiHttp.decodePathSegment(rateLimitClearTopic)).clearRateLimit();
-            UiHttp.sendJson(ex, 200, "{\"cleared\":" + cleared + "}");
-            return true;
-        }
-        String rateLimitTopic = UiHttp.extractMiddle(path, "/api/topics/", "/rate-limit");
-        if (rateLimitTopic != null) {
-            String query = ex.getRequestURI().getRawQuery();
-            String permitsStr = UiHttp.parseQueryParam(query, "permits");
-            String perMsStr = UiHttp.parseQueryParam(query, "perMs");
-            String burstStr = UiHttp.parseQueryParam(query, "burst");
-            if (permitsStr == null || perMsStr == null) {
-                UiHttp.sendJson(ex, 400, "{\"error\":\"missing permits or perMs\"}");
-                return true;
-            }
-            int permits = Integer.parseInt(permitsStr);
-            long perMs = Long.parseLong(perMsStr);
-            int burst = burstStr != null && !burstStr.isBlank() ? Integer.parseInt(burstStr) : permits;
-            VardeAdmin.RateLimitOverride saved = admin.topic(UiHttp.decodePathSegment(rateLimitTopic))
-                .setRateLimit(permits, Duration.ofMillis(perMs), burst);
-            UiHttp.sendJson(ex, 200, UiJson.rateLimit(saved));
-            return true;
-        }
-        String bulkCancelTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/cancel");
-        if (bulkCancelTopic != null) {
-            VardeAdmin.Selector sel = buildSelectorFromQuery(
-                UiHttp.decodePathSegment(bulkCancelTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"cancelled\":" + admin.tasks(sel).cancel() + "}");
-            return true;
-        }
-        String bulkSuspendTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/suspend");
-        if (bulkSuspendTopic != null) {
-            VardeAdmin.Selector sel = buildSelectorFromQuery(
-                UiHttp.decodePathSegment(bulkSuspendTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"suspended\":" + admin.tasks(sel).suspend(UiHttp.reason(ex.getRequestURI().getRawQuery())) + "}");
-            return true;
-        }
-        String bulkResumeTopic = UiHttp.extractMiddle(path, "/api/topics/", "/tasks/resume");
-        if (bulkResumeTopic != null) {
-            VardeAdmin.Selector sel = buildSelectorFromQuery(
-                UiHttp.decodePathSegment(bulkResumeTopic), ex.getRequestURI().getRawQuery(), 500);
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + admin.tasks(sel).resume() + "}");
-            return true;
-        }
-        if (feed != null && (feed.action().equals("pause") || feed.action().equals("resume"))) {
-            boolean pause = feed.action().equals("pause");
-            boolean ok = uiFeeds.pause(feed, pause, UiHttp.reason(ex.getRequestURI().getRawQuery()));
-            UiHttp.sendJson(ex, 200, "{\"" + feed.action() + "d\":" + ok + "}");
-            return true;
-        }
-        String pauseSchedule = UiHttp.extractMiddle(path, "/api/schedules/", "/pause");
-        if (pauseSchedule != null) {
-            boolean ok = UiQueries.setSchedulePaused(dataSource, UiHttp.decodePathSegment(pauseSchedule), true);
-            UiHttp.sendJson(ex, 200, "{\"paused\":" + ok + "}");
-            return true;
-        }
-        String resumeSchedule = UiHttp.extractMiddle(path, "/api/schedules/", "/resume");
-        if (resumeSchedule != null) {
-            boolean ok = UiQueries.setSchedulePaused(dataSource, UiHttp.decodePathSegment(resumeSchedule), false);
-            UiHttp.sendJson(ex, 200, "{\"resumed\":" + ok + "}");
-            return true;
-        }
-        return false;
-    }
-
-    private static long parseId(String raw) {
-        try {
-            return Long.parseLong(raw);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid numeric id: " + raw, e);
-        }
-    }
-
-    private static VardeAdmin.Selector buildSelectorFromQuery(String topic, @Nullable String query, int defaultLimit) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(UiHttp.parseQueryInt(query, "limit", defaultLimit));
-        String ident = UiHttp.parseQueryParam(query, "identifier");
-        if (ident != null && !ident.isBlank()) {
-            b.identifier(ident);
-        }
-        String state = UiHttp.parseQueryParam(query, "state");
-        if (state != null && !state.isBlank()) {
-            b.state(VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)));
-        }
-        String outcome = UiHttp.parseQueryParam(query, "outcome");
-        if (outcome != null && !outcome.isBlank()) {
-            b.outcome(VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)));
-        }
-        String err = UiHttp.parseQueryParam(query, "errorContains");
-        if (err != null && !err.isBlank()) {
-            b.errorContains(err);
-        }
-        Instant from = UiHttp.parseQueryInstant(query, "from");
-        Instant to = UiHttp.parseQueryInstant(query, "to");
-        if (from != null || to != null) {
-            b.completedBetween(from, to);
-        }
-        String after = UiHttp.parseQueryParam(query, "afterTaskId");
-        if (after != null && !after.isBlank()) {
-            b.afterTaskId(Long.parseLong(after));
-        }
-        return b.build();
-    }
-
-    /** Single-flight coalescing so concurrent browser tabs share one topic-summary DB query with zero staleness. */
-    private List<UiJson.TopicRow> listTopicSummariesCoalesced() {
-        while (true) {
-            CompletableFuture<List<UiJson.TopicRow>> existing = topicsInFlight.get();
-            if (existing != null) {
-                try {
-                    return existing.get();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new VardeException("Interrupted while listing topics", e);
-                } catch (ExecutionException e) {
-                    if (e.getCause() instanceof RuntimeException re) {
-                        throw re;
-                    }
-                    if (e.getCause() instanceof Error err) {
-                        throw err;
-                    }
-                    throw new VardeException("Failed to list topics", e.getCause());
-                }
-            }
-            CompletableFuture<List<UiJson.TopicRow>> created = new CompletableFuture<>();
-            if (topicsInFlight.compareAndSet(null, created)) {
-                try {
-                    List<UiJson.TopicRow> rows = UiQueries.listTopicSummaries(dataSource);
-                    created.complete(rows);
-                    return rows;
-                } catch (Throwable t) {
-                    created.completeExceptionally(t);
-                    throw t;
-                } finally {
-                    topicsInFlight.compareAndSet(created, null);
-                }
-            }
-        }
-    }
-
     public static final class Builder {
         private final Varde varde;
         private final DataSource dataSource;
-        private @Nullable FlowsUiEndpoint flowsEndpoint;
-        private @Nullable FeedsUiEndpoint feedsEndpoint;
+        private @Nullable UiEndpoint workflows;
+        private @Nullable UiEndpoint feeds;
         private String host = "127.0.0.1";
         private int port = 8085;
-        private @Nullable Predicate<HttpExchange> authorizer;
+        private @Nullable Function<HttpExchange, @Nullable UiUser> users;
         private int maxConcurrentRequests = 8;
         private List<String> allowedHosts = List.of();
         private Duration requestTimeout = Duration.ofSeconds(30);
@@ -845,22 +417,41 @@ public final class VardeUiServer implements AutoCloseable {
             return this;
         }
 
-        public Builder authorizer(Predicate<HttpExchange> authorizer) {
-            this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
+        /**
+         * Finds out who a request to the API is from, and so what they may do; null refuses it. Without this or an
+         * {@link #authorizer} the dashboard only runs on loopback, where anyone may look and nobody change anything.
+         *
+         * <p>It may look at the headers that a proxy in front adds after it has signed people in. Make sure then that the
+         * dashboard can only be reached through the proxy, as anyone else could set those headers too:
+         * {@snippet :
+         * .users(request -> {
+         *     String name = request.getRequestHeaders().getFirst("X-Forwarded-User");
+         *     return name == null ? null : admins.contains(name) ? UiUser.operator(name) : UiUser.viewer(name);
+         * })
+         * }
+         */
+        public Builder users(Function<HttpExchange, @Nullable UiUser> users) {
+            this.users = Objects.requireNonNull(users, "users");
             return this;
+        }
+
+        /** Lets those who pass do everything, as a user called "dashboard". Replaces {@link #users}, which can tell them apart. */
+        public Builder authorizer(Predicate<HttpExchange> authorizer) {
+            Objects.requireNonNull(authorizer, "authorizer");
+            return users(request -> authorizer.test(request) ? UiUser.operator("dashboard") : null);
         }
 
         /** Shows the runs of {@code workflows} and lets operators change them. Without this the dashboard has no workflows. */
         public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
             Objects.requireNonNull(workflows, "workflows");
-            this.flowsEndpoint = new FlowsUiHandler(workflows);
+            this.workflows = new FlowsUiHandler(workflows);
             return this;
         }
 
         /** Mounts {@code /api/feeds/*} live feed admin endpoints (seek, replay, peek, skip-failing, reset) backed by {@code feeds}. */
         public Builder feeds(io.github.khopland.varde.feed.VardeFeeds feeds) {
             Objects.requireNonNull(feeds, "feeds");
-            this.feedsEndpoint = new FeedsUiHandler(feeds);
+            this.feeds = new FeedsUiHandler(feeds);
             return this;
         }
 

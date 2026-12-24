@@ -204,6 +204,11 @@ final class TopicWorker<T> {
         }
     }
 
+    /** Whether handlers use all the room that the topic has. */
+    boolean isFull() {
+        return inFlight.get() >= slots.stream().mapToInt(slot -> slot.capacity).sum();
+    }
+
     /** When claim gates let the topic claim again, if they hold back every slot. */
     Optional<Instant> gatedUntil() {
         Instant now = engine.now();

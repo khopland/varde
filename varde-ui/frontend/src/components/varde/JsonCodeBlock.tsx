@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useCapabilities } from '@/lib/use-capabilities';
 import { cn, tryFormatJson } from '@/lib/utils';
 
 export function JsonCodeBlock({
@@ -15,11 +16,12 @@ export function JsonCodeBlock({
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const hidden = useCapabilities().data?.seesPayloads === false;
 
   if (!value) {
     return (
       <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-        {emptyLabel}
+        {hidden ? 'Not shown to you' : emptyLabel}
       </div>
     );
   }

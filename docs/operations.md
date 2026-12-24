@@ -23,6 +23,7 @@ admin.tasks(4711, 4712).cancel();
 | Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Everything else:** `admin` | |
+| Find out why a task does not run | `explain` |
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one again | `replay` (a finished task), `reviveWithPayload` (a dead letter, with another payload) |
 | Try a bulk action first | `count`, `preview`, `query` |
@@ -35,6 +36,19 @@ that outcome finished at that time.
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
 `setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
+
+### Why doesn't this task run?
+
+```java
+admin.explain(4711).ifPresent(e -> e.reasons().forEach(reason -> System.out.println(reason.message())));
+// Task 4702 of the same key comes first, and is tried again at 2026-12-23T12:41:07Z
+```
+
+`explain` goes through the rules of a claim: whether any node handles the topic, the topic is paused, the task suspended or
+not due yet, another task of its key running, waiting for a retry or blocking the key, and how many tasks are ahead of it.
+For a task that is ready it also says whether a claim gate, such as a rate limit, or a lack of room holds back the topic on
+the node you ask. Other nodes may differ, since each has its own gates. `GET /varde/admin/tasks/{id}/explain` and the
+dashboard show the same.
 
 ### Bulk actions
 
@@ -85,8 +99,8 @@ With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://1
 their lineage, batches, workflows, feeds, schedules, nodes and indexes. You can revive, discard, cancel, run, suspend and resume
 tasks, one at a time or in bulk, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
 
-It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on anything but loopback without one.
-`Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
+It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on
+anything but loopback without a token. `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
 
 The server only answers to the host and port it listens on. If people open it at another name, as they do behind a proxy,
 list that name in `varde.ui.allowed-hosts`, written as the browser shows it: `varde.example.com`, `10.0.0.5:8443` or
@@ -100,9 +114,34 @@ An action that timed out may still have taken effect, so look before you repeat 
 outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
 request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
-Without Spring, build a `VardeUiServer` with your own `authorizer`. Workflow runs need `.workflows(workflows)` and
+Without Spring, build a `VardeUiServer` with your own `authorizer` or `users`. Workflow runs need `.workflows(workflows)` and
 live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
 need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` when those modules are on the classpath.
+
+### Who may do what
+
+`varde.ui.bearer-token` does everything. Give `varde.ui.viewer-token` to those who should only look: they can't change anything,
+and the payloads of tasks, workflow runs and feed entries are hidden from them. They do see identifiers, headers and errors,
+so keep personal data out of those.
+
+To give each person their own name and rights, tell the dashboard who a request is from. Behind a proxy that signs people in,
+that is a header it adds:
+
+```java
+@Bean
+VardeUiConfigurer dashboardUsers() {
+    return builder -> builder.users(request -> {
+        String name = request.getRequestHeaders().getFirst("X-Forwarded-User");
+        return name == null ? null : ADMINS.contains(name) ? UiUser.operator(name) : UiUser.viewer(name);
+    });
+}
+```
+
+Make sure that the dashboard can only be reached through the proxy, as anyone else could set the header too.
+
+Every change is logged at `INFO` by `io.github.khopland.varde.ui.changes`, with who made it, what they asked for and how it
+went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. Paused topics and feeds, discarded tasks and rate
+limits also keep the name in the database.
 
 ## HTTP endpoints
 

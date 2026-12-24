@@ -21,9 +21,6 @@ import org.slf4j.LoggerFactory;
 /** Shows, pauses and resumes feeds in the tables of {@code varde-feed}, which need not be on the classpath. */
 final class UiFeeds {
 
-    /** Who the pause of a feed is by, next to the reason the operator gave. */
-    static final String PAUSED_BY = "dashboard";
-
     private static final Logger log = LoggerFactory.getLogger(UiFeeds.class);
     private static final TypeRef<String> STRING = TypeRef.of(String.class);
     private static final Sql FEEDS = Sql.load(UiFeeds.class, "feeds");
@@ -59,13 +56,13 @@ final class UiFeeds {
      * Pauses or resumes a feed, or one partition of it, as {@code VardeFeeds} does: the flags, the history and the polls
      * of what may run again are one transaction. Returns false if there is no such feed or partition.
      */
-    boolean pause(FeedPath path, boolean paused, @Nullable String reason) {
+    boolean pause(FeedPath path, boolean paused, @Nullable String reason, String by) {
         String partition = Objects.requireNonNullElse(path.partition(), "");
         String topic = "feed." + path.feed();
         Db.Call pause = db.sql(PAUSE).set("feed", path.feed()).set("partition", partition).set("paused", paused)
-            .set("reason", paused ? reason : null).set("by", paused ? PAUSED_BY : null);
+            .set("reason", paused ? reason : null).set("by", paused ? by : null);
         Db.Call note = db.sql(NOTE).set("feed", path.feed()).set("partition", path.partition())
-            .set("action", paused ? "PAUSE" : "RESUME").set("detail", reason == null ? PAUSED_BY : PAUSED_BY + ": " + reason);
+            .set("action", paused ? "PAUSE" : "RESUME").set("detail", reason == null ? by : by + ": " + reason);
         Db.Call polls = db.sql(POLLS).set("feed", path.feed()).set("partition", partition).set("topic", topic);
         Varde.@Nullable Pusher pushed = ExtensionJdbc.<Varde.@Nullable Pusher>inTransaction(dataSource,
             "Failed to " + (paused ? "pause" : "resume") + " feed " + path.feed(), conn -> {

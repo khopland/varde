@@ -255,6 +255,11 @@ class VardeAdminEndpointsTest {
                 assertThat(admin.lineage(childId)).extracting(VardeAdmin.TaskSummary::taskId)
                     .containsExactly(parentId, childId);
 
+                mvc.perform(get("/varde/admin/tasks/" + childId + "/explain"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taskId").value(childId))
+                    .andExpect(jsonPath("$.reasons[0].message").isNotEmpty());
+                mvc.perform(get("/varde/admin/tasks/999999999/explain")).andExpect(status().isNotFound());
                 mvc.perform(get("/varde/admin/tasks/" + childId + "/lineage"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.length()").value(2))

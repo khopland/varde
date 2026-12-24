@@ -11,6 +11,7 @@ import java.util.Optional;
 
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -268,6 +269,13 @@ public class VardeAdminController {
     @GetMapping("/tasks/{taskId}")
     public ResponseEntity<VardeAdmin.TaskSummary> task(@PathVariable long taskId) {
         return admin.find(taskId)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/tasks/{taskId}/explain")
+    public ResponseEntity<TaskExplanation> explain(@PathVariable long taskId) {
+        return admin.explain(taskId)
             .map(ResponseEntity::ok)
             .orElseGet(() -> ResponseEntity.notFound().build());
     }

@@ -21,9 +21,12 @@ import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.annotation.DirtiesContext;
 
@@ -38,10 +41,12 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.ui.enabled=true",
         "varde.ui.port=0",
         "varde.ui.bearer-token=top-secret",
+        "varde.ui.viewer-token=may-look",
         "varde.ui.allowed-hosts=varde.example.com,10.0.0.5:8443"
     }
 )
 @DirtiesContext
+@ExtendWith(OutputCaptureExtension.class)
 class VardeAddonsAutoConfigTest {
 
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
@@ -131,6 +136,24 @@ class VardeAddonsAutoConfigTest {
         );
         assertThat(allowed.statusCode()).isEqualTo(200);
         assertThat(allowed.body()).contains("\"revived\":0");
+    }
+
+    @Test
+    void theViewerTokenOnlyLooksAndChangesAreLogged(CapturedOutput output) throws Exception {
+        String pause = "http://127.0.0.1:" + uiServer.port() + "/api/topics/spring-none/pause";
+        assertThat(statusOf(pause, "may-look")).isEqualTo(403);
+        assertThat(statusOf(pause, "guess")).isEqualTo(403);
+        assertThat(output).doesNotContain("/api/topics/spring-none/pause");
+        assertThat(statusOf(pause, "top-secret")).isEqualTo(200);
+        assertThat(output).contains("dashboard did /api/topics/spring-none/pause: 200 {\"paused\":false}");
+    }
+
+    private static int statusOf(String url, String token) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("Authorization", "Bearer " + token)
+                .header("X-Varde-Csrf", "1").POST(HttpRequest.BodyPublishers.noBody()).build();
+            return client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+        }
     }
 
     @Test

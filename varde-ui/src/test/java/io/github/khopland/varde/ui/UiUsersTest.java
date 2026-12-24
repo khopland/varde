@@ -1,0 +1,80 @@
+package io.github.khopland.varde.ui;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.junit.VardeExtension;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class UiUsersTest {
+
+    private static final TypeRef<String> STRING = TypeRef.of(String.class);
+
+    @RegisterExtension
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+        .internalTopic(InternalTopic.of("mail", STRING, TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
+            _ -> Decision.deadLetter(new IllegalStateException("boom")))));
+
+    /** Takes the name of the user from a header, as behind a proxy that signs people in. */
+    private VardeUiServer server() {
+        return VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).users(request -> {
+            String name = request.getRequestHeaders().getFirst(UiClient.USER);
+            return switch (name) {
+                case null -> null;
+                case "anna" -> UiUser.operator(name);
+                default -> UiUser.viewer(name);
+            };
+        }).build();
+    }
+
+    private long push(String payload) {
+        return ext.varde().push(TaskDraft.ofInternal("mail", STRING, "m-1", payload)).taskId();
+    }
+
+    @Test
+    void aViewerSeesNoPayloadsAndChangesNothing() throws Exception {
+        long id = push("secret");
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient viewer = new UiClient(server, "bob"); UiClient nobody = new UiClient(server)) {
+                assertThat(viewer.get("/api/capabilities").body())
+                    .contains("\"writable\":false", "\"payloads\":false", "\"user\":\"bob\"");
+                assertThat(viewer.get("/api/tasks/" + id).body())
+                    .contains("\"payloadBytes\":6", "\"payloadText\":null").doesNotContain("secret");
+                assertThat(viewer.post("/api/tasks/" + id + "/cancel").statusCode()).isEqualTo(403);
+                assertThat(nobody.get("/api/topics").statusCode()).isEqualTo(403);
+            }
+        }
+        assertThat(ext.varde().admin().find(id).orElseThrow().state()).isEqualTo("ready");
+    }
+
+    @Test
+    void whatAnOperatorDoesIsRecordedUnderTheirName() throws Exception {
+        long id = push("secret");
+        ext.tester().drain("mail");
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna")) {
+                assertThat(operator.get("/api/tasks/" + id).body()).contains("secret");
+                assertThat(operator.post("/api/dead-letters/" + id + "/discard?reason=duplicate").body())
+                    .isEqualTo("{\"discarded\":1}");
+                assertThat(operator.post("/api/topics/mail/pause?reason=outage").body()).isEqualTo("{\"paused\":true}");
+            }
+        }
+        VardeAdmin.CompletedTask discarded = ext.varde().admin().topic("mail").recentOutcomes(1).getFirst();
+        assertThat(discarded.discardReason()).isEqualTo("duplicate");
+        assertThat(discarded.discardedBy()).isEqualTo("anna");
+        VardeAdmin.TopicInfo mail =
+            ext.varde().admin().topics().stream().filter(topic -> topic.name().equals("mail")).findFirst().orElseThrow();
+        assertThat(mail.pausedReason()).isEqualTo("outage");
+        assertThat(mail.pausedBy()).isEqualTo("anna");
+    }
+}

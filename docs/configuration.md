@@ -65,6 +65,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.ui.enabled` | `false` | Start the [dashboard](operations.md#dashboard-varde-ui) |
 | `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where it listens |
 | `varde.ui.bearer-token` | unset | Token for its API; needed for any action, and to listen on other addresses |
+| `varde.ui.viewer-token` | unset | Token that [only looks](operations.md#who-may-do-what) and sees no payloads |
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
 | `varde.ui.allowed-hosts` | empty | Further hosts it is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |

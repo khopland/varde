@@ -23,6 +23,7 @@ export const fixturesClient: ApiClient = {
 
   tasks: async (params) => fixtures.getFixtureTasks(params),
   taskDetail: async (id) => found(fixtures.getFixtureTaskDetail(id), 'task'),
+  taskReasons: async (id) => fixtures.getFixtureReasons(id),
   taskAttempts: async (id) => fixtures.getFixtureAttempts(id),
   taskTree: async (id) => fixtures.getFixtureTree(id),
   retryTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),

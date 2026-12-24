@@ -8,14 +8,25 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 
+import org.jspecify.annotations.Nullable;
+
 /** A client of one server under test. */
 final class UiClient implements AutoCloseable {
 
+    /** The header that tells which user this is. */
+    static final String USER = "X-Test-User";
+
     private final HttpClient http = HttpClient.newHttpClient();
     private final int port;
+    private final @Nullable String user;
 
     UiClient(VardeUiServer server) {
+        this(server, null);
+    }
+
+    UiClient(VardeUiServer server, @Nullable String user) {
         this.port = server.port();
+        this.user = user;
     }
 
     HttpResponse<String> get(String path) throws Exception {
@@ -29,7 +40,8 @@ final class UiClient implements AutoCloseable {
     }
 
     private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+        return user == null ? request : request.header(USER, user);
     }
 
     /** Sends a request with headers {@link HttpClient} won't let a caller set, and gives the status. */

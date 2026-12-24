@@ -37,7 +37,7 @@ import org.jspecify.annotations.Nullable;
  * @param java the JVM vendor and version
  * @param jvmArgs the JVM's input arguments
  * @param postgres the server version, or {@code null} without a database
- * @param postgresSettings every Postgres setting whose source is not the built-in default
+ * @param postgresSettings every Postgres setting whose source is not the built-in default, as {@code SHOW} gives it
  * @param extras what {@code --fingerprint} and {@code VARDE_BENCH_FP_*} added
  */
 record Fingerprint(
@@ -93,8 +93,9 @@ record Fingerprint(
                     rs.next();
                     postgres = rs.getString(1);
                 }
+                // pg_settings.setting counts in pages for some settings, and current_setting() answers as SHOW does: 512MB
                 try (ResultSet rs = st.executeQuery("""
-                    /*bench*/ SELECT name, setting || COALESCE(unit, '')
+                    /*bench*/ SELECT name, current_setting(name)
                     FROM pg_settings
                     WHERE source NOT IN ('default', 'override', 'client', 'session')
                        OR name IN ('shared_buffers', 'max_wal_size', 'fsync', 'synchronous_commit', 'full_page_writes',

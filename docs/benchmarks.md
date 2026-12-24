@@ -132,8 +132,8 @@ A few things to know when reading them:
   this host.
 - `retry-heavy` at half the knee is too much here: with 20% of tasks retried, the `SINGULAR` keys are the limit, and
   they drained at about 900 tasks/s. Pick its rate from a `retry-heavy` run, not from the plain ramp.
-- The fingerprint shows `shared_buffers` and `effective_cache_size` with the unit glued onto the setting
-  (`655368kB` is 65536 pages of 8 kB, so 512 MB).
+- The fingerprint in this report counts `shared_buffers` and `effective_cache_size` in pages, with the size of a page right
+  after the number: `655368kB` is 65536 pages of 8 kB, so 512 MB. Later runs say `512MB`.
 
 The December 2026 report that this one replaces was taken before PR #18 moved the state machine from PL/pgSQL functions to
 Java and plain SQL. Its numbers are not comparable with these.

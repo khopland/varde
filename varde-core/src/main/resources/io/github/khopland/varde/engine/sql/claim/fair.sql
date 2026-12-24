@@ -11,7 +11,7 @@ walk(lane_key, priority, task_id, active, idle, visited) AS (
              FROM (SELECT q.lane_key, q.priority, q.task_id
                    FROM varde.run_queue q
                    WHERE q.topic_id = :topic::int AND q.stage = 0 AND q.lane_key IS NOT NULL
-                     AND q.lane_key > w.lane_key
+                     AND q.lane_key > w.lane_key {{after}}
                    ORDER BY q.lane_key, q.priority DESC, q.task_id
                    LIMIT 1) h
              OFFSET 0 -- keeps the count from being computed for each use
@@ -70,7 +70,7 @@ claimed AS (
     WHERE q.ctid = p.tid
     RETURNING {{> claim/columns}}
 )
-SELECT c.*, v.cursor,
+SELECT c.*, v.cursor, v.took,
        -- A key that filled its share may have more, and so may one that another claim was busy with
        v.ended AND ((SELECT count(*) FROM picked p) = :limit::int OR NOT EXISTS (
            SELECT 1
@@ -79,6 +79,7 @@ SELECT c.*, v.cursor,
                 LATERAL (SELECT count(*) AS tasks FROM picked p WHERE p.lane_key = k.lane_key) got
            WHERE NOT k.free OR (k.free AND got.tasks >= COALESCE(s.tasks, 0)
                                 AND k.active + got.tasks < COALESCE((SELECT ctx.cap FROM ctx), 2147483647)))) AS ended
-FROM (SELECT max(w.lane_key) AS cursor, COALESCE(max(w.idle) < :limit::int AND max(w.visited) < :visit::int, true) AS ended
+FROM (SELECT max(w.lane_key) AS cursor, COALESCE(max(w.idle) < :limit::int AND max(w.visited) < :visit::int, true) AS ended,
+             {{> claim/took}}
       FROM walk w) v
 LEFT JOIN claimed c ON true

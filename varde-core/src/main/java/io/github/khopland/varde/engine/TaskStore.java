@@ -27,8 +27,13 @@ final class TaskStore {
     static final int DEAD = 6;
 
     static final Sql CLAIM_FIFO = Sql.load("claim/fifo", "ordering", "0");
-    static final Sql CLAIM_SINGULAR = Sql.load("claim/singular", "ordering", "1");
-    static final Sql CLAIM_FAIR = Sql.load("claim/fair", "ordering", "2");
+    static final Sql CLAIM_SINGULAR = Sql.load("claim/singular", "ordering", "1", "after", "", "h", "h");
+    static final Sql CLAIM_FAIR = Sql.load("claim/fair", "ordering", "2", "after", "");
+    /** The same, but without the tasks that {@link KeyedCursor} leaves out. */
+    static final Sql CLAIM_SINGULAR_AFTER = Sql.load("claim/singular", "ordering", "1", "after", "{{> claim/after}}",
+        "h", "{{> claim/first_of_key}}");
+    static final Sql CLAIM_FAIR_AFTER = Sql.load("claim/fair", "ordering", "2", "after", "{{> claim/after}}");
+    private static final Sql OLDEST = Sql.load("claim/oldest");
     static final Sql LANE_CHECK = Sql.load("claim/lane_check");
     static final Sql COMPLETE = Sql.load("task/complete");
     static final Sql SETTLE = Sql.load("task/settle", "pick", "picked AS (SELECT * FROM unnest(:ids::bigint[], "
@@ -347,8 +352,29 @@ final class TaskStore {
         }
     }
 
-    /** Asks for the next tasks. {@code cursor} is the last key that the topic's claims visited, on FIFO from {@link FifoCursor}. */
-    record Claim(int topicId, int ordering, boolean laneBlocking, long nodeId, int limit, String cursor) {
+    /**
+     * Asks for the next tasks. {@code cursor} is the last key that the topic's claims visited, on FIFO from {@link FifoCursor}.
+     * On other topics, {@link KeyedCursor} says after which task to look, and after which one to look for the oldest, if at all.
+     */
+    record Claim(
+        int topicId, int ordering, boolean laneBlocking, long nodeId, int limit, String cursor, long after, @Nullable Long oldestAfter
+    ) {
+        Claim(int topicId, int ordering, boolean laneBlocking, long nodeId, int limit, String cursor) {
+            this(topicId, ordering, laneBlocking, nodeId, limit, cursor, KeyedCursor.ALL, null);
+        }
+
+        Claim from(String cursor, long after, @Nullable Long oldestAfter) {
+            return new Claim(topicId, ordering, laneBlocking, nodeId, limit, cursor, after, oldestAfter);
+        }
+
+        private Sql sql() {
+            return switch (ordering) {
+                case 0 -> CLAIM_FIFO;
+                case 1 -> after == KeyedCursor.ALL ? CLAIM_SINGULAR : CLAIM_SINGULAR_AFTER;
+                default -> after == KeyedCursor.ALL ? CLAIM_FAIR : CLAIM_FAIR_AFTER;
+            };
+        }
+
         /**
          * How many keys to look at. On SINGULAR it only bounds a claim that keeps finding busy keys. FAIR takes the keys
          * with the fewest running tasks among twice as many as it needs, and the next claim goes on from there.
@@ -360,9 +386,12 @@ final class TaskStore {
 
     /**
      * {@code settled} lacks the decisions whose claim this node had lost. {@code wrapped} says that the claim got to the
-     * last key, so the next one starts over.
+     * last key, so the next one starts over. {@code tookNanos} is how long Postgres looked for tasks, on topics that are not
+     * FIFO, and {@code oldest} the oldest ready one, if the claim asked and there is any.
      */
-    record Committed(Map<Long, Settled> settled, List<ClaimedRow> claimed, String cursor, boolean wrapped) {}
+    record Committed(
+        Map<Long, Settled> settled, List<ClaimedRow> claimed, String cursor, boolean wrapped, long tookNanos, @Nullable Long oldest
+    ) {}
 
     /** Commits decisions and claims the next tasks in one round trip, which is one transaction in auto-commit mode. */
     Committed commit(Connection conn, List<Decided> decisions, @Nullable Claim claim, boolean synchronousCommit)
@@ -388,18 +417,29 @@ final class TaskStore {
         }
         boolean laneCheck = false;
         if (claim != null) {
-            Db.Call call = db.sql(claim.ordering == 0 ? CLAIM_FIFO : claim.ordering == 1 ? CLAIM_SINGULAR : CLAIM_FAIR)
+            Db.Call call = db.sql(claim.sql())
                 .set("topic", claim.topicId).set("node", claim.nodeId).set("limit", claim.limit).set("cursor", claim.cursor);
-            calls.add(claim.ordering == 0 ? call : call.set("visit", claim.visit()));
+            if (claim.ordering != 0) {
+                call.set("visit", claim.visit());
+            }
+            if (claim.after != KeyedCursor.ALL) {
+                call.set("after", claim.after);
+            }
+            calls.add(call);
             laneCheck = claim.ordering == 1 && claim.laneBlocking;
             if (laneCheck) {
                 calls.add(db.sql(LANE_CHECK).set("topic", claim.topicId));
+            }
+            if (claim.oldestAfter != null) {
+                calls.add(db.sql(OLDEST).set("topic", claim.topicId).set("after", claim.oldestAfter));
             }
         }
         Map<Long, Settled> settled = new HashMap<>();
         List<ClaimedRow> claimed = new ArrayList<>();
         String cursor = "";
         boolean wrapped = true;
+        long tookMicros = 0;
+        Long oldest = null;
         try (Db.Results rs = db.run(conn, calls)) {
             for (int i = 0; i < skip; i++) {
                 rs.skip();
@@ -419,22 +459,31 @@ final class TaskStore {
                     }
                     wrapped = row.ended && claimed.size() < claim.limit;
                     cursor = wrapped || row.cursor == null ? "" : row.cursor;
+                    tookMicros = row.tookMicros;
                 }
             }
             if (laneCheck) {
                 List<Long> blocked = rs.list(r -> r.getLong(1));
                 claimed.removeIf(row -> blocked.contains(row.taskId()));
             }
+            if (claim != null && claim.oldestAfter != null) {
+                Oldest found = rs.list(r -> new Oldest(Db.id(r, "task_id"), r.getLong("took"))).getFirst();
+                oldest = found.taskId;
+                tookMicros += found.tookMicros;
+            }
         }
         claimed.sort(Comparator.comparingInt((ClaimedRow r) -> -r.priority()).thenComparingLong(ClaimedRow::taskId));
-        return new Committed(settled, claimed, cursor, wrapped);
+        return new Committed(settled, claimed, cursor, wrapped, tookMicros * 1_000L, oldest);
     }
 
+    private record Oldest(@Nullable Long taskId, long tookMicros) {}
+
     /** {@code ended}: the claim got to the last key, and none has more tasks that may start. */
-    private record KeyedRow(@Nullable ClaimedRow task, @Nullable String cursor, boolean ended) {}
+    private record KeyedRow(@Nullable ClaimedRow task, @Nullable String cursor, boolean ended, long tookMicros) {}
 
     private static KeyedRow readKeyed(ResultSet rs) throws SQLException {
-        return new KeyedRow(rs.getObject("task_id") != null ? readClaimed(rs) : null, rs.getString("cursor"), rs.getBoolean("ended"));
+        return new KeyedRow(rs.getObject("task_id") != null ? readClaimed(rs) : null, rs.getString("cursor"), rs.getBoolean("ended"),
+            rs.getLong("took"));
     }
 
     private static ClaimedRow readClaimed(ResultSet rs) throws SQLException {

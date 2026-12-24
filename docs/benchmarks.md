@@ -28,6 +28,8 @@ Latency is measured from when a push was due, so a stalled producer doesn't hide
 summary, time series, statements and a fingerprint of the machine. The flags are described in
 [`VardeBenchmark`](../varde-bench/src/main/java/io/github/khopland/varde/bench/VardeBenchmark.java).
 
+Three in ten tasks of a load run are `SINGULAR`, over 1,000 keys. `--singular-share=<0..1>` and `--singular-keys=<n>` change that.
+
 Varde doesn't record succeeded tasks by default. Load scenarios take `--keep-succeeded-days=<n>` to keep a `task_outcome`
 row for each one, which shows what that history costs and compares like for like with versions that always kept it.
 

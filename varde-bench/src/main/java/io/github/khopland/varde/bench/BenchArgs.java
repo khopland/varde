@@ -15,7 +15,7 @@ final class BenchArgs {
 
     /** Load-mix flags that {@link SustainedBenchmark.Options#from} and {@link Claiming#from} read from the arguments. */
     private static final Pattern LOAD_MIX_FLAGS = Pattern.compile(
-        "--(singular-share|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler|handler-ms|old-transaction)=");
+        "--(singular-share|singular-keys|retry-share|dead-letter-share|listen|keep-succeeded-days|batch-size|concurrency|handler|handler-ms|old-transaction)=");
 
     private BenchArgs() {}
 
@@ -34,8 +34,9 @@ final class BenchArgs {
      *   <li>{@code --fingerprint=<key>=<value>}: add a fact to the fingerprint (repeatable)</li>
      *   <li>{@code --sweep-keys=<n,...>} and {@code --sweep-active=<n,...>}: the cells of {@code singular-sweep}</li>
      *   <li>{@code --phases=<name,...>}: the phases of {@code workflow} to run (all)</li>
-     *   <li>{@code --singular-share=<0..1>} (0.3), {@code --retry-share=<0..1>} (0.02), {@code --dead-letter-share}
-     *       (0) and {@code --listen=false}: the load mix, and whether workers hold a {@code LISTEN} connection</li>
+     *   <li>{@code --singular-share=<0..1>} (0.3), {@code --singular-keys=<n>} (1000), {@code --retry-share=<0..1>} (0.02),
+     *       {@code --dead-letter-share} (0) and {@code --listen=false}: the load mix, and whether workers hold a
+     *       {@code LISTEN} connection</li>
      *   <li>{@code --keep-succeeded-days=<n>} (0): record succeeded tasks in {@code task_outcome} and keep them n days</li>
      *   <li>{@code --batch-size=<n>} (16) and {@code --concurrency=<n>} (64, or the batch size if that is larger): the
      *       most tasks one claim fetches, and the most one node runs at once, in load and {@code cost} runs</li>

@@ -22,7 +22,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
@@ -45,9 +44,8 @@ final class Committer<T> {
     // Guarded by lock
     private int roundTrips;
     private final ArrayDeque<Request<T>> waiting = new ArrayDeque<>();
-    /** The last key that a claim on a keyed topic looked at. */
-    private final AtomicReference<String> cursor = new AtomicReference<>("");
-    final FifoCursor fifoCursor = new FifoCursor();
+    private final FifoCursor fifoCursor = new FifoCursor();
+    private final KeyedCursor keyedCursor = new KeyedCursor();
 
     Committer(VardeEngine engine, TopicWorker<T> worker) {
         this.engine = engine;
@@ -175,8 +173,32 @@ final class Committer<T> {
 
     private Claim claim(int limit) {
         int ordering = worker.ordering;
-        return new Claim(worker.topicId, ordering, worker.laneBlocking, engine.lease.id, limit,
-            ordering == 0 ? Long.toString(fifoCursor.next()) : cursor.get());
+        Claim claim = new Claim(worker.topicId, ordering, worker.laneBlocking, engine.lease.id, limit,
+            ordering == 0 ? Long.toString(fifoCursor.next()) : "");
+        return ordering == 0 ? claim : keyedCursor.next(claim);
+    }
+
+    /** Tasks were put back on the queue, perhaps ahead of those that this node claimed last. */
+    void startOver() {
+        fifoCursor.startOver();
+    }
+
+    /** After which task a poll of this topic is to look. */
+    long startPoll() {
+        return worker.ordering == 0 ? fifoCursor.next() : keyedCursor.startPoll();
+    }
+
+    void polled(long after, boolean found) {
+        if (worker.ordering != 0) {
+            keyedCursor.polled(after, found);
+        } else if (!fifoCursor.claimed(after, List.of(), 1, engine.now()) && found) {
+            startOver(); // it may be a task that the next claim would go by
+        }
+    }
+
+    /** How long a slot waits, when its claim left tasks out, before it looks for them. */
+    long nanosUntilStartOver() {
+        return Math.max(FifoCursor.START_OVER_NANOS, worker.ordering == 0 ? 0 : keyedCursor.nanosUntilAll());
     }
 
     private Turn turn(Claim claim, Committed committed) {
@@ -186,8 +208,8 @@ final class Committer<T> {
             boolean passed = fifoCursor.claimed(Long.parseLong(claim.cursor()), claimed, claim.limit(), engine.now());
             return new Turn(claimed, !full, passed);
         }
-        cursor.set(committed.cursor());
-        return new Turn(claimed, !full && committed.wrapped() && claim.cursor().isEmpty(), false);
+        boolean passed = keyedCursor.claimed(claim, committed);
+        return new Turn(claimed, !full && committed.wrapped() && claim.cursor().isEmpty(), passed);
     }
 
     /** Another node took one of the keys first; the unique index let only one of us have it. */
@@ -198,7 +220,7 @@ final class Committer<T> {
     /** Commits the decisions, and claims in the same round trip if it can; returns null if it did not claim. */
     private @Nullable Turn commit(List<ActiveTaskHandle<T>> done, @Nullable TaskContexts<T> contexts, int limit) {
         if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {
-            fifoCursor.startOver();
+            startOver();
         }
         long start = System.nanoTime();
         try {

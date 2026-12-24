@@ -129,7 +129,7 @@ final class TopicWorker<T> {
 
     /** Tasks were put back on the queue, perhaps ahead of those that this node claimed last. */
     void startOver() {
-        committer.fifoCursor.startOver();
+        committer.startOver();
     }
 
     /** There may be a task to claim: gives one idle slot the chance. */
@@ -173,7 +173,7 @@ final class TopicWorker<T> {
         }
     }
 
-    /** Returns where the poll is to start, on FIFO. */
+    /** Returns after which task the poll is to look. */
     long startPoll(long now) {
         lock.lock();
         try {
@@ -181,15 +181,12 @@ final class TopicWorker<T> {
         } finally {
             lock.unlock();
         }
-        return committer.fifoCursor.next();
+        return committer.startPoll();
     }
 
-    void polled(long cursor, boolean found) {
-        boolean passed = committer.fifoCursor.claimed(cursor, List.of(), 1, engine.now());
+    void polled(long after, boolean found) {
+        committer.polled(after, found);
         if (found) {
-            if (!passed) {
-                startOver(); // it may be a task that the next claim would go by
-            }
             wake();
         }
     }
@@ -453,7 +450,7 @@ final class TopicWorker<T> {
             try {
                 long start = System.nanoTime();
                 long limit = EngineSupport.micros(timeout) * 1_000L;
-                long patience = passed ? Math.min(limit, FifoCursor.START_OVER_NANOS) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
+                long patience = passed ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
                 if (wait == Wait.WAKE_UP_OR_POLL) {
                     if (wakeUps != wakeUpsSeen) {
                         return; // something came after the claim had looked

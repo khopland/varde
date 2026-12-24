@@ -181,7 +181,7 @@ class FairOrderingTest {
             }
 
             assertThat(lightDone.await(WAIT.toSeconds(), TimeUnit.SECONDS)).isTrue();
-            awaitTrue(() -> heavyRunning.get() == 2, "two heavy tasks running");
+            awaitTrue(() -> heavyRunning.get() == 2 && heavyMax.get() >= 2, "two heavy tasks running");
             // 40 light tasks went through 8 workers while heavy tasks waited: every one of those claims saw them
             assertThat(heavyMax.get()).isEqualTo(2);
             assertThat(varde.admin().topic(TENANTS).stats().ready()).isEqualTo(58);
@@ -233,7 +233,7 @@ class FairOrderingTest {
                 }
 
                 assertThat(lightDone.await(WAIT.toSeconds(), TimeUnit.SECONDS)).isTrue();
-                awaitTrue(() -> heavyRunning.get() == 3, "three heavy tasks running");
+                awaitTrue(() -> heavyRunning.get() == 3 && heavyMax.get() >= 3, "three heavy tasks running");
                 assertThat(heavyMax.get()).isEqualTo(3);
 
                 release.countDown();

@@ -299,6 +299,8 @@ API is smaller, and the sections below say what replaces what is gone.
   used up no attempts, never became a dead letter, and only a log line told of it. Now the topic's `retryPolicy` applies, and
   the hook's own exception is kept with the task.
 - `varde-core`: nodes that share some topics and start at the same time could deadlock, and one of them failed to start.
+- `varde-core`: until Postgres had analyzed a table with many new rows, each step of removing old batches, or the finished
+  tasks of a topic that was deleted, could read all that were left. They now read just the rows that they remove.
 - `varde-core`: a node noticed only by chance that a firewall or NAT had silently dropped its `LISTEN` connection, and until
   then started tasks from other nodes up to `listeningPollInterval` late. It now checks a connection that has been silent
   for 30 seconds, which also keeps it from being dropped as idle.

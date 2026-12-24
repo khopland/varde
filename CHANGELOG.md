@@ -278,6 +278,9 @@ API is smaller, and the sections below say what replaces what is gone.
 - The dashboard draws the steps of a workflow as a chain instead of a star.
 - The dashboard shows how much of each index is estimated to be bloat. Its table sizes and ratios were wrong. It no longer
   shows a highest number of attempts, which it doesn't know and made up.
+- `varde-feed`: until Postgres had analyzed a table with many new rows, each page read from a published feed could read and
+  sort all events after its position, and each clean-up of old events or deduplication keys all that were left. A
+  transaction that stays open could cause the same. They now always read just the rows they need.
 - `varde-feed`: the document of a published feed, and `latest`, showed old events as the newest when more than 1,000 had
   been appended since they were last read. A feed without sinks that got more events than that a minute never reached the
   end of its retention.

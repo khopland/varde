@@ -1,7 +1,7 @@
 -- Gives the oldest events without a position the next ones, if event_lock.sql took the lock. Each gets a published_at of
 -- its own, at least a microsecond after the one before, so readers that go by time see the same order. The oldest event
--- has the highest of the negative positions. They are looked up as an array, because a join could read all events when
--- the statistics say that there are none.
+-- has the highest of the negative positions. The lowest of them is looked up in a subselect, because a join could read all
+-- events when the statistics say that there are none. The limit is one because of prune_keys.sql.
 WITH head AS MATERIALIZED (
     SELECT f.id, f.last_position, GREATEST(f.last_published_at, :clock) AS base
     FROM varde.feed f
@@ -13,7 +13,7 @@ oldest AS MATERIALIZED (
     CROSS JOIN LATERAL (
         SELECT e.position FROM varde.feed_event e
         WHERE e.log = h.id AND e.position < 0
-        ORDER BY e.position DESC LIMIT :limit::int
+        ORDER BY e.position DESC LIMIT (SELECT :limit::int)
     ) u
 ),
 numbered AS (
@@ -21,7 +21,7 @@ numbered AS (
     SET position = h.last_position + o.above - width_bucket(e.position, o.positions),
         published_at = h.base + (o.above - width_bucket(e.position, o.positions)) * interval '1 microsecond'
     FROM head h, oldest o
-    WHERE e.log = :log::bigint AND e.position = ANY ((SELECT a.positions FROM oldest a)::bigint[])
+    WHERE e.log = :log::bigint AND e.position < 0 AND e.position >= (SELECT a.positions[1] FROM oldest a)
     RETURNING e.position, e.published_at
 )
 UPDATE varde.feed f

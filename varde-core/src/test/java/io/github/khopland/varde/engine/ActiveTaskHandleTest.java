@@ -105,7 +105,7 @@ class ActiveTaskHandleTest {
     private ActiveTaskHandle<String> task(long id, Map<String, String> meta) {
         ClaimedRow row = new ClaimedRow(id, 7, NOW, "k", 1, 0, (short) 0, "text", null, Map.of(), meta, null, null, null, false);
         return new ActiveTaskHandle<>(engine, "mail", row, 7, null,
-            new BatchDeadline(Duration.ofNanos(10), InstantSource.fixed(NOW), nanos::get));
+            new BatchDeadline(Duration.ofNanos(10), null, InstantSource.fixed(NOW), nanos::get));
     }
 
     private static TaskDraft<String> draft(String topic) {
@@ -117,7 +117,7 @@ class ActiveTaskHandleTest {
     void aTaskLetsGoOfItsEncodedPayload() {
         ClaimedRow row = new ClaimedRow(1, 7, NOW, "k", 1, 0, (short) 0, "text", new byte[10], Map.of(), Map.of(), null, null, null, false);
         assertThat(new ActiveTaskHandle<>(engine, "mail", row, 7, null,
-            new BatchDeadline(Duration.ofNanos(10), InstantSource.fixed(NOW), nanos::get)).row.payload()).isNull();
+            new BatchDeadline(Duration.ofNanos(10), null, InstantSource.fixed(NOW), nanos::get)).row.payload()).isNull();
         assertThat(row.payload()).hasSize(10);
     }
 

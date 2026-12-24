@@ -66,12 +66,15 @@ if [ "$stress" = "true" ]; then
 fi
 args+=(-pl "$modules" surefire:test)
 
-# The classes of the filter, dealt out to as many parts as there are lanes
+# The classes of the filter, dealt out to parts that a lane takes one at a time. Every part starts Maven, a JVM and Postgres
+# again, so there are only enough to keep all lanes busy
 parts=()
 if [ -n "$filter" ] && [ "$lanes" -gt 1 ]; then
+  in_parts=$((2 * lanes / runs))
+  if [ "$in_parts" -lt 2 ]; then in_parts=2; fi
   while IFS= read -r part; do
     parts+=("$part")
-  done < <(tr ',' '\n' <<< "$filter" | awk -v n="$lanes" \
+  done < <(tr ',' '\n' <<< "$filter" | awk -v n="$in_parts" \
     '{ k = NR % n; part[k] = part[k] (part[k] ? "," : "") $0 } END { for (k in part) print part[k] }')
 else
   parts=("$filter")

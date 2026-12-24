@@ -1,4 +1,14 @@
-package io.github.khopland.varde;
+package io.github.khopland.varde.extension;
+
+import io.github.khopland.varde.BatchTopicHandler;
+import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.KeyTopicSpec;
+import io.github.khopland.varde.PipelineHandler;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.VardeSetupException;
 
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.ParameterizedType;
@@ -299,7 +309,7 @@ public final class SpecResolver {
     }
 
     /** Equal to the JDK's own {@link ParameterizedType} of the same type, and it to this one. */
-    record Generic(Class<?> rawType, @Nullable Type ownerType, List<Type> arguments) implements ParameterizedType {
+    private record Generic(Class<?> rawType, @Nullable Type ownerType, List<Type> arguments) implements ParameterizedType {
         @Override
         public Type[] getActualTypeArguments() {
             return arguments.toArray(Type[]::new);

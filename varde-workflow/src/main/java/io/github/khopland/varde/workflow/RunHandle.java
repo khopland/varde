@@ -1,6 +1,6 @@
 package io.github.khopland.varde.workflow;
 
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.workflow.Journal.Entry;

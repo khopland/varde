@@ -1,4 +1,13 @@
-package io.github.khopland.varde;
+package io.github.khopland.varde.extension;
+
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.VardeSetupException;
 
 import java.lang.reflect.Type;
 import java.util.List;

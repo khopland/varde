@@ -23,7 +23,7 @@ import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;

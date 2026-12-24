@@ -1,5 +1,7 @@
 package io.github.khopland.varde;
 
+import io.github.khopland.varde.extension.SpecResolver;
+
 import org.jspecify.annotations.Nullable;
 
 /**

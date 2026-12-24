@@ -5,7 +5,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.workflow.Node.Await;
 import io.github.khopland.varde.workflow.Node.AwaitChild;
 import io.github.khopland.varde.workflow.Node.Body;

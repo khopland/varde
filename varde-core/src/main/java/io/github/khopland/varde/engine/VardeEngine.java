@@ -7,7 +7,7 @@ import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;

@@ -10,7 +10,7 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Retention;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;

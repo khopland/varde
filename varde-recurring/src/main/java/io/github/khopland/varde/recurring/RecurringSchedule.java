@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.varde.KeyTopicSpec;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 

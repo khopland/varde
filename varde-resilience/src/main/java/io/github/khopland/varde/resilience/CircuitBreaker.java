@@ -15,7 +15,7 @@ import java.util.function.Predicate;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
-import io.github.khopland.varde.SpecResolver;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.extension.BatchInterceptor;

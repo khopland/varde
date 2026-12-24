@@ -1,5 +1,7 @@
 package io.github.khopland.varde;
 
+import io.github.khopland.varde.extension.SpecResolver;
+
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Type;

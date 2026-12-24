@@ -1,5 +1,7 @@
 package io.github.khopland.varde;
 
+import io.github.khopland.varde.extension.SpecResolver;
+
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;

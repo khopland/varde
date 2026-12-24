@@ -61,6 +61,8 @@ API is smaller, and the sections below say what replaces what is gone.
   [operations](docs/operations.md#who-may-do-what).
 - A Grafana dashboard and Prometheus alerts for the meters of `varde-micrometer`, in `monitoring/`. See
   [operations](docs/operations.md#metrics-and-tracing-varde-micrometer).
+- Releases come with a CycloneDX list of each artifact's dependencies and an attestation of the commit and workflow that built
+  them. See [SECURITY.md](SECURITY.md#checking-a-release).
 - `Varde.Builder.listenUrl(url)` and `varde.listen-url` give the `LISTEN` connection a URL of its own, for data sources that go
   through PgBouncer. See [configuration](docs/configuration.md#jdbc-settings).
 - `UnreadablePayloadException` is what a payload that can't be decoded fails with, for use in a `RetryPolicy`.
@@ -129,8 +131,8 @@ API is smaller, and the sections below say what replaces what is gone.
   Postgres crash, a task that was just claimed may start again while its first run is still going. See
   [tasks](docs/tasks.md#options).
 - Lowered the minimum supported Postgres version from 17 to **Postgres 15+**, with CI verifying core behavior,
-  randomized state-machine tests, workflows and hot-statement query plans against Postgres 15 alongside Postgres 17. Java 25,
-  Spring Boot 4 and Jackson 3 remain required.
+  randomized state-machine tests, workflows, feeds and hot-statement query plans against Postgres 15, 16, 17, 18 and 19.
+  Java 25, Spring Boot 4 and Jackson 3 remain required.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
   release, also after 1.0. See the [README](README.md#experimental-modules).
 - Reprioritizing now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
@@ -313,6 +315,8 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Fixed
 
+- Projects that use `varde-junit` test on Postgres 17, as its guide says. They got Postgres 14, which Varde does not support,
+  and none at all on Linux on ARM. [Testing](docs/testing.md) shows how to choose another version.
 - A workflow run that waits with a timeout goes on when its signal, child result or cancellation comes. It used to notice
   only when the timeout was due.
 - A signal or child result that comes just as a workflow run starts to wait no longer leaves it waiting forever.

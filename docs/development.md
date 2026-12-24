@@ -71,14 +71,49 @@ mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=<
 mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=count:50 -Dvarde.random.steps=2000
 ```
 
+## The failure lab
+
+`FailureLab` in `varde-bench` runs nodes in processes of their own on a real Postgres and breaks things at random, several at
+once: it kills, stops and freezes nodes, makes their network silent or slow, cuts connections, lets Postgres commit but
+loses the answer, and crashes Postgres. Meanwhile it pushes `SINGULAR`, `FAIR` and `FIFO` tasks, batches, follow-ups and
+workflows. Then it checks that every task took effect exactly once, in the order of its key and never beside more than its
+key allows, that every batch and workflow completed, and that every node works again without help.
+
+```bash
+mvn -pl varde-bench package -DskipTests
+java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.FailureLab --duration=5m --nodes=3 --seed=1
+```
+
+It prints every fault and how long nodes took to recover, and ends with exit code 1 if anything went wrong. `--dir` keeps
+the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
+class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
+Postgres, in transaction mode. Tests do a short run; the nightly job does long ones, one of them with the last release on every
+second node and one with PgBouncer.
+
+A seed gives the same faults, but not the same run: what the nodes do meanwhile is up to the machine.
+
+## The public API
+
+Everything public outside `io.github.khopland.varde.engine` is what applications build on. `PublicApiTest` fails if any of it
+takes or returns a type of the engine. To see what changed since the last release, module by module:
+
+```bash
+mvn install -DskipTests -DskipFrontend=true -Papi-check
+cat varde-*/target/japicmp/compare-api.md
+```
+
+CI shows the same in the summary of the `build` workflow. Before 1.0 it only tells, so check that the changelog has every
+break. From 1.0 on, the build fails if a version breaks the API without a new major version. The
+[experimental modules](../README.md#experimental-modules) are left out.
+
 ## Workflows
 
 | Workflow | When |
 |---|---|
-| `build` | Every pull request and push to `main`: all tests, Javadoc, examples, and stress repeats on pull requests |
+| `build` | Every pull request and push to `main`: all tests, Javadoc, examples, [what changed in the API](#the-public-api), and stress repeats on pull requests |
 | `bench-cost` | Pull requests that touch `varde-core` or `varde-bench`: [database cost](benchmarks.md#comparing-two-versions) against the base |
 | `model` | Changes to `model/`, and weekly |
-| `nightly` | Every night: the random test |
+| `nightly` | Every night: the random test, and the [failure lab](#the-failure-lab) |
 | `bench`, `flake-hunt` | By hand |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |
 

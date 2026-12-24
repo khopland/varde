@@ -13,7 +13,7 @@ class BatchDeadlineTest {
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
 
     private long nanos = Long.MAX_VALUE - 5_000_000_000L; // nanoTime may pass the largest number
-    private final BatchDeadline deadline = new BatchDeadline(Duration.ofSeconds(10), InstantSource.fixed(NOW), () -> nanos);
+    private final BatchDeadline deadline = new BatchDeadline(Duration.ofSeconds(10), null, InstantSource.fixed(NOW), () -> nanos);
 
     @Test
     void passesOnceItIsDue() {

@@ -153,6 +153,19 @@ class DmlOnlyAndFlywayParityTest {
                 // Housekeeper promote/expire pass works under DML-only role
                 ((VardeEngine) varde).runHousekeepingOnce();
                 assertThat(varde.isHealthy()).isTrue();
+                assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
+
+                // Admin inspection, indexStats, explain, history and diagnose all work under a
+                // non-superuser DML-only role (as on managed Postgres without pg_read_all_stats).
+                VardeAdmin admin = varde.admin();
+                assertThat(admin.cluster().indexStats()).isNotEmpty();
+                assertThat(admin.cluster().queueSnapshots()).isNotEmpty();
+                assertThat(admin.explain(outcomes.getFirst().taskId())).isPresent();
+                assertThat(admin.history().latest(null, 10)).isNotEmpty();
+                Diagnosis diagnosis = admin.diagnose();
+                assertThat(diagnosis.findings())
+                    .extracting(Diagnosis.Finding::problem)
+                    .doesNotContain(Diagnosis.Problem.DATABASE, Diagnosis.Problem.NOT_CHECKED);
             } finally {
                 varde.close();
             }

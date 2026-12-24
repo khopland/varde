@@ -226,7 +226,7 @@ public final class VardeTester implements AutoCloseable {
             long remainingNanos = Math.max(1L, deadline - System.nanoTime());
             awaitIdleInternal(topicName, Duration.ofNanos(remainingNanos));
 
-            VardeAdmin.TopicStats stats = admin.stats(topicName);
+            VardeAdmin.TopicStats stats = admin.topic(topicName).stats();
             if (isPaused(admin, topicName)) {
                 return stats;
             }
@@ -235,7 +235,7 @@ public final class VardeTester implements AutoCloseable {
                 if (stats.ready() > 0) {
                     // Ready tasks may have been claimed or completed between admin.stats() and
                     // hasClaimableReadyWork(); re-read so we never return a stale ready > 0 snapshot.
-                    VardeAdmin.TopicStats recheck = admin.stats(topicName);
+                    VardeAdmin.TopicStats recheck = admin.topic(topicName).stats();
                     if (!recheck.equals(stats)) {
                         continue;
                     }
@@ -674,7 +674,7 @@ public final class VardeTester implements AutoCloseable {
                 sleepQuietly(2);
             }
             runHousekeepingAll();
-            if (runner.admin().stats(name).ready() == 0) {
+            if (runner.admin().topic(name).stats().ready() == 0) {
                 return 0;
             }
             long before = runner.testHooks().claimedCount(name);
@@ -923,7 +923,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     private static void collectDeadLetters(VardeAdmin admin, String topic, List<String> out) {
-        for (VardeAdmin.DeadLetterTask d : admin.deadLetters(topic, 10)) {
+        for (VardeAdmin.DeadLetterTask d : admin.topic(topic).deadLetters(10)) {
             out.add(topic + "/" + d.identifier() + " (" + d.lastError() + ")");
         }
     }
@@ -1136,7 +1136,7 @@ public final class VardeTester implements AutoCloseable {
             if (isHeldEverywhere(focusedTopic) || isPaused(admin, focusedTopic)) {
                 return false;
             }
-            VardeAdmin.TopicStats stats = admin.stats(focusedTopic);
+            VardeAdmin.TopicStats stats = admin.topic(focusedTopic).stats();
             if (stats.active() > 0) {
                 return true;
             }
@@ -1148,7 +1148,7 @@ public final class VardeTester implements AutoCloseable {
             if (info.paused() || !hasUnheldWorker(info.name())) {
                 continue;
             }
-            VardeAdmin.TopicStats stats = admin.stats(info.name());
+            VardeAdmin.TopicStats stats = admin.topic(info.name()).stats();
             if (stats.active() > 0) {
                 return true;
             }

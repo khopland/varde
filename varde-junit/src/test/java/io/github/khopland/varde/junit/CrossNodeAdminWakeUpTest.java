@@ -199,14 +199,14 @@ class CrossNodeAdminWakeUpTest {
     void discardOnAdminNodeRecordsDiscardedOutcome() {
         PushResult poison = adminNode.push(TaskDraft.of(BlockedTopic.class, "lane-1", "poison"));
         adminNode.push(TaskDraft.of(BlockedTopic.class, "lane-1", "after-poison"));
-        awaitTrue(() -> !worker.admin().deadLetters(BlockedTopic.class, 5).isEmpty());
+        awaitTrue(() -> !worker.admin().topic(BlockedTopic.class).deadLetters(5).isEmpty());
         awaitTrue(() -> blockedHandled.contains("after-poison"));
 
-        assertThat(adminNode.admin().discardDeadLetters(poison.taskId())).isEqualTo(1);
+        assertThat(adminNode.admin().tasks(poison.taskId()).discard()).isEqualTo(1);
 
-        awaitTrue(() -> worker.admin().recentOutcomes(BLOCKED_NAME, 10).stream()
+        awaitTrue(() -> worker.admin().topic(BLOCKED_NAME).recentOutcomes(10).stream()
             .anyMatch(t -> t.outcome() == VardeAdmin.Outcome.SUCCEEDED));
-        assertThat(worker.admin().recentOutcomes(BLOCKED_NAME, 10))
+        assertThat(worker.admin().topic(BLOCKED_NAME).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .contains(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -214,10 +214,10 @@ class CrossNodeAdminWakeUpTest {
     @Test
     void reviveAndReplayOnAdminNodeWakeWorkerNode() {
         PushResult first = adminNode.push(TaskDraft.of(RevivableTopic.class, "r-1", "payload"));
-        awaitTrue(() -> !worker.admin().deadLetters(RevivableTopic.class, 5).isEmpty());
+        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
         sleep(300);
 
-        assertThat(adminNode.admin().reviveDeadLetters(first.taskId())).isEqualTo(1);
+        assertThat(adminNode.admin().tasks(first.taskId()).revive()).isEqualTo(1);
         awaitTrue(() -> revivableHandled.size() == 1);
 
         VardeAdmin.CompletedTask succeeded = awaitSucceeded();
@@ -229,7 +229,7 @@ class CrossNodeAdminWakeUpTest {
     @Test
     void reviveWithPayloadOnAdminNodeWakesWorkerNode() {
         PushResult first = adminNode.push(TaskDraft.of(RevivableTopic.class, "r-2", "original"));
-        awaitTrue(() -> !worker.admin().deadLetters(RevivableTopic.class, 5).isEmpty());
+        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
         sleep(300);
 
         assertThat(adminNode.admin().reviveWithPayload(RevivableTopic.class, first.taskId(), "edited")).isPresent();
@@ -242,18 +242,18 @@ class CrossNodeAdminWakeUpTest {
         sleep(300);
         assertThat(delayedHandled).isEmpty();
 
-        assertThat(adminNode.admin().runNow(delayed.taskId())).isEqualTo(1);
+        assertThat(adminNode.admin().tasks(delayed.taskId()).runNow()).isEqualTo(1);
         awaitTrue(() -> delayedHandled.contains("later"));
     }
 
     @Test
     void bulkReviveOnAdminNodeWakesWorkerNode() {
         adminNode.push(TaskDraft.of(RevivableTopic.class, "r-bulk", "bulk"));
-        awaitTrue(() -> !worker.admin().deadLetters(RevivableTopic.class, 5).isEmpty());
+        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
         sleep(300);
 
         VardeAdmin.Selector sel = VardeAdmin.Selector.builder(RevivableTopic.class).identifier("r-bulk").limit(10).build();
-        assertThat(adminNode.admin().reviveDeadLetters(sel)).isEqualTo(1);
+        assertThat(adminNode.admin().tasks(sel).revive()).isEqualTo(1);
         awaitTrue(() -> revivableHandled.contains("bulk"));
     }
 
@@ -264,11 +264,11 @@ class CrossNodeAdminWakeUpTest {
         sleep(300);
         assertThat(delayedHandled).isEmpty();
 
-        assertThat(adminNode.admin().runNow(VardeAdmin.Selector.builder(DelayedTopic.class).identifier("d-bulk").limit(10).build()))
+        assertThat(adminNode.admin().tasks(VardeAdmin.Selector.builder(DelayedTopic.class).identifier("d-bulk").limit(10).build()).runNow())
             .isEqualTo(1);
         awaitTrue(() -> delayedHandled.contains("bulk-now"));
 
-        assertThat(adminNode.admin().reschedule(java.time.Instant.EPOCH, moved.taskId())).isEqualTo(1);
+        assertThat(adminNode.admin().tasks(moved.taskId()).reschedule(java.time.Instant.EPOCH)).isEqualTo(1);
         awaitTrue(() -> delayedHandled.contains("moved"));
     }
 
@@ -277,12 +277,12 @@ class CrossNodeAdminWakeUpTest {
         // A claim already in flight when the pause commits can still pick up a task pushed right after it,
         // so let the worker's startup polls finish first
         sleep(300);
-        assertThat(adminNode.admin().pause(PAUSABLE_NAME)).isTrue();
+        assertThat(adminNode.admin().topic(PAUSABLE_NAME).pause()).isTrue();
         adminNode.push(TaskDraft.of(PausableTopic.class, "p-1", "held"));
         sleep(300);
         assertThat(pausableHandled).isEmpty();
 
-        assertThat(adminNode.admin().resume(PAUSABLE_NAME)).isTrue();
+        assertThat(adminNode.admin().topic(PAUSABLE_NAME).resume()).isTrue();
         awaitTrue(() -> pausableHandled.contains("held"));
     }
 
@@ -317,7 +317,7 @@ class CrossNodeAdminWakeUpTest {
                 localAdmin.push(TaskDraft.of(TtlSingularTopic.class, "lane-ttl", "unblocked-after-ttl"));
 
                 // Wait until the first task is in SCHEDULED (waiting retry), blocking the second task
-                awaitTrue(() -> localWorker.admin().queuedTasks(TtlSingularTopic.class, VardeAdmin.QueueState.SCHEDULED, 0, 5)
+                awaitTrue(() -> localWorker.admin().topic(TtlSingularTopic.class).queuedTasks(VardeAdmin.QueueState.SCHEDULED, 0, 5)
                     .stream().anyMatch(t -> t.taskId() == first.taskId()));
                 sleep(300);
                 assertThat(ttlHandled).isEmpty();
@@ -340,7 +340,7 @@ class CrossNodeAdminWakeUpTest {
     @Test
     void announceReadyResolvesTopicsTheNodeHasNeverSeen() {
         sleep(300); // see resumeOnAdminNodeWakesWorkerNode
-        assertThat(adminNode.admin().pause(PAUSABLE_NAME)).isTrue();
+        assertThat(adminNode.admin().topic(PAUSABLE_NAME).pause()).isTrue();
         adminNode.push(TaskDraft.of(PausableTopic.class, "p-2", "via-announce"));
         sleep(300);
         // Resume directly in SQL so nothing announces it, then announce from a node that has no cached id
@@ -366,16 +366,16 @@ class CrossNodeAdminWakeUpTest {
     void setRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
         deferGatedTask("rate-set");
 
-        adminNode.admin().setRateLimit(GATED_NAME, 10, Duration.ofSeconds(1), 10);
+        adminNode.admin().topic(GATED_NAME).setRateLimit(10, Duration.ofSeconds(1), 10);
         awaitTrue(() -> gatedHandled.contains("rate-set"));
     }
 
     @Test
     void clearRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
-        adminNode.admin().setRateLimit(GATED_NAME, 1, Duration.ofHours(1), 1);
+        adminNode.admin().topic(GATED_NAME).setRateLimit(1, Duration.ofHours(1), 1);
         deferGatedTask("rate-cleared");
 
-        assertThat(adminNode.admin().clearRateLimit(GATED_NAME)).isTrue();
+        assertThat(adminNode.admin().topic(GATED_NAME).clearRateLimit()).isTrue();
         awaitTrue(() -> gatedHandled.contains("rate-cleared"));
     }
 
@@ -383,7 +383,7 @@ class CrossNodeAdminWakeUpTest {
     void setRateLimitOnTheWorkerNodeWakesItsOwnDeferredWorker() {
         deferGatedTask("rate-local");
 
-        worker.admin().setRateLimit(GATED_NAME, 10, Duration.ofSeconds(1), 10);
+        worker.admin().topic(GATED_NAME).setRateLimit(10, Duration.ofSeconds(1), 10);
         awaitTrue(() -> gatedHandled.contains("rate-local"));
     }
 
@@ -399,7 +399,7 @@ class CrossNodeAdminWakeUpTest {
     private VardeAdmin.CompletedTask awaitSucceeded() {
         long deadline = System.nanoTime() + WAKE_DEADLINE.toNanos();
         while (System.nanoTime() < deadline) {
-            for (VardeAdmin.CompletedTask t : worker.admin().recentOutcomes(RevivableTopic.class, 10)) {
+            for (VardeAdmin.CompletedTask t : worker.admin().topic(RevivableTopic.class).recentOutcomes(10)) {
                 if (t.outcome() == VardeAdmin.Outcome.SUCCEEDED) {
                     return t;
                 }

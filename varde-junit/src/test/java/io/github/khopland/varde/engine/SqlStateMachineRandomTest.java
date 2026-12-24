@@ -416,7 +416,7 @@ class SqlStateMachineRandomTest {
                 : r -> r.state == 2);
             note("reschedule %s runAt=%d".formatted(qt.desc(), target));
             Instant runAt = baseInstant.plusMillis(target);
-            int got = op(_ -> qt.selector() != null ? admin.reschedule(qt.selector(), runAt) : admin.reschedule(runAt, qt.id()));
+            int got = op(_ -> (qt.selector() != null ? admin.tasks(qt.selector()) : admin.tasks(qt.id())).reschedule(runAt));
             int newState = future ? 2 : 0;
             for (Row r : qt.rows()) {
                 r.state = newState;
@@ -441,14 +441,14 @@ class SqlStateMachineRandomTest {
             if (qt.selector() != null && topics.stream().anyMatch(
                     t -> t.name().equals(qt.selector().topic()) && t.ordering() == Ordering.SINGULAR)) {
                 try {
-                    op(_ -> admin.reprioritize(qt.selector(), priority));
+                    op(_ -> admin.tasks(qt.selector()).reprioritize(priority));
                 } catch (IllegalArgumentException e) {
                     return;
                 }
                 fail("a selector on a SINGULAR topic must be refused");
             }
-            int got = op(_ -> qt.selector() != null ? admin.reprioritize(qt.selector(), priority)
-                : admin.reprioritize(priority, qt.id()));
+            int got = op(_ -> qt.selector() != null ? admin.tasks(qt.selector()).reprioritize(priority)
+                : admin.tasks(qt.id()).reprioritize(priority));
             for (Row r : qt.rows()) {
                 r.priority = priority;
                 hit("reprioritize");
@@ -464,7 +464,7 @@ class SqlStateMachineRandomTest {
             VardeAdmin.Selector sel = VardeAdmin.Selector.builder(topics.get(t).name())
                 .identifier(ident).limit(limit).build();
             note("bulk %s %s ident=%s limit=%d".formatted(cancel ? "cancel" : "runNow", topics.get(t).name(), ident, limit));
-            int got = op(_ -> cancel ? admin.cancel(sel) : admin.runNow(sel));
+            int got = op(_ -> cancel ? admin.tasks(sel).cancel() : admin.tasks(sel).runNow());
             List<Row> rows = queue.values().stream()
                 .filter(r -> r.topic == t && (ident == null || r.ident.equals(ident)))
                 .filter(r -> cancel ? !(r.state == 1 && r.cancelRequested) : r.state == 2)
@@ -496,7 +496,7 @@ class SqlStateMachineRandomTest {
             note("bulk %s %s ident=%s limit=%d".formatted(revive ? "revive" : "discard", topics.get(t).name(), ident, limit));
             List<Long> newIds = new ArrayList<>();
             int got = op(c -> {
-                int n = revive ? admin.reviveDeadLetters(sel) : admin.discardDeadLetters(sel);
+                int n = revive ? admin.tasks(sel).revive() : admin.tasks(sel).discard();
                 try (PreparedStatement ps = c.prepareStatement("SELECT task_id FROM varde.run_queue WHERE task_id > ? ORDER BY task_id")) {
                     ps.setLong(1, maxKnownId);
                     newIds.addAll(rows(ps, rs -> rs.getLong(1)));
@@ -781,7 +781,7 @@ class SqlStateMachineRandomTest {
             if (!suspended.isEmpty() && rnd.nextBoolean()) {
                 Row target = suspended.get(rnd.nextInt(suspended.size()));
                 note("resumeSuspended #" + target.id);
-                int got = op(_ -> admin.resumeSuspended(target.id));
+                int got = op(_ -> admin.tasks(target.id).resume());
                 target.state = 0;
                 target.runAt = now;
                 expect("resumeSuspended count", 1, got);
@@ -832,7 +832,7 @@ class SqlStateMachineRandomTest {
                 ? active.get(rnd.nextInt(active.size())).id
                 : pickTaskId();
             note("adminCancel " + id);
-            int got = op(_ -> admin.cancel(id));
+            int got = op(_ -> admin.tasks(id).cancel());
             Row row = queue.get(id);
             int expected = 0;
             if (row != null) {
@@ -883,7 +883,7 @@ class SqlStateMachineRandomTest {
             long[] arr = ids.stream().mapToLong(Long::longValue).toArray();
             List<Long> newIds = new ArrayList<>();
             int got = op(c -> {
-                int n = revive ? admin.reviveDeadLetters(arr) : admin.discardDeadLetters(arr);
+                int n = revive ? admin.tasks(arr).revive() : admin.tasks(arr).discard();
                 try (PreparedStatement ps = c.prepareStatement("SELECT task_id FROM varde.run_queue WHERE task_id > ? ORDER BY task_id")) {
                     ps.setLong(1, maxKnownId);
                     newIds.addAll(rows(ps, rs -> rs.getLong(1)));
@@ -930,7 +930,7 @@ class SqlStateMachineRandomTest {
         private void runNow() throws SQLException {
             long id = pickTaskId();
             note("runNow " + id);
-            int got = op(_ -> admin.runNow(id));
+            int got = op(_ -> admin.tasks(id).runNow());
             Row row = queue.get(id);
             int expected = 0;
             if (row != null && row.state == 2) {
@@ -1072,7 +1072,7 @@ class SqlStateMachineRandomTest {
             int t = rnd.nextInt(topics.size());
             boolean pause = paused[t] ? rnd.nextInt(5) == 0 : rnd.nextBoolean();
             note((pause ? "pause " : "resume ") + topics.get(t).name());
-            boolean got = op(_ -> pause ? admin.pause(topics.get(t).name()) : admin.resume(topics.get(t).name()));
+            boolean got = op(_ -> pause ? admin.topic(topics.get(t).name()).pause() : admin.topic(topics.get(t).name()).resume());
             boolean changed = paused[t] != pause;
             paused[t] = pause;
             expect("pause/resume changed state", changed, got);

@@ -41,7 +41,7 @@ final class RateLimitPreconditions {
             if (expectedRevision != null) {
                 return expectedRevision;
             }
-            return admin.rateLimit(topic)
+            return admin.topic(topic).rateLimit()
                 .map(VardeAdmin.RateLimitOverride::revision)
                 .orElseThrow(() -> new VardeAdminController.PreconditionFailedException(
                     "No rate limit override exists for topic '" + topic + "'"));
@@ -60,7 +60,7 @@ final class RateLimitPreconditions {
         if (expectedRevision != null && !strongRevisions.contains(expectedRevision)) {
             throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
         }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
+        Optional<VardeAdmin.RateLimitOverride> current = admin.topic(topic).rateLimit();
         if (current.isEmpty() || !strongRevisions.contains(current.get().revision())) {
             throw new VardeAdminController.PreconditionFailedException("Rate limit revision does not match If-Match header");
         }
@@ -83,7 +83,7 @@ final class RateLimitPreconditions {
             }
             return 0L;
         }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.rateLimit(topic);
+        Optional<VardeAdmin.RateLimitOverride> current = admin.topic(topic).rateLimit();
         if (current.isPresent() && parsed.matchesWeak(current.get().revision())) {
             throw new VardeAdminController.PreconditionFailedException(
                 "Rate limit revision " + current.get().revision() + " matched If-None-Match");

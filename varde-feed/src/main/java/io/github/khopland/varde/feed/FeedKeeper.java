@@ -166,7 +166,7 @@ final class FeedKeeper {
         List<VardeAdmin.QueuedTask> page;
         long after = 0;
         do {
-            page = engine.admin().queuedTasks(feed.topicName(), null, after, QUEUED_PAGE);
+            page = engine.admin().topic(feed.topicName()).queuedTasks(null, after, QUEUED_PAGE);
             for (VardeAdmin.QueuedTask task : page) {
                 partitions.add(task.identifier());
                 after = task.taskId();
@@ -177,7 +177,7 @@ final class FeedKeeper {
 
     /** Reads a partition, or all if null, now rather than after the poll interval or a retry's backoff. */
     void pollNow(Feed<?> feed, @Nullable String partition, Collection<String> partitions) {
-        engine.admin().runNow(polls(feed, partition));
+        engine.admin().tasks(polls(feed, partition)).runNow();
         seed(feed, partitions, true);
     }
 

@@ -2,24 +2,33 @@
 
 ## `VardeAdmin`
 
-`varde.admin()` does everything an operator needs. Actions that make work runnable wake workers on every node, even when
-you call them from a service that doesn't process the topic.
+`varde.admin()` does everything an operator needs. `admin.tasks(...)` picks tasks to act on, `admin.topic(...)` picks a topic,
+and `admin` itself has the rest. Actions that make work runnable wake workers on every node, even when you call them from a
+service that doesn't process the topic.
+
+```java
+VardeAdmin admin = varde.admin();
+admin.topic(OrdersHandler.class).pause("the ERP is down", "kari");
+admin.tasks(4711, 4712).cancel();
+```
 
 | Need | Methods |
 |---|---|
-| Look at a topic | `stats`, `queuedTasks`, `activeTasks`, `suspendedTasks`, `deadLetters` |
-| Look back | `recentOutcomes`, `outcomes`, `outcomeCounts`, `resolveTaskId` |
-| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace) |
-| Try a bulk action first | `count`, `preview` |
-| Run work | `runNow`, `reviveDeadLetters`, `reviveWithPayload`, `replay` (a finished task), `resumeSuspended`, `pushRaw` |
-| Hold work | `suspend`, `pause` and `resume` (a whole topic, on every node) |
-| Move work | `reschedule`, `reprioritize` (not on `SINGULAR` topics) |
-| Remove work | `cancel`, `discardDeadLetters` (with optional `reason` and `discardedBy`), `deleteTopic` |
-| Limit work | `setRateLimit`, `clearRateLimit`, `rateLimit`, `rateLimits` |
-| Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `indexStats` |
+| **Some tasks:** `admin.tasks(ids...)`, `admin.tasks(selector)` | |
+| Run them | `revive` (dead letters), `runNow` (delayed ones), `resume` (suspended ones) |
+| Hold or move them | `suspend`, `reschedule`, `reprioritize` (not on `SINGULAR` topics) |
+| Remove them | `cancel`, `discard` (dead letters, with an optional reason and name) |
+| **A topic:** `admin.topic(OrdersHandler.class)`, `admin.topic("orders")` | |
+| Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, `recentOutcomes`, `outcomes`, `outcomeCounts` |
+| Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
+| Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
+| **Everything else:** `admin` | |
+| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
+| Run one again | `replay` (a finished task), `reviveWithPayload` (a dead letter, with another payload) |
+| Try a bulk action first | `count`, `preview`, `query` |
+| Look at the cluster | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `indexStats` |
 | Look at batches | `batches`, `batch`, `cancelBatch` |
 
-Every action on task ids also takes the topic, as a name or a `TopicSpec` class, and then ignores ids of other topics.
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
 that outcome finished at that time.
 
@@ -29,19 +38,19 @@ that outcome finished at that time.
 
 ### Bulk actions
 
-Pass task ids, or a `Selector`: one topic, optional filters (identifier, state, time ranges, error text, headers,
+Pass task ids, or a `VardeAdmin.Selector`: one topic, optional filters (identifier, state, time ranges, error text, headers,
 outcome) and a `limit` of at most 10,000. One call is one statement. It skips rows that others have locked and returns how
 many it changed, so loop until it returns 0:
 
 ```java
 // A bad deploy dead-lettered 50k tasks with the same error
 Selector failed = Selector.builder(OrdersHandler.class).errorContains("NoSuchMethodError").limit(1_000).build();
-while (admin.reviveDeadLetters(failed) > 0) { }
+while (admin.tasks(failed).revive() > 0) { }
 
 // A downstream outage: push the topic's queued tasks out by 30 minutes (compute the time once)
 Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
 Selector queued = Selector.builder(OrdersHandler.class).limit(1_000).build();
-while (admin.reschedule(queued, runAt) > 0) { }
+while (admin.tasks(queued).reschedule(runAt) > 0) { }
 ```
 
 `replay` is the exception: outcomes stay after a replay, so page with `ReplayResult.lastTaskId()` and bound the selector
@@ -58,11 +67,11 @@ deletes batches that finished more than `batchRetention` (default 30 days) ago.
 
 ### Deleting a topic
 
-`deleteTopic` removes the topic, its dead letters, its outcomes, its `dedupKey(key, window)` windows, its rate-limit
+`admin.topic("old-orders").delete()` removes the topic, its dead letters, its outcomes, its `dedupKey(key, window)` windows, its rate-limit
 override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
-registers the topic, while tasks are queued, while a schedule targets it, or while a batch that has not completed
-would push its `onComplete` task to it. Postgres does not know which topics other
-nodes use, so redeploy every node without the topic first: a node that still pushes to it creates it again.
+registers the topic, while another running node handles it, while tasks are queued, while a schedule targets it, or while
+a batch that has not completed would push its `onComplete` task to it. Postgres does not know which nodes only push to a
+topic, so redeploy those without it first: a node that still pushes to it creates it again.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own worker
 loop, which polls on its own. To share one topic's workers fairly between tenants, use
 [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.

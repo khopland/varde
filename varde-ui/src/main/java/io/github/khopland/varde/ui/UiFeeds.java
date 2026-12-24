@@ -89,7 +89,7 @@ final class UiFeeds {
     private void runPollsNow(String topic, @Nullable String partition) {
         try {
             varde.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT)
-                .runNow(VardeAdmin.Selector.builder(topic).identifier(partition).limit(10_000).build());
+                .tasks(VardeAdmin.Selector.builder(topic).identifier(partition).limit(10_000).build()).runNow();
         } catch (RuntimeException e) {
             // The feed is resumed all the same, and is polled when its polls are due
             log.warn("Resumed '{}', but could not run its polls at once", topic, e);

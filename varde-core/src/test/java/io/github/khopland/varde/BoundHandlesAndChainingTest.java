@@ -131,8 +131,8 @@ class BoundHandlesAndChainingTest {
             varde.start();
 
             // Pause briefly to verify replace, coalesce, dedup, and cancelPending deterministically
-            varde.admin().pause(BhOrders.class);
-            varde.admin().pause(BhNotify.class);
+            varde.admin().topic(BhOrders.class).pause();
+            varde.admin().topic(BhNotify.class).pause();
 
             PushResult first = orders.push("o-1", "v1");
             assertThat(first).isNotNull();
@@ -161,7 +161,7 @@ class BoundHandlesAndChainingTest {
             assertThat(deduped.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
 
             orders.draft("o-delayed", "later").delay(Duration.ofHours(1)).push();
-            assertThat(varde.admin().stats(BhOrders.class).scheduled()).isEqualTo(1);
+            assertThat(varde.admin().topic(BhOrders.class).stats().scheduled()).isEqualTo(1);
             assertThat(orders.cancelPending("o-delayed")).isEqualTo(1);
 
             List<PushResult> batchRes = orders.pushAll(List.of(
@@ -183,8 +183,8 @@ class BoundHandlesAndChainingTest {
             notifications.replaceKeys(List.of("order-2"));
             notifications.draft("order-4").header("k", "v").push();
 
-            varde.admin().resume(BhOrders.class);
-            varde.admin().resume(BhNotify.class);
+            varde.admin().topic(BhOrders.class).resume();
+            varde.admin().topic(BhNotify.class).resume();
 
             assertThat(ordersDone.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(keysDone.await(5, TimeUnit.SECONDS)).isTrue();

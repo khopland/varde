@@ -103,7 +103,7 @@ class PushOrderAndTopicIdTest {
             admin.start();
             Integer staleId = engine(pusher).topicIds.get(topic);
             assertThat(staleId).isNotNull();
-            assertThat(admin.admin().deleteTopic(topic)).isPresent();
+            assertThat(admin.admin().topic(topic).delete()).isPresent();
 
             List<PushResult> results = pusher.pushAll(kind.drafts(topic));
 
@@ -125,7 +125,7 @@ class PushOrderAndTopicIdTest {
             pusher.start();
             admin.start();
             Integer staleId = engine(pusher).topicIds.get(topic);
-            assertThat(admin.admin().deleteTopic(topic)).isPresent();
+            assertThat(admin.admin().topic(topic).delete()).isPresent();
 
             try (Connection conn = ds.getConnection()) {
                 conn.setAutoCommit(false);
@@ -160,7 +160,7 @@ class PushOrderAndTopicIdTest {
              Varde admin = producer("rolled-back-admin", "stale-other")) {
             pusher.start();
             admin.start();
-            admin.admin().deleteTopic(topic);
+            admin.admin().topic(topic).delete();
             engine(pusher).topicIds.remove(topic);
 
             // Two statements, so one transaction: the first creates the topic, the second fails
@@ -186,8 +186,9 @@ class PushOrderAndTopicIdTest {
         try (Varde stale = producer("stale-cancel-a", topic); Varde admin = producer("stale-cancel-b", "stale-other")) {
             stale.start();
             admin.start();
-            assertThat(admin.admin().deleteTopic(topic)).isPresent();
-            admin.admin().pushRaw(topic, new VardeAdmin.ManualTask("k", "text", null, Map.of(), Insertion.APPEND, null, false, null));
+            assertThat(admin.admin().topic(topic).delete()).isPresent();
+            admin.admin().topic(topic).pushRaw(
+                new VardeAdmin.ManualTask("k", "text", null, Map.of(), Insertion.APPEND, null, false, null));
 
             assertThat(stale.cancelPending(topic, "k")).isEqualTo(1);
             assertThat(stale.cancelPending(topic, "k")).isZero();
@@ -291,7 +292,7 @@ class PushOrderAndTopicIdTest {
     void pushRawRefusesASuspendedCoalesce() throws Exception {
         try (Varde varde = producer("raw-refused", "raw-refused")) {
             varde.start();
-            assertThatIllegalArgumentException().isThrownBy(() -> varde.admin().pushRaw("raw-refused",
+            assertThatIllegalArgumentException().isThrownBy(() -> varde.admin().topic("raw-refused").pushRaw(
                 new VardeAdmin.ManualTask("k", "text", null, Map.of(), Insertion.COALESCE, null, true, null)));
             assertThat(waiting("raw-refused", "k")).isEmpty();
         }

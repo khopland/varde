@@ -158,7 +158,7 @@ public final class RateLimit implements TopicExtension {
      * bucket is cut to a smaller burst, and the limited topics are woken so a worker waiting under the old
      * rate claims under the new one at once. Other nodes are not told: call it on each node (for example
      * from your configuration's change listener), or use {@link Builder#syncFromDatabase()} with
-     * {@link VardeAdmin#setRateLimit}.
+     * {@link io.github.khopland.varde.TopicAdmin#setRateLimit}.
      */
     public void update(int permits, Duration per) {
         Settings current = settings;
@@ -698,7 +698,7 @@ public final class RateLimit implements TopicExtension {
 
         /**
          * Syncs live per-topic rate-limit overrides from {@code varde.topic.rate_limit} every
-         * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link VardeAdmin#setRateLimit} take
+         * 5 seconds via {@link VardeAdmin#rateLimits()}. Overrides set via {@link io.github.khopland.varde.TopicAdmin#setRateLimit} take
          * effect across all nodes without restarts; clearing an override reverts to this builder's defaults. Setting
          * or clearing one wakes the topic's deferred workers on every node, and a deferred worker never sleeps past
          * the next sync, so a change applies within one sync interval even under a very slow old rate.

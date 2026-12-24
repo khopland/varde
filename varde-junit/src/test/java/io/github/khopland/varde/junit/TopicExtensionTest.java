@@ -165,7 +165,7 @@ class TopicExtensionTest {
             assertThat(ctx.dataSource()).isSameAs(db.dataSource());
             assertThat(ctx.nodeId()).isPositive();
             assertThat(ctx.workerTopics()).containsOnlyKeys(SpecResolver.topicName(ExtLifeWorkTopic.class));
-            assertThat(ctx.admin().stats(ExtLifeWorkTopic.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(ctx.admin().topic(ExtLifeWorkTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
 
             varde.push(TaskDraft.of(ExtLifeWorkTopic.class, "k1", "v1"));
             assertThat(handlerEntered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -369,7 +369,7 @@ class TopicExtensionTest {
             h.tester().awaitIdle(Duration.ofSeconds(5));
 
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.OPEN);
-            VardeAdmin.TopicStats openStats = h.varde().admin().stats(ExtCbPaymentsTopic.class);
+            VardeAdmin.TopicStats openStats = h.varde().admin().topic(ExtCbPaymentsTopic.class).stats();
             // With concurrency(2) and threshold(2), up to 3 tasks may be claimed before the 2nd failure trips OPEN
             assertThat(openStats.ready()).isGreaterThanOrEqualTo(2);
             assertThat(openStats.active()).isZero();
@@ -643,7 +643,7 @@ class TopicExtensionTest {
             );
 
             assertThat(batchOrder).containsExactly("outer:before:2", "inner:before", "inner:after", "outer:after");
-            List<VardeAdmin.CompletedTask> outcomes = h.varde().admin().recentOutcomes(ExtIntBatchTopic.class, 10);
+            List<VardeAdmin.CompletedTask> outcomes = h.varde().admin().topic(ExtIntBatchTopic.class).recentOutcomes(10);
             assertThat(outcomes).anySatisfy(o -> {
                 assertThat(o.identifier()).isEqualTo("filter-me");
                 assertThat(o.outcome()).isEqualTo(VardeAdmin.Outcome.FILTERED);

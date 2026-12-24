@@ -46,7 +46,7 @@ class RevivedFromTest {
         ext.tester().step(RevivedFromTopic.class);
         assertThat(seen).containsExactly(first + "<-null");
 
-        assertThat(ext.varde().admin().reviveDeadLetters(first)).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(first).revive()).isEqualTo(1);
         ext.tester().step(RevivedFromTopic.class);
         long second = ext.tester().task(RevivedFromTopic.class, "a").taskId();
         assertThat(second).isNotEqualTo(first);

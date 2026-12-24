@@ -358,7 +358,7 @@ public interface Varde extends AutoCloseable {
 
         /**
          * When {@code true}, any topic inserted into {@code varde.topic} for the first time starts paused
-         * until resumed via {@link VardeAdmin#resume}. Existing topics keep their current pause state.
+         * until resumed via {@link TopicAdmin#resume}. Existing topics keep their current pause state.
          */
         public Builder startNewTopicsPaused(boolean startNewTopicsPaused) {
             this.startNewTopicsPaused = startNewTopicsPaused;

@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link VardeAdmin} overloads and validation: replay by task id, topic-class overloads of the id mutations,
- * selector ranges, argument checks, rate-limit bounds, and the rate-limit rows {@code deleteTopic} removes.
+ * selector ranges, argument checks, rate-limit bounds, and the rate-limit rows that deleting a topic removes.
  */
 class AdminApiParityTest {
 
@@ -71,7 +71,7 @@ class AdminApiParityTest {
         Optional<Long> replayed = admin().replay(done.taskId());
 
         assertThat(replayed).hasValueSatisfying(id -> assertThat(id).isGreaterThan(done.taskId()));
-        assertThat(admin().stats(ParityTopic.class).ready()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).stats().ready()).isEqualTo(1);
         assertThat(admin().replay(Long.MAX_VALUE)).isEmpty();
     }
 
@@ -80,25 +80,25 @@ class AdminApiParityTest {
         PushResult mine = pushLater(ParityTopic.class, "m-1");
         PushResult other = pushLater(OtherTopic.class, "o-1");
 
-        assertThat(admin().suspend(ParityTopic.class, "hold", mine.taskId(), other.taskId())).isEqualTo(1);
-        assertThat(admin().stats(ParityTopic.class).suspended()).isEqualTo(1);
-        assertThat(admin().resumeSuspended(ParityTopic.class, mine.taskId(), other.taskId())).isEqualTo(1);
-        assertThat(admin().runNow(OtherTopic.class, mine.taskId(), other.taskId())).isEqualTo(1);
-        assertThat(admin().cancel(ParityTopic.class, mine.taskId(), other.taskId())).isEqualTo(1);
-        assertThat(admin().stats(OtherTopic.class).ready()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).tasks(mine.taskId(), other.taskId()).suspend("hold")).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).stats().suspended()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).tasks(mine.taskId(), other.taskId()).resume()).isEqualTo(1);
+        assertThat(admin().topic(OtherTopic.class).tasks(mine.taskId(), other.taskId()).runNow()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).tasks(mine.taskId(), other.taskId()).cancel()).isEqualTo(1);
+        assertThat(admin().topic(OtherTopic.class).stats().ready()).isEqualTo(1);
 
         PushResult dead1 = push("d-1", "bad");
         PushResult dead2 = push("d-2", "bad");
         PushResult dead3 = push("d-3", "bad");
         ext.tester().drain(ParityTopic.class);
-        assertThat(admin().stats(ParityTopic.class).deadLetter()).isEqualTo(3);
+        assertThat(admin().topic(ParityTopic.class).stats().deadLetter()).isEqualTo(3);
 
-        assertThat(admin().reviveDeadLetters(OtherTopic.class, dead1.taskId())).isZero();
-        assertThat(admin().reviveDeadLetters(ParityTopic.class, dead1.taskId())).isEqualTo(1);
-        assertThat(admin().discardDeadLetters(ParityTopic.class, dead2.taskId())).isEqualTo(1);
-        assertThat(admin().discardDeadLetters(ParityTopic.class, "gone", "ops", dead3.taskId())).isEqualTo(1);
-        assertThat(admin().stats(ParityTopic.class).deadLetter()).isZero();
-        assertThat(admin().stats(ParityTopic.class).ready()).isEqualTo(1);
+        assertThat(admin().topic(OtherTopic.class).tasks(dead1.taskId()).revive()).isZero();
+        assertThat(admin().topic(ParityTopic.class).tasks(dead1.taskId()).revive()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).tasks(dead2.taskId()).discard()).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).tasks(dead3.taskId()).discard("gone", "ops")).isEqualTo(1);
+        assertThat(admin().topic(ParityTopic.class).stats().deadLetter()).isZero();
+        assertThat(admin().topic(ParityTopic.class).stats().ready()).isEqualTo(1);
     }
 
     @Test
@@ -106,8 +106,8 @@ class AdminApiParityTest {
         pushLater(ParityTopic.class, "s-1");
         pushLater(ParityTopic.class, "s-2");
 
-        assertThat(admin().suspend(Selector.builder(ParityTopic.class).limit(10).build())).isEqualTo(2);
-        assertThat(admin().stats(ParityTopic.class).suspended()).isEqualTo(2);
+        assertThat(admin().tasks(Selector.builder(ParityTopic.class).limit(10).build()).suspend()).isEqualTo(2);
+        assertThat(admin().topic(ParityTopic.class).stats().suspended()).isEqualTo(2);
     }
 
     @Test
@@ -145,38 +145,38 @@ class AdminApiParityTest {
     @Test
     @SuppressWarnings("NullAway")
     void readsAndIdMutationsCheckTheirArguments() {
-        assertThatThrownBy(() -> admin().stats((String) null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> admin().deadLetters((String) null, 5)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> admin().deadLetters("parity", 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> admin().recentOutcomes((String) null, 5)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> admin().recentOutcomes("parity", 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> admin().cancel((long[]) null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> admin().runNow((long[]) null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> admin().topic((String) null).stats()).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> admin().topic((String) null).deadLetters(5)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> admin().topic("parity").deadLetters(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> admin().topic((String) null).recentOutcomes(5)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> admin().topic("parity").recentOutcomes(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> admin().tasks((long[]) null).cancel()).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> admin().tasks((long[]) null).runNow()).isInstanceOf(NullPointerException.class);
     }
 
     @Test
     void rateLimitPeriodIsBoundedByWhatOverridesCanHold() {
         Duration tooLong = VardeAdmin.RateLimitOverride.MAX_PER.plusMillis(1);
 
-        assertThatThrownBy(() -> admin().setRateLimit("parity", 1, tooLong, 1))
+        assertThatThrownBy(() -> admin().topic("parity").setRateLimit(1, tooLong, 1))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("at most");
-        assertThat(admin().rateLimit("parity")).isEmpty();
+        assertThat(admin().topic("parity").rateLimit()).isEmpty();
 
-        VardeAdmin.RateLimitOverride saved = admin().setRateLimit("parity", 1, VardeAdmin.RateLimitOverride.MAX_PER, 1);
-        assertThat(admin().rateLimit("parity")).hasValueSatisfying(o -> assertThat(o.per()).isEqualTo(saved.per()));
+        VardeAdmin.RateLimitOverride saved = admin().topic("parity").setRateLimit(1, VardeAdmin.RateLimitOverride.MAX_PER, 1);
+        assertThat(admin().topic("parity").rateLimit()).hasValueSatisfying(o -> assertThat(o.per()).isEqualTo(saved.per()));
     }
 
     @Test
     void deleteTopicRemovesItsRateLimitRows() {
         PushResult done = ext.varde().push(TaskDraft.of(RetiredTopic.class, "x-1", "x"));
-        admin().cancel(done.taskId());
-        admin().setRateLimit(RETIRED, 5, Duration.ofSeconds(1), 5);
-        admin().setRateLimit("parity", 5, Duration.ofSeconds(1), 5);
+        admin().tasks(done.taskId()).cancel();
+        admin().topic(RETIRED).setRateLimit(5, Duration.ofSeconds(1), 5);
+        admin().topic("parity").setRateLimit(5, Duration.ofSeconds(1), 5);
 
-        assertThat(admin().deleteTopic(RetiredTopic.class)).isPresent();
+        assertThat(admin().topic(RetiredTopic.class).delete()).isPresent();
 
-        assertThat(admin().rateLimit(RETIRED)).isEmpty();
-        assertThat(admin().rateLimit("parity")).isPresent();
+        assertThat(admin().topic(RETIRED).rateLimit()).isEmpty();
+        assertThat(admin().topic("parity").rateLimit()).isPresent();
     }
 }

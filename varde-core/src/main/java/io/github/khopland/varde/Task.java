@@ -34,7 +34,7 @@ public interface Task<T> {
     @Nullable Long rootId();
 
     /**
-     * Id of the dead-lettered task this task was revived from ({@link VardeAdmin#reviveDeadLetters} and
+     * Id of the dead-lettered task this task was revived from ({@link TaskAdmin#revive} and
      * {@link VardeAdmin#reviveWithPayload} give the revived task a new id), or null if it was not revived.
      * Lets handlers carry per-task state (such as {@code varde-workflow} checkpoints) over to the revived task.
      */

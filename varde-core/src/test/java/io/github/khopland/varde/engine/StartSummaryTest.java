@@ -52,8 +52,8 @@ class StartSummaryTest {
                 .excludeTopics(List.of("elsewhere")).build()) {
             varde.start();
             TestDb.seed(ds, "mail", mail.build(), "a", "b");
-            TestDb.await(() -> varde.admin().deadLetters("mail", 5).size() == 2);
-            varde.admin().pause("stock-levels");
+            TestDb.await(() -> varde.admin().topic("mail").deadLetters(5).size() == 2);
+            varde.admin().topic("stock-levels").pause();
 
             assertThat(new StartSummary(varde).text()).isEqualTo("""
                 Varde is running as node %d (shop-1) in schema "varde"

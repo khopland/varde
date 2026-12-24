@@ -171,8 +171,8 @@ class VardeProductionConfigAndObservabilityTest {
                     Thread.sleep(100);
 
                     assertThat(processed).containsExactly("fast:ok");
-                    assertThat(engine.admin().stats(ReportsHeavy.class).ready()).isEqualTo(1);
-                    assertThat(engine.admin().stats(OrdersSync.class).ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(ReportsHeavy.class).stats().ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(OrdersSync.class).stats().ready()).isEqualTo(1);
                 });
 
             // Unmatched pattern fails startup fast
@@ -206,7 +206,7 @@ class VardeProductionConfigAndObservabilityTest {
                     engine.push(TaskDraft.of(ReportsFast.class, "p1", "payload"));
                     Thread.sleep(100);
                     assertThat(processed).isEmpty();
-                    assertThat(engine.admin().stats(ReportsFast.class).ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(ReportsFast.class).stats().ready()).isEqualTo(1);
                 });
         }
     }

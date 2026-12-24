@@ -28,15 +28,15 @@ class RateLimitRevisionTest {
                 first.createStatement().executeUpdate("UPDATE varde.topic SET rate_limit = jsonb_build_object('permits', 10,"
                     + " 'per_micros', 1000000, 'burst', 10, 'updated_by', 'alice', 'updated_at', now(), 'revision', 1)");
                 second = CompletableFuture.supplyAsync(() ->
-                    varde.admin().setRateLimit("limited", 5, SECOND, 5, "bob", 0L).revision());
+                    varde.admin().topic("limited").setRateLimit(5, SECOND, 5, "bob", 0L).revision());
                 TestDb.awaitLockWait(ds);
                 first.commit();
                 first.setAutoCommit(true);
             }
             assertThatThrownBy(() -> second.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(RateLimitConflictException.class);
 
-            assertThat(varde.admin().setRateLimit("limited", 5, SECOND, 5, "bob", 1L).revision()).isEqualTo(2);
-            assertThat(varde.admin().setRateLimit("limited", 6, SECOND, 6, null, null).revision()).isEqualTo(3);
+            assertThat(varde.admin().topic("limited").setRateLimit(5, SECOND, 5, "bob", 1L).revision()).isEqualTo(2);
+            assertThat(varde.admin().topic("limited").setRateLimit(6, SECOND, 6, null, null).revision()).isEqualTo(3);
         }
     }
 }

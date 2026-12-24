@@ -111,7 +111,7 @@ class ClaimHoldRaceTest {
                 ext.varde().push(TaskDraft.of(AllowedTopic.class, "a-1", "z"));
                 tester.drain(AllowedTopic.class);
                 assertThat(heldHandled).containsExactly("h-1");
-                assertThat(ext.varde().admin().stats(HeldTopic.class).ready()).isEqualTo(1);
+                assertThat(ext.varde().admin().topic(HeldTopic.class).stats().ready()).isEqualTo(1);
             }
             tester.drain(HeldTopic.class);
             assertThat(heldHandled).containsExactly("h-1", "h-2");

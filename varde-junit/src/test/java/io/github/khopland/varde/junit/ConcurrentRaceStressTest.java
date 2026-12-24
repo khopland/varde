@@ -93,22 +93,22 @@ class ConcurrentRaceStressTest {
     void pauseThenPushNeverClaimsTaskUnderActivePolling() throws Exception {
         for (int i = 0; i < 15; i++) {
             String fifoId = "pf-" + i;
-            ext.varde().admin().pause(PauseFifoTopic.class);
+            ext.varde().admin().topic(PauseFifoTopic.class).pause();
             ext.varde().push(TaskDraft.of(PauseFifoTopic.class, fifoId, "v"));
             Thread.sleep(15);
             assertThat(fifoHandled).doesNotContain(fifoId);
-            assertThat(ext.varde().admin().stats(PauseFifoTopic.class).ready()).isEqualTo(1);
-            ext.varde().admin().resume(PauseFifoTopic.class);
+            assertThat(ext.varde().admin().topic(PauseFifoTopic.class).stats().ready()).isEqualTo(1);
+            ext.varde().admin().topic(PauseFifoTopic.class).resume();
             ext.awaitIdle(PauseFifoTopic.class, Duration.ofSeconds(5));
             assertThat(fifoHandled).contains(fifoId);
 
             String singId = "ps-" + i;
-            ext.varde().admin().pause(PauseSingularTopic.class);
+            ext.varde().admin().topic(PauseSingularTopic.class).pause();
             ext.varde().push(TaskDraft.of(PauseSingularTopic.class, singId, "v"));
             Thread.sleep(15);
             assertThat(singularHandled).doesNotContain(singId);
-            assertThat(ext.varde().admin().stats(PauseSingularTopic.class).ready()).isEqualTo(1);
-            ext.varde().admin().resume(PauseSingularTopic.class);
+            assertThat(ext.varde().admin().topic(PauseSingularTopic.class).stats().ready()).isEqualTo(1);
+            ext.varde().admin().topic(PauseSingularTopic.class).resume();
             ext.awaitIdle(PauseSingularTopic.class, Duration.ofSeconds(5));
             assertThat(singularHandled).contains(singId);
         }
@@ -127,7 +127,7 @@ class ConcurrentRaceStressTest {
             assertThat(ext.varde().isHealthy()).isTrue();
             assertThat(delayedHandled).contains(id);
         }
-        assertThat(ext.varde().admin().stats(ClockDelayedTopic.class))
+        assertThat(ext.varde().admin().topic(ClockDelayedTopic.class).stats())
             .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
     }
 
@@ -160,11 +160,11 @@ class ConcurrentRaceStressTest {
         assertThat(canceller.isAlive()).isFalse();
 
         ext.awaitIdle(CancelRaceTopic.class, Duration.ofSeconds(10));
-        assertThat(ext.varde().admin().stats(CancelRaceTopic.class))
+        assertThat(ext.varde().admin().topic(CancelRaceTopic.class).stats())
             .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
-        assertThat(ext.varde().admin().deadLetters(CancelRaceTopic.class, 10)).isEmpty();
+        assertThat(ext.varde().admin().topic(CancelRaceTopic.class).deadLetters(10)).isEmpty();
 
-        List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().recentOutcomes(CancelRaceTopic.class, total + 10);
+        List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().topic(CancelRaceTopic.class).recentOutcomes(total + 10);
         assertThat(outcomes).hasSize(total);
         assertThat(outcomes).allSatisfy(o ->
             assertThat(o.outcome()).isIn(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.CANCELLED));

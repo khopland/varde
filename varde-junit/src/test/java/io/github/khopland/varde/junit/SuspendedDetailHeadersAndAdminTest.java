@@ -143,7 +143,7 @@ class SuspendedDetailHeadersAndAdminTest {
         parkInHandler.set(false);
 
         // 3) Admin suspends a ready task on a paused topic
-        admin().pause(WorkTopic.class, "maintenance", "alice");
+        admin().topic(WorkTopic.class).pause("maintenance", "alice");
         PushResult adminParked = ext.varde().push(TaskDraft.builder(WorkTopic.class, "admin-parked")
             .payload("p3")
             .header("tenant", "north")
@@ -152,11 +152,11 @@ class SuspendedDetailHeadersAndAdminTest {
             .payload("p4")
             .header("tenant", "north")
             .build());
-        assertThat(admin().suspend("manual hold", adminParked.taskId(), cancelParked.taskId())).isEqualTo(2);
-        admin().resume(WorkTopic.class);
+        assertThat(admin().tasks(adminParked.taskId(), cancelParked.taskId()).suspend("manual hold")).isEqualTo(2);
+        admin().topic(WorkTopic.class).resume();
 
         // Inspect stats, snapshots, suspendedTasks, find, query, observer
-        VardeAdmin.TopicStats stats = admin().stats(WorkTopic.class);
+        VardeAdmin.TopicStats stats = admin().topic(WorkTopic.class).stats();
         assertThat(stats.suspended()).isEqualTo(4);
         assertThat(stats.ready()).isZero();
 
@@ -165,7 +165,7 @@ class SuspendedDetailHeadersAndAdminTest {
             .findFirst().orElseThrow();
         assertThat(snap.suspended()).isEqualTo(4);
 
-        List<VardeAdmin.QueuedTask> suspendedList = admin().suspendedTasks(WorkTopic.class, 0L, 10);
+        List<VardeAdmin.QueuedTask> suspendedList = admin().topic(WorkTopic.class).queuedTasks(QueueState.SUSPENDED, 0L, 10);
         assertThat(suspendedList).extracting(VardeAdmin.QueuedTask::identifier)
             .containsExactly("push-parked", "handler-parked", "admin-parked", "cancel-parked");
         assertThat(suspendedList.get(0).suspendReason()).isEqualTo("awaiting approval");
@@ -188,19 +188,19 @@ class SuspendedDetailHeadersAndAdminTest {
         assertThat(byReason).extracting(TaskSummary::identifier).containsExactly("push-parked");
 
         // Cancel one suspended task directly
-        assertThat(admin().cancel(cancelParked.taskId())).isEqualTo(1);
+        assertThat(admin().tasks(cancelParked.taskId()).cancel()).isEqualTo(1);
         assertThat(admin().find(cancelParked.taskId()).orElseThrow().state()).isEqualTo("cancelled");
 
         // Resume by selector (header + errorContains)
-        int resumedBySel = admin().resumeSuspended(
-            Selector.builder(WorkTopic.class).header("tenant", "north").errorContains("approval").limit(10).build());
+        int resumedBySel = admin().tasks(
+            Selector.builder(WorkTopic.class).header("tenant", "north").errorContains("approval").limit(10).build()).resume();
         assertThat(resumedBySel).isEqualTo(1);
 
         // Resume remaining by explicit ids
-        assertThat(admin().resumeSuspended(handlerParked.taskId(), adminParked.taskId())).isEqualTo(2);
+        assertThat(admin().tasks(handlerParked.taskId(), adminParked.taskId()).resume()).isEqualTo(2);
 
         ext.awaitIdle(WorkTopic.class, Duration.ofSeconds(5));
-        assertThat(admin().stats(WorkTopic.class).suspended()).isZero();
+        assertThat(admin().topic(WorkTopic.class).stats().suspended()).isZero();
         assertThat(handled).containsExactlyInAnyOrder(
             "push-parked=p1",
             "handler-parked=p2",
@@ -229,7 +229,7 @@ class SuspendedDetailHeadersAndAdminTest {
     void headerFilteringPaginationResolveRawPushPauseMetadataAndRateLimitRevisions() {
         String workName = SpecResolver.topicName(WorkTopic.class);
         // Pause with metadata
-        assertThat(admin().pause(WorkTopic.class, "deploy window", "ops-bot")).isTrue();
+        assertThat(admin().topic(WorkTopic.class).pause("deploy window", "ops-bot")).isTrue();
         VardeAdmin.TopicInfo pausedInfo = admin().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
@@ -270,7 +270,7 @@ class SuspendedDetailHeadersAndAdminTest {
         assertThat(admin().resolveTaskId(afterPush, true)).contains(t3.taskId());
 
         // Resume clears pause metadata and drains WorkTopic -> test header filtering on OUTCOME + replay
-        assertThat(admin().resume(WorkTopic.class)).isTrue();
+        assertThat(admin().topic(WorkTopic.class).resume()).isTrue();
         VardeAdmin.TopicInfo resumedInfo = admin().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
@@ -292,11 +292,11 @@ class SuspendedDetailHeadersAndAdminTest {
         ext.awaitIdle(FailHdrTopic.class, Duration.ofSeconds(5));
         Selector northDl = Selector.builder(FailHdrTopic.class).header("tenant", "north").limit(10).build();
         assertThat(admin().count(SelectorScope.DEAD_LETTER, northDl)).isEqualTo(1);
-        assertThat(admin().discardDeadLetters(northDl)).isEqualTo(1);
-        assertThat(admin().stats(FailHdrTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(admin().tasks(northDl).discard()).isEqualTo(1);
+        assertThat(admin().topic(FailHdrTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Manual raw push (text codec stores UTF-8 string bytes directly)
-        List<Long> rawIds = admin().pushRaw(workName, List.of(
+        List<Long> rawIds = admin().topic(workName).pushRaw(List.of(
             new ManualTask(
                 "raw-1",
                 "text",
@@ -312,25 +312,25 @@ class SuspendedDetailHeadersAndAdminTest {
         TaskSummary rawSummary = admin().find(rawIds.getFirst()).orElseThrow();
         assertThat(rawSummary.state()).isEqualTo("suspended");
         assertThat(rawSummary.headers()).containsEntry("origin", "manual");
-        assertThat(admin().resumeSuspended(rawIds.getFirst())).isEqualTo(1);
+        assertThat(admin().tasks(rawIds.getFirst()).resume()).isEqualTo(1);
         ext.awaitIdle(WorkTopic.class, Duration.ofSeconds(5));
         assertThat(handled).contains("raw-1=from-console");
 
         // Rate limit optimistic locking & updatedBy
-        VardeAdmin.RateLimitOverride created = admin().setRateLimit(WorkTopic.class, 10, Duration.ofSeconds(1), 20, "alice", 0L);
+        VardeAdmin.RateLimitOverride created = admin().topic(WorkTopic.class).setRateLimit(10, Duration.ofSeconds(1), 20, "alice", 0L);
         assertThat(created.revision()).isEqualTo(1L);
         assertThat(created.updatedBy()).isEqualTo("alice");
 
-        assertThatThrownBy(() -> admin().setRateLimit(WorkTopic.class, 5, Duration.ofSeconds(1), 5, "bob", 0L))
+        assertThatThrownBy(() -> admin().topic(WorkTopic.class).setRateLimit(5, Duration.ofSeconds(1), 5, "bob", 0L))
             .isInstanceOf(RateLimitConflictException.class);
 
-        VardeAdmin.RateLimitOverride updated = admin().setRateLimit(WorkTopic.class, 5, Duration.ofSeconds(1), 5, "bob", 1L);
+        VardeAdmin.RateLimitOverride updated = admin().topic(WorkTopic.class).setRateLimit(5, Duration.ofSeconds(1), 5, "bob", 1L);
         assertThat(updated.revision()).isEqualTo(2L);
         assertThat(updated.updatedBy()).isEqualTo("bob");
 
-        assertThatThrownBy(() -> admin().clearRateLimit(WorkTopic.class, 1L))
+        assertThatThrownBy(() -> admin().topic(WorkTopic.class).clearRateLimit(1L))
             .isInstanceOf(RateLimitConflictException.class);
-        assertThat(admin().clearRateLimit(WorkTopic.class, 2L)).isTrue();
+        assertThat(admin().topic(WorkTopic.class).clearRateLimit(2L)).isTrue();
     }
 
     @Test
@@ -341,7 +341,7 @@ class SuspendedDetailHeadersAndAdminTest {
             .findFirst().orElseThrow();
         assertThat(perTopic.paused()).isTrue();
         ext.varde().push(TaskDraft.of(PausedStartTopic.class, "held-1", "x"));
-        assertThat(admin().stats(PausedStartTopic.class).ready()).isEqualTo(1);
+        assertThat(admin().topic(PausedStartTopic.class).stats().ready()).isEqualTo(1);
 
         // Global startNewTopicsPaused(true) on a second Varde sharing the same DB
         String freshName = SpecResolver.topicName(GlobalPausedTopic.class);
@@ -366,7 +366,7 @@ class SuspendedDetailHeadersAndAdminTest {
                 .filter(t -> t.name().equals(freshName))
                 .findFirst().orElseThrow();
             assertThat(info.paused()).isTrue();
-            assertThat(v1.admin().resume(GlobalPausedTopic.class)).isTrue();
+            assertThat(v1.admin().topic(GlobalPausedTopic.class).resume()).isTrue();
         }
 
         // Restarting with startNewTopicsPaused(true) must NOT re-pause the already-resumed topic

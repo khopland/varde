@@ -249,7 +249,7 @@ class VardeEngineTest {
         }
 
         // Verify replay joins task_outcome + task_body and re-executes exact original generic payload
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().recentOutcomes(OrdersTopic.class, 10);
+        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.SUCCEEDED);
 
@@ -283,15 +283,15 @@ class VardeEngineTest {
 
         varde.awaitIdle(BlockedLaneTopic.class, Duration.ofSeconds(5));
         assertThat(blockedLaneProcessed).containsExactlyInAnyOrder("other-case", "after-poison");
-        assertThat(varde.varde().admin().stats(BlockedLaneTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(varde.varde().admin().topic(BlockedLaneTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Fix bug and revive dead letter -> poison succeeds too!
         failPoison.set(false);
-        assertThat(varde.varde().admin().reviveDeadLetters(poison.taskId())).isEqualTo(1);
+        assertThat(varde.varde().admin().tasks(poison.taskId()).revive()).isEqualTo(1);
 
         varde.awaitIdle(BlockedLaneTopic.class, Duration.ofSeconds(5));
         assertThat(blockedLaneProcessed).containsExactlyInAnyOrder("other-case", "poison", "after-poison");
-        assertThat(varde.varde().admin().deadLetters(BlockedLaneTopic.class, 10)).isEmpty();
+        assertThat(varde.varde().admin().topic(BlockedLaneTopic.class).deadLetters(10)).isEmpty();
     }
 
     @Test
@@ -310,7 +310,7 @@ class VardeEngineTest {
                 .build()
         );
 
-        assertThat(varde.varde().admin().stats(OrdersTopic.class).scheduled()).isEqualTo(2);
+        assertThat(varde.varde().admin().topic(OrdersTopic.class).stats().scheduled()).isEqualTo(2);
         assertThat(receivedOrders).isEmpty();
 
         // Advance Postgres clock by 11 minutes -> delayed-1 promotes and runs, expiring-1 expires via TTL!
@@ -319,13 +319,13 @@ class VardeEngineTest {
         // pass skips it (SKIP LOCKED), so the topic briefly shows nothing ready or active before the
         // promotion commits. Wait for both terminal outcomes instead.
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && varde.varde().admin().recentOutcomes(OrdersTopic.class, 10).size() < 2) {
+        while (System.nanoTime() < deadline && varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10).size() < 2) {
             Thread.sleep(15);
         }
 
         assertThat(receivedOrders).hasSize(1);
         assertThat(receivedOrders.getFirst().getFirst().sku()).isEqualTo("FUTURE");
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().recentOutcomes(OrdersTopic.class, 10);
+        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10);
         assertThat(outcomes).extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactlyInAnyOrder(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.EXPIRED);
     }

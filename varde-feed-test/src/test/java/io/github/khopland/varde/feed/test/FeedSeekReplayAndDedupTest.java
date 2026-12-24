@@ -219,7 +219,7 @@ final class FeedSeekReplayAndDedupTest {
 
         feeds.seedAllPartitions();
         feeds.seedAllPartitions();
-        assertThat(ext.varde().admin().queuedTasks("feed.log", null, 0, 100).stream()
+        assertThat(ext.varde().admin().topic("feed.log").queuedTasks(null, 0, 100).stream()
             .filter(task -> task.identifier().equals("~replay/" + id))).hasSize(1);
         pollDue("log");
         assertThat(received()).containsExactly("1", "2");
@@ -238,7 +238,7 @@ final class FeedSeekReplayAndDedupTest {
         }
         assertThat(feeds.feed("log").replays()).isEmpty();
         assertThat(feeds.feed("log").history(10)).extracting(h -> h.action()).doesNotContain("REPLAY_START");
-        List<VardeAdmin.QueuedTask> queued = ext.varde().admin().queuedTasks("feed.log", null, 0, 100);
+        List<VardeAdmin.QueuedTask> queued = ext.varde().admin().topic("feed.log").queuedTasks(null, 0, 100);
         assertThat(queued).noneMatch(task -> task.identifier().startsWith("~replay/"));
     }
 

@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * {@link VardeAdmin#deleteTopic(String)}: removes a retired topic with its dead letters, outcomes and task bodies,
+ * {@link TopicAdmin#delete()}: removes a retired topic with its dead letters, outcomes and task bodies,
  * and refuses while the topic is registered locally, has queued tasks, or is targeted by a recurring schedule.
  */
 class AdminDeleteTopicTest {
@@ -77,15 +77,15 @@ class AdminDeleteTopicTest {
             retiring.start();
             retiring.push(TaskDraft.of(RetiredTopic.class, "ok-1", "ok"));
             retiring.push(TaskDraft.of(RetiredTopic.class, "bad-1", "bad"));
-            awaitTrue(() -> retiring.admin().recentOutcomes(RetiredTopic.class, 5).size() == 1
-                && retiring.admin().deadLetters(RetiredTopic.class, 5).size() == 1);
+            awaitTrue(() -> retiring.admin().topic(RetiredTopic.class).recentOutcomes(5).size() == 1
+                && retiring.admin().topic(RetiredTopic.class).deadLetters(5).size() == 1);
         }
 
         VardeAdmin admin = ext.varde().admin();
         short oldId = topicId(RETIRED_NAME);
         assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED_NAME);
 
-        Optional<VardeAdmin.DeletedTopic> deleted = admin.deleteTopic(RetiredTopic.class);
+        Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(RetiredTopic.class).delete();
 
         assertThat(deleted).contains(new VardeAdmin.DeletedTopic(RETIRED_NAME, 1, 1));
         assertThat(admin.topics()).extracting(VardeAdmin.TopicInfo::name)
@@ -94,7 +94,7 @@ class AdminDeleteTopicTest {
             .doesNotContain(RETIRED_NAME);
         assertThat(countWhere("varde.task_outcome", oldId)).isZero();
         assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
-        assertThat(admin.deleteTopic(RetiredTopic.class)).isEmpty();
+        assertThat(admin.topic(RetiredTopic.class).delete()).isEmpty();
     }
 
     @Test
@@ -104,53 +104,65 @@ class AdminDeleteTopicTest {
         PushResult scheduled = ext.varde().push(
             TaskDraft.builder(RetiredTopic.class, "q-2").payload("y").delay(Duration.ofHours(1)).build());
 
-        assertThatThrownBy(() -> admin.deleteTopic(RETIRED_NAME))
+        assertThatThrownBy(() -> admin.topic(RETIRED_NAME).delete())
             .isInstanceOf(VardeAdmin.TopicInUseException.class)
             .hasMessageContaining("ready, scheduled or active");
-        assertThat(admin.stats(RetiredTopic.class).ready()).isEqualTo(1);
-        assertThat(admin.stats(RetiredTopic.class).scheduled()).isEqualTo(1);
+        assertThat(admin.topic(RetiredTopic.class).stats().ready()).isEqualTo(1);
+        assertThat(admin.topic(RetiredTopic.class).stats().scheduled()).isEqualTo(1);
 
-        assertThat(admin.cancel(ready.taskId(), scheduled.taskId())).isEqualTo(2);
-        assertThat(admin.deleteTopic(RETIRED_NAME))
+        assertThat(admin.tasks(ready.taskId(), scheduled.taskId()).cancel()).isEqualTo(2);
+        assertThat(admin.topic(RETIRED_NAME).delete())
             .contains(new VardeAdmin.DeletedTopic(RETIRED_NAME, 0, 2));
     }
 
     @Test
     void refusesTopicRegisteredOnThisNode() {
-        assertThatThrownBy(() -> ext.varde().admin().deleteTopic(LiveTopic.class))
+        assertThatThrownBy(() -> ext.varde().admin().topic(LiveTopic.class).delete())
             .isInstanceOf(VardeAdmin.TopicInUseException.class)
             .hasMessageContaining("registered on this node");
         assertThat(ext.varde().admin().topics()).extracting(VardeAdmin.TopicInfo::name).contains(LIVE_NAME);
     }
 
     @Test
+    void refusesTopicThatAnotherRunningNodeHandles() {
+        try (Varde other = Varde.builder(ext.dataSource()).migrateSchema(false).nodeName("other")
+            .handler((RetiredTopic) _ -> Decision.success()).build()) {
+            other.start();
+            assertThatThrownBy(() -> ext.varde().admin().topic(RETIRED_NAME).delete())
+                .isInstanceOf(VardeAdmin.TopicInUseException.class)
+                .hasMessageContaining("handled by the running node other");
+        }
+        assertThat(ext.varde().admin().topic(RETIRED_NAME).delete()).isPresent();
+    }
+
+    @Test
     void refusesTopicTargetedByRecurringSchedule() throws SQLException {
         PushResult done = ext.varde().push(TaskDraft.of(RetiredTopic.class, "s-1", "x"));
-        ext.varde().admin().cancel(done.taskId());
-        // Minimal stand-in for varde-recurring's table: only the columns deleteTopic reads
+        ext.varde().admin().tasks(done.taskId()).cancel();
+        // Minimal stand-in for varde-recurring's table: only the columns that deleting a topic reads
         execute("CREATE TABLE varde.schedule (name text PRIMARY KEY, topic_name text NOT NULL)");
         execute("INSERT INTO varde.schedule (name, topic_name) VALUES ('nightly', '" + RETIRED_NAME + "')");
 
-        assertThatThrownBy(() -> ext.varde().admin().deleteTopic(RetiredTopic.class))
+        assertThatThrownBy(() -> ext.varde().admin().topic(RetiredTopic.class).delete())
             .isInstanceOf(VardeAdmin.TopicInUseException.class)
             .hasMessageContaining("nightly");
 
         execute("DELETE FROM varde.schedule");
-        assertThat(ext.varde().admin().deleteTopic(RetiredTopic.class)).isPresent();
+        assertThat(ext.varde().admin().topic(RetiredTopic.class).delete()).isPresent();
     }
 
     @Test
     void sameNameCanBeReusedAfterDelete() throws InterruptedException {
         VardeAdmin admin = ext.varde().admin();
         PushResult first = ext.varde().push(TaskDraft.of(RetiredTopic.class, "r-1", "x"));
-        admin.cancel(first.taskId());
+        admin.tasks(first.taskId()).cancel();
         short oldId = topicId(RETIRED_NAME);
-        assertThat(admin.deleteTopic(RetiredTopic.class)).isPresent();
+        assertThat(admin.topic(RetiredTopic.class).delete()).isPresent();
 
         // This node cached the old id from its push; the next push must create a fresh topic row
         ext.varde().push(TaskDraft.of(RetiredTopic.class, "r-2", "y"));
         assertThat(topicId(RETIRED_NAME)).isNotEqualTo(oldId);
-        assertThat(admin.stats(RetiredTopic.class).ready()).isEqualTo(1);
+        assertThat(admin.topic(RetiredTopic.class).stats().ready()).isEqualTo(1);
         assertThat(admin.queueSnapshots()).anySatisfy(s -> {
             assertThat(s.topic()).isEqualTo(RETIRED_NAME);
             assertThat(s.ready()).isEqualTo(1);
@@ -174,7 +186,8 @@ class AdminDeleteTopicTest {
             })
             .build()) {
             reborn.start();
-            awaitTrue(() -> admin.stats(RetiredTopic.class).ready() == 0 && admin.recentOutcomes(RetiredTopic.class, 5).size() == 1);
+            awaitTrue(() -> admin.topic(RetiredTopic.class).stats().ready() == 0
+                && admin.topic(RetiredTopic.class).recentOutcomes(5).size() == 1);
         }
     }
 

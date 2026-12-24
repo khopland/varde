@@ -45,9 +45,9 @@ public class VardeActuatorEndpoint {
     public Map<String, Object> topic(@Selector String topic) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("topic", topic);
-        out.put("stats", admin.stats(topic));
-        out.put("deadLetters", admin.deadLetters(topic, 50));
-        out.put("activeTasks", admin.activeTasks(topic, 50));
+        out.put("stats", admin.topic(topic).stats());
+        out.put("deadLetters", admin.topic(topic).deadLetters(50));
+        out.put("activeTasks", admin.topic(topic).activeTasks(50));
         return out;
     }
 
@@ -64,12 +64,12 @@ public class VardeActuatorEndpoint {
         Objects.requireNonNull(action, "action");
         int effectiveLimit = limit != null ? limit : 100;
         return switch (action) {
-            case "pause" -> Map.of("paused", admin.pause(topic));
-            case "resume" -> Map.of("resumed", admin.resume(topic));
+            case "pause" -> Map.of("paused", admin.topic(topic).pause());
+            case "resume" -> Map.of("resumed", admin.topic(topic).resume());
             case "revive" -> Map.of("revived",
-                admin.reviveDeadLetters(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()));
+                admin.tasks(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()).revive());
             case "discard" -> Map.of("discarded",
-                admin.discardDeadLetters(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()));
+                admin.tasks(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()).discard());
             case "dry-run" -> {
                 VardeAdmin.SelectorScope effectiveScope = scope != null ? scope : VardeAdmin.SelectorScope.DEAD_LETTER;
                 VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build();
@@ -82,7 +82,7 @@ public class VardeActuatorEndpoint {
                     throw new IllegalArgumentException("permits and per are required for action 'rate-limit'");
                 }
                 int effectiveBurst = burst != null ? burst : permits;
-                yield Map.of("rateLimit", admin.setRateLimit(topic, permits, per, effectiveBurst));
+                yield Map.of("rateLimit", admin.topic(topic).setRateLimit(permits, per, effectiveBurst));
             }
             default -> throw new IllegalArgumentException(
                 "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit)");
@@ -91,6 +91,6 @@ public class VardeActuatorEndpoint {
 
     @DeleteOperation
     public Map<String, Boolean> clearRateLimit(@Selector String topic) {
-        return Map.of("cleared", admin.clearRateLimit(topic));
+        return Map.of("cleared", admin.topic(topic).clearRateLimit());
     }
 }

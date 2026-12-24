@@ -143,7 +143,7 @@ class VardeUiTest {
             // 4) Push failing task on topic with literal '+' -> appears in single-query /api/topics & dead-letters
             PushResult pushed = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "ord-1", "payload-1"));
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (System.nanoTime() < deadline && ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty()) {
+            while (System.nanoTime() < deadline && ext.varde().admin().topic(UI_TOPIC).deadLetters(5).isEmpty()) {
                 Thread.sleep(20);
             }
 
@@ -214,7 +214,7 @@ class VardeUiTest {
 
             // Dead letter -> discard over HTTP records a DISCARDED outcome
             PushResult poisoned = ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, "dl-1", "poison"));
-            awaitTrue(() -> !ext.varde().admin().deadLetters(UI_TOPIC, 5).isEmpty());
+            awaitTrue(() -> !ext.varde().admin().topic(UI_TOPIC).deadLetters(5).isEmpty());
             HttpResponse<String> discarded = post(client, base + "/api/dead-letters/" + poisoned.taskId() + "/discard");
             assertThat(discarded.statusCode()).isEqualTo(200);
             assertThat(discarded.body()).contains("\"discarded\":1");
@@ -238,14 +238,14 @@ class VardeUiTest {
             for (String ident : List.of("bulk-a", "bulk-a", "bulk-b")) {
                 ext.varde().push(TaskDraft.ofInternal(UI_TOPIC, STRING_TYPE, ident, "bulk-poison"));
             }
-            awaitTrue(() -> ext.varde().admin().stats(UI_TOPIC).deadLetter() == 3);
+            awaitTrue(() -> ext.varde().admin().topic(UI_TOPIC).stats().deadLetter() == 3);
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a&limit=1").body())
                 .contains("\"discarded\":1");
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
                 .contains("\"discarded\":1");
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
                 .contains("\"discarded\":0");
-            assertThat(ext.varde().admin().deadLetters(UI_TOPIC, 0, 10)).extracting(VardeAdmin.DeadLetterTask::identifier)
+            assertThat(ext.varde().admin().topic(UI_TOPIC).deadLetters(0, 10)).extracting(VardeAdmin.DeadLetterTask::identifier)
                 .containsExactly("bulk-b");
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard").body()).contains("\"discarded\":1");
             assertThat(post(client, base + "/api/topics/no-such/dead-letters/revive").body()).contains("\"revived\":0");
@@ -342,7 +342,7 @@ class VardeUiTest {
             // A producer-only topic with a queued task is refused until the task is cancelled
             PushResult queued = ext.varde().push(TaskDraft.of(UiRetiredTopic.class, "r-1", "x"));
             assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(409);
-            assertThat(ext.varde().admin().cancel(queued.taskId())).isEqualTo(1);
+            assertThat(ext.varde().admin().tasks(queued.taskId()).cancel()).isEqualTo(1);
 
             HttpResponse<String> deleted = post(client, base + "/api/topics/ui-retired/delete");
             assertThat(deleted.statusCode()).isEqualTo(200);

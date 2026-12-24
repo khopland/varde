@@ -118,11 +118,11 @@ class SpringTransactionBindingRegressionTest {
                     varde.push(TaskDraft.of(TxDemoTopic.class, "lazy-rb", "v"));
                     status.setRollbackOnly();
                 });
-                assertThat(varde.admin().stats("tx.demo").ready()).isZero();
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isZero();
 
                 // Commit must persist the task
                 lazyTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "lazy-ok", "v")));
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(1L);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
             }
 
             // Case 2: TransactionManager on raw DataSource, Varde on DelegatingDataSource(LazyConnectionDataSourceProxy(rawDs))
@@ -140,10 +140,10 @@ class SpringTransactionBindingRegressionTest {
                     varde.push(TaskDraft.of(TxDemoTopic.class, "del-rb", "v"));
                     status.setRollbackOnly();
                 });
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(1L);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
 
                 rawTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "del-ok", "v")));
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(2L);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(2L);
             }
 
             // Case 3: TransactionManager on TransactionAwareDataSourceProxy, Varde on raw DataSource
@@ -157,7 +157,7 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
 
                 txAwareTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "txa-ok", "v")));
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(3L);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(3L);
             }
 
             // Case 4: Active transaction on an unrelated DataSource must still fail fast
@@ -208,7 +208,7 @@ class SpringTransactionBindingRegressionTest {
 
                 assertThat(followUpPushed).isTrue();
                 // Both tasks MUST be persisted (the second ran on a fresh transaction, not the already-committed one)
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(2L);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(2L);
             }
         }
     }
@@ -267,7 +267,7 @@ class SpringTransactionBindingRegressionTest {
                         }
                     });
                 });
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
                 assertThat(mistaken).as("callbacks that took the transaction for an open one").hasValue(0);
 
                 tx.executeWithoutResult(status -> {
@@ -276,7 +276,7 @@ class SpringTransactionBindingRegressionTest {
                     status.setRollbackOnly();
                 });
                 assertThat(varde.admin().searchByIdentifier("rolled back", 10)).isEmpty();
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(otherPush.equals("never") ? 2 : 3);
             }
         }
     }
@@ -298,7 +298,7 @@ class SpringTransactionBindingRegressionTest {
                 Varde varde = ctx.getBean(Varde.class);
                 new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class))
                     .executeWithoutResult(_ -> pushAfterCommit(varde, "k"));
-                assertThat(varde.admin().stats("tx.demo").ready()).isEqualTo(1);
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1);
             });
         }
     }

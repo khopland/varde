@@ -88,19 +88,19 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("{\"taskIds\":[" + betaReady + "],\"reason\":\"idor\"}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.suspended").value(0));
-                    assertThat(admin.stats("sec.beta").ready()).isEqualTo(1L);
-                    assertThat(admin.stats("sec.beta").suspended()).isZero();
+                    assertThat(admin.topic("sec.beta").stats().ready()).isEqualTo(1L);
+                    assertThat(admin.topic("sec.beta").stats().suspended()).isZero();
 
                     // Suspend both via their own topics, then attempt cross-topic resume
-                    admin.suspend("sec.alpha", "ok", alphaReady);
-                    admin.suspend("sec.beta", "ok", betaReady);
+                    admin.topic("sec.alpha").tasks(alphaReady).suspend("ok");
+                    admin.topic("sec.beta").tasks(betaReady).suspend("ok");
                     mvc.perform(post("/varde/admin/topics/sec.alpha/suspended/resume")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"taskIds\":[" + alphaReady + "," + betaReady + "]}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.resumed").value(1));
-                    assertThat(admin.stats("sec.alpha").ready()).isEqualTo(1L);
-                    assertThat(admin.stats("sec.beta").suspended()).isEqualTo(1L);
+                    assertThat(admin.topic("sec.alpha").stats().ready()).isEqualTo(1L);
+                    assertThat(admin.topic("sec.beta").stats().suspended()).isEqualTo(1L);
 
                     // 2. cancel
                     mvc.perform(post("/varde/admin/topics/sec.alpha/cancel")
@@ -108,7 +108,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("{\"taskIds\":[" + betaReady + "]}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.cancelled").value(0));
-                    assertThat(admin.stats("sec.beta").suspended()).isEqualTo(1L);
+                    assertThat(admin.topic("sec.beta").stats().suspended()).isEqualTo(1L);
 
                     // 3. run-now
                     long alphaSched = varde.push(TaskDraft.builder(AlphaHandler.class, "a-sched")
@@ -120,7 +120,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("{\"taskIds\":[" + alphaSched + "," + betaSched + "]}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.promoted").value(1));
-                    assertThat(admin.stats("sec.beta").scheduled()).isEqualTo(1L);
+                    assertThat(admin.topic("sec.beta").stats().scheduled()).isEqualTo(1L);
                 });
         }
     }
@@ -149,12 +149,12 @@ class VardeAdminControllerSecurityAndValidationTest {
 
                     // Wait for all 3 to dead-letter
                     Instant deadline = Instant.now().plusSeconds(10);
-                    while (admin.stats("sec.alpha").deadLetter() < 1 || admin.stats("sec.beta").deadLetter() < 2) {
+                    while (admin.topic("sec.alpha").stats().deadLetter() < 1 || admin.topic("sec.beta").stats().deadLetter() < 2) {
                         assertThat(Instant.now()).isBefore(deadline);
                         Thread.sleep(20);
                     }
-                    admin.pause("sec.alpha");
-                    admin.pause("sec.beta");
+                    admin.topic("sec.alpha").pause();
+                    admin.topic("sec.beta").pause();
 
                     // Cross-topic revive on /sec.alpha with beta's dead letter id -> 0 revived
                     mvc.perform(post("/varde/admin/topics/sec.alpha/dead-letters/revive")
@@ -162,7 +162,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("{\"taskIds\":[" + betaDl1 + "]}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.revived").value(0));
-                    assertThat(admin.stats("sec.beta").deadLetter()).isEqualTo(2L);
+                    assertThat(admin.topic("sec.beta").stats().deadLetter()).isEqualTo(2L);
 
                     // Cross-topic discard on /sec.alpha with both alpha + beta ids -> only alpha discarded (1)
                     mvc.perform(post("/varde/admin/topics/sec.alpha/dead-letters/discard")
@@ -170,8 +170,8 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("{\"taskIds\":[" + alphaDl1 + "," + betaDl2 + "]}"))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.discarded").value(1));
-                    assertThat(admin.stats("sec.alpha").deadLetter()).isZero();
-                    assertThat(admin.stats("sec.beta").deadLetter()).isEqualTo(2L);
+                    assertThat(admin.topic("sec.alpha").stats().deadLetter()).isZero();
+                    assertThat(admin.topic("sec.beta").stats().deadLetter()).isEqualTo(2L);
                 });
         }
     }

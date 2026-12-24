@@ -47,7 +47,7 @@ class FailureLogTest {
     /** The node may not have logged the last task yet. It has when it is closed, or has logged a later task of the topic. */
     private static void awaitDone(Varde varde, String topic) throws InterruptedException {
         TestDb.await(() -> {
-            VardeAdmin.TopicStats stats = varde.admin().stats(topic);
+            VardeAdmin.TopicStats stats = varde.admin().topic(topic).stats();
             return stats.ready() + stats.active() + stats.scheduled() == 0;
         });
     }

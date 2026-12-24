@@ -203,18 +203,18 @@ class SlowTaskTest {
 
     @Test
     void aFailingSlowTaskIsRecordedWithoutTheTasksClaimedWithIt() {
-        ext.varde().admin().pause("slow-fifo");
+        ext.varde().admin().topic("slow-fifo").pause();
         long poison = ext.varde().push(FifoTopic.class, "k-slow", "slow-poison").taskId();
         for (int i = 0; i < 3; i++) {
             ext.varde().push(FifoTopic.class, "k-" + i, "fast-" + i);
         }
-        ext.varde().admin().resume("slow-fifo");
+        ext.varde().admin().topic("slow-fifo").resume();
         await(() -> finished.size() == 3 && stats("slow-fifo").active() == 1);
 
         release.countDown();
         ext.awaitIdle(FifoTopic.class, WAIT);
 
-        assertThat(ext.varde().admin().deadLetters("slow-fifo", 10))
+        assertThat(ext.varde().admin().topic("slow-fifo").deadLetters(10))
             .singleElement().satisfies(dead -> assertThat(dead.taskId()).isEqualTo(poison));
         assertThat(finished).hasSize(3);
     }
@@ -226,7 +226,7 @@ class SlowTaskTest {
         ext.varde().push(FifoTopic.class, "k", "fast");
         await(() -> finished.contains("fast"));
 
-        assertThat(ext.varde().admin().cancel(slow)).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(slow).cancel()).isEqualTo(1);
 
         ext.awaitIdle(FifoTopic.class, WAIT);
         assertThat(running).hasValue(0);
@@ -268,16 +268,16 @@ class SlowTaskTest {
 
     /** Queues one slow task followed by {@code fast} others, so they are claimed together. */
     private void pushPaused(Class<? extends TopicSpec<String>> topic, String name, int fast) {
-        ext.varde().admin().pause(name);
+        ext.varde().admin().topic(name).pause();
         ext.varde().push(topic, "k-slow", "slow");
         for (int i = 0; i < fast; i++) {
             ext.varde().push(topic, "k-" + i, "fast-" + i);
         }
-        ext.varde().admin().resume(name);
+        ext.varde().admin().topic(name).resume();
     }
 
     private VardeAdmin.TopicStats stats(String topic) {
-        return ext.varde().admin().stats(topic);
+        return ext.varde().admin().topic(topic).stats();
     }
 
     private static void await(BooleanSupplier condition) {

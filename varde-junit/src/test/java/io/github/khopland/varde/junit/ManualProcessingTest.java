@@ -110,7 +110,7 @@ class ManualProcessingTest {
         Thread.sleep(300);
         ext.tester().awaitIdle();
         assertThat(handled).isEmpty();
-        assertThat(admin().stats(UpTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(UpTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
     }
 
     @Test
@@ -121,7 +121,7 @@ class ManualProcessingTest {
 
         Thread.sleep(300);
         assertThat(handled).containsExactly("up:a");
-        assertThat(admin().stats(DownTopic.class)).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(DownTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
 
         ext.tester().drain(DownTopic.class);
         assertThat(handled).containsExactly("up:a", "down:a");
@@ -141,7 +141,7 @@ class ManualProcessingTest {
         ext.advanceClock(Duration.ofMinutes(11));
         Thread.sleep(300);
         assertThat(handled).as(this::dbState).containsExactly("flaky:0");
-        assertThat(admin().stats(FlakyTopic.class).ready()).isEqualTo(1);
+        assertThat(admin().topic(FlakyTopic.class).stats().ready()).isEqualTo(1);
 
         ext.tester().drain(FlakyTopic.class);
         assertThat(handled).containsExactly("flaky:0", "flaky:1");

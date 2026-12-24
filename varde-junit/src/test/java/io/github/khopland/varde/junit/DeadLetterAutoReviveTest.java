@@ -80,45 +80,45 @@ class DeadLetterAutoReviveTest {
         long taskId = ext.varde().push(TaskDraft.of(CappedTopic.class, "order-1", "p")).taskId();
         ext.tester().drain(CappedTopic.class);
         assertThat(cappedCalls).hasValue(1);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Before the 10-minute delay expires, nothing is revived
         ext.tester().advanceClock(Duration.ofMinutes(5));
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().ready()).isZero();
 
         // Auto-revive #1 after 10+ minutes
         ext.tester().advanceClock(Duration.ofMinutes(6));
         ext.tester().drain(CappedTopic.class);
         assertThat(cappedCalls).hasValue(2);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Auto-revive #2 after another 10+ minutes
         ext.tester().advanceClock(Duration.ofMinutes(11));
         ext.tester().drain(CappedTopic.class);
         assertThat(cappedCalls).hasValue(3);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Budget exhausted (maxRevives=2): further clock advances leave it in dead letters
         ext.tester().advanceClock(Duration.ofHours(1));
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().ready()).isZero();
 
         // Manual revive resets the auto-revive counter
-        long deadId = ext.varde().admin().deadLetters(CappedTopic.class, 10).getFirst().taskId();
+        long deadId = ext.varde().admin().topic(CappedTopic.class).deadLetters(10).getFirst().taskId();
         assertThat(deadId).isNotEqualTo(taskId);
-        assertThat(ext.varde().admin().reviveDeadLetters(deadId)).isEqualTo(1);
+        assertThat(ext.varde().admin().tasks(deadId).revive()).isEqualTo(1);
         ext.tester().drain(CappedTopic.class);
         assertThat(cappedCalls).hasValue(4);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isEqualTo(1);
 
         // Now auto-revive works again and succeeds once downstream recovers
         cappedSucceeds.set(true);
         ext.tester().advanceClock(Duration.ofMinutes(11));
         ext.tester().drain(CappedTopic.class);
         assertThat(cappedCalls).hasValue(5);
-        assertThat(ext.varde().admin().stats(CappedTopic.class).deadLetter()).isZero();
-        assertThat(ext.varde().admin().recentOutcomes(CappedTopic.class, 10))
+        assertThat(ext.varde().admin().topic(CappedTopic.class).stats().deadLetter()).isZero();
+        assertThat(ext.varde().admin().topic(CappedTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }
@@ -130,20 +130,20 @@ class DeadLetterAutoReviveTest {
         assertThat(foreverCalls).hasValue(1);
 
         // Pause the topic: auto-revive must leave its dead letters alone while paused
-        ext.varde().admin().pause(ForeverTopic.class);
+        ext.varde().admin().topic(ForeverTopic.class).pause();
         ext.tester().advanceClock(Duration.ofMinutes(10));
-        assertThat(ext.varde().admin().stats(ForeverTopic.class).deadLetter()).isEqualTo(1);
-        assertThat(ext.varde().admin().stats(ForeverTopic.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(ForeverTopic.class).stats().deadLetter()).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(ForeverTopic.class).stats().ready()).isZero();
 
         // Resume and advance through 3 auto-revives (4 total attempts) until it succeeds
-        ext.varde().admin().resume(ForeverTopic.class);
+        ext.varde().admin().topic(ForeverTopic.class).resume();
         for (int i = 0; i < 3; i++) {
             ext.tester().advanceClock(Duration.ofMinutes(6));
             ext.tester().drain(ForeverTopic.class);
         }
         assertThat(foreverCalls).hasValue(4);
-        assertThat(ext.varde().admin().stats(ForeverTopic.class).deadLetter()).isZero();
-        assertThat(ext.varde().admin().recentOutcomes(ForeverTopic.class, 10))
+        assertThat(ext.varde().admin().topic(ForeverTopic.class).stats().deadLetter()).isZero();
+        assertThat(ext.varde().admin().topic(ForeverTopic.class).recentOutcomes(10))
             .extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
     }

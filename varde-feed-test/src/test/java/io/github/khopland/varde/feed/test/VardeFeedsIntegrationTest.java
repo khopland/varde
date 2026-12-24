@@ -95,7 +95,7 @@ final class VardeFeedsIntegrationTest {
         boundedSource.append("skip-1", "skip-2");
         ext.tester().advanceClock(Duration.ofSeconds(15));
         pollReady("feed.orders");
-        assertThat(ext.varde().admin().stats(EventsHandler.class).ready()).isZero();
+        assertThat(ext.varde().admin().topic(EventsHandler.class).stats().ready()).isZero();
         assertThat(feeds.feed("orders").status().partitions().getFirst().cursor()).isEqualTo("8");
 
         // Pause prevents new entries from being read

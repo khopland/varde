@@ -204,7 +204,7 @@ class ReviewRegressionTest {
         // NUL characters in exception message must be stripped so Postgres dead_letter accepts it
         ext.varde().push(TaskDraft.of(NulErrorTopic.class, "n-1", "p"));
         ext.awaitIdle(NulErrorTopic.class, Duration.ofSeconds(5));
-        var dls = ext.varde().admin().deadLetters(NulErrorTopic.class, 5);
+        var dls = ext.varde().admin().topic(NulErrorTopic.class).deadLetters(5);
         assertThat(dls).hasSize(1);
         assertThat(dls.getFirst().lastError()).contains("badnulmessage");
     }
@@ -275,7 +275,7 @@ class ReviewRegressionTest {
     void m4DecisionCancelledRecordsCancelledOutcome() {
         ext.varde().push(TaskDraft.of(CancelDecisionTopic.class, "cd-1", "p"));
         ext.awaitIdle(CancelDecisionTopic.class, Duration.ofSeconds(5));
-        var outcomes = ext.varde().admin().recentOutcomes(CancelDecisionTopic.class, 5);
+        var outcomes = ext.varde().admin().topic(CancelDecisionTopic.class).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.CANCELLED);
     }

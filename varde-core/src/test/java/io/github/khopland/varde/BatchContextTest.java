@@ -183,14 +183,14 @@ class BatchContextTest {
 
         engine.start();
         try {
-            engine.admin().pause(BcOrders.class);
+            engine.admin().topic(BcOrders.class).pause();
             engine.pushAll(List.of(
                 TaskDraft.of(BcOrders.class, "k-1", "a"),
                 TaskDraft.of(BcOrders.class, "k-skip", "b"),
                 TaskDraft.of(BcOrders.class, "k-2", "c"),
                 TaskDraft.of(BcOrders.class, "k-3", "d")
             ));
-            engine.admin().resume(BcOrders.class);
+            engine.admin().topic(BcOrders.class).resume();
             engine.push(BcUnscoped.class, "u-1", "x");
 
             assertThat(unscopedDone.await(10, TimeUnit.SECONDS)).isTrue();
@@ -260,15 +260,15 @@ class BatchContextTest {
 
         engine.start();
         try {
-            engine.admin().pause(BcOverrideSrc.class);
+            engine.admin().topic(BcOverrideSrc.class).pause();
             engine.pushAll(List.of(
                 TaskDraft.of(BcOverrideSrc.class, "good", "1"),
                 TaskDraft.of(BcOverrideSrc.class, "bad", "2")
             ));
-            engine.admin().resume(BcOverrideSrc.class);
+            engine.admin().topic(BcOverrideSrc.class).resume();
 
             awaitEmpty("bc-override-src");
-            assertThat(engine.admin().deadLetters(BcOverrideSrc.class, 10))
+            assertThat(engine.admin().topic(BcOverrideSrc.class).deadLetters(10))
                 .singleElement()
                 .extracting(VardeAdmin.DeadLetterTask::identifier)
                 .isEqualTo("bad");
@@ -445,13 +445,13 @@ class BatchContextTest {
 
         engine.start();
         try {
-            engine.admin().pause(BcOnCommit.class);
+            engine.admin().topic(BcOnCommit.class).pause();
             engine.pushAll(List.of(
                 TaskDraft.of(BcOnCommit.class, "row-1", "a"),
                 TaskDraft.of(BcOnCommit.class, "skip", "b"),
                 TaskDraft.of(BcOnCommit.class, "row-2", "c")
             ));
-            engine.admin().resume(BcOnCommit.class);
+            engine.admin().topic(BcOnCommit.class).resume();
             awaitEmpty("bc-oncommit");
         } finally {
             engine.close();

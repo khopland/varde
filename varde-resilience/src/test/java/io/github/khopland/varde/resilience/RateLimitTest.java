@@ -417,7 +417,7 @@ class RateLimitTest {
             assertThat(admin.rateLimits()).isEmpty();
             assertThat(limit.hasOverride(topicName)).isFalse();
 
-            VardeAdmin.RateLimitOverride saved = admin.setRateLimit(RlDbOverrideTopic.class, 5, Duration.ofSeconds(2), 3);
+            VardeAdmin.RateLimitOverride saved = admin.topic(RlDbOverrideTopic.class).setRateLimit(5, Duration.ofSeconds(2), 3);
             assertThat(saved.topic()).isEqualTo(topicName);
             assertThat(saved.permits()).isEqualTo(5);
             assertThat(saved.per()).isEqualTo(Duration.ofSeconds(2));
@@ -428,8 +428,8 @@ class RateLimitTest {
             assertThat(limit.hasOverride(topicName)).isTrue();
             assertThat(limit.available(topicName)).isEqualTo(3);
 
-            assertThat(admin.clearRateLimit(RlDbOverrideTopic.class)).isTrue();
-            assertThat(admin.clearRateLimit(RlDbOverrideTopic.class)).isFalse();
+            assertThat(admin.topic(RlDbOverrideTopic.class).clearRateLimit()).isTrue();
+            assertThat(admin.topic(RlDbOverrideTopic.class).clearRateLimit()).isFalse();
             assertThat(admin.rateLimits()).isEmpty();
 
             limit.refreshOverrides();
@@ -439,7 +439,7 @@ class RateLimitTest {
         @Test
         void aMalformedOverrideIsSkippedAndTheOthersStillSync() throws Exception {
             String topicName = SpecResolver.topicName(RlDbOverrideTopic.class);
-            ext.varde().admin().setRateLimit(RlDbOverrideTopic.class, 5, Duration.ofSeconds(2), 3);
+            ext.varde().admin().topic(RlDbOverrideTopic.class).setRateLimit(5, Duration.ofSeconds(2), 3);
             // Passes the table's checks, but the period does not fit in a long of nanoseconds
             try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
                 st.execute("INSERT INTO varde.topic (name, rate_limit) VALUES ('a-broken-topic', "
@@ -767,9 +767,9 @@ class RateLimitTest {
         void anOverrideSetOnAnotherNodeWakesTheDeferredWorker() throws Exception {
             String topicName = deferTheSecondTask();
             try (Varde adminNode = adminOnlyNode()) {
-                adminNode.admin().setRateLimit(topicName, 1_000, Duration.ofSeconds(1), 10);
+                adminNode.admin().topic(topicName).setRateLimit(1_000, Duration.ofSeconds(1), 10);
                 await(() -> handled.get() == expectedHandled, "the new override wakes the worker on the other node");
-                assertThat(adminNode.admin().clearRateLimit(topicName)).isTrue();
+                assertThat(adminNode.admin().topic(topicName).clearRateLimit()).isTrue();
             }
         }
 
@@ -777,7 +777,7 @@ class RateLimitTest {
         void anOverrideClearedOnAnotherNodeWakesTheDeferredWorker() throws Exception {
             String topicName = deferTheSecondTask();
             try (Varde adminNode = adminOnlyNode()) {
-                assertThat(adminNode.admin().clearRateLimit(topicName)).isTrue();
+                assertThat(adminNode.admin().topic(topicName).clearRateLimit()).isTrue();
                 await(() -> handled.get() == expectedHandled, "clearing the override wakes the worker on the other node");
             }
         }
@@ -785,7 +785,7 @@ class RateLimitTest {
         /** Slows the topic to one task an hour, spends its tokens, and waits until the gate defers the next task. */
         private String deferTheSecondTask() throws InterruptedException {
             String topicName = SpecResolver.topicName(RlCrossNodeWakeTopic.class);
-            ext.varde().admin().setRateLimit(topicName, 1, Duration.ofHours(1), 1);
+            ext.varde().admin().topic(topicName).setRateLimit(1, Duration.ofHours(1), 1);
             limit.refreshOverrides();
             // Tokens granted under the old rate, or held by an empty claim that hands them back, let tasks through:
             // push until one waits with no claim in flight and the bucket empty, so only new tokens can run it
@@ -798,7 +798,7 @@ class RateLimitTest {
                     "the task runs or the rate limit defers it");
                 // Ask whether the new task still waits, not whether none is active: the previous task, already
                 // handled, stays active until the worker's next claim completes it, and a deferred claim may not
-                if (handled.get() == handledBefore && ext.varde().admin().stats(topicName).ready() == 1) {
+                if (handled.get() == handledBefore && ext.varde().admin().topic(topicName).stats().ready() == 1) {
                     expectedHandled = handledBefore + 1;
                     return topicName;
                 }

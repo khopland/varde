@@ -95,7 +95,7 @@ API is smaller, and the sections below say what replaces what is gone.
   Spring Boot 4 and Jackson 3 remain required.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
   release, also after 1.0. See the [README](README.md#experimental-modules).
-- `VardeAdmin.reprioritize` now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
+- Reprioritizing now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,
   instead of leaving housekeeping to repair them.
@@ -190,14 +190,29 @@ API is smaller, and the sections below say what replaces what is gone.
 - **Breaking:** `varde.feed.start-new-feeds-paused` is gone. Use `varde.feed.defaults.start-paused`.
 - **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
   service pushes them.
-- **Breaking:** `VardeAdmin` has new abstract methods `batches`, `batch` and `cancelBatch`, so your own implementations
-  of the interface must add them. `deleteTopic` refuses a topic that a batch which has not completed would push its
-  `onComplete` task to.
+- **Breaking:** `VardeAdmin` is split in three. `admin.topic(...)` has what concerns one topic, `admin.tasks(...)` what can be
+  done to tasks, by ids or a `Selector`, and `VardeAdmin` the rest. What the methods do is unchanged. See
+  [operations](docs/operations.md#vardeadmin).
+
+  | Before | Now |
+  |---|---|
+  | `reviveDeadLetters(ids)`, `discardDeadLetters(ids)`, `resumeSuspended(ids)` | `tasks(ids).revive()`, `.discard()`, `.resume()` |
+  | `cancel(ids)`, `runNow(ids)`, `suspend(reason, ids)` | `tasks(ids).cancel()`, `.runNow()`, `.suspend(reason)` |
+  | `reschedule(runAt, ids)`, `reprioritize(priority, ids)` | `tasks(ids).reschedule(runAt)`, `.reprioritize(priority)` |
+  | The same with a `Selector` | `tasks(selector).revive()` and so on |
+  | The same with a topic and ids | `topic(topic).tasks(ids).revive()` and so on |
+  | `stats(topic)`, `pause(topic)`, `resume(topic)`, `pushRaw(topic, task)` | `topic(topic).stats()`, `.pause()`, `.resume()`, `.pushRaw(task)` |
+  | `deadLetters`, `queuedTasks`, `activeTasks`, `outcomes`, `recentOutcomes`, `outcomeCounts` of a topic | the same methods on `topic(topic)` |
+  | `suspendedTasks(topic, after, limit)` | `topic(topic).queuedTasks(QueueState.SUSPENDED, after, limit)` |
+  | `setRateLimit(topic, ...)`, `clearRateLimit(topic)`, `rateLimit(topic)` | `topic(topic).setRateLimit(...)`, `.clearRateLimit()`, `.rateLimit()` |
+  | `deleteTopic(topic)` | `topic(topic).delete()` |
+- Deleting a topic is refused when a batch that has not completed would push its `onComplete` task to it, or while another
+  running node handles it.
 - **Breaking:** `Insertion.SUPERSEDE` is now `Insertion.REPLACE_WAITING`, also in the admin HTTP API, and the `supersede`,
   `supersedeAll` and `supersedeKeys` methods are gone. Replace `varde.supersede(Topic.class, id, payload)` with
   `varde.topic(Topic.class).draft(id, payload).insertion(Insertion.REPLACE_WAITING).push()`, and
   `TaskDraft.Builder.supersede()` with `.insertion(Insertion.REPLACE_WAITING)`. What it does is unchanged.
-- **Breaking:** `VardeAdmin.setRateLimit` now requires the topic to exist in `varde.topic` (throwing
+- **Breaking:** setting a rate limit now requires the topic to exist in `varde.topic` (throwing
   `IllegalArgumentException` for unknown topics), because live rate-limit overrides are stored in
   `varde.topic.rate_limit`.
 - **Breaking:** `attemptErrors` are stored with the task, so those of a succeeded task are gone unless its topic keeps

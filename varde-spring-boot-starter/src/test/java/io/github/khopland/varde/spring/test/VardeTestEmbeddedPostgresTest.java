@@ -118,8 +118,8 @@ class VardeTestEmbeddedPostgresTest {
 
         VardeAdmin admin = varde.admin();
         for (Class<? extends TopicHandler<String>> topic : List.of(WorkHandler.class, NextHandler.class, TickHandler.class)) {
-            assertThat(admin.stats(topic)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
-            assertThat(admin.recentOutcomes(topic, 10)).isEmpty();
+            assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
         assertThat(admin.topics()).noneMatch(VardeAdmin.TopicInfo::paused);
         assertThat(tester.captured()).isEmpty();
@@ -160,7 +160,7 @@ class VardeTestEmbeddedPostgresTest {
         // The delay counts from the push; the clock covers it minus the real time that already passed
         assertThat(clock.get()).isGreaterThan(Duration.ofMinutes(119));
         assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(10));
-        assertThat(varde.admin().recentOutcomes(WorkHandler.class, 10)).hasSize(2);
+        assertThat(varde.admin().topic(WorkHandler.class).recentOutcomes(10)).hasSize(2);
     }
 
     @Test
@@ -170,10 +170,10 @@ class VardeTestEmbeddedPostgresTest {
         varde.push(TaskDraft.of(WorkHandler.class, "doomed", "dead"));
         assertThat(tester.drain(WorkHandler.class).deadLetter()).isEqualTo(1);
         // completed outcome + captured downstream push left queued on a paused topic
-        varde.admin().pause(NextHandler.class);
+        varde.admin().topic(NextHandler.class).pause();
         varde.push(TaskDraft.of(WorkHandler.class, "fan-out", "push-next"));
         tester.drain(WorkHandler.class);
-        assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(1);
+        assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(1);
         // scheduled far in the future
         varde.push(TaskDraft.builder(WorkHandler.class, "later").payload("ok").delay(Duration.ofDays(3)).build());
         // deliverTwice left switched on, clock moved, recurring schedule fired
@@ -211,7 +211,7 @@ class VardeTestEmbeddedPostgresTest {
             varde.push(TaskDraft.of(WorkHandler.class, "stage", "push-next"));
             tester.drainOnly(WorkHandler.class);
             assertThat(NEXT_HANDLED).isEmpty();
-            assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(1);
+            assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(1);
             tester.assertPushed(NextHandler.class, 1);
             assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage");
 
@@ -221,7 +221,7 @@ class VardeTestEmbeddedPostgresTest {
                 assertThat(NEXT_HANDLED).doesNotContain("from:stage-2");
                 assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage", "from:stage-2");
             }
-            assertThat(varde.admin().stats(NextHandler.class).ready()).isEqualTo(2);
+            assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(2);
             tester.drain(NextHandler.class);
             assertThat(NEXT_HANDLED).containsExactlyInAnyOrder("from:stage", "from:stage-2");
         } finally {
@@ -237,7 +237,7 @@ class VardeTestEmbeddedPostgresTest {
         tester.drainOnly(WorkHandler.class);
         assertThat(WORK_CALLS.get("twice").get()).isEqualTo(2);
         tester.assertPushed(NextHandler.class, 1);
-        assertThat(varde.admin().recentOutcomes(WorkHandler.class, 10)).hasSize(1);
+        assertThat(varde.admin().topic(WorkHandler.class).recentOutcomes(10)).hasSize(1);
     }
 
     @Test

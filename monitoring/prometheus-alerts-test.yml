@@ -1,0 +1,112 @@
+# promtool test rules monitoring/prometheus-alerts-test.yml
+rule_files:
+  - prometheus-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: two nodes that report the same queue give one alert
+    interval: 1m
+    input_series:
+      - series: 'varde_queue_oldest_ready_seconds{job="shop", instance="a", topic="mail"}'
+        values: '0+60x20'
+      - series: 'varde_queue_oldest_ready_seconds{job="shop", instance="b", topic="mail"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: VardeBacklog
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: VardeBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, topic: mail}
+            exp_annotations:
+              summary: Tasks of mail have waited 11m 0s
+              description: >-
+                Either no node works on the topic, it is paused, or its workers can't keep up. Ask for the reason with
+                VardeAdmin.explain(taskId) or in the dashboard, and raise the topic's concurrency if they can't keep up.
+
+  - name: only new dead letters give an alert
+    interval: 1m
+    input_series:
+      - series: 'varde_queue_tasks{job="shop", instance="a", topic="mail", state="dead_letter"}'
+        values: '3x30 4x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: VardeDeadLetters
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: VardeDeadLetters
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, topic: mail}
+            exp_annotations:
+              summary: New dead letters in mail, now 4
+              description: These tasks won't run again until someone revives them, and are deleted when their retention ends.
+      - eval_time: 50m
+        alertname: VardeDeadLetters
+        exp_alerts: []
+
+  - name: heartbeats that stop, and a node that lost its lease
+    interval: 1m
+    input_series:
+      - series: 'varde_heartbeat_duration_seconds_count{job="shop", instance="a", alive="true"}'
+        values: '0+20x10 200x20'
+      - series: 'varde_node_rejoins_total{job="shop", instance="a"}'
+        values: '0x15 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: VardeNoHeartbeats
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: VardeNoHeartbeats
+        exp_alerts:
+          - exp_labels: {severity: critical, job: shop}
+            exp_annotations:
+              summary: No node of shop reaches the database
+              description: No tasks run. Look at the database, and at the connection pool that the heartbeats use.
+      - eval_time: 15m
+        alertname: VardeLeaseLost
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: VardeLeaseLost
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, instance: a}
+            exp_annotations:
+              summary: a lost its lease and came back as a new node
+              description: >-
+                It could not renew its lease in time, so its tasks ran again elsewhere. The cause is an outage of the database, a
+                long pause of the JVM, or a connection pool without a connection to spare.
+
+  - name: a feed that is behind while it starts gives no alert
+    interval: 1m
+    input_series:
+      - series: 'varde_feed_lag{job="shop", instance="a", feed="orders", partition="0"}'
+        values: '5000x20 0x10 5000x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VardeFeedBehind
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: VardeFeedBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, feed: orders, partition: '0'}
+            exp_annotations:
+              summary: Feed orders has been behind for half an hour
+              description: 5000 entries of partition 0 are unread.
+
+  - name: the first failure of a schedule is seen, and forgotten after a while
+    interval: 1m
+    input_series:
+      - series: 'varde_recurring_fire_failures_total{job="shop", instance="a", schedule="nightly", topic="reports"}'
+        values: '_x10 1x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: VardeScheduleFails
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, instance: a, schedule: nightly, topic: reports}
+            exp_annotations:
+              summary: Schedule nightly could not push its task
+              description: It tries again. The error is in the log of the node.
+      - eval_time: 40m
+        alertname: VardeScheduleFails
+        exp_alerts: []

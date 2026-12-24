@@ -1,0 +1,11 @@
+spring:
+  application:
+    name: varde-shop
+  sql.init.mode: always # runs schema.sql
+
+management.endpoints.web.exposure.include: health, prometheus
+
+varde:
+  ui:
+    enabled: true
+    bearer-token: demo # a real one belongs in a secret store

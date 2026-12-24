@@ -25,6 +25,7 @@ public final class ObservationFeedObserver implements FeedObserver {
     @Override
     public Scope openPollScope(String feed, String partition, boolean replay) {
         Observation obs = Observation.createNotStarted(POLL_OBSERVATION, observations)
+            .contextualName("poll " + feed)
             .lowCardinalityKeyValue("feed", feed)
             .lowCardinalityKeyValue("replay", Boolean.toString(replay))
             .highCardinalityKeyValue("partition", partition);

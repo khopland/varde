@@ -9,6 +9,7 @@ import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
 
+import io.micrometer.common.KeyValue;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
@@ -63,6 +64,34 @@ class ModuleObservabilityTest {
             ObservationWorkflowObserver.ACTIVATION_OBSERVATION,
             ObservationWorkflowObserver.STEP_OBSERVATION
         );
+    }
+
+    @Test
+    void spansAreNamedAsOpenTelemetryNamesThoseOfAQueue() {
+        ObservationRegistry registry = ObservationRegistry.create();
+        List<Observation.Context> stopped = new java.util.ArrayList<>();
+        registry.observationConfig().observationHandler(new ObservationHandler<>() {
+            @Override
+            public boolean supportsContext(Observation.Context context) {
+                return true;
+            }
+
+            @Override
+            public void onStop(Observation.Context context) {
+                stopped.add(context);
+            }
+        });
+        new ObservationVardeObserver(registry).openPushScope("orders").close();
+
+        Observation.Context push = stopped.getFirst();
+        assertThat(push.getName()).isEqualTo("varde.push");
+        assertThat(push.getContextualName()).isEqualTo("push orders");
+        assertThat(push.getHighCardinalityKeyValues()).contains(
+            KeyValue.of("messaging.system", "varde"),
+            KeyValue.of("messaging.destination.name", "orders"),
+            KeyValue.of("messaging.operation.name", "push"),
+            KeyValue.of("messaging.operation.type", "send"));
+        assertThat(push.getLowCardinalityKeyValues()).containsExactly(KeyValue.of("topic", "orders"));
     }
 
     @Test

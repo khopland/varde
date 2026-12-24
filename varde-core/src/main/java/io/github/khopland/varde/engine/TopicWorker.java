@@ -501,7 +501,7 @@ final class TopicWorker<T> {
                 return;
             }
             BatchDeadline deadline = new BatchDeadline(options.batchDeadline(), InstantSource.system());
-            Instant claimedAt = Instant.now();
+            Instant claimedAt = engine.now();
             List<ActiveTaskHandle<T>> tasks = rows.stream()
                 .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();
             for (ActiveTaskHandle<T> task : tasks) {

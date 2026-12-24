@@ -38,7 +38,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
      * @param claimToken monotonic fencing token; increases on every claim, including lease requeues
      * @param failures counted failures before this attempt (0 on the first attempt)
      * @param createdAt when the task was pushed (database time)
-     * @param claimedAt when this node received the claimed row (engine wall clock)
+     * @param claimedAt when this node received the claimed row (database time)
      * @param systemMeta engine metadata captured at push time (for example W3C {@code traceparent})
      */
     record Run(

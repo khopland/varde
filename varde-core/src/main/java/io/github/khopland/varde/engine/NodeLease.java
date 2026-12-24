@@ -21,6 +21,7 @@ final class NodeLease {
     private static final Sql HEARTBEAT = Sql.load("node/heartbeat");
     private static final Sql CANCEL_REQUESTS = Sql.load("node/cancel_requests");
     private static final Sql ORDERINGS = Sql.load("topic/orderings");
+    private static final Sql CLOCK = Sql.load("node/clock");
     private static final Sql HELD = Sql.load("node/held");
     private static final Sql STOP = Sql.load("node/stop");
 
@@ -45,21 +46,45 @@ final class NodeLease {
     /** A node that runs no tasks has no lease to lose; it gets id 0. */
     void register(boolean processes) {
         long start = System.nanoTime();
-        long registered = !processes ? 0 : engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
-            .set("name", engine.config.nodeName())
-            .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
-            .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
-                server = Db.time(rs, "server_started");
-                return rs.getLong("id");
-            })).getFirst();
+        long registered = 0;
+        if (processes) {
+            registered = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
+                .set("name", engine.config.nodeName())
+                .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
+                .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
+                    engine.databaseClock.told(Db.time(rs, "server_time"), start);
+                    server = Db.time(rs, "server_started");
+                    return rs.getLong("id");
+                })).getFirst();
+        } else {
+            readClock();
+        }
         renewed(start); // first, or the new id would be fenced for the silence of the old one
         id = registered;
         fenced = false;
     }
 
+    /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
+    private void readClock() {
+        long start = System.nanoTime();
+        engine.databaseClock.told(engine.tx.heartbeat(conn ->
+            engine.db.sql(CLOCK).list(conn, rs -> Db.time(rs, "server_time"))).getFirst(), start);
+    }
+
+    /** For a node that has no heartbeat. */
+    void followClock() {
+        try {
+            if (!engine.closed) {
+                readClock();
+            }
+        } catch (Throwable e) { // the timer would not ask again
+            VardeEngine.log.debug("Could not read the database's clock: {}", e.toString());
+        }
+    }
+
     void renewed(long startNanos) {
         renewedNanos = startNanos;
-        lastHeartbeatAt = Instant.now();
+        lastHeartbeatAt = engine.now();
         healthy = true;
     }
 
@@ -105,7 +130,10 @@ final class NodeLease {
                         engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis()),
                         engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
                         engine.db.sql(ORDERINGS).set("topics", List.copyOf(engine.workers.keySet()))))) {
-                    List<Instant> renewed = results.list(rs -> Db.time(rs, "server_started"));
+                    List<Instant> renewed = results.list(rs -> {
+                        engine.databaseClock.told(Db.time(rs, "server_time"), start);
+                        return Db.time(rs, "server_started");
+                    });
                     for (long taskId : results.list(rs -> rs.getLong(1))) {
                         ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
                         if (task != null) {

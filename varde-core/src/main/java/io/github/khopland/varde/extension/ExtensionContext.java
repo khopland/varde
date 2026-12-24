@@ -23,9 +23,9 @@ public interface ExtensionContext {
     long nodeId();
 
     /**
-     * Engine clock honoring Varde's {@code clockOffsetSupplier}. Time-based extensions (rate
-     * limiters, circuit-open timers) should read time from this source so {@code varde-junit}
-     * virtual-clock tests remain deterministic.
+     * The time by the database's clock, which this node follows, moved by Varde's {@code clockOffsetSupplier}. Time-based
+     * extensions (rate limiters, circuit-open timers) should read time from this source, so that nodes with a wrong clock
+     * agree with the others and {@code varde-junit} virtual-clock tests remain deterministic.
      */
     InstantSource clock();
 

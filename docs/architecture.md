@@ -49,6 +49,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `KeyedCursor` | Which key the next claim on a `SINGULAR` or `FAIR` topic starts with, and what it leaves out when claims are slow |
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
 | `NodeLease` | Heartbeats, fencing when they stop, and a new lease when they work again |
+| `DatabaseClock` | What time it is by the database's clock, which each heartbeat tells |
 | `WakeUpBus` | Wakes workers across nodes |
 | `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
 | `UnhandledTopics` | Finds tasks on topics that no node handles |

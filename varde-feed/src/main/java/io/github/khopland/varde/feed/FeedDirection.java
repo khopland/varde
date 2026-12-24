@@ -1,8 +1,11 @@
 package io.github.khopland.varde.feed;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Reading mode for a cursor-backed {@link Feed}.
  */
+@Experimental
 public enum FeedDirection {
 
     /** Reads forward from {@link io.github.khopland.varde.feed.source.CursorSource#beginning} indefinitely (default). */

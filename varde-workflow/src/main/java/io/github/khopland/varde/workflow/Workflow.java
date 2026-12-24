@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -37,6 +38,7 @@ import org.jspecify.annotations.Nullable;
  * @param <I> the input of a run
  * @param <O> what a run returns, {@link Void} for nothing
  */
+@Experimental
 public final class Workflow<I, O> implements WorkflowHandler<I, O> {
 
     private static final ScopedValue<String> IDEMPOTENCY_KEY = ScopedValue.newInstance();

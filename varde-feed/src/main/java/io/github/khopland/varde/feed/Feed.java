@@ -35,6 +35,7 @@ import io.github.khopland.varde.feed.source.ReverseCursorSource;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +45,7 @@ import org.slf4j.LoggerFactory;
  *
  * @param <E> feed entry type
  */
+@Experimental
 public final class Feed<E> {
 
     public static final int MAX_NAME_LENGTH = 64;

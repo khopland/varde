@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 
 import tools.jackson.databind.json.JsonMapper;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * What a framed record of a {@link LogSource} becomes: text, a parsed JSON value, a protobuf
  * message. A record that can't be decoded fails its read, which is retried with backoff, so the
@@ -11,6 +13,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @param <E> what a record becomes
  */
+@Experimental
 @FunctionalInterface
 public interface EntryDecoder<E> {
 

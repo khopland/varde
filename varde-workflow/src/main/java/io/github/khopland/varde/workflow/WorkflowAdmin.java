@@ -22,9 +22,11 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** Looks into runs and changes them, for operators. */
+@Experimental
 public final class WorkflowAdmin {
 
     private final VardeWorkflows workflows;

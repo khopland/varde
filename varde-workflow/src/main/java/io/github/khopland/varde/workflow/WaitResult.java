@@ -2,9 +2,11 @@ package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.SpecResolver;
 import java.time.Instant;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** What ended an {@code awaitAny} step. */
+@Experimental
 public sealed interface WaitResult {
 
     record Signalled(String signalName, @Nullable Object payload) implements WaitResult {

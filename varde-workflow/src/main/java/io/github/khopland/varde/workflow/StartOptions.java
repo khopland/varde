@@ -2,12 +2,14 @@ package io.github.khopland.varde.workflow;
 
 import java.time.Duration;
 import java.time.Instant;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
  * When to start a run, and for how long its business key is taken. Each method returns a changed copy:
  * {@code StartOptions.defaults().delay(Duration.ofHours(1))}.
  */
+@Experimental
 public record StartOptions(@Nullable Duration delay, @Nullable Instant runAt, @Nullable KeyUniqueness keyUniqueness) {
 
     private static final StartOptions DEFAULTS = new StartOptions(null, null, null);

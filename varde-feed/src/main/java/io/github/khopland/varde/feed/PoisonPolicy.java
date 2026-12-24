@@ -1,9 +1,12 @@
 package io.github.khopland.varde.feed;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * What a feed does with an entry it can't take: one its {@link io.github.khopland.varde.feed.source.AckSource source} can't
  * decode, or whose filter or handler throws. Set it with {@link FeedOptions.Builder#poisonPolicy}.
  */
+@Experimental
 public enum PoisonPolicy {
 
     /**

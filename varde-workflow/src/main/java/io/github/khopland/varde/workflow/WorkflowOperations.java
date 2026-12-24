@@ -8,9 +8,11 @@ import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.RunStore.Found;
 import java.util.List;
 import java.util.UUID;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** Starts, signals and cancels runs: in the open transaction of the caller, if there is one, or in one of its own. */
+@Experimental
 public abstract sealed class WorkflowOperations permits VardeWorkflows, VardeWorkflows.OnConnection {
 
     private static final int ATTEMPTS = 5;

@@ -5,9 +5,11 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** Why a step or run failed. */
+@Experimental
 public record WorkflowError(String type, @Nullable String message, @Nullable String stackTrace) {
 
     static final WorkflowError UNKNOWN = new WorkflowError("WorkflowFailure", "Workflow failed", null);

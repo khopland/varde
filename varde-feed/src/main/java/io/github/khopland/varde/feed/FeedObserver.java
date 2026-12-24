@@ -1,9 +1,12 @@
 package io.github.khopland.varde.feed;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Told of every page a feed reads, for metrics and tracing. Register it on
  * {@link VardeFeeds.Builder#observer(FeedObserver)}. What it throws is logged at debug level and otherwise ignored.
  */
+@Experimental
 public interface FeedObserver {
 
     /** Does nothing. */

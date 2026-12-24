@@ -8,6 +8,8 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.Page;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * An HTTP API that gives entries after a cursor, such as {@code GET /events?after=<cursor>&limit=<max>}.
  *
@@ -23,6 +25,7 @@ import io.github.khopland.varde.feed.source.Page;
  * <p>{@code max} is the feed's page size, 500 unless set, or less if so many entries are larger than {@link
  * HttpOption#maxSize}. Set a smaller page size if the API refuses that many.
  */
+@Experimental
 public final class HttpApiSource<E, C> implements CursorSource<E, C> {
 
     @FunctionalInterface

@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +22,7 @@ import org.slf4j.LoggerFactory;
  * @param <E> entry type
  * @param <C> cursor type of every partition
  */
+@Experimental
 public final class PartitionedSource<E, C> implements ReverseCursorSource<E, C>, Bounded<E, C>, TimeSeekable<C>, Lag<C> {
 
     private static final Logger log = LoggerFactory.getLogger(PartitionedSource.class);

@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * A feed source whose broker tracks delivery position (e.g. RabbitMQ, SQS, Pub/Sub, Service Bus).
  *
@@ -17,6 +19,7 @@ import java.util.stream.IntStream;
  * @param <E> entry type
  * @param <R> broker acknowledgement receipt type
  */
+@Experimental
 public interface AckSource<E, R> extends FeedSource {
 
     /** The names of this many lanes, for {@link #partitions}. */

@@ -16,12 +16,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Runs a workflow in memory, without a database, for unit tests. Time passes at once, a failed step is not retried, and
  * steps that need a connection are not possible: use {@link WorkflowTester} for those.
  */
+@Experimental
 public final class WorkflowRunner<I, O> {
 
     private static final int MOST = 10_000;

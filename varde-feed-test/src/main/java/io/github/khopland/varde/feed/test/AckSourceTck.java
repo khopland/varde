@@ -5,6 +5,7 @@ import java.util.List;
 import io.github.khopland.varde.feed.source.AckSource;
 import io.github.khopland.varde.feed.source.Delivery;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -12,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Technology Compatibility Kit for {@link AckSource} implementations (RabbitMQ, SQS, etc.).
  */
+@Experimental
 public abstract class AckSourceTck<E, R> {
 
     protected abstract AckSource<E, R> newSource() throws Exception;

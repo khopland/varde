@@ -5,9 +5,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** One of the things that an {@code awaitAny} step waits for. */
+@Experimental
 public sealed interface Wait {
 
     static <S> Wait signal(Class<S> signalType) {

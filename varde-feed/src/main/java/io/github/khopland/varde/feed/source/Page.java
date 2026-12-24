@@ -3,10 +3,13 @@ package io.github.khopland.varde.feed.source;
 import java.util.List;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * A page of entries returned by {@link CursorSource#read}, oldest first, with the cursor after the
  * last entry and whether more entries are immediately available.
  */
+@Experimental
 public record Page<E, C>(List<E> entries, C next, boolean more) {
 
     public Page {

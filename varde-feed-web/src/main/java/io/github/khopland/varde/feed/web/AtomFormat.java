@@ -14,6 +14,7 @@ import io.github.khopland.varde.feed.FeedEvent;
 import io.github.khopland.varde.feed.FeedFormat;
 import io.github.khopland.varde.feed.FeedPage;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -30,6 +31,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> event type
  */
+@Experimental
 public record AtomFormat<E>(
     String title,
     BiFunction<? super FeedEvent<E>, ? super FeedItem, FeedItem> mapper,

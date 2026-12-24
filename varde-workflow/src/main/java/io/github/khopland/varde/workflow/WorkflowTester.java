@@ -5,9 +5,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** Drives runs by hand, on an engine with a {@link VardeTester} and manual processing. */
+@Experimental
 public final class WorkflowTester {
 
     private static final int MOST = 10_000;

@@ -1,9 +1,11 @@
 package io.github.khopland.varde.workflow;
 
 import java.util.Objects;
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /** How a run ended. */
+@Experimental
 public sealed interface RunOutcome<O> {
 
     record Completed<O>(@Nullable O output) implements RunOutcome<O> {}

@@ -14,6 +14,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import org.slf4j.LoggerFactory;
  * <p>The cursor names the instance that listens to the partition and when it last read it. Another one leaves the
  * partition alone until that is a while ago, so that a partition stays where it is subscribed.
  */
+@Experimental
 public final class LiveBridge<E> implements CursorSource<E, String> {
 
     /** How long a subscription goes unread before it ends. */

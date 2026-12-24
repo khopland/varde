@@ -18,6 +18,7 @@ import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.feed.source.SeeksToLatest;
 import io.github.khopland.varde.feed.source.TimeSeekable;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,6 +45,7 @@ import org.slf4j.LoggerFactory;
  * <p>What a document links to is the feed's say, so links are followed only over HTTP and to the origin
  * of the feed or of the document itself, unless {@linkplain HttpOption#followOtherOrigins told otherwise}.
  */
+@Experimental
 public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, Bounded<FeedItem, ItemCursor>,
     TimeSeekable<ItemCursor>, SeeksToLatest<ItemCursor> {
 

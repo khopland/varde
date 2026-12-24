@@ -133,7 +133,8 @@ cat varde-*/target/japicmp/compare-api.md
 
 CI shows the same in the summary of the `build` workflow. Before 1.0 it only tells, so check that the changelog has every
 break. From 1.0 on, the build fails if a version breaks the API without a new major version. The
-[experimental modules](../README.md#experimental-modules) are left out.
+[experimental modules](../README.md#experimental-modules) are left out. Their public types need `@Experimental`, from
+`org.jetbrains.annotations.ApiStatus`, and `PublicApiTest` fails if one lacks it.
 
 ## Workflows
 

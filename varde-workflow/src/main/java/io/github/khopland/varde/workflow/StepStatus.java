@@ -1,6 +1,9 @@
 package io.github.khopland.varde.workflow;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /** How far a journal entry has come. */
+@Experimental
 public enum StepStatus {
     OK,
     /** A child that did not complete. */

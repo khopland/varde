@@ -5,6 +5,7 @@ import java.util.List;
 
 import io.github.khopland.varde.feed.source.FeedSource;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -22,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <E> feed entry type
  */
+@Experimental
 public interface FeedHandler<E> {
 
     /**

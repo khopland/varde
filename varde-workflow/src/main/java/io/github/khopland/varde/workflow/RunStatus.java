@@ -1,6 +1,9 @@
 package io.github.khopland.varde.workflow;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /** Where a run is in its life. The database holds the ordinals. */
+@Experimental
 public enum RunStatus {
     RUNNING,
     /** Nothing to do until a signal, a timer or a child wakes it. */

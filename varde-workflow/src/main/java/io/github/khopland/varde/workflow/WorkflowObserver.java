@@ -5,10 +5,13 @@ import java.util.UUID;
 
 import io.github.khopland.varde.engine.EngineSupport;
 
+import org.jetbrains.annotations.ApiStatus.Experimental;
+
 /**
  * Hears about activations, which are the times that a run executes, and about the steps in them. What it throws is logged at
  * debug level and otherwise ignored.
  */
+@Experimental
 public interface WorkflowObserver {
 
     WorkflowObserver NOOP = new WorkflowObserver() {};

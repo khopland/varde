@@ -636,10 +636,9 @@ class SqlStateMachineRandomTest {
             int t = rnd.nextInt(topics.size());
             long node = pickClaimingNode();
             int limit = 1 + rnd.nextInt(3);
-            String cursor = pickCursor(t);
-            note("claim %s node=%d limit=%d cursor=%s".formatted(topics.get(t).name(), node, limit, cursor));
-            TaskStore.Committed got = commit(List.of(), claimOf(t, node, limit, cursor));
-            applyClaim(t, node, limit, cursor, got);
+            TaskStore.Claim claim = claimOf(t, node, limit, pickCursor(t));
+            note("claim %s node=%d limit=%d cursor=%s after=%d".formatted(topics.get(t).name(), node, limit, claim.cursor(), claim.after()));
+            applyClaim(t, claim, commit(List.of(), claim));
         }
 
         /** Where a claim starts: at the front, after a key, or on FIFO after a task's place in line. */
@@ -658,8 +657,14 @@ class SqlStateMachineRandomTest {
 
         private TaskStore.Claim claimOf(int t, long node, int limit, String cursor) {
             TopicConf topic = topics.get(t);
-            return new TaskStore.Claim(topicIds[t], topic.ordering().code(), topic.laneBlocking() != LaneBlocking.NONE,
+            TaskStore.Claim claim = new TaskStore.Claim(topicIds[t], topic.ordering().code(), topic.laneBlocking() != LaneBlocking.NONE,
                 node, limit, cursor);
+            List<Row> ready = ready(t).toList();
+            if (!topic.keyed() || ready.isEmpty() || rnd.nextInt(3) != 0) {
+                return claim;
+            }
+            hit("claim.after");
+            return claim.from(cursor, pick(ready).id - rnd.nextInt(2), null);
         }
 
         private TaskStore.Committed commit(List<TaskStore.Decided> decisions, TaskStore.@Nullable Claim claim) throws SQLException {
@@ -1087,18 +1092,18 @@ class SqlStateMachineRandomTest {
             Row active = queue.get(tok.id());
             int t = active != null ? active.topic : anyTopic;
             int limit = 1 + rnd.nextInt(3);
-            String cursor = pickCursor(t);
-            note("completeAndClaim %s then claim %s limit=%d cursor=%s".formatted(tok, topics.get(t).name(), limit, cursor));
+            TaskStore.Claim claim = claimOf(t, tok.node(), limit, pickCursor(t));
+            note("completeAndClaim %s then claim %s limit=%d cursor=%s after=%d"
+                .formatted(tok, topics.get(t).name(), limit, claim.cursor(), claim.after()));
             Row row = matching(tok);
             TaskStore.Committed got = commit(
-                List.of(new TaskStore.Decided(tok.id(), tok.claims(), (short) 1, "ok", null, false)),
-                claimOf(t, tok.node(), limit, cursor));
+                List.of(new TaskStore.Decided(tok.id(), tok.claims(), (short) 1, "ok", null, false)), claim);
             expect("completed before the claim", row != null ? Set.of(tok.id()) : Set.of(), got.settled().keySet());
             if (row != null) {
                 finish(row, 1);
             }
             hit(row != null ? "complete-and-claim.ok" : "complete-and-claim.fenced");
-            applyClaim(t, tok.node(), limit, cursor, got);
+            applyClaim(t, claim, got);
         }
 
         /** Queued tasks get what the new ordering needs: a key, and a slot for those that hold their key back. */
@@ -1129,7 +1134,10 @@ class SqlStateMachineRandomTest {
         // Model claim
         // -------------------------------------------------------------------------------------------
 
-        private void applyClaim(int t, long node, int limit, String cursor, TaskStore.Committed got) {
+        private void applyClaim(int t, TaskStore.Claim claim, TaskStore.Committed got) {
+            long node = claim.nodeId();
+            int limit = claim.limit();
+            String cursor = claim.cursor();
             hitUnclaimable(t, node);
             List<ClaimedRow> rows = got.claimed();
             if (!isAlive(node) || paused[t]) {
@@ -1149,8 +1157,8 @@ class SqlStateMachineRandomTest {
                     expect("claimed tasks", picked.stream().map(r -> r.id + ":" + r.claims).toList(),
                         rows.stream().map(r -> r.taskId() + ":" + r.claimToken()).toList());
                 }
-                case SINGULAR -> checkSingularClaim(t, node, limit, cursor, rows);
-                case FAIR -> checkFairClaim(t, node, limit, cursor, got);
+                case SINGULAR -> checkSingularClaim(t, claim, rows);
+                case FAIR -> checkFairClaim(t, claim, got);
             }
         }
 
@@ -1165,14 +1173,20 @@ class SqlStateMachineRandomTest {
         }
 
         /**
-         * Each claimed row is the first one of its key that may run now, so no key gets two. A claim that starts at the
-         * first key leaves nothing behind that it had room for.
+         * Each claimed row is the first one of its key that may run now, so no key gets two. That also goes for a claim that
+         * leaves out old tasks: it may miss a key, but not the key's order. A claim that starts at the first key leaves
+         * nothing else behind that it had room for.
          */
-        private void checkSingularClaim(int t, long nodeId, int limit, String cursor, List<ClaimedRow> rows) {
+        private void checkSingularClaim(int t, TaskStore.Claim claim, List<ClaimedRow> rows) {
             List<String> got = claimedTokens(rows);
             Map<Long, Row> heads = singularHeads(t);
-            if (cursor.isEmpty()) {
-                expect("tasks that the SINGULAR claim took of " + heads.keySet(), Math.min(limit, heads.size()), rows.size());
+            if (claim.cursor().isEmpty()) {
+                List<Long> seen = heads.values().stream().filter(head -> ready(t).anyMatch(r -> r.ident.equals(head.ident)
+                    && r.id > claim.after())).map(r -> r.id).toList();
+                expect("tasks that the SINGULAR claim took of " + seen, Math.min(claim.limit(), seen.size()), rows.size());
+                if (seen.size() < heads.size()) {
+                    hit("claim.singular-left-out");
+                }
             }
             if (rows.isEmpty()) {
                 hit("claim.singular-empty");
@@ -1183,7 +1197,10 @@ class SqlStateMachineRandomTest {
                     fail("SINGULAR claim took #" + c.taskId() + ", which is not the next task of its key: " + got);
                     return;
                 }
-                activate(r, nodeId);
+                if (r.id <= claim.after()) {
+                    hit("claim.singular-older-first");
+                }
+                activate(r, claim.nodeId());
                 expect("claim token of #" + r.id, r.claims, c.claimToken());
                 hit("claim.singular");
             }
@@ -1192,9 +1209,10 @@ class SqlStateMachineRandomTest {
         /**
          * Each claimed row was ready, a key's tasks are taken in its own (priority, id) order, and no key goes over the
          * limit. A claim that starts at the first key takes from the least busy keys first, and says so when it leaves
-         * tasks that it had room for.
+         * tasks that it had room for. It does not know of keys that only have tasks which it leaves out.
          */
-        private void checkFairClaim(int t, long nodeId, int limit, String cursor, TaskStore.Committed committed) {
+        private void checkFairClaim(int t, TaskStore.Claim claim, TaskStore.Committed committed) {
+            int limit = claim.limit();
             List<ClaimedRow> rows = committed.claimed();
             TopicConf conf = topics.get(t);
             List<String> got = claimedTokens(rows);
@@ -1231,6 +1249,11 @@ class SqlStateMachineRandomTest {
                 if (!mine.isEmpty() && active + mine.size() > 1) {
                     hit("claim.fair-same-key");
                 }
+                if (line.stream().noneMatch(r -> r.id > claim.after())) {
+                    expect("tasks of key " + e.getKey() + ", which are all left out", List.of(), mine);
+                    hit("claim.fair-left-out");
+                    continue;
+                }
                 available += Math.max(0, Math.min(line.size(), cap - active));
                 if (!mine.isEmpty()) {
                     busiestServed = Math.max(busiestServed, active + mine.size());
@@ -1239,7 +1262,7 @@ class SqlStateMachineRandomTest {
                     leastBusyLeft = Math.min(leastBusyLeft, active + mine.size() + 1);
                 }
             }
-            if (cursor.isEmpty()) {
+            if (claim.cursor().isEmpty()) {
                 if (rows.size() < Math.min(limit, available)) {
                     hit("claim.fair-partial");
                     if (committed.wrapped() || rows.isEmpty()) {
@@ -1251,7 +1274,7 @@ class SqlStateMachineRandomTest {
                 }
             }
             for (ClaimedRow c : rows) {
-                activate(Objects.requireNonNull(queue.get(c.taskId())), nodeId);
+                activate(Objects.requireNonNull(queue.get(c.taskId())), claim.nodeId());
                 hit("claim.fair");
             }
         }

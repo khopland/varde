@@ -4,7 +4,8 @@ SELECT t.id
 FROM unnest(:topics::int[], :cursors::bigint[]) p(id, cursor)
 JOIN varde.topic t ON t.id = p.id AND t.paused_at IS NULL
 WHERE EXISTS (SELECT 1 FROM varde.run_queue q
-              WHERE q.topic_id = t.id AND q.stage = 0 AND q.lane_key IS NOT NULL OFFSET 0)
+              WHERE q.topic_id = t.id AND q.stage = 0 AND q.lane_key IS NOT NULL
+                AND (q.topic_id, q.task_id) > (t.id, p.cursor) OFFSET 0) -- as in after.sql
    -- The same two ranges as in fifo.sql
    OR EXISTS (SELECT 1 FROM varde.run_queue q
               WHERE q.topic_id = t.id AND q.stage = 0 AND q.lane_key IS NULL AND q.node_id IS NULL

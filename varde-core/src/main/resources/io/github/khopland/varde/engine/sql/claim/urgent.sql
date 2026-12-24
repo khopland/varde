@@ -4,7 +4,7 @@ urgent AS MATERIALIZED (
     FROM (SELECT q.lane_key, q.ctid AS tid, q.priority, q.task_id
           FROM varde.run_queue q
           WHERE (SELECT true FROM ctx)
-            AND q.topic_id = :topic::int AND q.stage = 0 AND q.lane_key IS NOT NULL AND q.priority > 0
+            AND q.topic_id = :topic::int AND q.stage = 0 AND q.lane_key IS NOT NULL AND q.priority > 0 {{after}}
           ORDER BY q.priority DESC, q.task_id
           LIMIT 4 * :limit::int) u
     ORDER BY u.lane_key, u.priority DESC, u.task_id

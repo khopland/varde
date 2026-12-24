@@ -34,6 +34,8 @@ class HotStatementPlanTest {
 
     /** Tasks per statement. */
     private static final int BATCH = 10;
+    /** How many tasks a vacuum may have found among the finished ones. Each can make another plan look cheap. */
+    private static final int[] FEW = { 0, 1, 3, 10, 30, 100, 1_000 };
 
     /** What the planner believes about the queue. It knows the finished tasks well, since those stay for a while. */
     enum Statistics {
@@ -41,8 +43,9 @@ class HotStatementPlanTest {
         /** From before the tasks were pushed. */
         OLD,
         /**
-         * From a vacuum that came by when no task was waiting, but could not remove the finished ones because of a transaction
-         * that is still open. The planner takes it that all these pages have no row, and that an index of them is read at once.
+         * From a vacuum that came by when no task was waiting, or only a few, but could not remove the finished ones because of
+         * a transaction that is still open. The planner takes it that all these pages have next to no row, and that an index
+         * of them is read at once.
          */
         ALL_DEAD
     }
@@ -78,21 +81,25 @@ class HotStatementPlanTest {
                 TestDb.update(ds, "ANALYZE varde.task_outcome");
                 if (statistics == Statistics.FRESH) {
                     TestDb.update(ds, "ANALYZE");
-                } else if (statistics == Statistics.ALL_DEAD) {
-                    TestDb.update(ds, "UPDATE pg_class SET reltuples = 0, relpages = pg_relation_size(oid) / 8192 "
-                        + "WHERE relname LIKE 'run\\_queue%'");
                 }
                 SoftAssertions soft = new SoftAssertions();
                 Map<String, Cost> costs = new LinkedHashMap<>();
-                for (Map.Entry<String, Hot> entry : statements.entrySet()) {
-                    Hot hot = entry.getValue();
-                    for (boolean planSettings : hot.settings == Settings.BOTH ? new boolean[] { true, false }
-                            : new boolean[] { hot.settings == Settings.PLAN }) {
-                        String name = entry.getKey() + (planSettings ? "" : ", planned with the settings of the database,");
-                        Cost cost = cost(engine, conn, planSettings, hot.work);
-                        costs.put(name, cost);
-                        soft.assertThat(cost.scans).as("%s scans the queue", name).isZero();
-                        soft.assertThat(cost.pages).as("pages that %s reads", name).isLessThanOrEqualTo(hot.pages);
+                for (int found : statistics == Statistics.ALL_DEAD ? FEW : new int[] { -1 }) {
+                    if (found >= 0) {
+                        TestDb.update(ds, "UPDATE pg_class SET reltuples = " + found + ", relpages = pg_relation_size(oid) / 8192 "
+                            + "WHERE relname LIKE 'run\\_queue%'");
+                    }
+                    for (Map.Entry<String, Hot> entry : statements.entrySet()) {
+                        Hot hot = entry.getValue();
+                        for (boolean planSettings : hot.settings == Settings.BOTH ? new boolean[] { true, false }
+                                : new boolean[] { hot.settings == Settings.PLAN }) {
+                            String name = entry.getKey() + (planSettings ? "" : ", planned with the settings of the database,");
+                            Cost cost = cost(engine, conn, planSettings, hot.work);
+                            costs.put(name, cost);
+                            String when = found < 0 ? "" : " when a vacuum found " + found + " tasks";
+                            soft.assertThat(cost.scans).as("%s scans the queue%s", name, when).isZero();
+                            soft.assertThat(cost.pages).as("pages that %s reads%s", name, when).isLessThanOrEqualTo(hot.pages);
+                        }
                     }
                 }
                 soft.assertThat(costs.get("claim fifo").updatedInPlace).as("a FIFO claim writes no index")
@@ -116,6 +123,8 @@ class HotStatementPlanTest {
         int fair = engine.topicStore.ensure(conn, "fair", TopicOptions.builder().ordering(Ordering.FAIR).build());
         int capped = engine.topicStore.ensure(conn, "capped",
             TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(2).build());
+        int piledSingular = engine.topicStore.ensure(conn, "piled-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+        int piledFair = engine.topicStore.ensure(conn, "piled-fair", TopicOptions.builder().ordering(Ordering.FAIR).build());
         int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build());
         long node = engine.db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 600_000L)
             .list(conn, rs -> rs.getLong(1)).getFirst();
@@ -145,6 +154,18 @@ class HotStatementPlanTest {
                 + " FROM generate_series(1, 20000) i");
             st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
                 + " SELECT -400000 - i, now(), now() - interval '9 days', " + kept + ", 1, 0, 1, 'k' || i FROM generate_series(1, 5000) i");
+            // As behind a transaction that stays open: 100 finished tasks for each key, and only a few that wait
+            fill(st, piledSingular, 40_000, "'k' || i % 400", "'k' || i % 400", 0);
+            fill(st, piledFair, 40_000, "'k' || i % 400", "'k' || i % 400", 0);
+            long piled = one(st, "SELECT max(task_id) FROM varde.run_queue");
+            st.execute("DELETE FROM varde.run_queue WHERE topic_id IN (" + piledSingular + ", " + piledFair + ")");
+            fill(st, piledSingular, BATCH, "'k' || i", "'k' || i", 0);
+            fill(st, piledFair, BATCH, "'k' || i", "'k' || i", 0);
+            // Many finished since the oldest of those was pushed
+            long waiting = one(st, "SELECT max(task_id) FROM varde.run_queue");
+            fill(st, fifo, 20_000, "'k' || i", "NULL", 0);
+            st.execute("DELETE FROM varde.run_queue WHERE task_id > " + waiting);
+            fill(st, kept, BATCH, "'k' || i", "NULL", 0);
             List<Long> running = run(st, fifo, node);
             List<Long> runningKept = run(st, kept, node);
             TopicStore.Stored stored = Objects.requireNonNull(engine.topicStore.find(conn, "fifo"));
@@ -157,13 +178,22 @@ class HotStatementPlanTest {
             hot.put("push with a dedup window", new Hot(Settings.DEFAULT, 260, c -> push(engine, c, fifo, Insertion.APPEND, "w")));
             hot.put("claim fifo", new Hot(Settings.PLAN, 85, c -> claim(engine, c, fifo, 0, false, node, Long.toString(finished))));
             hot.put("claim singular", new Hot(Settings.PLAN, 280, c -> claim(engine, c, singular, 1, false, node, "k1")));
-            hot.put("claim singular with lane blocking", new Hot(Settings.PLAN, 320, c -> claim(engine, c, blocked, 1, true, node, "k1")));
+            hot.put("claim singular with lane blocking", new Hot(Settings.PLAN, 370, c -> claim(engine, c, blocked, 1, true, node, "k1")));
+            hot.put("claim singular while finished tasks pile up", new Hot(Settings.PLAN, 1_900,
+                c -> claim(engine, c, piledSingular, 1, node, piled)));
+            hot.put("claim fair while finished tasks pile up", new Hot(Settings.PLAN, 1_900,
+                c -> claim(engine, c, piledFair, 2, node, piled)));
+            hot.put("find the oldest task", new Hot(Settings.PLAN, 300, c -> assertThat(engine.db.sql(Sql.load("claim/oldest"))
+                .set("topic", piledSingular).set("after", piled).list(c, rs -> rs.getLong(1))).containsExactly(piled + 1)));
             hot.put("claim fair", new Hot(Settings.PLAN, 300, c -> claim(engine, c, fair, 2, false, node, "")));
             hot.put("claim fair with a limit per key", new Hot(Settings.PLAN, 310, c -> claim(engine, c, capped, 2, false, node, "")));
             // Postgres goes to the table for each running task that is ahead of the first waiting one
             hot.put("look for tasks on idle topics", new Hot(Settings.PLAN, 80, c -> assertThat(engine.db.sql(Sql.load("claim/ready_topics"))
                 .set("topics", List.of(fifo, singular, blocked, fair, capped, kept)).set("cursors", Collections.nCopies(6, finished))
                 .list(c, rs -> 1)).hasSize(6)));
+            hot.put("look for tasks on an idle topic while finished ones pile up", new Hot(Settings.PLAN, 300, c -> assertThat(
+                engine.db.sql(Sql.load("claim/ready_topics")).set("topics", List.of(piledSingular)).set("cursors", List.of(piled + BATCH))
+                    .list(c, rs -> 1)).isEmpty()));
             hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, running, 1, true)));
             hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, runningKept, 1, false)));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, running, 0, false)));
@@ -175,7 +205,7 @@ class HotStatementPlanTest {
             hot.put("promote", new Hot(Settings.PLAN, 20, c -> engine.db.sql(Sql.load("housekeeping/promote")).set("limit", 500).list(c, rs -> 1)));
             hot.put("take over from dead nodes", new Hot(Settings.PLAN, 35, c -> engine.tasks.settleDeadNodes().list(c, rs -> 1)));
             hot.put("find the next wake-up", new Hot(Settings.PLAN, 35, c -> engine.db.sql(Sql.load("housekeeping/next_wake")).list(c, rs -> 1)));
-            hot.put("purge", new Hot(Settings.DEFAULT, 170, c -> engine.db.sql(Sql.load("housekeeping/purge")).set("limit", BATCH).list(c, rs -> 1)));
+            hot.put("purge", new Hot(Settings.DEFAULT, 200, c -> engine.db.sql(Sql.load("housekeeping/purge")).set("limit", BATCH).list(c, rs -> 1)));
             return hot;
         }
     }
@@ -204,6 +234,12 @@ class HotStatementPlanTest {
             throws SQLException {
         assertThat(engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, ordering, blocking, node, BATCH, cursor), true).claimed())
             .hasSize(BATCH);
+    }
+
+    /** A claim that leaves out all tasks up to {@code after}, from the first key on. */
+    private static void claim(VardeEngine engine, Connection conn, int topic, int ordering, long node, long after) throws SQLException {
+        assertThat(engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, ordering, false, node, BATCH, "").from("", after, null),
+            true).claimed()).hasSize(BATCH);
     }
 
     private static void settle(VardeEngine engine, Connection conn, List<Long> tasks, int kind, boolean lean) throws SQLException {

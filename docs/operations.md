@@ -391,10 +391,21 @@ the disk back, run `REINDEX TABLE CONCURRENTLY varde.run_queue` when little else
 
 A transaction that stays open keeps vacuum from removing the rows of tasks that finished after it began, whatever it does and
 whichever tables it uses. A forgotten session in a SQL client is enough, and so is a long report, a dump, or a replica with
-`hot_standby_feedback`. Varde goes on, but each claim has to pass those rows, so tasks start later the longer it lasts. In a
-[benchmark](benchmarks.md#recorded-results) with 1,000 tasks a second, 99% of them started within 0.02 seconds before, 0.3 seconds
-after the transaction had been open for 5 minutes, and 2 seconds after 12 minutes. When it ended, all was as before within half a
-minute.
+`hot_standby_feedback`. Varde goes on, but claims have to pass those rows, so tasks start later the longer it lasts. In a
+[benchmark](benchmarks.md#recorded-results) with 1,000 tasks a second, 30% of them `SINGULAR`, 99% started within 0.02 seconds
+before, 0.3 seconds after the transaction had been open for 5 minutes, and 2 seconds after 12 minutes. When it ended, all was as
+before within half a minute.
+
+How much it matters depends on the topic:
+
+- `FIFO` topics hardly notice, since a claim goes on where the last one stopped.
+- `SINGULAR` and `FAIR` topics notice more the fewer keys share the work, because a claim passes all finished tasks of each key it
+  takes. With 1,000 `SINGULAR` tasks a second over 50,000 keys, half of them started within 0.03 seconds after 10 minutes. Over
+  1,000 keys, that was 0.04 seconds after 5 minutes and 0.5 seconds after 8. Just before 10 minutes the queue began to fall
+  behind, and a minute later tasks waited for more than half a minute. It caught up within 10 seconds of the transaction's end.
+- Once claims on such a topic are slow, most of them leave out what is older than the oldest task that was waiting. A retry
+  that becomes due, or a task whose push commits late, may then start a second or more later than usual. The order within a key
+  stays as it is.
 
 [`diagnose`](#something-is-wrong) and the dashboard's Diagnosis page list such transactions once they are 5 minutes old, with how to
 end them. This finds the oldest ones by hand:

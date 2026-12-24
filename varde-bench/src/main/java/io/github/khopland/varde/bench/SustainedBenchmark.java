@@ -135,8 +135,9 @@ final class SustainedBenchmark {
         }
 
         /**
-         * The load options from the command line: {@code --singular-share} (0.3), {@code --retry-share} (0.02, fail
-         * the first attempt and retry after 1 s), {@code --dead-letter-share} (0: fail twice, then dead-letter),
+         * The load options from the command line: {@code --singular-share} (0.3), {@code --singular-keys} (1,000),
+         * {@code --retry-share} (0.02, fail the first attempt and retry after 1 s),
+         * {@code --dead-letter-share} (0: fail twice, then dead-letter),
          * {@code --listen=false} (workers poll instead of holding a {@code LISTEN} connection) and
          * {@code --keep-succeeded-days} (0, Varde's default: succeeded tasks leave no {@code task_outcome} row) and
          * {@code --handler-ms} (0: each handler call sleeps this long first, standing in for I/O, so
@@ -146,6 +147,7 @@ final class SustainedBenchmark {
          */
         static Options from(VardeBenchmark.Config cfg, Duration duration) {
             double singular = 0.3;
+            int singularKeys = 1_000;
             double retry = 0.02;
             double deadLetter = 0;
             boolean listen = true;
@@ -157,6 +159,8 @@ final class SustainedBenchmark {
                 String value = arg.substring(arg.indexOf('=') + 1).trim();
                 if (arg.startsWith("--singular-share=")) {
                     singular = Double.parseDouble(value);
+                } else if (arg.startsWith("--singular-keys=")) {
+                    singularKeys = Integer.parseInt(value);
                 } else if (arg.startsWith("--retry-share=")) {
                     retry = Double.parseDouble(value);
                 } else if (arg.startsWith("--dead-letter-share=")) {
@@ -171,7 +175,7 @@ final class SustainedBenchmark {
                     oldTransaction = BenchArgs.parseDuration(value);
                 }
             }
-            return new Options(duration, cfg.rate(), cfg.nodes(), singular, 1_000, retry, 256, cfg.warmup(),
+            return new Options(duration, cfg.rate(), cfg.nodes(), singular, singularKeys, retry, 256, cfg.warmup(),
                 cfg.seedReady(), cfg.role(), cfg.runId(), cfg.sampleInterval(), Duration.ofMinutes(5),
                 claiming.concurrency(), claiming.batchSize(),
                 Duration.ofMinutes(10), deadLetter, listen, keepSucceededDays, handlerTime, claiming.batchHandler(), oldTransaction);

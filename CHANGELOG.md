@@ -369,6 +369,11 @@ API is smaller, and the sections below say what replaces what is gone.
   all of its primary key for each task that finished. Postgres 15 and 16 also read all of a topic for each push with
   `Insertion.REPLACE`. The statements of the queue, of workflows and of published feeds no longer leave it that choice. See
   [operations](docs/operations.md#long-transactions).
+- Tasks on `SINGULAR` and `FAIR` topics start sooner behind such a transaction. Their claims looked at every finished task of the
+  topic that vacuum could not remove. Once that takes long, most claims now leave those out. A retry that becomes due then, or a
+  task whose push commits late, may wait a second or more longer. With 50,000 keys and 1,000 `SINGULAR` tasks a second, half
+  of them started within 31 ms after 10 minutes, down from 296 ms. A topic whose tasks share few keys gains for a while, but
+  still falls behind in the end.
 - The dashboard draws the steps of a workflow as a chain instead of a star.
 - The dashboard showed an attempt as having taken 0 ms, though its duration isn't stored, and called a task's identifier its
   deduplication key.

@@ -46,6 +46,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `TopicWorker` | Runs one topic's handlers on this node |
 | `Committer` | Shares round trips between a topic's finished tasks and its next claims |
 | `FifoCursor` | Where the next claim on a `FIFO` topic starts |
+| `KeyedCursor` | Which key the next claim on a `SINGULAR` or `FAIR` topic starts with, and what it leaves out when claims are slow |
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
 | `NodeLease` | Heartbeats, fencing when they stop, and a new lease when they work again |
 | `WakeUpBus` | Wakes workers across nodes |
@@ -69,6 +70,13 @@ index that holds only the tasks that use them.
 - `FAIR` visits a few times as many keys as it needs, counts each key's running tasks, and shares the claim out so that
   the least busy keys catch up first. With `maxConcurrencyPerKey`, running tasks take the slots 1 to that limit, so the
   unique index enforces it across nodes.
+
+Claims on both also pass the finished tasks that no vacuum has removed. When a transaction that stays open keeps it from
+that, claims soon take long. After three in a row that took Postgres 20 ms or more, a worker's claims leave out what is
+older than the oldest task that was ready (`KeyedCursor`). The index alone can tell, which is many times faster than a look
+at the table for each finished task. Tasks can still turn up behind that point, so one claim a second, or fewer when it
+takes long, looks at all. A claim that leaves tasks out may miss a key for a while, but not the order within a key: it looks
+up the first task of each key it takes.
 
 An advisory lock per key, which a claim only tries to take, sends claims that run at the same time to different keys. It
 is not needed for correctness: a claim that picked a taken slot fails on the unique index, and is tried again.

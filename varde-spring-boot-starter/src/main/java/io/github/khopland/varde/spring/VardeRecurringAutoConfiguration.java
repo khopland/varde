@@ -3,11 +3,14 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.VardeEngine;
+import io.github.khopland.varde.recurring.CronExpression;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -25,7 +28,7 @@ import org.springframework.context.annotation.Bean;
 
 /**
  * Auto-configures {@link VardeScheduler} when {@code varde-recurring} is on the classpath,
- * registering all {@link RecurringSchedule} beans automatically.
+ * registering all {@link RecurringSchedule} beans and {@link VardeScheduled} methods automatically.
  */
 @AutoConfiguration(after = VardeAutoConfiguration.class)
 @ConditionalOnClass(VardeScheduler.class)
@@ -64,7 +67,8 @@ public class VardeRecurringAutoConfiguration {
         VardeScheduler scheduler,
         VardeProperties properties,
         VardeRecurringProperties recurring,
-        ObjectProvider<RecurringSchedule<?>> schedules
+        ObjectProvider<RecurringSchedule<?>> schedules,
+        ObjectProvider<VardeMethodHandlers> methodHandlers
     ) {
         return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
             scheduler.start();
@@ -73,6 +77,11 @@ public class VardeRecurringAutoConfiguration {
                 scheduler.register(s);
                 registered.add(s.name());
             });
+            methodHandlers.ifAvailable(found -> found.schedules().forEach(m -> {
+                scheduler.register(new RecurringSchedule<>(m.name(), m.topicName(), TypeRef.of(Void.class), m.name(), null,
+                    Map.of(), m.cron() == null ? null : CronExpression.parse(m.cron()), m.interval(), m.zone()));
+                registered.add(m.name());
+            }));
             if (recurring.isPruneUnregistered()) {
                 scheduler.pruneExcept(registered);
             }

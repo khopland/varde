@@ -66,6 +66,12 @@ public class VardeAutoConfiguration {
         }
     }
 
+    /** Finds {@link VardeTask} and {@link VardeScheduled} methods. */
+    @Bean
+    static VardeMethodHandlers vardeMethodHandlers() {
+        return new VardeMethodHandlers();
+    }
+
     @Bean
     @ConditionalOnMissingBean
     public Varde varde(
@@ -142,7 +148,8 @@ public class VardeAutoConfiguration {
 
     /**
      * Registers all discovered {@link TopicHandler}, {@link KeyTopicHandler},
-     * {@link BatchTopicHandler}, {@link PipelineHandler}, and {@link TopicHandlers} beans on
+     * {@link BatchTopicHandler}, {@link PipelineHandler}, and {@link TopicHandlers} beans, and the
+     * {@link VardeTask} and {@link VardeScheduled} methods of beans, on
      * {@link Varde} after all singletons have been instantiated (preventing circular DI when
      * handlers inject {@code Varde}) and before {@link VardeLifecycle#start()} freezes registrations.
      */
@@ -150,9 +157,11 @@ public class VardeAutoConfiguration {
     public SmartInitializingSingleton vardeTopicHandlerRegistrar(
         Varde varde,
         ObjectProvider<TopicSpec<?>> topicSpecs,
-        ObjectProvider<TopicHandlers> topicHandlerGroups
+        ObjectProvider<TopicHandlers> topicHandlerGroups,
+        VardeMethodHandlers methodHandlers
     ) {
         return () -> {
+            methodHandlers.registerOn(varde);
             for (TopicSpec<?> spec : topicSpecs.orderedStream().toList()) {
                 registerSpec(varde, spec);
             }

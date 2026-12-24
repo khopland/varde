@@ -12,13 +12,17 @@ import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.beans.factory.aot.BeanRegistrationAotContribution;
 import org.springframework.beans.factory.aot.BeanRegistrationAotProcessor;
 import org.springframework.beans.factory.support.RegisteredBean;
+import org.springframework.core.MethodIntrospector;
 import org.springframework.core.ResolvableType;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.util.ClassUtils;
 
 /**
  * Lets a native image read and write what the handlers, workflows and feeds take, as far as the types of their beans tell.
  * What only a method body mentions, such as the result of a workflow step, is up to the application, with
- * {@code @RegisterReflectionForBinding}. Also lets Varde see which methods a feed handler has.
+ * {@code @RegisterReflectionForBinding}. Also lets Varde see which methods a feed handler has, and reads the payloads of
+ * {@link VardeTask} methods.
  */
 final class HandlerHints implements BeanRegistrationAotProcessor {
 
@@ -36,7 +40,8 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
 
     @Override
     public @Nullable BeanRegistrationAotContribution processAheadOfTime(RegisteredBean bean) {
-        Class<?>[] payloads = payloadsOf(bean.getBeanType());
+        Class<?>[] payloads = Stream.concat(Stream.of(payloadsOf(bean.getBeanType())), Stream.of(taskMethodPayloads(bean.getBeanClass())))
+            .distinct().toArray(Class<?>[]::new);
         Class<?> feedHandler = isFeedHandler(bean.getBeanClass()) ? bean.getBeanClass() : null;
         if (payloads.length == 0 && feedHandler == null) {
             return null;
@@ -47,6 +52,18 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
                 registerMethods(context.getRuntimeHints().reflection(), feedHandler);
             }
         };
+    }
+
+    /** The payloads of the topics of {@link VardeTask} methods, whose methods {@code @Reflective} lets Spring call. */
+    static Class<?>[] taskMethodPayloads(Class<?> type) {
+        if (!AnnotationUtils.isCandidateClass(type, VardeTask.class)) {
+            return new Class<?>[0];
+        }
+        return MethodIntrospector.selectMethods(type,
+                (MethodIntrospector.MetadataLookup<VardeTask>) m -> AnnotatedElementUtils.findMergedAnnotation(m, VardeTask.class))
+            .values().stream()
+            .flatMap(task -> Stream.of(payloadsOf(ResolvableType.forClass(task.value()))))
+            .distinct().toArray(Class<?>[]::new);
     }
 
     private static boolean isFeedHandler(Class<?> type) {

@@ -212,6 +212,7 @@ class PublicApiPolishTest {
             cfg.setMaximumPoolSize(8);
             try (HikariDataSource ds = new HikariDataSource(cfg)) {
                 CountDownLatch engineBDone = new CountDownLatch(1);
+                CountDownLatch sourceDone = new CountDownLatch(1);
                 AtomicReference<PushResult> crossPushResult = new AtomicReference<>();
                 AtomicReference<String> engineBReceived = new AtomicReference<>();
                 AtomicReference<Varde> engineBRef = new AtomicReference<>();
@@ -233,6 +234,7 @@ class PublicApiPolishTest {
                         // Inside engineA's handler, push through engineB.topic(...) -> must NOT stage onto engineA
                         PushResult res = engineBRef.get().topic(TargetHandler.class).push("from-a", "hello-b");
                         crossPushResult.set(res);
+                        sourceDone.countDown();
                         return Decision.success();
                     }
                 }
@@ -255,6 +257,7 @@ class PublicApiPolishTest {
 
                     engineA.topic(SourceHandler.class).push("src-1", "go");
                     assertThat(engineBDone.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(sourceDone.await(5, TimeUnit.SECONDS)).isTrue();
                     // Direct push onto engineB returned a real PushResult (not null staged result)
                     assertThat(crossPushResult.get()).isNotNull();
                     assertThat(engineBReceived.get()).isEqualTo("hello-b");

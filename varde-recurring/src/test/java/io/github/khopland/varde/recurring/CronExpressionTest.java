@@ -116,4 +116,49 @@ class CronExpressionTest {
     private static Instant next(String expression) {
         return CronExpression.parse(expression).nextAfter(SATURDAY, ZoneOffset.UTC);
     }
+
+    @Test
+    void readsNamesOfMonthsAndDays() {
+        assertThat(CronExpression.parse("0 7 * jan,JUL MON-FRI")).isEqualTo(CronExpression.parse("0 7 * 1,7 1-5"));
+        assertThat(CronExpression.parse("0 7 * * sat-sun")).isEqualTo(CronExpression.parse("0 7 * * 0,6"));
+        assertThat(CronExpression.parse("0 7 * * SUN-TUE")).isEqualTo(CronExpression.parse("0 7 * * 0-2"));
+        assertThatThrownBy(() -> CronExpression.parse("0 MON * * *")).hasMessageContaining("MON");
+        assertThatThrownBy(() -> CronExpression.parse("0 7 * * MONDAY")).hasMessageContaining("MONDAY");
+    }
+
+    @Test
+    void readsNicknames() {
+        assertThat(CronExpression.parse("@hourly")).isEqualTo(CronExpression.parse("0 * * * *"));
+        assertThat(CronExpression.parse("@daily")).isEqualTo(CronExpression.parse("0 0 * * *"));
+        assertThat(CronExpression.parse("@midnight")).isEqualTo(CronExpression.parse("0 0 * * *"));
+        assertThat(CronExpression.parse("@weekly")).isEqualTo(CronExpression.parse("0 0 * * 0"));
+        assertThat(CronExpression.parse("@monthly")).isEqualTo(CronExpression.parse("0 0 1 * *"));
+        assertThat(CronExpression.parse("@yearly")).isEqualTo(CronExpression.parse("0 0 1 1 *"));
+        assertThatThrownBy(() -> CronExpression.parse("@reboot")).hasMessageContaining("@reboot");
+    }
+
+    @Test
+    void saysHowToWriteAnExpressionWithSeconds() {
+        assertThatThrownBy(() -> CronExpression.parse("0 0 7 * * 1")).hasMessageContaining("seconds");
+        assertThatThrownBy(() -> CronExpression.parse("0 7 ? * 1")).hasMessageContaining("Write * instead of ?");
+    }
+
+    @Test
+    void aStarWithAStepIsNoRestrictionOfTheDay() {
+        // As in Vixie cron: odd days of the month that are Mondays
+        CronExpression cron = CronExpression.parse("0 0 */2 * 1");
+        assertThat(cron.nextAfter(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC))
+            .isEqualTo(Instant.parse("2026-01-05T00:00:00Z"));
+        assertThat(cron.nextAfter(Instant.parse("2026-01-05T00:00:00Z"), ZoneOffset.UTC))
+            .isEqualTo(Instant.parse("2026-01-19T00:00:00Z"));
+    }
+
+    @Test
+    void repeatsAnHourAlsoWhenTheNextMatchIsFarAway() {
+        ZoneId oslo = ZoneId.of("Europe/Oslo");
+        CronExpression cron = CronExpression.parse("*/30 2 25 10 *"); // 2026-10-25: 02:30 at +2, then 02:00 at +1
+        Instant second = Instant.parse("2026-10-25T00:30:00Z");
+        assertThat(cron.nextAfter(second, oslo)).isEqualTo(Instant.parse("2026-10-25T01:00:00Z"));
+        assertThat(cron.nextAfter(Instant.parse("2026-10-25T01:30:00Z"), oslo)).isEqualTo(Instant.parse("2027-10-25T00:00:00Z"));
+    }
 }

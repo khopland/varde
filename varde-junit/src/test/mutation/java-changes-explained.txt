@@ -62,6 +62,9 @@ IdlePoll.isDue: changed conditional boundary [return at.isPresent() && at.getAsL
 WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();]
 NodeLease.isFenced: changed conditional boundary [&& System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {]
 FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
+IdlePoll.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
+Housekeeper.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
+Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt >= 0) {]
     It makes no difference to anyone whether a time that has just come counts as past.
 
 ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
@@ -71,14 +74,53 @@ ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Bool
     Nobody looks at it.
 
 VardeEngine.announce: removed call to TopicWorker::startOver [worker.startOver();]
+TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
 IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
+Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     The thread ends right after it.
+
+IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
+IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt < 0) {]
+Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
+EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
+    Of two equal times, it doesn't matter which one counts.
+
+Housekeeper.Tick.isFull: changed conditional boundary [return Math.max(promoted, expired) >= BATCH;]
+    What is left is overdue, so the next round then comes after 20 ms instead of at once.
+
+Housekeeper.loop: Replaced long addition with subtraction [long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;]
+Housekeeper.loop: Replaced long addition with subtraction [sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);] #2
+    It then looks a little too early, and again when the task is due.
+
+Housekeeper.purgeBatch: replaced Integer return value with 0 [return outcome;]
+Housekeeper.purgeDeletedTopics: replaced Integer return value with 0 [.set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();]
+    Nobody looks at it: only the number of rows counts.
+
+TopicWorker.stop: removed call to wakeAll [wakeAll();]
+    The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
+
+TopicWorker.wake: Replaced long addition with subtraction [wakeUps++;]
+TopicWorker.wakeAll: Replaced long addition with subtraction [wakeUps++;]
+TopicWorker.wakeAll: Replaced long addition with subtraction [gateWakeUps++;]
+    A slot only looks whether the number is another one than before.
+
+TopicWorker.wakeAll: removed call to ArrayDeque::clear [idle.clear();]
+    Each slot takes itself out when it wakes, and looks again if another wake-up came in between.
+
+TopicWorker.startPoll: replaced long return with 0 [return committer.startPoll();]
+    A poll after task 0 looks at every task, like one from the start. That costs more, and only when claims are slow.
+
+TopicWorker.polled: removed call to Committer::polled [committer.polled(after, found);]
+    The claims then look at all tasks again by themselves, a tenth of a second later, or up to 10 s when claims are slow.
 
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {]
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {] #2
     Only decides about a line in the log, at level INFO.
+
+WakeUpBus.<init>: Replaced long subtraction with addition [private volatile long lastFlush = System.nanoTime() - COALESCE_WINDOW.toNanos();]
+    The node's first notification then goes out up to 20 ms later.
 
 WakeUpBus.scheduleFlush: removed call to AtomicBoolean::set [flushScheduled.set(false); // shutting down; other nodes still poll]
     A scheduler that refuses this flush refuses all later ones too.

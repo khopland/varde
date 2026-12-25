@@ -203,9 +203,8 @@ final class EngineLifecycle {
 
         long id = engine.lease.id;
         // One thread each for heartbeats, deadlines and notifications, so that none waits for another
-        ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(3,
+        ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(3,
             Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
-        timers.setRemoveOnCancelPolicy(true);
         scheduler = timers;
         bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
             config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
@@ -222,8 +221,7 @@ final class EngineLifecycle {
             return;
         }
         var _ = timers.scheduleAtFixedRate(engine.lease::heartbeat, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
-        long deadlineMs = workerTopics.values().stream()
-            .mapToLong(o -> Math.clamp(firstLimit(o).toMillis() / 20, 5L, 250L)).min().orElse(250L);
+        long deadlineMs = deadlineSweepMs(workerTopics.values());
         var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
         long flushMs = FailureLog.INTERVAL.toMillis();
         var _ = timers.scheduleWithFixedDelay(engine.failures::flush, flushMs, flushMs, TimeUnit.MILLISECONDS);
@@ -259,6 +257,11 @@ final class EngineLifecycle {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** How often to look for tasks that run too long: a twentieth of the shortest limit, within reason. */
+    static long deadlineSweepMs(Collection<TopicOptions> topics) {
+        return topics.stream().mapToLong(o -> Math.clamp(firstLimit(o).toMillis() / 20, 5L, 250L)).min().orElse(250L);
     }
 
     /** The batch deadline, or the execution timeout if that is shorter. */

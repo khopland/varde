@@ -14,6 +14,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.lang.reflect.Proxy;
@@ -22,6 +23,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -128,11 +131,19 @@ class EngineLifecycleTest {
     @Test
     void aNodeCanStartAgainAfterItWasClosed() throws Exception {
         List<String> events = new ArrayList<>();
+        AtomicBoolean adds = new AtomicBoolean(true);
         AtomicReference<ExtensionContext> context = new AtomicReference<>();
         TopicExtension keeps = new TopicExtension() {
             @Override
             public String name() {
                 return "keeps";
+            }
+
+            @Override
+            public void onBeforeStart(InternalTopicRegistrar registrar) {
+                if (adds.getAndSet(false)) {
+                    registrar.register(topic("only once"));
+                }
             }
 
             @Override
@@ -145,6 +156,8 @@ class EngineLifecycleTest {
         for (int run = 0; run < 2; run++) {
             varde.start();
             assertThat(varde.isLifecycleActive()).isTrue();
+            assertThat(varde.registeredTopicNames()).containsExactlyInAnyOrder(run == 0 ? new String[] {"again", "only once"} : new String[] {"again"});
+            assertThat(varde.workers).as("none is left of the first run").hasSize(run == 0 ? 2 : 1);
             assertThat(varde.usesDirectListenConnection()).isFalse();
             assertThat(context.get().schema()).isEqualTo("varde");
             assertThat(context.get().nodeId()).isEqualTo(varde.nodeId());
@@ -203,13 +216,60 @@ class EngineLifecycleTest {
             varde.close();
             assertThat(varde.isForcedStop()).isTrue();
             assertThat(log.lines("Some handlers ignored the interrupt of a forced shutdown")).hasSize(1);
+            varde.admin().topic("stubborn").pause(); // so that it does not run again, and is not known for that
             varde.start();
+            assertThat(varde.activeTasks).as("the new run knows nothing of it").isEmpty();
             assertThat(varde.isForcedStop()).isFalse();
             assertThat(varde.workers.get(varde.topicIds.get("stubborn"))).isNotSameAs(old);
             go.countDown();
             TestDb.await(() -> !old.isBusy());
             assertThat(old.nextPoll()).as("when it looks for tasks next").isEmpty();
         }
+    }
+
+    /** They get a second for what they do, and are interrupted if that takes longer. */
+    @Test
+    void theLoopsOfANodeEndWithIt() throws Exception {
+        Set<String> stuck = ConcurrentHashMap.newKeySet();
+        Set<String> interrupted = ConcurrentHashMap.newKeySet();
+        JdbcProbe probe = new JdbcProbe();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .internalTopic(InternalTopic.of("loops", TestDb.STRING, TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build(),
+                    _ -> Decision.success())).build()) {
+            varde.start();
+            probe.before = _ -> {
+                String name = Thread.currentThread().getName().replaceFirst("-\\d+$", "");
+                if (name.equals("varde-housekeeper") || name.equals("varde-idle-poll")) {
+                    stuck.add(name);
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException e) {
+                        interrupted.add(name);
+                        throw new SQLException("interrupted", e);
+                    }
+                }
+            };
+            varde.housekeeper.dueIn(Duration.ZERO);
+            TestDb.await(() -> stuck.size() == 2);
+            varde.close();
+            TestDb.await(() -> interrupted.equals(stuck));
+        }
+    }
+
+    @Test
+    void theShortestLimitDecidesHowOftenDeadlinesAreLookedAt() {
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of())).isEqualTo(250);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(2_000, null)))).isEqualTo(100);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(2_000, 1_000)))).isEqualTo(50);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(2_000, 3_000)))).isEqualTo(100);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(60_000, null), limits(1_000, null)))).isEqualTo(50);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(60_000, null)))).as("at least this often").isEqualTo(250);
+        assertThat(EngineLifecycle.deadlineSweepMs(List.of(limits(10, null)))).as("at most this often").isEqualTo(5);
+    }
+
+    private static TopicOptions limits(long batchDeadlineMs, @Nullable Integer timeoutMs) {
+        TopicOptions.Builder options = TopicOptions.builder().batchDeadline(Duration.ofMillis(batchDeadlineMs));
+        return (timeoutMs == null ? options : options.executionTimeout(Duration.ofMillis(timeoutMs))).build();
     }
 
     @Test

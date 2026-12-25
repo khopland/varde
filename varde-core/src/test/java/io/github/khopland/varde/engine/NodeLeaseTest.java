@@ -97,6 +97,9 @@ class NodeLeaseTest {
             assertThat(log.lines("Varde node " + id + " is FENCED", "no heartbeat succeeded for almost its whole lease")).hasSize(1);
 
             pushWithSql("meanwhile");
+            varde.wakeAll();
+            TestDb.await(() -> !worker(varde).isBusy());
+            assertThat(ran).as("it may not claim").isEmpty();
             varde.lease.heartbeat();
             assertRuns("meanwhile");
             assertThat(varde.nodeId()).isEqualTo(id);
@@ -142,6 +145,7 @@ class NodeLeaseTest {
     void aHeartbeatLearnsHowTheTopicIsOrdered() throws Exception {
         try (VardeEngine varde = node(true)) {
             assertThat(worker(varde).ordering).isEqualTo(Ordering.FIFO.code());
+            assertThat(worker(varde).laneBlocking).isFalse();
             TestDb.update(ds, "UPDATE varde.topic SET settings = settings || '{\"ordering\": \"SINGULAR\", \"lane_blocking\": \"ON_DEAD_LETTER\"}' WHERE name = 'mail'");
             varde.lease.heartbeat();
             assertThat(worker(varde).ordering).isEqualTo(Ordering.SINGULAR.code());

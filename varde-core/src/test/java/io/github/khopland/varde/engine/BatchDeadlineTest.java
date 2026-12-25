@@ -42,6 +42,26 @@ class BatchDeadlineTest {
     }
 
     @Test
+    void anExecutionTimeoutThatIsShorterComesFirst() {
+        BatchDeadline capped = new BatchDeadline(Duration.ofSeconds(10), Duration.ofSeconds(3), InstantSource.fixed(NOW), () -> nanos);
+        assertThat(capped.remainingNanos()).isEqualTo(3_000_000_000L);
+        assertThat(capped.isTimeout()).isTrue();
+        assertThat(capped.extend(Duration.ofSeconds(4))).isEqualTo(NOW.plusSeconds(3));
+        assertThat(capped.extended()).isFalse();
+    }
+
+    @Test
+    void anExecutionTimeoutThatIsLongerCapsExtensions() {
+        BatchDeadline capped = new BatchDeadline(Duration.ofSeconds(10), Duration.ofSeconds(20), InstantSource.fixed(NOW), () -> nanos);
+        assertThat(capped.remainingNanos()).isEqualTo(10_000_000_000L);
+        assertThat(capped.isTimeout()).isFalse();
+        assertThat(capped.extend(Duration.ofSeconds(15))).isEqualTo(NOW.plusSeconds(15));
+        assertThat(capped.isTimeout()).isFalse();
+        assertThat(capped.extend(Duration.ofSeconds(30))).isEqualTo(NOW.plusSeconds(20));
+        assertThat(capped.isTimeout()).isTrue();
+    }
+
+    @Test
     void staysPassed() {
         nanos += 10_000_000_000L;
         assertThat(deadline.pass()).isTrue();

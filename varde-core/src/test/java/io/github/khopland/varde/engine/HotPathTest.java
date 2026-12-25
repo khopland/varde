@@ -194,6 +194,33 @@ class HotPathTest {
         }
     }
 
+    /** The same when the claim came along with a commit. */
+    @Test
+    void aTaskThatWasClaimedWithACommitWhoseAnswerGotLostIsPutBack() throws Exception {
+        String topic = "lost-with-commit";
+        TopicOptions options = options(1, 1).build();
+        TestDb.seed(ds, topic, options, "first", "second");
+        AtomicInteger claims = new AtomicInteger();
+        probe.after = sql -> {
+            if (isClaim(sql) && claims.incrementAndGet() == 2) {
+                throw new SQLException("connection reset", "08006");
+            }
+        };
+        Set<String> handled = ConcurrentHashMap.newKeySet();
+        try (VardeEngine varde = (VardeEngine) engine(topic, options, task -> {
+            handled.add(task.identifier());
+            return Decision.success();
+        })) {
+            varde.start();
+            TopicWorker<?> worker = varde.workers.values().iterator().next();
+            TestDb.await(() -> claims.get() >= 2 && !worker.isBusy());
+            assertThat(handled).containsExactly("first");
+            varde.lease.heartbeat();
+            varde.lease.heartbeat();
+            TestDb.await(() -> handled.contains("second") && left(topic) == 0);
+        }
+    }
+
     @Test
     void aClaimThatGetsLostWhileTheNodeLooksForLostOnesIsPutBack() throws Exception {
         assertThat(heartbeatsUntilALostClaimIsPutBack("lost-meanwhile")).as("one that misses it, and two that see it").isEqualTo(3);

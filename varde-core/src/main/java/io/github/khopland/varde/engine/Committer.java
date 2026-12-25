@@ -44,12 +44,18 @@ final class Committer<T> {
     // Guarded by lock
     private int roundTrips;
     private final ArrayDeque<Request<T>> waiting = new ArrayDeque<>();
-    private final FifoCursor fifoCursor = new FifoCursor();
-    private final KeyedCursor keyedCursor = new KeyedCursor();
+    private final FifoCursor fifoCursor;
+    private final KeyedCursor keyedCursor;
 
     Committer(VardeEngine engine, TopicWorker<T> worker) {
+        this(engine, worker, new FifoCursor(), new KeyedCursor());
+    }
+
+    Committer(VardeEngine engine, TopicWorker<T> worker, FifoCursor fifoCursor, KeyedCursor keyedCursor) {
         this.engine = engine;
         this.worker = worker;
+        this.fifoCursor = fifoCursor;
+        this.keyedCursor = keyedCursor;
     }
 
     /** {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some. */
@@ -403,7 +409,7 @@ final class Committer<T> {
             }
         }
         return new Decided(task.row.claim(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
-            trace, delay, kind == 1 && detail == null && task.row.lean());
+            trace, delay, kind == 1 && task.row.lean());
     }
 
     /** Throws for a task that is no longer ours, so that the others commit one by one without this one's writes. */

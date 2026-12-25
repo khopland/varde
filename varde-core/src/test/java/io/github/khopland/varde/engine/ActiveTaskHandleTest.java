@@ -11,6 +11,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import java.time.Duration;
@@ -119,6 +120,32 @@ class ActiveTaskHandleTest {
         assertThat(new ActiveTaskHandle<>(engine, "mail", row, 7, null,
             new BatchDeadline(Duration.ofNanos(10), null, InstantSource.fixed(NOW), nanos::get)).row.payload()).isNull();
         assertThat(row.payload()).hasSize(10);
+    }
+
+    @Test
+    void whatItSaysAboutItsProgressMayBeAnything() {
+        ActiveTaskHandle<String> task = task(1, Map.of());
+        assertThat(task.progress()).isNull();
+        task.reportProgress(10, null);
+        assertThat(task.progress()).extracting(TaskProgress::percent, TaskProgress::detail).containsExactly(10, null);
+        task.reportProgress(20, "a\0b" + "c".repeat(ActiveTaskHandle.MAX_PROGRESS_DETAIL));
+        assertThat(task.progress()).extracting(TaskProgress::percent, TaskProgress::detail)
+            .containsExactly(20, "a b" + "c".repeat(ActiveTaskHandle.MAX_PROGRESS_DETAIL - 3));
+    }
+
+    @Test
+    void aHeartbeatSendsTheProgressOfSomeTasks() {
+        assertThat(engine.lease.progress(7)).isNull();
+        try {
+            for (int id = 1; id <= 1_001; id++) {
+                ActiveTaskHandle<String> task = task(id, Map.of());
+                task.reportProgress(10, null);
+                engine.activeTasks.put((long) id, task);
+            }
+            assertThat(engine.lease.progress(7)).satisfies(json -> assertThat(json.split("\"p\":10", -1)).hasSize(1_001));
+        } finally {
+            engine.activeTasks.clear();
+        }
     }
 
     // ---- interrupts ----

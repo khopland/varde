@@ -12,7 +12,9 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -266,6 +268,25 @@ class TopicWorkerTest {
         }
     }
 
+    @Test
+    void aBatchOfOneThatReportsTheInterruptOfACancelRequest() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        try (VardeEngine varde = start(node(InternalTopic.batch("cancelled-one", TestDb.STRING, options(o -> o), tasks -> {
+            running.countDown();
+            try {
+                awaitInterrupt();
+            } catch (InterruptedException e) {
+                return Map.of(tasks.getFirst().id(), Decision.retry(e));
+            }
+            return Map.of();
+        })))) {
+            long id = push(varde, "cancelled-one", "k");
+            assertThat(running.await(20, TimeUnit.SECONDS)).isTrue();
+            varde.activeTasks.get(id).requestCancel();
+            assertThat(next()).isInstanceOf(TaskEvent.Cancelled.class);
+        }
+    }
+
     /** A batch handler reports an interrupt for each task, and only the deadline makes it one of those. */
     @Test
     void aBatchThatReportsTheInterruptOfItsDeadline() throws Exception {
@@ -405,6 +426,67 @@ class TopicWorkerTest {
         }
     }
 
+    /** The database may still take the commit, but another node may already be about to run the task again. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void whatFinishesAfterTheLeaseWasLostIsNotCommitted(boolean rejoined) throws Exception {
+        String topic = "lease-lost-" + rejoined;
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        TestDb.seed(ds, topic, options(o -> o), topic);
+        String row = "FROM varde.run_queue WHERE identifier = '" + topic + "'";
+        try (VardeEngine varde = (VardeEngine) node(InternalTopic.of(topic, TestDb.STRING, options(o -> o), _ -> {
+            if (rejoined) {
+                newLease(ref.get());
+            } else {
+                ref.get().lease.fenced = true;
+            }
+            return Decision.success();
+        })).heartbeatInterval(HOUR).nodeLease(Duration.ofHours(3)).build()) {
+            ref.set(varde);
+            varde.start();
+            assertThat(next()).isInstanceOfSatisfying(TaskEvent.LostClaim.class,
+                lost -> assertThat(lost.cause()).hasMessageContaining("before it could commit"));
+            assertThat(TestDb.query(ds, "SELECT count(*) " + row + " AND node_id IS NOT NULL")).isEqualTo(1);
+        }
+        TestDb.update(ds, "DELETE " + row);
+    }
+
+    private static void newLease(VardeEngine varde) {
+        varde.lease.lock.lock(); // no heartbeat meanwhile
+        try {
+            varde.lease.register(true);
+        } finally {
+            varde.lease.lock.unlock();
+        }
+    }
+
+    /** Between the claim and the handler, the node may lose its lease, and another node may finish the task. */
+    @Test
+    void whatWasClaimedUnderAnOldIdIsForgotten() throws Exception {
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        AtomicBoolean once = new AtomicBoolean(true);
+        JdbcProbe probe = new JdbcProbe();
+        String row = "FROM varde.run_queue WHERE identifier = 'elsewhere'";
+        probe.after = sql -> {
+            if (HotPathTest.isClaim(sql) && TestDb.query(ds, "SELECT count(*) " + row + " AND node_id IS NOT NULL") == 1
+                    && once.getAndSet(false)) {
+                TestDb.update(ds, "DELETE " + row);
+                newLease(ref.get());
+            }
+        };
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .observer(observer).heartbeatInterval(HOUR).nodeLease(Duration.ofHours(3))
+                .internalTopic(InternalTopic.of("forgotten", TestDb.STRING, options(o -> o), _ -> Decision.success())).build()) {
+            ref.set(varde);
+            varde.start();
+            long lost = push(varde, "forgotten", "elsewhere");
+            TestDb.await(() -> !once.get());
+            long later = push(varde, "forgotten", "later");
+            assertThat(next().run().taskId()).isEqualTo(later);
+            assertThat(varde.activeTasks).doesNotContainKey(lost);
+        }
+    }
+
     /** Between the claim and the handler, the node may lose its lease. */
     @Test
     void whatWasClaimedUnderAnOldIdIsGivenBack() throws Exception {
@@ -416,12 +498,7 @@ class TopicWorkerTest {
         probe.after = sql -> {
             if (HotPathTest.isClaim(sql) && once.getAndSet(false)) {
                 running.set((int) TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE node_id = " + ref.get().nodeId()));
-                ref.get().lease.lock.lock(); // no heartbeat meanwhile
-                try {
-                    ref.get().lease.register(true);
-                } finally {
-                    ref.get().lease.lock.unlock();
-                }
+                newLease(ref.get());
             }
         };
         try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
@@ -473,6 +550,34 @@ class TopicWorkerTest {
         closer.get().join(Duration.ofSeconds(20));
         assertThat(outcomes).isEmpty();
         TestDb.update(ds, "DELETE " + second);
+    }
+
+    /** A gate that lets through less than there is room for is asked again at once, not when a task has finished. */
+    @Test
+    void aSlotFillsUpThroughAGateThatLetsOneTaskInAtATime() throws Exception {
+        int tasks = 3;
+        TopicOptions options = options(o -> o.concurrency(tasks).batchSize(tasks).pollInterval(HOUR));
+        TestDb.seed(ds, "narrow", options, "a", "b", "c");
+        CountDownLatch together = new CountDownLatch(tasks);
+        TopicExtension narrow = new TopicExtension() {
+            @Override
+            public String name() {
+                return "narrow";
+            }
+
+            @Override
+            public ClaimGate claimGate(String topic, TopicOptions topicOptions) {
+                return max -> ClaimGate.ClaimPermit.allow(Math.min(max, 1));
+            }
+        };
+        try (VardeEngine _ = start(node(InternalTopic.of("narrow", TestDb.STRING, options, _ -> {
+            together.countDown();
+            return together.await(20, TimeUnit.SECONDS) ? Decision.success() : Decision.deadLetter(new IllegalStateException("alone"));
+        })).extension(narrow))) {
+            for (int i = 0; i < tasks; i++) {
+                assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            }
+        }
     }
 
     @Test

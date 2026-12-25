@@ -60,7 +60,11 @@ EngineHealth.check: changed conditional boundary [if (maxIdle != null && oldest 
 EngineTx.retrying: changed conditional boundary [&& System.nanoTime() - start < outage.toNanos();]
 IdlePoll.isDue: changed conditional boundary [return at.isPresent() && at.getAsLong() - now <= 0;]
 WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();]
+NodeLease.isFenced: changed conditional boundary [&& System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {]
 FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
+IdlePoll.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
+Housekeeper.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
+Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt >= 0) {]
     It makes no difference to anyone whether a time that has just come counts as past.
 
 ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
@@ -70,14 +74,95 @@ ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Bool
     Nobody looks at it.
 
 VardeEngine.announce: removed call to TopicWorker::startOver [worker.startOver();]
+TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
+Committer.commit: removed call to Committer::startOver [startOver();]
+Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {]
+Committer.isReadyAgain: replaced boolean return with false [return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
 IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
+Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     The thread ends right after it.
+
+IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
+IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt < 0) {]
+Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
+EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
+BatchDeadline.<init>: changed conditional boundary [if (timeout != null && at - hardAt > 0) {]
+BatchDeadline.extend: changed conditional boundary [if (timeout != null && wanted - hardAt > 0) {]
+    Of two equal times, it doesn't matter which one counts.
+
+Housekeeper.Tick.isFull: changed conditional boundary [return Math.max(promoted, expired) >= BATCH;]
+    What is left is overdue, so the next round then comes after 20 ms instead of at once.
+
+Housekeeper.loop: Replaced long addition with subtraction [long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;]
+Housekeeper.loop: Replaced long addition with subtraction [sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);] #2
+    It then looks a little too early, and again when the task is due.
+
+Housekeeper.purgeBatch: replaced Integer return value with 0 [return outcome;]
+Housekeeper.purgeDeletedTopics: replaced Integer return value with 0 [.set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();]
+    Nobody looks at it: only the number of rows counts.
+
+Committer.commit: changed conditional boundary [if (limit > 0 && hooks.isEmpty() && !isTransactional(done)) {]
+    A claim of no tasks finds none.
+
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);]
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);] #2
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(failure);]
+    When the JVM runs out of memory, the commit is then tried again, or given up. Either way the task runs again if nothing
+    was committed, and that uses up no attempt.
+
+Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
+Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
+    These run only if taking the next request out of the queue fails, which it doesn't.
+
+TopicWorker.Slot.turn: changed conditional boundary [if (!isStopping() && free > 0 && (contexts.isEmpty() || free == capacity)) {]
+    A slot that is full waits until a task has finished, so a round always starts with room.
+
+TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEmpty()) {]
+TopicWorker.Slot.turn: changed conditional boundary [boolean more = limit > 0 && !turn.drained();]
+    A turn that commits nothing and claims nothing does nothing, and never says that more is left.
+
+TopicWorker.Slot.run: removed call to ReentrantLock::lock [lock.lock();]
+    The slot is done: it says so all the same, and the exception from unlock() ends a thread that was about to end.
+
+TopicWorker.Slot.unreadable: changed conditional boundary [if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {]
+    A task that is exactly that old may wait once more or not. The limit is a round number.
+
+TopicWorker.Slot.openContexts: replaced boolean return with true [return true;]
+TopicWorker.Slot.openContexts: replaced boolean return with false [return false;]
+    That is what it returns.
+
+TopicWorker.Slot.openContexts: removed call to List::forEach [tasks.forEach(ActiveTaskHandle::detach);]
+    The handlers, or applyContexts if there is nothing to run, attach their own thread right after this, and detach it. Only
+    an interrupt in the moment between would reach the slot.
+
+TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
+    The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
+
+TopicWorker.wake: Replaced long addition with subtraction [wakeUps++;]
+TopicWorker.wakeAll: Replaced long addition with subtraction [wakeUps++;]
+TopicWorker.wakeAll: Replaced long addition with subtraction [gateWakeUps++;]
+    A slot only looks whether the number is another one than before.
+
+TopicWorker.wakeAll: removed call to ArrayDeque::clear [idle.clear();]
+    Each slot takes itself out when it wakes, and looks again if another wake-up came in between.
+
+TopicWorker.startPoll: replaced long return with 0 [return committer.startPoll();]
+    A poll after task 0 looks at every task, like one from the start. That costs more, and only when claims are slow.
+
+TopicWorker.polled: removed call to Committer::polled [committer.polled(after, found);]
+    The claims then look at all tasks again by themselves, a tenth of a second later, or up to 10 s when claims are slow.
+
+NodeLease.stop: changed conditional boundary [if (id > 0) {]
+    A node that runs no tasks has id 0. It then ends the lease of a node that isn't there, and puts back none of its tasks.
 
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {]
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {] #2
     Only decides about a line in the log, at level INFO.
+
+WakeUpBus.<init>: Replaced long subtraction with addition [private volatile long lastFlush = System.nanoTime() - COALESCE_WINDOW.toNanos();]
+    The node's first notification then goes out up to 20 ms later.
 
 WakeUpBus.scheduleFlush: removed call to AtomicBoolean::set [flushScheduled.set(false); // shutting down; other nodes still poll]
     A scheduler that refuses this flush refuses all later ones too.
@@ -101,3 +186,33 @@ EngineAdmin.counts: replaced Long return value with 0L [.merge(Outcome.fromCode(
 
 EngineBatches.cancel: removed call to EngineBatches::requestCancel [requestCancel(conn, batchId);]
     The second call, once the batch takes no more members, asks the same tasks. The first only tells them a little sooner.
+
+EngineAdmin.OneTopic.queuedTasks: replaced boolean return with true [.filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());]
+    Then it asks about tasks that don't run as well. No node runs them, so it finds nothing about them.
+
+EngineDiagnosis.cleanup: changed conditional boundary [if (blocker.hidden && blocker.transactions < limits.manyTransactions) {]
+    It makes no difference to anyone whether the last of 500,000 transactions counts.
+
+EngineDiagnosis.run: removed call to Thread::interrupt [thread.interrupt(); // gives its connection back to the pool, as a broken one if it is in the middle of a query]
+    The checks then end by themselves a little later, as each statement has a timeout.
+
+ActiveTaskHandle.reportProgress: changed conditional boundary [if (text.length() > MAX_PROGRESS_DETAIL) {]
+    A text of just that length stays whole when it is cut to it.
+
+FailureLog.format: changed conditional boundary [if (seconds < 9.95) {]
+    Rounded to one digit or to none, 9.95 is 10 s either way.
+
+PushPath.push: changed conditional boundary [boolean pipelined = prepared.items.size() <= CHUNK && engine.topicIds.containsKey(topic)]
+    A push of exactly one full chunk then takes a transaction of its own, which costs round trips but writes the same.
+
+PushPath.writeChunks: changed conditional boundary [for (int from = 0; from < items.size(); from += CHUNK) {]
+    A chunk without tasks writes nothing.
+
+PushPath.announce: changed conditional boundary [if (item.delayMicros() != null && (delay == null || item.delayMicros() < delay)) {]
+    Of two equal delays, it doesn't matter which one counts.
+
+PushPath.announce: Replaced long multiplication with division [engine.housekeeper.dueIn(Duration.ofNanos(delay * 1_000L));]
+    The housekeeper then looks too early, and learns from the database when the next task is due.
+
+TaskStore.commit: replaced boolean return with true [List<Decided> others = decisions.stream().filter(d -> !d.lean).toList();]
+    Then it settles the tasks as well that it has just completed. They are gone by then, so that changes nothing.

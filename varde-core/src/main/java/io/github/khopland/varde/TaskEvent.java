@@ -66,7 +66,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         }
     }
 
-    /** A task row was inserted, coalesced into an existing row, or deduplicated. */
+    /** A push has committed: its task was inserted, coalesced into an existing row, or deduplicated. */
     record Pushed(
         String topic,
         long taskId,

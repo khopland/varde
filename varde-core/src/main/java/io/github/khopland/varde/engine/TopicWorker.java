@@ -703,7 +703,8 @@ final class TopicWorker<T> {
                     running.remove(task);
                     finished.add(task);
                 }
-                if (running.isEmpty() || finished.size() == tasks.size() || System.nanoTime() - graceUntil >= 0) {
+                // Once one has finished, the slot waits for the others no longer than until graceUntil, by itself
+                if (running.isEmpty() || finished.size() == tasks.size()) {
                     changed.signal();
                 }
             } finally {

@@ -47,6 +47,8 @@ class DiagnoseTest {
 
     private static final TopicOptions DEFAULTS = TopicOptions.defaults();
     /** Takes a transaction for forgotten after a while that no other in these tests lasts, or when 20 others have begun. */
+    /** At least the second that {@link #IMPATIENT} allows, and more on a busy machine. */
+    private static final String OPEN_FOR_A_WHILE = "has had a transaction open for [1-9]\\d*(\\.\\d)? s";
     private static final EngineDiagnosis.Limits IMPATIENT = new EngineDiagnosis.Limits(Duration.ofSeconds(10), Duration.ofSeconds(1), 20);
 
     private static final AtomicInteger ROLES = new AtomicInteger();
@@ -226,6 +228,9 @@ class DiagnoseTest {
             Finding finding = only(varde);
             assertThat(finding.problem()).isEqualTo(Problem.GATE);
             assertThat(finding.message()).contains("such as a rate limit");
+            long urgent = seed("mail", DEFAULTS, "b");
+            TestDb.update(ds, "UPDATE varde.run_queue SET priority = 1 WHERE task_id = " + urgent);
+            assertThat(only(varde).problem()).as("that another task goes first matters less").isEqualTo(Problem.GATE);
         }
         TopicOptions keyed = TopicOptions.builder().ordering(Ordering.SINGULAR).build();
         try (VardeEngine varde = started(gated, keyed, "stock")) {
@@ -234,7 +239,7 @@ class DiagnoseTest {
             long urgent = seed("stock", keyed, "a");
             TestDb.update(ds, "UPDATE varde.run_queue SET priority = 1 WHERE task_id = " + urgent);
             TestDb.await(() -> varde.testHooks().claimGateDeferDelay("stock").isPresent());
-            assertThat(diagnose(varde)).filteredOn(f -> "stock".equals(f.topic())).as("that another task goes first matters less")
+            assertThat(diagnose(varde)).filteredOn(f -> "stock".equals(f.topic())).as("nor one of the same key")
                 .extracting(Finding::problem).containsExactly(Problem.GATE);
         }
     }
@@ -381,7 +386,8 @@ class DiagnoseTest {
             try (VardeEngine varde = started(DEFAULTS, "mail")) {
                 Finding finding = only(soon(varde));
                 assertThat(finding.problem()).isEqualTo(Problem.CLEANUP_BLOCKED);
-                assertThat(finding.message()).startsWith("Session " + pid(forgotten) + " (user postgres, report) has had a transaction open for 1")
+                assertThat(finding.message()).startsWith("Session " + pid(forgotten) + " (user postgres, report) has had a transaction open for ")
+                    .containsPattern(OPEN_FOR_A_WHILE)
                     .contains(", and is idle in transaction now. ");
                 assertThat(diagnose(varde)).as("not for five minutes yet").isEmpty();
                 assertThat(finding.advice()).contains("pg_terminate_backend(" + pid(forgotten) + ")", "idle_in_transaction_session_timeout");
@@ -503,6 +509,8 @@ class DiagnoseTest {
             Finding hidden = only(varde);
             assertThat(hidden.problem()).isEqualTo(Problem.NOT_CHECKED);
             assertThat(hidden.message()).startsWith("The database user " + own.getUsername() + " may not see what ")
+                .containsPattern("see what ([2-9]|\\d\\d+) sessions of other users do")
+                .containsPattern("since which (1 transaction has begun|(0|[2-9]|\\d\\d+) transactions have begun)$")
                 .contains("The oldest is that of session " + pid(forgotten) + " (user postgres, report), since which ");
             assertThat(hidden.advice()).contains("GRANT pg_read_all_stats TO " + own.getUsername());
 
@@ -514,7 +522,7 @@ class DiagnoseTest {
 
             TestDb.update(ds, "GRANT pg_read_all_stats TO " + own.getUsername());
             assertThat(diagnose(varde)).as("it sees that this has not been open for long").isEmpty();
-            assertThat(only(soon(varde)).message()).contains("has had a transaction open for 1");
+            assertThat(only(soon(varde)).message()).containsPattern(OPEN_FOR_A_WHILE);
         }
     }
 
@@ -640,6 +648,10 @@ class DiagnoseTest {
         assertThat(only(varde).problem()).isEqualTo(Problem.NODE_DOWN);
         assertThat(only(varde).message()).isEqualTo("This node has stopped, so it runs no tasks");
         assertThat(only((VardeEngine) builder().build()).message()).isEqualTo("This node has not been started, so it runs no tasks");
+        seed("mail", DEFAULTS, "a");
+        age("2 minutes");
+        assertThat(diagnose(varde)).as("what holds back the most comes first").extracting(Finding::problem)
+            .containsExactly(Problem.NODE_DOWN, Problem.NO_NODE);
     }
 
     @Test

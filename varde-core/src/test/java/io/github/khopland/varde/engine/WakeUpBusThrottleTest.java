@@ -15,8 +15,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
@@ -98,6 +102,32 @@ class WakeUpBusThrottleTest {
         }
         TestDb.await(() -> new HashSet<>(topics()).size() == 32_000);
         assertThat(topics()).as("each announcement once").hasSize(32_000);
+    }
+
+    @Test
+    void whatIsAnnouncedWhileAFlushWaitsForTheDatabaseGoesOutNext() throws Exception {
+        AtomicReference<WakeUpBus> itself = new AtomicReference<>();
+        AtomicBoolean first = new AtomicBoolean(true);
+        DataSource slow = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, method, args) -> {
+            if (first.getAndSet(false)) {
+                itself.get().announce(2, false);
+            }
+            return method.invoke(ds, args);
+        });
+        itself.set(new WakeUpBus(slow, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { }));
+        itself.get().announce(1, false);
+        TestDb.await(() -> topics().equals(List.of("1", "2")));
+    }
+
+    /** Postgres refuses a payload of 8,000 bytes, and then nobody would hear of any of these topics. */
+    @Test
+    void aPayloadIsNeverTooLong() throws Exception {
+        CountDownLatch announced = new CountDownLatch(1);
+        var _ = scheduler.submit(() -> announced.await(20, TimeUnit.SECONDS));
+        IntStream.range(10_000, 13_000).forEach(id -> bus.announce(id, false));
+        announced.countDown();
+        TestDb.await(() -> topics().size() == 3_000);
+        assertThat(payloads).hasSize(3).allSatisfy(payload -> assertThat(payload).hasSizeLessThan(7_500));
     }
 
     @Test

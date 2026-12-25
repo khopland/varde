@@ -50,9 +50,10 @@ class LeftServersTest {
         assertThat(servers.failedStarts()).isEqualTo(1);
     }
 
+    /** Their ids, which are in the second column on both Linux and macOS. */
     private static List<String> segments() throws Exception {
         Process ipcs = new ProcessBuilder("ipcs", "-m").start();
         return new String(ipcs.getInputStream().readAllBytes(), StandardCharsets.UTF_8).lines()
-            .flatMap(line -> Stream.of(line.split("\\s+"))).toList();
+            .map(line -> line.split("\\s+")).filter(columns -> columns.length > 2).map(columns -> columns[1]).toList();
     }
 }

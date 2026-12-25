@@ -16,7 +16,9 @@ claim/singular_free: ELSE pg_try_advisory_xact_lock([1001 -> 1002], hashtext(h.l
 
 claim/fair: SELECT :cursor::text COLLATE "C", [0 -> 1]::smallint, 0::bigint, 0, 0, 0 FROM ctx
 claim/fair: SELECT :cursor::text COLLATE "C", 0::smallint, [0 -> 1]::bigint, 0, 0, 0 FROM ctx
-    The first row of the walk only says where to start. Nobody reads its priority and task, and candidate leaves it out.
+claim/fair: SELECT :cursor::text COLLATE "C", 0::smallint, 0::bigint, [0 -> 1], 0, 0 FROM ctx
+    The first row of the walk only says where to start. Nobody reads its priority, task and running tasks, and candidate leaves
+    it out.
 
 claim/fair: WHEN [k.active < ctx.cap -> true] THEN pg_try_advisory_xact_lock(1001, hashtext(k.lane_key) # :topic::int) END AS free
 claim/fair: WHEN k.active [< -> <=] ctx.cap THEN pg_try_advisory_xact_lock(1001, hashtext(k.lane_key) # :topic::int) END AS free
@@ -51,6 +53,10 @@ claim/ready_topics: AND q.task_id - (q.priority::bigint << 47) [< -> <=] (p.curs
 claim/fair: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true]
 claim/singular: WHERE q.topic_id = :topic::int AND q.stage = 0 AND [q.lane_key IS NOT NULL -> true]
     The next condition, q.lane_key > w.lane_key, leaves out NULL as well.
+
+claim/singular: AND [q.stage = 0 -> true]
+    It guards against a claim that takes the task between the walk and the lock. Postgres does so itself since it checks the ctid
+    again after the lock, but only from the releases of November 2025 on, such as 17.7. Older ones need the condition.
 
 claim/singular_free: OR (b.stage = 2 AND (b.priority > h.priority OR (b.priority = h.priority AND b.task_id [< -> <=] h.task_id)))
     b waits for a retry and h is ready, so they are never the same task.

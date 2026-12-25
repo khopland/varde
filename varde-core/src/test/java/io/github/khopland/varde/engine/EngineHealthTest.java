@@ -103,14 +103,17 @@ class EngineHealthTest {
     void aTopicFailsTooOften() throws Exception {
         for (Retention retention : List.of(Retention.none(), Retention.allOutcomes(Duration.ofDays(1)))) {
             String topic = retention.equals(Retention.none()) ? "forgets" : "remembers";
-            TopicHealthPolicy policy = TopicHealthPolicy.builder().maxFailureRate(0.25).minSamples(4).build();
+            TopicHealthPolicy policy = TopicHealthPolicy.builder().maxFailureRate(0.25).minSamples(3).build();
             try (VardeEngine varde = (VardeEngine) node().internalTopic(InternalTopic.of(topic, TestDb.STRING,
                     TopicOptions.builder().healthPolicy(policy).retention(retention).pollInterval(Duration.ofMillis(20)).build(),
                     task -> task.identifier().startsWith("bad") ? Decision.deadLetter(new IllegalStateException("no")) : Decision.success()))
                     .build()) {
                 varde.start();
-                run(varde, topic, "ok1", "ok2", "bad1");
+                run(varde, topic, "ok1", "bad1");
                 assertThat(issues(varde, IssueKind.FAILURE_RATE)).as("too few to say").isEmpty();
+                run(varde, topic, "ok2");
+                assertThat(issues(varde, IssueKind.FAILURE_RATE)).as("just enough")
+                    .containsExactly(topic + ": failure rate 33.3% (1/3) exceeds max 25.0%");
                 run(varde, topic, "ok3");
                 assertThat(issues(varde, IssueKind.FAILURE_RATE)).as("just at the limit").isEmpty();
                 run(varde, topic, "bad2");

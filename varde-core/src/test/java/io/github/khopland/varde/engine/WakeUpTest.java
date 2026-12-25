@@ -254,12 +254,21 @@ class WakeUpTest {
                 pushWithSql("mail", "sql", "UPDATE varde.run_queue SET stage = 0");
                 context.get().announceReady("mail");
             });
+            awaitIdle(varde); // or else a worker that the gate has let through takes the next task
             closed.set(true);
             varde.push(draft("mail", "gated").build());
             TestDb.await(() -> varde.testHooks().claimGateDeferDelay("mail").isPresent());
             runs(varde, "gated", () -> { // the gate opens when all wait, or else one that is not there yet would take the task
                 closed.set(false);
                 context.get().wakeTopic("mail");
+            });
+            awaitIdle(varde); // or else a worker that the gate has let through takes the next task
+            closed.set(true);
+            varde.push(draft("mail", "gated too").build());
+            TestDb.await(() -> varde.testHooks().claimGateDeferDelay("mail").isPresent());
+            runs(varde, "gated too", () -> {
+                closed.set(false);
+                context.get().announceReady("mail");
             });
             context.get().wakeTopic("unknown"); // nothing to wake
         }

@@ -39,3 +39,65 @@ FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
 
 FifoCursor.claimed: changed conditional boundary [} else if (next == START && reached > position) {]
     The cursor gets to a task a second after the push at the earliest, so what it reaches again is not new.
+
+EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [String[] all = Arrays.copyOf(slots, slots.length + 2);]
+EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [all[slots.length + 1] = wait;]
+Sql.include: replaced return value with "" [return m.find() ? include(owner, m.replaceAll(r -> Matcher.quoteReplacement(read(owner, r.group(1))))) : text;]
+    Runs while the class is loaded, which has happened by the time PIT makes the change. Otherwise no statement would work.
+
+EngineAdmin.reschedule: changed conditional boundary [if (changed > 0) {]
+VardeEngine.announce: changed conditional boundary [if (id > 0) {]
+    Only wakes a thread that finds nothing to do. No topic has the id 0.
+
+EngineAdmin.clearRateLimit: replaced boolean return with true [rateLimit(topic).filter(_ -> expectedRevision != null).ifPresent(current -> {]
+    Without an expected revision, a limit that is there is cleared. One would have to be set right between the two statements.
+
+NodeLease.fence: removed call to VardeEngine::wakeAll [engine.wakeAll();]
+    Whoever claims or commits asks whether the node is fenced. This only makes slots that wait for tasks notice sooner, and once
+    the node has a lease again, it wakes them all.
+
+EngineHealth.check: changed conditional boundary [if (maxIdle != null && oldest != null && Duration.between(oldest, queue.takenAt()).compareTo(maxIdle) > 0) {]
+EngineTx.retrying: changed conditional boundary [&& System.nanoTime() - start < outage.toNanos();]
+IdlePoll.isDue: changed conditional boundary [return at.isPresent() && at.getAsLong() - now <= 0;]
+WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();]
+FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
+    It makes no difference to anyone whether a time that has just come counts as past.
+
+ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
+    The statement is closed with the connection, or when a pool takes the connection back.
+
+ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
+    Nobody looks at it.
+
+VardeEngine.announce: removed call to TopicWorker::startOver [worker.startOver();]
+    The next claim that finds too little starts over by itself, a tenth of a second later.
+
+IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
+    The thread ends right after it.
+
+WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {]
+WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {] #2
+    Only decides about a line in the log, at level INFO.
+
+WakeUpBus.scheduleFlush: removed call to AtomicBoolean::set [flushScheduled.set(false); // shutting down; other nodes still poll]
+    A scheduler that refuses this flush refuses all later ones too.
+
+WakeUpBus.flush: changed conditional boundary [if (payload.length() + token.length() > MAX_PAYLOAD) {]
+    Postgres takes up to 7,999 bytes, so the limit has some room.
+
+WakeUpBus.listenLoop: negated conditional [if (!before && !conn.isClosed()) {] #3
+WakeUpBus.listenLoop: negated conditional [if (!before && !conn.isClosed()) {] #4
+    This is the way out after an error, when the connection is broken and the pool throws it away.
+
+WakeUpBus.close: removed call to Thread::interrupt [thread.interrupt();]
+WakeUpBus.close: removed call to Thread::interrupt [thread.interrupt();] #2
+    Either one alone ends the wait, the second half a second later.
+
+TaskStore.groups: removed call to Map::clear [seen.clear();]
+    Costs a statement more than needed. What each of them writes stays the same.
+
+EngineAdmin.counts: replaced Long return value with 0L [.merge(Outcome.fromCode(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
+    Nobody looks at it: the rows are read into the map.
+
+EngineBatches.cancel: removed call to EngineBatches::requestCancel [requestCancel(conn, batchId);]
+    The second call, once the batch takes no more members, asks the same tasks. The first only tells them a little sooner.

@@ -11,6 +11,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -28,6 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +48,8 @@ class DiagnoseTest {
     private static final TopicOptions DEFAULTS = TopicOptions.defaults();
     /** Takes a transaction for forgotten after a while that no other in these tests lasts, or when 20 others have begun. */
     private static final EngineDiagnosis.Limits IMPATIENT = new EngineDiagnosis.Limits(Duration.ofSeconds(10), Duration.ofSeconds(1), 20);
+
+    private static final AtomicInteger ROLES = new AtomicInteger();
 
     private HikariDataSource ds;
     private final CountDownLatch release = new CountDownLatch(1);
@@ -162,11 +166,15 @@ class DiagnoseTest {
         try (VardeEngine off = (VardeEngine) builder().processingEnabled(false).build()) {
             off.start();
             assertThat(only(off).problem()).as("one finding for all topics").isEqualTo(Problem.NO_NODE);
-            assertThat(only(off).message()).startsWith("No node that runs tasks is running, and this one is producer-only. ").endsWith("So do those of 1 other topic");
+            assertThat(only(off).message()).startsWith("No node that runs tasks is running, and this one is producer-only. ").endsWith(". So do those of 1 other topic");
+            seed("third", DEFAULTS, "a");
+            age("2 minutes");
+            assertThat(only(off).message()).endsWith(". So do those of 2 other topics");
 
             try (VardeEngine _ = started(DEFAULTS, "new-name")) {
                 assertThat(diagnose(off)).extracting(Finding::problem, Finding::topic)
-                    .containsExactlyInAnyOrder(tuple(Problem.NO_HANDLER, "old-name"), tuple(Problem.NO_HANDLER, "other"));
+                    .containsExactlyInAnyOrder(tuple(Problem.NO_HANDLER, "old-name"), tuple(Problem.NO_HANDLER, "other"),
+                        tuple(Problem.NO_HANDLER, "third"));
                 assertThat(diagnose(off).getFirst().advice()).contains("@VardeName(\"");
             }
         }
@@ -213,6 +221,16 @@ class DiagnoseTest {
             Finding finding = only(varde);
             assertThat(finding.problem()).isEqualTo(Problem.GATE);
             assertThat(finding.message()).contains("such as a rate limit");
+        }
+        TopicOptions keyed = TopicOptions.builder().ordering(Ordering.SINGULAR).build();
+        try (VardeEngine varde = started(gated, keyed, "stock")) {
+            seed("stock", keyed, "a");
+            age("2 minutes");
+            long urgent = seed("stock", keyed, "a");
+            TestDb.update(ds, "UPDATE varde.run_queue SET priority = 1 WHERE task_id = " + urgent);
+            TestDb.await(() -> varde.testHooks().claimGateDeferDelay("stock").isPresent());
+            assertThat(diagnose(varde)).filteredOn(f -> "stock".equals(f.topic())).as("that another task goes first matters less")
+                .extracting(Finding::problem).containsExactly(Problem.GATE);
         }
     }
 
@@ -266,10 +284,49 @@ class DiagnoseTest {
             seed("mail", options, "a", "b", "c");
             assertThat(diagnose(varde)).extracting(Finding::problem, Finding::topic)
                 .containsExactly(tuple(Problem.HEALTH_LIMIT, "mail"), tuple(Problem.HEALTH_LIMIT, null));
+            assertThat(diagnose(varde).getFirst().message()).startsWith("\"mail\": queue size 3 exceeds max 1");
+            assertThat(diagnose(varde).getFirst().advice()).startsWith("See whether tasks come in faster").endsWith("the topic's healthPolicy.");
+            assertThat(diagnose(varde).getLast().message()).startsWith("All topics together: total queue size 3");
+            assertThat(diagnose(varde).getLast().advice()).endsWith("maxTotalQueueSize.");
 
             TestDb.update(ds, "UPDATE varde.run_queue SET run_at = run_at - interval '2 minutes', created_at = created_at - interval '2 minutes'");
             assertThat(diagnose(varde)).as("that tasks wait is said once").extracting(Finding::problem, Finding::topic)
                 .containsExactly(tuple(Problem.TOPIC_PAUSED, "mail"), tuple(Problem.HEALTH_LIMIT, "mail"), tuple(Problem.HEALTH_LIMIT, null));
+            assertThat(diagnose(varde).get(1).message()).startsWith("\"mail\": queue size 3");
+        }
+    }
+
+    /** The application may be less patient than the diagnosis. */
+    @Test
+    void namesATopicWhoseTasksWaitTooLongForTheApplication() throws Exception {
+        TopicOptions options = TopicOptions.builder().healthPolicy(TopicHealthPolicy.maxIdleTime(Duration.ofSeconds(5))).build();
+        try (VardeEngine varde = started(options, "mail")) {
+            varde.admin().topic("mail").pause();
+            seed("mail", options, "a");
+            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = run_at - interval '10 seconds', created_at = created_at - interval '10 seconds'");
+            Finding finding = only(varde);
+            assertThat(finding.problem()).isEqualTo(Problem.HEALTH_LIMIT);
+            assertThat(finding.message()).startsWith("\"mail\": oldest ready task waiting 1");
+        }
+    }
+
+    @Test
+    void namesATopicThatFailsMoreOftenThanItMay() throws Exception {
+        TopicOptions options = TopicOptions.builder().healthPolicy(TopicHealthPolicy.builder().maxFailureRate(0.5).minSamples(1).build()).build();
+        try (VardeEngine varde = started(options, "mail")) {
+            seed("mail", options, "die");
+            Finding finding = only(soon(varde));
+            assertThat(finding.message()).startsWith("\"mail\": failure rate 100.0% (1/1)");
+            assertThat(finding.advice()).startsWith("Look at the errors of the topic's latest tasks.");
+        }
+    }
+
+    @Test
+    void anInterruptEndsTheChecksAndIsKept() {
+        try (VardeEngine varde = started(DEFAULTS, "mail")) {
+            Thread.currentThread().interrupt();
+            varde.admin().diagnose();
+            assertThat(Thread.interrupted()).isTrue();
         }
     }
 
@@ -415,7 +472,9 @@ class DiagnoseTest {
     }
 
     /** The same database for a user that may use Varde's tables, and see no other sessions. */
-    private HikariDataSource unprivileged(String role) throws SQLException {
+    /** Roles belong to the whole server, which other tests use as well. */
+    private HikariDataSource unprivileged() throws SQLException {
+        String role = "may_not_" + ROLES.incrementAndGet();
         TestDb.update(ds, "CREATE ROLE " + role + " LOGIN");
         TestDb.update(ds, "GRANT ALL ON SCHEMA varde TO " + role);
         TestDb.update(ds, "GRANT ALL ON ALL TABLES IN SCHEMA varde TO " + role);
@@ -429,16 +488,16 @@ class DiagnoseTest {
 
     @Test
     void saysSoWhenItMayNotSeeOtherSessions() throws Exception {
-        try (HikariDataSource own = unprivileged("may_not_look"); Connection forgotten = session("postgres", null);
+        try (HikariDataSource own = unprivileged(); Connection forgotten = session("postgres", null);
              VardeEngine varde = (VardeEngine) Varde.builder(own).nodeName("here").migrateSchema(false).listenNotifications(false).build()) {
             varde.start();
             forgotten.setAutoCommit(false);
             execute(forgotten, "SELECT pg_current_xact_id()");
             Finding hidden = only(varde);
             assertThat(hidden.problem()).isEqualTo(Problem.NOT_CHECKED);
-            assertThat(hidden.message()).startsWith("The database user may_not_look may not see what ")
+            assertThat(hidden.message()).startsWith("The database user " + own.getUsername() + " may not see what ")
                 .contains("The oldest is that of session " + pid(forgotten) + " (user postgres, report), since which ");
-            assertThat(hidden.advice()).contains("GRANT pg_read_all_stats TO may_not_look");
+            assertThat(hidden.advice()).contains("GRANT pg_read_all_stats TO " + own.getUsername());
 
             for (int i = 0; i < 20; i++) {
                 TestDb.query(ds, "SELECT pg_current_xact_id()::text::bigint");
@@ -446,7 +505,7 @@ class DiagnoseTest {
             assertThat(new EngineDiagnosis(varde, IMPATIENT).diagnose().findings()).as("so many others began that it must be old")
                 .extracting(Finding::problem).containsExactly(Problem.CLEANUP_BLOCKED, Problem.NOT_CHECKED);
 
-            TestDb.update(ds, "GRANT pg_read_all_stats TO may_not_look");
+            TestDb.update(ds, "GRANT pg_read_all_stats TO " + own.getUsername());
             assertThat(diagnose(varde)).as("it sees that this has not been open for long").isEmpty();
             assertThat(only(soon(varde)).message()).contains("has had a transaction open for 1");
         }
@@ -455,7 +514,7 @@ class DiagnoseTest {
     @Test
     void namesWhatItCouldNotCheckAndStillTellsTheRest() throws Exception {
         TestDb.update(ds, "REVOKE SELECT ON pg_stat_progress_vacuum FROM PUBLIC");
-        try (HikariDataSource own = unprivileged("may_not_check");
+        try (HikariDataSource own = unprivileged();
              VardeEngine varde = (VardeEngine) Varde.builder(own).migrateSchema(false).listenNotifications(false).build()) {
             varde.start();
             seed("gone", DEFAULTS, "a");
@@ -483,11 +542,21 @@ class DiagnoseTest {
             }
             assertThat(findings).extracting(Finding::problem).contains(Problem.POOL_TOO_SMALL, Problem.NOT_CHECKED).doesNotContain(Problem.DATABASE);
             Finding pool = findings.stream().filter(f -> f.problem() == Problem.POOL_TOO_SMALL).findFirst().orElseThrow();
+            assertThat(pool.message()).matches("(1 database call|([2-9]|\\d\\d+) database calls) of this node had to wait .*");
             assertThat(pool.message()).contains("The pool has at most 3 connections, of which 3 are in use now while ");
 
             TestDb.await(varde::isHealthy);
             assertThat(diagnose(varde)).as("remembered for a while").extracting(Finding::problem).containsExactly(Problem.POOL_TOO_SMALL);
         }
+    }
+
+    @Test
+    void saysWhyThereIsNoAnswer() {
+        String none = "This node gets no answer from the database";
+        assertThat(EngineDiagnosis.noAnswer(null, Duration.ofSeconds(5))).isEqualTo(none + " within 5 s");
+        assertThat(EngineDiagnosis.noAnswer(new IllegalStateException("broken"), Duration.ofSeconds(5))).isEqualTo(none + ": broken");
+        assertThat(EngineDiagnosis.noAnswer(new VardeException("Database call failed", new SQLException("starting up", "57P03")),
+            Duration.ofSeconds(5))).as("the cause says more").isEqualTo(none + ": starting up");
     }
 
     @Test
@@ -501,8 +570,9 @@ class DiagnoseTest {
             through.setValidationTimeout(250);
             try (VardeEngine varde = (VardeEngine) Varde.builder(through).migrateSchema(false).listenNotifications(false).build()) {
                 varde.start();
-                network.drop();
+                TestDb.await(() -> through.getHikariPoolMXBean().getTotalConnections() == 4); // one that comes later would work
                 network.startingUp(1_000);
+                network.drop();
                 EngineDiagnosis.Limits hurried = new EngineDiagnosis.Limits(Duration.ofSeconds(5), Duration.ofMinutes(5), 500_000);
                 Finding finding = new EngineDiagnosis(varde, hurried).diagnose().findings().getFirst();
                 assertThat(finding.problem()).isEqualTo(Problem.DATABASE);

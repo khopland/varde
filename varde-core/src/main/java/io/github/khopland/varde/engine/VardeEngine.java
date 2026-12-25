@@ -345,10 +345,8 @@ public final class VardeEngine implements Varde {
     /** {@code gate} also wakes workers that a claim gate or a pause holds back. */
     void announce(int topicId, boolean gate) {
         WakeUpBus bus = lifecycle.bus;
-        if (bus != null) {
+        if (bus != null) { // or else the node has not started, and has no worker to wake
             bus.announce(topicId, gate);
-        } else {
-            wake(gate, topicId);
         }
     }
 

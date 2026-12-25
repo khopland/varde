@@ -103,12 +103,15 @@ final class EngineBatches implements Batches {
                 return effect.tasks();
             });
         } while (cancelled == CANCEL_CHUNK);
-        caller.run(true, (conn, _) -> requestCancel(conn, batchId)); // of members that joined and started meanwhile
+        caller.<@Nullable Void>run(true, (conn, _) -> { // of members that joined and started meanwhile
+            requestCancel(conn, batchId);
+            return null;
+        });
         return true;
     }
 
-    private int requestCancel(Connection conn, long batchId) throws SQLException {
-        return engine.db.sql(REQUEST_CANCEL).set("batch", batchId).update(conn);
+    private void requestCancel(Connection conn, long batchId) throws SQLException {
+        engine.db.sql(REQUEST_CANCEL).set("batch", batchId).update(conn);
     }
 
     @Override

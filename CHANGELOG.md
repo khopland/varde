@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 The core's schema and engine are rewritten: 7 tables instead of 11, about half the code, and much less work per task. So
 are the feed modules: 3 tables instead of 6, a bit over half the code, and pages that are read many times faster.
 **Varde 0.3 cannot read the tables of an older version** and refuses to start on them. Let the old version finish its
@@ -565,8 +567,6 @@ API is smaller, and the sections below say what replaces what is gone.
   as a `RetryPolicy` does, and not an `InterruptedException`. A task that was asked to stop is no longer a failure.
 - `varde-resilience`: a `DeadLetterGuard` whose `onTrip` listener throws no longer reports that it could not pause the topic,
   nor pauses it again at the next dead letter after it was resumed.
-- `varde-resilience`: an in-memory `RateLimit` goes on when the database's clock is set back, instead of waiting until it has
-  caught up.
 
 ### Schema
 
@@ -1141,6 +1141,7 @@ Spring Boot 4 and Jackson 3.
 - `varde-ui`: an admin HTTP API and web dashboard for every `VardeAdmin` action.
 - `varde-bom`: a BOM that aligns the module versions.
 
-[Unreleased]: https://github.com/khopland/varde/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/khopland/varde/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/khopland/varde/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/varde/releases/tag/v0.1.0

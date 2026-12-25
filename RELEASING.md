@@ -48,6 +48,10 @@ The poms on `main` always carry the next snapshot.
 
    Before 1.0, a break or a new feature raises the minor version and a fix the patch version.
    Keep `[Unreleased]` up to date as pull requests merge, so this step is only a move.
+   In the same pull request, point the BOM snippet in `README.md` and `varde.version` in `examples/*/pom.xml` at the new
+   version. The tag and the documentation site keep these files as they are at the release. CI tests the examples against
+   the modules in the repository, so it passes before the version is on Maven Central. Until then, the snippet on `main`
+   doesn't work, so publish soon after merging.
 2. **Publish a GitHub release** on `main` with the tag `v<version>`, and paste the version's
    changelog section as its notes. Before 1.0, mark it as a GitHub pre-release. A tag with a
    suffix, such as `v0.2.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but
@@ -74,29 +78,32 @@ The poms on `main` always carry the next snapshot.
        >> varde-spring-boot-starter/src/test/resources/released-scripts.txt
      ```
 
-   - in `README.md`, point the BOM snippet at the release and drop the note about the unreleased
-     version. Bring the note back when `main` breaks the released API;
-   - point `varde.version` in `examples/*/pom.xml` at the release. When `main` breaks the API, it goes back to the snapshot.
-     All but `examples/quickstart` still have the snapshot, as they use what 0.2.0 does not have; from then on their
-     `README.md`s need not ask for `mvn install`.
+   When `main` later breaks the released API, set `varde.version` in the examples that need the new one back to the snapshot,
+   and say in their `README.md` that `mvn install` comes first.
 
 **If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
 release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven
 Central never accepts the same version twice, so if the upload went through, release a new patch
 version instead.
 
-## The monthly file limit
+## The monthly limits
 
-The Central Portal limits how many files a namespace publishes each month (1,000 for
-`io.github.khopland`, shared with everything else published under it). Every artifact goes up as
-four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
-leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has
-83 artifacts (a jar, sources jar, Javadoc jar, CycloneDX SBOM and pom for each of the 16 library
-modules, plus the `varde-parent` pom and SBOM and the `varde-bom` pom), so it costs about 332 files:
-three releases a month fit. A new library module adds 20 files to every release.
+Maven Central [limits](https://central.sonatype.org/publish/maven-central-publishing-limits/) what an organization publishes in
+a calendar month. The [Usage Center](https://central.sonatype.com/publishing/usage) shows the limits and what is used. In
+December 2026 they were 1,000 files, 80 MB and 7 releases, for all of `io.github.khopland` together, not only Varde.
 
-To stay under it, try a release with a `-rc` tag first, which uploads nothing, and batch fixes
-into fewer releases.
+Every artifact goes up as four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
+leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has 83 artifacts (a jar, sources
+jar, Javadoc jar, CycloneDX SBOM and pom for each of the 16 library modules, plus the `varde-parent` pom and SBOM and the
+`varde-bom` pom), so it costs 332 files and about 9 MB: three releases a month fit if nothing else is published. A new library
+module adds 20 files to every release.
+
+The first month over a limit starts a grace period of 30 days. After it, Central refuses a release that would keep the month over
+that limit. The grace period starts afresh after two months in a row below the limits. An open source project can ask
+<central-support@sonatype.com> for higher limits: give the organization, the namespace, what the project is, how often it
+releases and why, and whether that will go on.
+
+To stay under them, try a release with a `-rc` tag first, which uploads nothing, and batch fixes into fewer releases.
 
 ## Checking the release build locally
 

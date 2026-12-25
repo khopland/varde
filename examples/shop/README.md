@@ -4,11 +4,9 @@ A Spring Boot application to run, look at and break. An order is a [workflow](..
 the stock, charges the customer at a payment provider that is away one time in five, waits for the warehouse, and sends a
 mail. If the card is declined, the piece goes back.
 
-You need Java 25, Maven and Docker. Build Varde once, as the example uses the version in this repository, and start the
-shop. It starts Postgres, Prometheus and Grafana in Docker by itself:
+You need Java 25, Maven and Docker. The shop starts Postgres, Prometheus and Grafana in Docker by itself:
 
 ```sh
-mvn install -DskipTests                    # in the root of the repository
 cd examples/shop && mvn spring-boot:run
 ```
 

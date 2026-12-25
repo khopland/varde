@@ -22,7 +22,8 @@ transaction: send the mail, call the payment service, tell the next system.
 - **Many services read the same events**, each at its own pace, or you keep events to read them again. That is a log, such as
   Kafka. Varde hands each task to one handler. [Feeds](feeds.md) publish events, but not at Kafka's scale.
 - **Producers and consumers must not share a database**, or are written in different languages. Use a broker such as RabbitMQ or
-  SQS. Varde can [read from both](feeds.md).
+  SQS, which Varde can [read from](feeds.md). If they can share a Postgres, [River](https://riverqueue.com) has clients for Go,
+  Java, Ruby, Rust and TypeScript that work on the same jobs.
 - **You run many more tasks than one Postgres can take.** The [benchmarks](benchmarks.md) show what a small one manages. Every
   task costs a few writes, so measure with your own payloads.
 - **Long processes with a lot of logic are the main thing**, not a queue. [Temporal](https://temporal.io) and
@@ -33,7 +34,7 @@ transaction: send the mail, call the payment service, tell the next system.
 What the libraries' own pages said in December 2026. "Not found" means that those pages don't mention it. Tell us if something is
 wrong or out of date.
 
-| | Varde | db-scheduler | JobRunr | DBOS (Java) | River (Go) |
+| | Varde | db-scheduler | JobRunr | DBOS (Java) | River (Go, Java and others) |
 |---|---|---|---|---|---|
 | Push in your own transaction | Yes | Yes | Paid edition | Through an SQL function | Yes |
 | One task per key, in order | Yes | Not found | Not found | One at a time, order not promised | Paid edition |
@@ -47,7 +48,8 @@ wrong or out of date.
 
 Sources: [db-scheduler](https://github.com/kagkarlsson/db-scheduler), [JobRunr](https://www.jobrunr.io/en/pricing/),
 [DBOS queues](https://docs.dbos.dev/java/tutorials/queue-tutorial) and [pricing](https://www.dbos.dev/dbos-pricing),
-[River](https://riverqueue.com/pro).
+[River](https://riverqueue.com/pro) and its [Java client](https://riverqueue.com/docs/java), which came in October 2026 and needs
+Java 21. River's pages don't list Java among the languages of its paid edition.
 
 ## Coming from another library
 

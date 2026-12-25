@@ -733,20 +733,31 @@ final class EngineAdmin implements VardeAdmin {
             throw new TopicInUseException("Topic '" + topic + "' is registered on this node;"
                 + " remove it from every node's configuration before deleting it");
         }
-        Integer id = tx.<@Nullable Integer>tx(conn -> deleteTopic(conn, topic));
-        if (id == null) {
+        // The first piece goes with the topic: once that is gone, a node that starts deletes what is left, and nobody counts it
+        record Deletion(int id, List<Integer> removed) {}
+        Deletion deletion = tx.<@Nullable Deletion>tx(conn -> {
+            Integer id = deleteTopic(conn, topic);
+            return id == null ? null : new Deletion(id, deleteHistory(id).list(conn, rs -> rs.getInt(1)));
+        });
+        if (deletion == null) {
             return Optional.empty();
         }
-        engine.topicIds.remove(topic, id);
+        engine.topicIds.remove(topic, deletion.id);
         long deadLetters = 0;
         long outcomes = 0;
-        List<Integer> removed;
-        do {
-            removed = list(db.sql(DELETE_HISTORY).set("topic", id).set("limit", CHUNK), rs -> rs.getInt(1));
+        List<Integer> removed = deletion.removed;
+        while (true) {
             deadLetters += removed.stream().filter(o -> o == TaskStore.DEAD).count();
             outcomes += removed.stream().filter(o -> o != TaskStore.DEAD && o != 0).count();
-        } while (removed.size() == CHUNK);
-        return Optional.of(new DeletedTopic(topic, deadLetters, outcomes));
+            if (removed.size() < CHUNK) {
+                return Optional.of(new DeletedTopic(topic, deadLetters, outcomes));
+            }
+            removed = list(deleteHistory(deletion.id), rs -> rs.getInt(1));
+        }
+    }
+
+    private Db.Call deleteHistory(int topic) {
+        return db.sql(DELETE_HISTORY).set("topic", topic).set("limit", CHUNK);
     }
 
     private @Nullable Integer deleteTopic(Connection conn, String name) throws SQLException {

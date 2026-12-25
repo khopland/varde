@@ -125,8 +125,9 @@ run() {
   fi
   echo "=== flake-hunt iteration $name of $runs ${pin[*]:+(pinned: ${pin[*]} $core)} hogs=${#hogs[@]}"
   if [ "$lanes" -gt 1 ]; then
-    # Its own directory for the reports, because other lanes test the same modules
-    command+=("-Dvarde.test.reports=\${project.build.directory}/flake-hunt-$name")
+    # Its own directories, because other lanes test the same modules, and Surefire deletes its temporary one when it is
+    # done: another lane's JVM may be about to start from there
+    command+=("-Dvarde.test.reports=\${project.build.directory}/flake-hunt-$name" "-DtempDir=surefire-$name")
     mkdir -p "$reports"
     "${command[@]}" > "$reports/maven.log" 2>&1 || result=FAIL
     if [ "$result" = FAIL ]; then cat "$reports/maven.log"; fi

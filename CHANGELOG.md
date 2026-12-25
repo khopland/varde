@@ -7,6 +7,17 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-ui`: extracted transport-agnostic `VardeUi` (`UiRequest` / `UiResponse`) with sub-path mounting (`basePath`), so
+  the dashboard can run inside any HTTP framework (Spring MVC, Jakarta Servlet, Ktor, Javalin, etc.) behind the
+  application's own authentication and authorization stack.
+- `varde-spring-boot-starter`: the dashboard now embeds in Spring MVC at `varde.ui.path` (default `/varde`), auto-enables
+  in `dev` mode when Spring Boot DevTools is on the classpath, fails closed in `protected` mode without authentication,
+  and exposes `VardeUiUserResolver` (plus `varde.ui.operator-roles` for `Principal`/`isUserInRole`) to hook in any auth
+  package. Non-web apps (or `varde.ui.standalone=true`) continue to use standalone `VardeUiServer`.
+- **Breaking:** removed `varde.ui.bearer-token`, `varde.ui.viewer-token`, and the browser `sessionStorage` bearer-token
+  prompt from `varde-ui` and `varde-spring-boot-starter`. Use `VardeUiUserResolver` (embedded) or `VardeUiConfigurer`
+  (standalone) to wire your application's auth stack instead.
+
 ## [0.3.0] - 2026-12-25
 
 The core's schema and engine are rewritten: 7 tables instead of 11, about half the code, and much less work per task. So

@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { getAuthToken, setAuthToken } from '@/api/client';
 
 export type Theme = 'light' | 'dark' | 'system';
 
@@ -8,8 +7,6 @@ interface AppContextValue {
   setTheme: (theme: Theme) => void;
   refreshMs: number;
   setRefreshMs: (ms: number) => void;
-  hasToken: boolean;
-  saveToken: (token: string) => void;
   selectedTaskId: number | null;
   setSelectedTaskId: (id: number | null) => void;
   commandOpen: boolean;
@@ -33,7 +30,6 @@ function resolveInitialTheme(): Theme {
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = React.useState<Theme>(resolveInitialTheme);
   const [refreshMs, setRefreshMs] = React.useState<number>(3000);
-  const [hasToken, setHasToken] = React.useState<boolean>(() => Boolean(getAuthToken()));
   const [selectedTaskId, setSelectedTaskId] = React.useState<number | null>(null);
   const [commandOpen, setCommandOpen] = React.useState<boolean>(false);
 
@@ -64,25 +60,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const saveToken = React.useCallback((token: string) => {
-    setAuthToken(token);
-    setHasToken(Boolean(token.trim()));
-  }, []);
-
   const value = React.useMemo<AppContextValue>(
     () => ({
       theme,
       setTheme,
       refreshMs,
       setRefreshMs,
-      hasToken,
-      saveToken,
       selectedTaskId,
       setSelectedTaskId,
       commandOpen,
       setCommandOpen,
     }),
-    [theme, setTheme, refreshMs, hasToken, saveToken, selectedTaskId, commandOpen],
+    [theme, setTheme, refreshMs, selectedTaskId, commandOpen],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

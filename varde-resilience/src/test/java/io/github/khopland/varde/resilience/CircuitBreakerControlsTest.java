@@ -31,9 +31,10 @@ class CircuitBreakerControlsTest {
         try (ExtensionHarness h = ExtensionHarness.of(cb).topic(TOPIC).start()) {
             h.run(TOPIC, TestTask.of("1", "x"), _ -> Decision.retry(new IOException("err")));
             assertThat(cb.state(TOPIC)).isEqualTo(State.CLOSED);
-            // Reset clears consecutive failures even while CLOSED
-            assertThat(cb.reset(TOPIC)).isTrue();
-            assertThat(cb.reset(TOPIC)).isFalse();
+            // Closing it clears consecutive failures even while CLOSED
+            assertThat(cb.forceClose(TOPIC)).isFalse();
+            h.run(TOPIC, TestTask.of("2", "x"), _ -> Decision.retry(new IOException("err")));
+            assertThat(cb.state(TOPIC)).isEqualTo(State.CLOSED);
             assertThat(transitions).isEmpty();
 
             // Force open -> OPEN

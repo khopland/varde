@@ -388,6 +388,19 @@ API is smaller, and the sections below say what replaces what is gone.
 - **Breaking:** `VardeHealth` and `VardeAdmin.NodeInfo` have a new component each, `producerOnly` and `topics`, so code that
   constructs them, as a test might, has to pass it.
 
+- **Breaking:** `varde-resilience`: a `RateLimit` with `acrossNodes()`, or with both `shared()` and `syncFromDatabase()`,
+  needs a `name(...)`. The database knows it by that name, so two limits without one used the same bucket.
+- `varde-resilience`: a `RateLimit` with `acrossNodes()` puts far less load on Postgres. A node asks once whether a bucket is
+  empty instead of once per worker, no statement waits for the disk, and giving tokens back no longer wakes every node. With
+  200 tasks a second and a backlog, the bucket is read less than a tenth as often. After a crash of Postgres, a few tokens may
+  be spent twice.
+- `varde-resilience`: with a rate over 20 a second, workers that wait for a `RateLimit` claim the tokens of about 50 ms
+  together, instead of claiming a backlog one task at a time.
+- **Breaking:** `varde-resilience`: tasks that were running before a `CircuitBreaker` changed state no longer count. A slow
+  success from before the outage used to close the circuit, even one that an operator had opened with `forceOpen`.
+- **Breaking:** `varde-micrometer`: `VardeResilienceMetrics` takes the `DeadLetterGuard`s as well, for the new counter
+  `varde.resilience.dead_letter_guard.trips`. The starter passes them by itself.
+
 ### Deprecated
 
 - `varde.processing.enabled`, `varde.processing.include` and `varde.processing.exclude`. They still work; use `varde.mode`,
@@ -410,6 +423,9 @@ API is smaller, and the sections below say what replaces what is gone.
   rebuild an index yourself.
 - **Breaking:** in `varde-workflow`: `stepConcurrent` and `doStepConcurrent` (use `step` and `doStep`), `StepOptions`,
   `StepFailedException`, `ChildHandle`, `RunHandle.outputType()` and `WorkflowOptions.toBuilder()`.
+
+- **Breaking:** `varde-resilience`: `CircuitBreaker.reset`. `forceClose` does the same, but returns false if the circuit was
+  closed already, also when it forgets some failures.
 
 ### Fixed
 
@@ -538,6 +554,20 @@ API is smaller, and the sections below say what replaces what is gone.
 - The dashboard could not set a rate limit of a whole number, not even the 25 per second it suggests: browsers accepted only
   0.1, 0.6, 1.1 and so on.
 
+- `varde-resilience`: topics with the same priority in a `PrioritizingTaskLimiter` take turns. The one that ran could take back
+  each permit that it let go of, so another topic with the same priority, which is the default, waited until its whole
+  backlog was done.
+- `varde-resilience`: a worker that waits for a `PrioritizingTaskLimiter` keeps its place when another worker of its topic gets
+  permits. Topics with a lower priority could take them until it asked again.
+- `varde-resilience`: tasks that finish while a `CircuitBreaker` probes no longer let another probe through, and a node that
+  stops during a probe and starts again claims the topic's tasks again. It never did if the probe ignored the interrupt.
+- `varde-resilience`: `CircuitBreaker.Builder.failureWhen` gets a `TaskTimeoutException` for a handler that ran for too long,
+  as a `RetryPolicy` does, and not an `InterruptedException`. A task that was asked to stop is no longer a failure.
+- `varde-resilience`: a `DeadLetterGuard` whose `onTrip` listener throws no longer reports that it could not pause the topic,
+  nor pauses it again at the next dead letter after it was resumed.
+- `varde-resilience`: an in-memory `RateLimit` goes on when the database's clock is set back, instead of waiting until it has
+  caught up.
+
 ### Schema
 
 - **Breaking (direct SQL consumers):** `V001__varde_schema.sql` is new and is the core's only script. It creates
@@ -549,7 +579,8 @@ API is smaller, and the sections below say what replaces what is gone.
     `varde.task_view`, which still has a `state` by name.
   - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
   - `node.topics` lists the topics that a node runs, and `node.progress` what its running tasks last reported.
-- `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it.
+- `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it. Its
+  column `last_granted` is gone.
 - **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
   `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in
   `feed_history`. `feed_partition`, `feed_replay`, `feed_log` and `feed_log_event` are gone.

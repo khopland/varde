@@ -1,0 +1,198 @@
+package io.github.khopland.varde.resilience;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import javax.sql.DataSource;
+
+import io.github.khopland.varde.engine.ExtensionJdbc;
+import io.github.khopland.varde.extension.ClaimGate.ClaimPermit;
+import io.github.khopland.varde.extension.ExtensionContext;
+
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Token buckets in {@code varde.rate_limit_bucket}, shared by every node: a row per bucket, and a statement per call that
+ * commits by itself. An error keeps the claim back rather than letting it through without a limit.
+ *
+ * <p>A node asks for a bucket from one worker at a time. They would only wait for the row in Postgres, each with a
+ * connection of its own, and once one of them finds the bucket empty the others know how long to wait without asking.
+ */
+final class PostgresBuckets implements TokenBuckets {
+
+    /** Another node may give back tokens, or go away with them, so a worker looks again at least this often. */
+    static final Duration RECHECK = Duration.ofSeconds(5);
+    private static final Duration AFTER_ERROR = Duration.ofSeconds(1);
+
+    static final String SEED = load("rate_limit_seed");
+    static final String TAKE = load("rate_limit_take");
+    static final String REFUND = load("rate_limit_refund");
+    static final String PEEK = load("rate_limit_peek");
+
+    private static final Logger log = LoggerFactory.getLogger(PostgresBuckets.class);
+
+    private final String name;
+    private final ExtensionContext context;
+    private final DataSource dataSource;
+    private final Function<String, Rate> rates;
+    private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+    private volatile boolean failing;
+
+    PostgresBuckets(String name, ExtensionContext context, Function<String, Rate> rates) {
+        this.name = name;
+        this.context = context;
+        this.dataSource = context.dataSource();
+        this.rates = rates;
+    }
+
+    @Override
+    public ClaimPermit take(String key, String topic, int maxTasks) {
+        return buckets.computeIfAbsent(key, Bucket::new).take(topic, maxTasks);
+    }
+
+    @Override
+    public Set<String> refund(String key, String topic, int unused, boolean claimedNothing) {
+        return buckets.computeIfAbsent(key, Bucket::new).refund(topic, unused, claimedNothing);
+    }
+
+    @Override
+    public int available(String key) {
+        Rate rate = rates.apply(key);
+        Double tokens = run("read", key, conn -> {
+            try (PreparedStatement ps = prepare(conn, PEEK, key, rate); ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getDouble(1) : rate.burst();
+            }
+        });
+        return tokens != null ? (int) (double) tokens : 0;
+    }
+
+    @Override
+    public List<String> keys() {
+        return buckets.keySet().stream().sorted().toList();
+    }
+
+    @Override
+    public void fill() {
+        buckets.forEach((key, bucket) -> bucket.refund("", 0, false));
+    }
+
+    private final class Bucket {
+        private final String key;
+        private final ReentrantLock lock = new ReentrantLock();
+        // Guarded by lock
+        private final Set<String> waiting = new HashSet<>();
+        private @Nullable Instant emptyUntil;
+
+        Bucket(String key) {
+            this.key = key;
+        }
+
+        ClaimPermit take(String topic, int maxTasks) {
+            lock.lock();
+            try {
+                Instant now = context.clock().instant();
+                Duration left = emptyUntil != null ? Duration.between(now, emptyUntil) : Duration.ZERO;
+                if (left.isPositive() && left.compareTo(RECHECK) <= 0) { // or else the clock was set back
+                    waiting.add(topic);
+                    return ClaimPermit.defer(left);
+                }
+                Rate rate = rates.apply(key);
+                Taken taken = run("take tokens from", key, conn -> {
+                    Taken first = take(conn, rate, maxTasks);
+                    if (first != null) {
+                        return first;
+                    }
+                    try (PreparedStatement ps = prepare(conn, SEED, key, rate)) {
+                        ps.executeUpdate();
+                    }
+                    return take(conn, rate, maxTasks);
+                });
+                if (taken != null && taken.granted > 0) {
+                    emptyUntil = null;
+                    return ClaimPermit.allow(taken.granted);
+                }
+                Duration wait = taken == null ? AFTER_ERROR : rate.untilWorthwhile(taken.left, maxTasks);
+                wait = wait.compareTo(RECHECK) > 0 ? RECHECK : wait;
+                emptyUntil = now.plus(wait);
+                waiting.add(topic);
+                return ClaimPermit.defer(wait);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private @Nullable Taken take(Connection conn, Rate rate, int maxTasks) throws SQLException {
+            try (PreparedStatement ps = prepare(conn, TAKE, key, rate)) {
+                ps.setInt(5, maxTasks);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? new Taken(rs.getInt(1), rs.getDouble(2)) : null;
+                }
+            }
+        }
+
+        Set<String> refund(String topic, int unused, boolean claimedNothing) {
+            lock.lock();
+            try {
+                Rate rate = rates.apply(key);
+                run("give tokens back to", key, conn -> {
+                    try (PreparedStatement ps = prepare(conn, REFUND, key, rate)) {
+                        ps.setInt(5, unused);
+                        return ps.executeUpdate();
+                    }
+                });
+                emptyUntil = null;
+                return LocalBuckets.wake(waiting, topic, claimedNothing);
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private record Taken(int granted, double left) {}
+
+    /** Every statement starts with the same four parameters. */
+    private PreparedStatement prepare(Connection conn, String sql, String key, Rate rate) throws SQLException {
+        PreparedStatement ps = conn.prepareStatement(sql);
+        Duration offset = context.clockOffset();
+        ps.setString(1, key.equals(RateLimit.SHARED) ? name : name + ":" + key);
+        ps.setDouble(2, rate.burst());
+        ps.setDouble(3, rate.perSecond());
+        ps.setLong(4, offset.getSeconds() * 1_000_000L + offset.getNano() / 1_000L);
+        return ps;
+    }
+
+    /** Null after an error, which is logged once until Postgres answers again. */
+    private <R> @Nullable R run(String what, String key, ExtensionJdbc.SqlWork<@Nullable R> work) {
+        try {
+            R result = ExtensionJdbc.inAutoCommit(dataSource, work);
+            if (failing) {
+                failing = false;
+                log.info("Rate limit '{}' reaches its buckets in Postgres again", name);
+            }
+            return result;
+        } catch (SQLException e) {
+            if (!failing) {
+                failing = true;
+                log.warn("Rate limit '{}' could not {} the bucket of '{}' in Postgres, and holds back its topics until it can: {}",
+                    name, what, key.equals(RateLimit.SHARED) ? name : key, e.toString());
+            }
+            return null;
+        }
+    }
+
+    private static String load(String name) {
+        return ExtensionJdbc.loadSqlResource(PostgresBuckets.class, "sql/" + name + ".sql");
+    }
+}

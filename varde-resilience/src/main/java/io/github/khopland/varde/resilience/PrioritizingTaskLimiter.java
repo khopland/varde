@@ -5,15 +5,19 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.stream.Collectors;
 
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TopicOptions;
@@ -43,7 +47,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Higher integer priorities take precedence over lower ones, matching Varde's task priority convention. When the
  * pool is under contention, freed permits are handed to waiting higher-priority topics first and lower-priority
- * workers defer while higher-priority demand is waiting. Optional {@link Builder#reserve(int, int)} tiers cap how
+ * workers defer while higher-priority demand is waiting. Topics with the same priority take turns: the one that holds the
+ * fewest permits goes first, and then the one that has waited the longest. Optional {@link Builder#reserve(int, int)} tiers cap how
  * many permits lower-priority topics may hold combined so interactive topics can start immediately without waiting
  * for a saturated batch topic to finish a running batch.
  */
@@ -63,7 +68,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, Integer> inUseByTopic = new HashMap<>();
-    private final Map<String, Waiter> waiting = new HashMap<>();
+    private final Map<WaiterKey, Waiter> waiting = new HashMap<>();
     private int inUse;
     private long nextWaiterSeq;
     private final LongAdder deferredCount = new LongAdder();
@@ -72,7 +77,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
     private volatile @Nullable ExtensionContext context;
 
     private PrioritizingTaskLimiter(Builder builder) {
-        this.name = builder.name;
+        this.name = builder.nameOrDefault();
         this.maxPermits = builder.maxPermits;
         this.defaultPriority = builder.defaultPriority;
         this.deferDelay = builder.deferDelay;
@@ -162,13 +167,11 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
                 diag.put("reservations", String.join(", ", resParts));
             }
             if (!waiting.isEmpty()) {
-                List<Waiter> ordered = new ArrayList<>(waiting.values());
-                ordered.sort(Waiter.ORDER);
-                List<String> waitParts = new ArrayList<>(ordered.size());
-                for (Waiter w : ordered) {
-                    waitParts.add(w.topic + "(p=" + w.priority + ", demand=" + w.demand + ")");
-                }
-                diag.put("waiting", String.join(", ", waitParts));
+                Map<String, Integer> demand = new LinkedHashMap<>();
+                waitersInOrderLocked().forEach(w -> demand.merge(w.topic, w.demand, Integer::sum));
+                diag.put("waiting", demand.entrySet().stream()
+                    .map(e -> e.getKey() + "(p=" + priority(e.getKey()) + ", demand=" + e.getValue() + ")")
+                    .collect(Collectors.joining(", ")));
             }
             if (!inUseByTopic.isEmpty()) {
                 List<String> topics = new ArrayList<>(inUseByTopic.keySet());
@@ -180,7 +183,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
                     }
                 }
             }
-            return Map.copyOf(diag);
+            return Collections.unmodifiableMap(diag);
         } finally {
             lock.unlock();
         }
@@ -216,7 +219,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
         lock.lock();
         try {
             pruneExpiredLocked(clock.instant());
-            return waiting.size();
+            return (int) waiting.keySet().stream().map(WaiterKey::topic).distinct().count();
         } finally {
             lock.unlock();
         }
@@ -255,31 +258,35 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
     }
 
     private ClaimGate.ClaimPermit acquire(String topic, int topicPriority, int maxTasks) {
-        int requested = Math.max(1, maxTasks);
+        WaiterKey key = new WaiterKey(topic, Thread.currentThread());
+        int granted;
+        Set<String> toWake = Set.of();
         lock.lock();
         try {
             Instant now = clock.instant();
             pruneExpiredLocked(now);
-            int grantable = computeGrantableLocked(topicPriority, requested);
-            if (grantable >= 1) {
-                inUse += grantable;
-                inUseByTopic.merge(topic, grantable, Integer::sum);
-                waiting.remove(topic);
-                return ClaimGate.ClaimPermit.allow(grantable);
+            granted = grantableLocked(topic, topicPriority, maxTasks);
+            if (granted >= 1) {
+                inUse += granted;
+                inUseByTopic.merge(topic, granted, Integer::sum);
+                waiting.remove(key);
+                toWake = topicsToWakeLocked(); // it may have left some that others waited behind it for
+                toWake.remove(topic);
+            } else {
+                Waiter before = waiting.get(key);
+                long seq = before != null ? before.seq : ++nextWaiterSeq;
+                waiting.put(key, new Waiter(topic, topicPriority, Math.min(maxTasks, maxPermits), seq, now.plus(waiterTtl)));
+                deferredCount.increment();
             }
-            int cappedDemand = Math.min(requested, maxPermits);
-            Waiter existing = waiting.get(topic);
-            long seq = existing != null ? existing.seq : ++nextWaiterSeq;
-            waiting.put(topic, new Waiter(topic, topicPriority, cappedDemand, seq, now.plus(waiterTtl)));
-            deferredCount.increment();
-            return ClaimGate.ClaimPermit.defer(deferDelay);
         } finally {
             lock.unlock();
         }
+        wake(toWake);
+        return granted >= 1 ? ClaimGate.ClaimPermit.allow(granted) : ClaimGate.ClaimPermit.defer(deferDelay);
     }
 
     private void release(String topic, int count, boolean emptyClaim) {
-        List<String> toWake = null;
+        Set<String> toWake;
         lock.lock();
         try {
             if (count > 0) {
@@ -296,57 +303,55 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
                 }
             }
             if (emptyClaim) {
-                waiting.remove(topic);
+                waiting.keySet().removeIf(w -> w.topic.equals(topic)); // there is nothing for its other workers either
             }
-            Instant now = clock.instant();
-            pruneExpiredLocked(now);
-            toWake = selectWaitersToWakeLocked();
+            pruneExpiredLocked(clock.instant());
+            toWake = topicsToWakeLocked();
         } finally {
             lock.unlock();
         }
         wake(toWake);
     }
 
-    private int computeGrantableLocked(int topicPriority, int requested) {
-        int free = maxPermits - inUse;
-        if (free <= 0) {
-            return 0;
-        }
-        int higherDemand = 0;
-        for (Waiter w : waiting.values()) {
-            if (w.priority > topicPriority) {
-                higherDemand += w.demand;
-                if (higherDemand >= free) {
-                    return 0;
-                }
-            }
-        }
-        int byGlobal = free - higherDemand;
-        int byReserve = maxPermits;
-        for (Reservation r : reservations) {
-            if (topicPriority < r.minPriority) {
-                int maxBelow = maxPermits - r.permits;
-                int usedBelow = inUseBelowLocked(r.minPriority);
-                int allowedBelow = maxBelow - usedBelow;
-                if (allowedBelow <= 0) {
-                    return 0;
-                }
-                if (allowedBelow < byReserve) {
-                    byReserve = allowedBelow;
-                }
-            }
-        }
-        return Math.min(requested, Math.min(byGlobal, byReserve));
+    /** How many permits a topic may have, once those that go before it have theirs. */
+    private int grantableLocked(String topic, int topicPriority, int requested) {
+        long since = waiting.values().stream().filter(w -> w.topic.equals(topic)).mapToLong(Waiter::seq).min().orElse(Long.MAX_VALUE);
+        Waiter self = new Waiter(topic, topicPriority, requested, since, Instant.MAX);
+        Comparator<Waiter> order = orderLocked();
+        List<Waiter> ahead = waiting.values().stream().filter(w -> !w.topic.equals(topic) && order.compare(w, self) < 0).toList();
+        return Math.min(requested, roomLocked(topicPriority, inUseByTopic, ahead));
     }
 
-    private int inUseBelowLocked(int minPriority) {
-        int sum = 0;
-        for (Map.Entry<String, Integer> entry : inUseByTopic.entrySet()) {
-            if (priority(entry.getKey()) < minPriority) {
-                sum += entry.getValue();
+    /**
+     * The room for a priority when topics hold {@code held} and {@code ahead} go first: what is free in the pool, and in the
+     * part of it that each reservation leaves to lower priorities.
+     */
+    private int roomLocked(int topicPriority, Map<String, Integer> held, List<Waiter> ahead) {
+        long room = roomBelow(Integer.MAX_VALUE, maxPermits, held, ahead);
+        for (Reservation r : reservations) {
+            if (topicPriority < r.minPriority) {
+                room = Math.min(room, roomBelow(r.minPriority, maxPermits - r.permits, held, ahead));
             }
         }
-        return sum;
+        return (int) Math.max(0, room);
+    }
+
+    private long roomBelow(int minPriority, int permits, Map<String, Integer> held, List<Waiter> ahead) {
+        boolean all = minPriority == Integer.MAX_VALUE;
+        long used = held.entrySet().stream().filter(e -> all || priority(e.getKey()) < minPriority).mapToLong(Map.Entry::getValue).sum();
+        long claimed = ahead.stream().filter(w -> all || w.priority < minPriority).mapToLong(Waiter::demand).sum();
+        return permits - used - claimed;
+    }
+
+    /** Whose turn it is: the highest priority, then the topic with the fewest permits, then the one that has waited longest. */
+    private Comparator<Waiter> orderLocked() {
+        return Comparator.comparingInt(Waiter::priority).reversed()
+            .thenComparingInt(w -> inUseByTopic.getOrDefault(w.topic, 0))
+            .thenComparingLong(Waiter::seq);
+    }
+
+    private List<Waiter> waitersInOrderLocked() {
+        return waiting.values().stream().sorted(orderLocked()).toList();
     }
 
     private void pruneExpiredLocked(Instant now) {
@@ -357,62 +362,27 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
     }
 
     /**
-     * Picks waiting topics that can make progress with the currently available permits, highest priority first.
-     * Woken topics stay in {@link #waiting} until their worker re-enters {@link #acquire} (or their TTL expires)
-     * so a lower-priority worker's immediate prefetch cannot take permits freed for a higher-priority waiter.
+     * The waiting topics that can make progress with the permits that are free now, in order. They stay in {@link #waiting}
+     * until their workers ask again (or their TTL passes), so that the worker that just let go of permits cannot take them
+     * straight back.
      */
-    private List<String> selectWaitersToWakeLocked() {
-        if (waiting.isEmpty()) {
-            return List.of();
+    private Set<String> topicsToWakeLocked() {
+        Set<String> wake = new LinkedHashSet<>();
+        if (waiting.isEmpty() || inUse >= maxPermits) {
+            return wake;
         }
-        int free = maxPermits - inUse;
-        if (free <= 0) {
-            return List.of();
-        }
-        List<Waiter> ordered = new ArrayList<>(waiting.values());
-        ordered.sort(Waiter.ORDER);
-        List<String> wakeList = new ArrayList<>();
-        int remainingFree = free;
-        // Track simulated grants per reservation tier so lower-priority waiters aren't woken spuriously
-        int[] simUsedBelow = reservations.isEmpty() ? null : new int[reservations.size()];
-        if (simUsedBelow != null) {
-            for (int i = 0; i < reservations.size(); i++) {
-                simUsedBelow[i] = inUseBelowLocked(reservations.get(i).minPriority);
+        Map<String, Integer> held = new HashMap<>(inUseByTopic);
+        for (Waiter w : waitersInOrderLocked()) {
+            int granted = Math.min(w.demand, roomLocked(w.priority, held, List.of()));
+            if (granted >= 1) {
+                held.merge(w.topic, granted, Integer::sum);
+                wake.add(w.topic);
             }
         }
-        for (Waiter w : ordered) {
-            if (remainingFree <= 0) {
-                break;
-            }
-            int limit = Math.min(w.demand, remainingFree);
-            if (simUsedBelow != null) {
-                for (int i = 0; i < reservations.size(); i++) {
-                    Reservation r = reservations.get(i);
-                    if (w.priority < r.minPriority) {
-                        int room = (maxPermits - r.permits) - simUsedBelow[i];
-                        limit = Math.min(limit, room);
-                    }
-                }
-            }
-            if (limit >= 1) {
-                wakeList.add(w.topic);
-                remainingFree -= limit;
-                if (simUsedBelow != null) {
-                    for (int i = 0; i < reservations.size(); i++) {
-                        if (w.priority < reservations.get(i).minPriority) {
-                            simUsedBelow[i] += limit;
-                        }
-                    }
-                }
-            }
-        }
-        return wakeList;
+        return wake;
     }
 
     private void wake(Collection<String> topics) {
-        if (topics.isEmpty()) {
-            return;
-        }
         ExtensionContext ctx = context;
         if (ctx != null) {
             for (String topic : topics) {
@@ -423,37 +393,27 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
 
     private record Reservation(int minPriority, int permits) {}
 
-    private record Waiter(String topic, int priority, int demand, long seq, Instant expiresAt) {
-        static final Comparator<Waiter> ORDER = Comparator
-            .comparingInt(Waiter::priority).reversed()
-            .thenComparingLong(Waiter::seq);
-    }
+    /** Each worker of a topic waits for itself: one that gets its permits leaves the others waiting. */
+    private record WaiterKey(String topic, Thread worker) {}
+
+    private record Waiter(String topic, int priority, int demand, long seq, Instant expiresAt) {}
 
     /** Configures a {@link PrioritizingTaskLimiter}. */
-    public static final class Builder {
+    public static final class Builder extends ExtensionBuilder<Builder> {
 
         private final int maxPermits;
-        private String name = "prioritizing-task-limiter";
         private int defaultPriority;
         private Duration deferDelay = DEFAULT_DEFER_DELAY;
-        private BiPredicate<String, TopicOptions> appliesTo = (_, _) -> true;
         private final Map<String, Integer> priorities = new HashMap<>();
         private final Map<Integer, Integer> reservations = new HashMap<>();
 
         private Builder(int maxPermits) {
-            if (maxPermits < 1) {
-                throw new IllegalArgumentException("maxPermits must be >= 1");
-            }
-            this.maxPermits = maxPermits;
+            super("prioritizing-task-limiter");
+            this.maxPermits = atLeastOne(maxPermits, "maxPermits");
         }
 
-        /** Extension name used in health diagnostics (default {@code "prioritizing-task-limiter"}). */
-        public Builder name(String name) {
-            Objects.requireNonNull(name, "name");
-            if (name.isBlank()) {
-                throw new IllegalArgumentException("name must not be blank");
-            }
-            this.name = name;
+        @Override
+        Builder self() {
             return this;
         }
 
@@ -499,33 +459,7 @@ public final class PrioritizingTaskLimiter implements TopicExtension {
          * are released.
          */
         public Builder deferDelay(Duration deferDelay) {
-            Objects.requireNonNull(deferDelay, "deferDelay");
-            if (deferDelay.isNegative() || deferDelay.isZero()) {
-                throw new IllegalArgumentException("deferDelay must be positive");
-            }
-            this.deferDelay = deferDelay;
-            return this;
-        }
-
-        /** Only the topics of these specs or handlers share the pool (default: every topic this node processes). */
-        @SafeVarargs
-        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
-            Objects.requireNonNull(topics, "topics");
-            String[] names = new String[topics.length];
-            for (int i = 0; i < topics.length; i++) {
-                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
-            }
-            return topicNames(names);
-        }
-
-        /** Only these topic names share the pool (default: every topic this node processes). */
-        public Builder topicNames(String... topicNames) {
-            return appliesTo(TopicSelection.ofNames(topicNames));
-        }
-
-        /** Only topics matching this predicate share the pool. */
-        public Builder appliesTo(BiPredicate<String, TopicOptions> appliesTo) {
-            this.appliesTo = Objects.requireNonNull(appliesTo, "appliesTo");
+            this.deferDelay = positive(deferDelay, "deferDelay");
             return this;
         }
 

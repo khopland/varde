@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -66,12 +67,13 @@ public final class DeadLetterGuard implements TopicExtension {
     private final Predicate<Throwable> countWhen;
     private final @Nullable TripListener listener;
     private final Map<String, Window> windows = new ConcurrentHashMap<>();
+    private final LongAdder trips = new LongAdder();
     private volatile Set<String> guarded = Set.of();
     private volatile @Nullable ExtensionContext context;
     private volatile InstantSource clock = InstantSource.system();
 
     private DeadLetterGuard(Builder builder) {
-        this.name = builder.name;
+        this.name = builder.nameOrDefault();
         this.appliesTo = builder.appliesTo;
         this.threshold = builder.threshold;
         this.window = builder.window;
@@ -129,6 +131,11 @@ public final class DeadLetterGuard implements TopicExtension {
         return count(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
     }
 
+    /** How many times this guard has paused a topic on this node. */
+    public long tripCount() {
+        return trips.sum();
+    }
+
     @Override
     public Map<String, String> diagnostics() {
         Instant now = clock.instant();
@@ -152,15 +159,22 @@ public final class DeadLetterGuard implements TopicExtension {
         String reason = "Dead-letter guard '" + name + "': " + threshold + " dead letters within " + window + ", the last: "
             + shorten(event.error().toString());
         try {
-            if (started.admin().by(name).topic(topic).pause(reason, name)) {
-                log.warn("Paused topic '{}': {}", topic, reason);
-                if (listener != null) {
-                    listener.onTrip(topic, threshold, window, reason);
-                }
+            if (!started.admin().by(name).topic(topic).pause(reason, name)) {
+                return; // it was paused already
             }
         } catch (RuntimeException e) { // an observer must not fail what it observes; the next dead letter tries again
             counted.retry(now);
             log.warn("Dead-letter guard '{}' could not pause topic '{}': {}", name, topic, e.toString());
+            return;
+        }
+        trips.increment();
+        log.warn("Paused topic '{}': {}", topic, reason);
+        if (listener != null) {
+            try {
+                listener.onTrip(topic, threshold, window, reason);
+            } catch (RuntimeException e) {
+                log.warn("The onTrip listener of dead-letter guard '{}' failed for topic '{}': {}", name, topic, e.toString());
+            }
         }
     }
 
@@ -203,64 +217,30 @@ public final class DeadLetterGuard implements TopicExtension {
         }
     }
 
-    public static final class Builder {
-        private String name = "dead-letter-guard";
-        private BiPredicate<String, TopicOptions> appliesTo = (topic, options) -> true;
+    public static final class Builder extends ExtensionBuilder<Builder> {
         private int threshold = 10;
         private Duration window = Duration.ofMinutes(1);
         private Predicate<Throwable> countWhen = _ -> true;
         private @Nullable TripListener listener;
 
-        private Builder() {}
-
-        /** Name in logs, diagnostics, the pause and {@code VardeAdmin.history()} (default {@code dead-letter-guard}). */
-        public Builder name(String name) {
-            Objects.requireNonNull(name, "name");
-            if (name.isBlank()) {
-                throw new IllegalArgumentException("name must not be blank");
-            }
-            this.name = name;
-            return this;
+        private Builder() {
+            super("dead-letter-guard");
         }
 
-        /** Only these topics are guarded (default: every topic this node processes). */
-        @SafeVarargs
-        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
-            Objects.requireNonNull(topics, "topics");
-            String[] names = new String[topics.length];
-            for (int i = 0; i < topics.length; i++) {
-                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
-            }
-            return topicNames(names);
-        }
-
-        /** Only these topic names are guarded (default: every topic this node processes). */
-        public Builder topicNames(String... topicNames) {
-            return appliesTo(TopicSelection.ofNames(topicNames));
-        }
-
-        /** Only topics matching this predicate are guarded. */
-        public Builder appliesTo(BiPredicate<String, TopicOptions> appliesTo) {
-            this.appliesTo = Objects.requireNonNull(appliesTo, "appliesTo");
+        @Override
+        Builder self() {
             return this;
         }
 
         /** How many dead letters within {@link #window} pause the topic (default 10). */
         public Builder threshold(int threshold) {
-            if (threshold < 1) {
-                throw new IllegalArgumentException("threshold must be >= 1");
-            }
-            this.threshold = threshold;
+            this.threshold = atLeastOne(threshold, "threshold");
             return this;
         }
 
         /** The sliding window that the dead letters are counted in (default 1 minute). */
         public Builder window(Duration window) {
-            Objects.requireNonNull(window, "window");
-            if (window.isNegative() || window.isZero()) {
-                throw new IllegalArgumentException("window must be > 0");
-            }
-            this.window = window;
+            this.window = positive(window, "window");
             return this;
         }
 

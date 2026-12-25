@@ -410,16 +410,24 @@ PrioritizingTaskLimiter.builder(16)
 A `RateLimit` is per node by default (in memory, no extra database work), so N nodes run up to N times the rate.
 Options:
 
-- `.acrossNodes()` backs the limit with a shared Postgres token bucket in `varde.rate_limit_bucket` so active workers
-  across the cluster share one rate and burst budget. Idle nodes never waste tokens, and unused permits from partial
-  claims are refunded immediately.
+- `.name("email-api").acrossNodes()` keeps the tokens in Postgres (`varde.rate_limit_bucket`), so that all nodes together
+  share one rate and burst. Nodes that don't run the topic take nothing. Nodes find the bucket by the limit's name, so it
+  needs one. Each claim costs an extra statement or two, which don't wait for the disk: if Postgres crashes, a few tokens may
+  be spent twice.
 - `.shared()` puts several topics on one bucket.
-- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.setRateLimit`, on every node within one
-  sync interval. A worker the old limit held back waits at most that long before it looks again.
+- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.topic(...).setRateLimit`, on every node within
+  one sync interval. A worker the old limit held back waits at most that long before it looks again. A `.shared()` limit is
+  set by its own name, `admin.topic("partner-api").setRateLimit(...)`. It needs a name for that, one that no topic has, and is
+  listed among the topics.
 - `limit.update(...)` changes the rate on the node you call it on.
 
+A worker without tokens sleeps until the next one is due. With more than 20 a second it sleeps for about 50 ms instead, and
+claims the few that came meanwhile together.
+
 A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its
-own, and `health().extensionDiagnostics()` shows the state.
+own, and `health().extensionDiagnostics()` shows the state. Tasks that were already running when it opened no longer count,
+so a slow call from before the outage doesn't close it again. `failureWhen` sees a handler that ran for too long as a
+`TaskTimeoutException`, and a task that was asked to stop is not a failure. `forceOpen` and `forceClose` do it by hand.
 
 A `DeadLetterGuard` pauses a topic when many of its tasks become dead letters in a short time, which usually means that
 something they all need is broken. The rest of the backlog then waits for an operator instead of dying too:
@@ -438,9 +446,10 @@ revive the dead letters. Each node counts the dead letters of the tasks that it 
 topic once it alone has seen `threshold` of them.
 
 A `PrioritizingTaskLimiter` shares a node-wide pool of worker permits across topics so batch or backfill topics cannot
-starve interactive ones on the same pod. Higher integer priorities take freed permits first, and `.reserve(minPriority,
-permits)` caps lower-priority topics to `maxPermits - permits` combined so high-priority tasks start immediately even
-when a backfill is running. `health().extensionDiagnostics()` shows current permit usage and waiters.
+starve interactive ones on the same pod. Higher integer priorities take freed permits first, and topics with the same
+priority take turns. `.reserve(minPriority, permits)` caps lower-priority topics to `maxPermits - permits` combined, so
+high-priority tasks start immediately even when a backfill is running. `health().extensionDiagnostics()` shows current permit
+usage and waiters.
 
 Each of them applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.

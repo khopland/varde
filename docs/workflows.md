@@ -16,8 +16,13 @@ Both keep the same journal, and everything about [starting and operating runs](#
 
 ## Workflows as plain methods
 
+An interface names the workflow and says what it takes and returns. A method of a Spring bean does the work:
+
 ```java
-@VardeWorkflow("order-fulfillment")
+@VardeName("order-fulfillment")
+public interface OrderFlow extends WorkflowSpec<OrderRequest, Receipt> {}
+
+@VardeWorkflow(spec = OrderFlow.class)
 Receipt fulfil(OrderRequest order, Flow flow) {
     var customer = flow.step("load", () -> customers.find(order.customerId()));
 
@@ -34,14 +39,20 @@ Receipt fulfil(OrderRequest order, Flow flow) {
 ```
 
 ```java
-RunHandle<Receipt> run = workflows.start("order-fulfillment", "order-42", request, Receipt.class); // joins @Transactional
+RunHandle<Receipt> run = workflows.start(OrderFlow.class, "order-42", request); // joins @Transactional
 run.signal(new Approval("kari"));
 Receipt receipt = run.await(Duration.ofMinutes(5));
 ```
 
-With Spring, `@VardeWorkflow` makes a method of a bean a workflow. It takes a `Flow` and at most one input, and cannot be
-`@Transactional`. To start runs by a class instead of a name, declare `interface OrderFlow extends WorkflowSpec<OrderRequest,
-Receipt> {}` and write `@VardeWorkflow(spec = OrderFlow.class)`. Without Spring, or to set options in code, implement
+The compiler checks the input and the result where a run is started, and the code that starts it needs only the interface. The
+method takes a `Flow` and at most one input, and cannot be `@Transactional`. If its types do not fit the interface, the
+application does not start.
+
+For a small workflow, a name will do instead of an interface: `@VardeWorkflow("order-fulfillment")`, started with
+`workflows.start("order-fulfillment", "order-42", request, Receipt.class)`. A wrong name or type then fails only when `start`
+is called, and `startOrSignal` needs the interface.
+
+Without Spring, to set options in code, or to have the compiler check the method against its types too, implement
 `FlowHandler<I, O>` or give a lambda to the builder:
 
 ```java

@@ -13,7 +13,8 @@ schema; the release's section says what changed and what to do about it.
   gets back what its steps recorded. If it makes other calls than before, the run is `STUCK` before it does anything, and the
   error says which step and lines differ; `replay` finds this in a test, as `CODE_CHANGED`. The builder stays, for one call that
   serves many runs. See [workflows](docs/workflows.md#workflows-as-plain-methods).
-- `varde-spring-boot-starter`: `@VardeWorkflow("name")` makes a method of a Spring bean such a workflow.
+- `varde-spring-boot-starter`: `@VardeWorkflow(spec = OrderFlow.class)` makes a method of a Spring bean such a workflow, and
+  `@VardeWorkflow("name")` does it without an interface.
 - `varde-workflow`: `Workflow.named(name, inputType, outputType)` builds a workflow without a class for it, and
   `workflows.start(name, key, input, Receipt.class)` and `workflows.run(name, key, Receipt.class)` start and find its runs.
 - **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step, if the

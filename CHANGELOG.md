@@ -425,6 +425,8 @@ API is smaller, and the sections below say what replaces what is gone.
 - A commit hook or follow-up push that fails is a failed attempt. The task used to run again every few seconds without end: it
   used up no attempts, never became a dead letter, and only a log line told of it. Now the topic's `retryPolicy` applies, and
   the hook's own exception is kept with the task.
+- `VardeObserver.onEvent` hears of a push once it has committed. A follow-up push was reported before the commit of its task, so
+  it counted twice when that commit was tried again, and once when it was rolled back.
 - `varde-core`: nodes that share some topics and start at the same time could deadlock, and one of them failed to start.
 - `varde-core`: until Postgres had analyzed a table with many new rows, each step of removing old batches, or the finished
   tasks of a topic that was deleted, could read all that were left. They now read just the rows that they remove.

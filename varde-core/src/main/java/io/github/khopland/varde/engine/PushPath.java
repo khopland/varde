@@ -200,13 +200,11 @@ final class PushPath {
             results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches);
         }
         Set<Integer> woken = readyBatches.isEmpty() ? Set.of() : engine.batchStore.complete(conn, readyBatches).topics();
-        emit(prepared, results);
         return new Pushed(prepared, topicId, results, woken);
     }
 
     /** What {@link #announce} needs to know of a push that was sent along with other statements. */
     Pushed pushed(Prepared prepared, int topicId, List<PushResult> results) {
-        emit(prepared, results);
         return new Pushed(prepared, topicId, results, Set.of());
     }
 
@@ -239,6 +237,7 @@ final class PushPath {
     /** Call this once the push has committed. */
     void announce(Pushed pushed) {
         Prepared prepared = pushed.prepared;
+        emit(prepared, pushed.results);
         engine.topicIds.putIfAbsent(prepared.topic, pushed.topicId);
         if (!prepared.drafts.isEmpty()) { // an admin's raw tasks have none
             engine.testHooks.pushed(prepared.topic, prepared.drafts, pushed.results);

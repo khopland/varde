@@ -62,6 +62,7 @@ final class TopicWorker<T> {
     /** Tasks from their claim until their commit. */
     final AtomicInteger inFlight = new AtomicInteger();
     final AtomicLong claims = new AtomicLong();
+    final AtomicLong completions = new AtomicLong();
     private volatile boolean stopping;
 
     private final @Nullable TaskHandler<T> handler;
@@ -199,7 +200,7 @@ final class TopicWorker<T> {
     boolean isBusy() {
         lock.lock();
         try {
-            return inFlight.get() > 0 || slots.stream().anyMatch(slot -> !slot.parked);
+            return inFlight.get() > 0 || committer.isBusy() || slots.stream().anyMatch(slot -> !slot.parked);
         } finally {
             lock.unlock();
         }
@@ -441,6 +442,7 @@ final class TopicWorker<T> {
                 engine.activeTasks.remove(task.id(), task); // not a later attempt, which this node may have claimed too
             }
             inFlight.addAndGet(-done.size());
+            completions.addAndGet(done.size());
             TaskContexts<T> open = batchContexts;
             batchContexts = null;
             if (open != null) {

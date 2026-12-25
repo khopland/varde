@@ -15,10 +15,20 @@ final class DatabaseClock {
         }
     }
 
-    private volatile Reading reading = new Reading(Instant.now(), System.nanoTime());
+    private final NanoClock clock;
+    private volatile Reading reading;
+
+    DatabaseClock() {
+        this(NanoClock.SYSTEM);
+    }
+
+    DatabaseClock(NanoClock clock) {
+        this.clock = clock;
+        this.reading = new Reading(clock.now(), clock.nanoTime());
+    }
 
     Instant now() {
-        return reading.at(System.nanoTime());
+        return reading.at(clock.nanoTime());
     }
 
     /**
@@ -26,7 +36,7 @@ final class DatabaseClock {
      * later, so the clock is only set if it is outside of that: an answer that was long on its way does not move it.
      */
     synchronized void told(Instant time, long askedNanos) {
-        long nanos = System.nanoTime();
+        long nanos = clock.nanoTime();
         Instant now = reading.at(nanos);
         Instant latest = time.plus(Duration.ofNanos(nanos - askedNanos));
         if (now.isBefore(time)) {

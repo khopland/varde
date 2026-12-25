@@ -21,24 +21,35 @@ final class IdlePoll {
     private static final Sql READY = Sql.load("claim/ready_topics");
 
     private final VardeEngine engine;
+    private final NanoClock clock;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition sooner = lock.newCondition();
     /** When the loop looks again, as nanoTime; written under lock. */
-    private volatile long wakeAt = System.nanoTime();
+    private volatile long wakeAt;
+    /** After a failed poll, slots running dry must not pull the retry earlier than this. */
+    private volatile boolean backingOff;
+    private long backoffUntil;
 
     IdlePoll(VardeEngine engine) {
+        this(engine, NanoClock.SYSTEM);
+    }
+
+    IdlePoll(VardeEngine engine, NanoClock clock) {
         this.engine = engine;
+        this.clock = clock;
+        this.wakeAt = clock.nanoTime();
     }
 
     /** A topic is to be polled at this nanoTime. Slots call this whenever they run dry, so it is cheap when that is no news. */
     void dueAt(long at) {
-        if (at - wakeAt >= 0) {
+        if (!backingOff && at - wakeAt >= 0) {
             return;
         }
         lock.lock();
         try {
-            if (at - wakeAt < 0) {
-                wakeAt = at;
+            long target = backingOff && at - backoffUntil < 0 ? backoffUntil : at;
+            if (target - wakeAt < 0) {
+                wakeAt = target;
                 sooner.signal();
             }
         } finally {
@@ -50,7 +61,8 @@ final class IdlePoll {
         while (!engine.isStopping()) {
             lock.lock();
             try {
-                wakeAt = System.nanoTime() + MAX_SLEEP_NANOS; // slots that run dry from now on make it sooner
+                backingOff = false;
+                wakeAt = clock.nanoTime() + MAX_SLEEP_NANOS; // slots that run dry from now on make it sooner
             } finally {
                 lock.unlock();
             }
@@ -61,12 +73,12 @@ final class IdlePoll {
                 if (!engine.isStopping()) {
                     VardeEngine.log.warn("Looking for tasks failed: {}", e.toString());
                 }
-                dueAt(System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
+                backOffAfterFailure();
             }
             lock.lock();
             try {
-                while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {
-                    sooner.awaitNanos(wakeAt - System.nanoTime());
+                while (wakeAt - clock.nanoTime() > 0 && !engine.isStopping()) {
+                    sooner.awaitNanos(wakeAt - clock.nanoTime());
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -77,8 +89,26 @@ final class IdlePoll {
         }
     }
 
+    /** Delays the next poll by one second and prevents idle slots from preempting that backoff. */
+    void backOffAfterFailure() {
+        long retryAt = clock.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        lock.lock();
+        try {
+            backingOff = true;
+            backoffUntil = retryAt;
+            wakeAt = retryAt;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Package-private for deterministic simulation tests. */
+    long wakeAtNanos() {
+        return wakeAt;
+    }
+
     private void poll() {
-        long now = System.nanoTime();
+        long now = clock.nanoTime();
         List<TopicWorker<?>> workers = List.copyOf(engine.workers.values());
         if (!engine.mayClaim() || workers.stream().noneMatch(worker -> isDue(worker, now))) {
             return;

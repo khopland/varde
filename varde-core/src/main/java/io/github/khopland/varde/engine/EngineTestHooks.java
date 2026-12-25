@@ -180,12 +180,27 @@ public final class EngineTestHooks {
         return workers(topic).anyMatch(TopicWorker::isBusy);
     }
 
+    /** Whether any unheld worker (for {@code topic}, or any topic when null) is claiming, running, or committing. */
+    public boolean hasBusyUnheldWorkers(@Nullable String topic) {
+        if (topic != null) {
+            return !engine.isTopicHeld(topic) && hasBusyWorkers(topic);
+        }
+        return engine.workers.values().stream()
+            .anyMatch(worker -> !engine.isTopicHeld(worker.topic) && worker.isBusy());
+    }
+
     public boolean hasInFlightWorkersOtherThan(String topic) {
         return engine.workers.values().stream().anyMatch(worker -> !worker.topic.equals(topic) && worker.isBusy());
     }
 
     public long totalClaimsCount() {
         return engine.workers.values().stream().mapToLong(worker -> worker.claims.get()).sum();
+    }
+
+    /** Monotonic count of task claims and completions on this node, for race-free quiescence checks. */
+    public long totalActivityCount() {
+        return engine.workers.values().stream()
+            .mapToLong(worker -> worker.claims.get() + worker.completions.get()).sum();
     }
 
     public long claimedCount(String topic) {

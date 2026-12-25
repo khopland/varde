@@ -1189,11 +1189,11 @@ public final class VardeTester implements AutoCloseable {
         VardeAdmin admin = engines.getFirst().admin();
 
         while (true) {
-            long claimsBefore = totalClaims();
+            long activityBefore = totalActivity();
             runHousekeepingAll();
             wakeAll();
 
-            while (anyInFlight() || hasRunnableWork(admin, focusedTopic)) {
+            while (anyBusyUnheld(focusedTopic) || hasRunnableWork(admin, focusedTopic)) {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out waiting for Varde to become idle"
                         + (focusedTopic != null ? " on topic " + focusedTopic : "") + " after " + timeout);
@@ -1202,7 +1202,7 @@ public final class VardeTester implements AutoCloseable {
                 sleepQuietly(10);
             }
 
-            if (totalClaims() == claimsBefore) {
+            if (totalActivity() == activityBefore && !anyBusyUnheld(focusedTopic)) {
                 return;
             }
         }
@@ -1302,9 +1302,9 @@ public final class VardeTester implements AutoCloseable {
         return false;
     }
 
-    private boolean anyInFlight() {
+    private boolean anyBusyUnheld(@Nullable String focusedTopic) {
         for (VardeEngine engine : engines) {
-            if (engine.testHooks().hasInFlightWorkers()) {
+            if (engine.testHooks().hasBusyUnheldWorkers(focusedTopic)) {
                 return true;
             }
         }
@@ -1329,10 +1329,10 @@ public final class VardeTester implements AutoCloseable {
         return false;
     }
 
-    private long totalClaims() {
+    private long totalActivity() {
         long sum = 0;
         for (VardeEngine engine : engines) {
-            sum += engine.testHooks().totalClaimsCount();
+            sum += engine.testHooks().totalActivityCount();
         }
         return sum;
     }

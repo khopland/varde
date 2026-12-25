@@ -2,13 +2,17 @@ package io.github.khopland.varde.mutation;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -32,8 +36,11 @@ public final class JavaMutations {
     private static final String ENGINE = "io.github.khopland.varde.engine.";
     /** The hooks are there for tests only. */
     private static final Set<String> LEFT_ALONE = Set.of("EngineTestHooks", "package-info");
-    /** Nested classes that count as a class of their own, because one shard takes too long for them and the class around them. */
-    private static final Set<String> APART = Set.of("TopicWorker$Slot");
+    /**
+     * Nested classes that count as a class of their own, and methods of those that do as well, because one shard takes too
+     * long for all of it. Almost every test runs through these.
+     */
+    private static final Map<String, List<String>> APART = Map.of("TopicWorker$Slot", List.of("turn", "await"));
     /** They look at the statements, not at the code. */
     private static final String TESTS_LEFT_OUT = ENGINE + "SqlResourcesTest," + ENGINE + "HotStatementPlanTest";
 
@@ -50,10 +57,20 @@ public final class JavaMutations {
         }
         Path dir = Files.createTempDirectory("varde-java-mutation");
         Path report = Path.of(options.get("report", "target/mutation"));
-        int exit;
+        int exit = 0;
+        List<Path> reports = new ArrayList<>();
         boolean isVoid;
         try (LeftServers servers = new LeftServers(dir)) {
-            exit = runPit(options, core, classes, dir, report);
+            // PIT leaves out methods by their name alone, so what is about some methods of a class takes a run of its own
+            List<List<String>> runs = new ArrayList<>(List.of(classes.stream().filter(name -> !isPart(name)).toList()));
+            classes.stream().filter(JavaMutations::isPart).map(List::of).forEach(runs::add);
+            for (List<String> run : runs) {
+                if (exit == 0 && !run.isEmpty()) {
+                    Path of = isPart(run.getFirst()) ? report.resolve(run.getFirst()) : report;
+                    exit = runPit(options, core, run, dir, of);
+                    reports.add(of.resolve("mutations.xml"));
+                }
+            }
             isVoid = servers.sawFailedStarts();
         } finally {
             LeftServers.delete(dir);
@@ -63,7 +80,9 @@ public final class JavaMutations {
         }
         Set<String> ran = new LinkedHashSet<>();
         Set<String> survived = new LinkedHashSet<>();
-        read(report.resolve("mutations.xml"), sources, ran, survived);
+        for (Path xml : reports) {
+            read(xml, sources, ran, survived);
+        }
         Explained explained = new Explained(Path.of(options.get("explained", "varde-junit/src/test/mutation/java-changes-explained.txt")));
         List<String> gone = explained.unknown(ran).stream().filter(name -> isIn(name, classes)).toList();
         boolean agree = explained.check(ran, survived);
@@ -80,15 +99,41 @@ public final class JavaMutations {
             return files.filter(file -> file.toString().endsWith(".java"))
                 .sorted(Comparator.comparingLong((Path file) -> -file.toFile().length()).thenComparing(Path::toString))
                 .map(file -> file.getFileName().toString().replace(".java", ""))
-                .flatMap(name -> Stream.concat(Stream.of(name), APART.stream().filter(nested -> nested.startsWith(name + "$"))))
+                .flatMap(name -> Stream.concat(Stream.of(name), parts().filter(part -> part.startsWith(name + "$"))))
                 .filter(name -> !LEFT_ALONE.contains(name) && only.matcher(name).find()).toList();
         }
     }
 
+    /** {@code Outer$Nested}, and {@code Outer$Nested.method} for each method that is apart from that. */
+    private static Stream<String> parts() {
+        return APART.entrySet().stream().flatMap(e -> Stream.concat(e.getValue().stream().map(method -> e.getKey() + "." + method),
+            Stream.of(e.getKey())));
+    }
+
+    private static boolean isPart(String name) {
+        return name.contains("$");
+    }
+
     /** Whether a change, by its name in the report, is in one of these classes. */
     private static boolean isIn(String change, List<String> classes) {
-        String nested = APART.stream().filter(name -> change.startsWith(name.replace('$', '.') + ".")).findFirst().orElse(null);
-        return classes.contains(nested != null ? nested : change.split("[.:]", 2)[0]);
+        String part = parts().filter(name -> change.matches(Pattern.quote(name.replace('$', '.')) + "[.:].*")).findFirst().orElse(null);
+        return classes.contains(part != null ? part : change.split("[.:]", 2)[0]);
+    }
+
+    /** The methods to leave alone, as PIT wants them. */
+    private static String excludedMethods(String name) throws ClassNotFoundException {
+        List<String> excluded = new ArrayList<>(List.of("toString"));
+        if (isPart(name)) {
+            String nested = name.split("\\.", 2)[0];
+            List<String> apart = Objects.requireNonNull(APART.get(nested));
+            String only = name.equals(nested) ? null : name.substring(nested.length() + 1);
+            Stream<String> all = Stream.concat(Stream.of("<init>"), Arrays.stream(Class.forName(ENGINE + nested).getDeclaredMethods()).map(Method::getName));
+            all.distinct().filter(method -> {
+                String source = method.replaceAll("^lambda\\$(\\w+)\\$\\d+$", "$1");
+                return only != null ? !source.equals(only) : apart.contains(source);
+            }).forEach(excluded::add);
+        }
+        return String.join(",", excluded);
     }
 
     private static int runPit(Options options, Path core, List<String> classes, Path tmp, Path report) throws Exception {
@@ -101,10 +146,11 @@ public final class JavaMutations {
             "--classPath", classPath.replace(File.pathSeparatorChar, ','),
             "--mutableCodePaths", core.resolve("target/classes").toString(),
             "--sourceDirs", core.resolve("src/main/java").toString(),
-            "--targetClasses", classes.stream().map(name -> ENGINE + name + "," + ENGINE + name + "$*").collect(Collectors.joining(",")),
-            "--excludedClasses", APART.stream().filter(name -> !classes.contains(name)).map(name -> ENGINE + name + "*")
+            "--targetClasses", classes.stream().map(name -> name.split("\\.", 2)[0]).map(name -> ENGINE + name + "," + ENGINE + name + "$*")
                 .collect(Collectors.joining(",")),
-            "--excludedMethods", "toString",
+            "--excludedClasses", APART.keySet().stream().filter(name -> !isPart(classes.getFirst())).map(name -> ENGINE + name + "*")
+                .collect(Collectors.joining(",")),
+            "--excludedMethods", excludedMethods(classes.getFirst()),
             "--targetTests", Stream.of(options.get("tests", "*Test").split(",")).map("io.github.khopland.varde.*."::concat)
                 .collect(Collectors.joining(",")),
             "--excludedTestClasses", TESTS_LEFT_OUT,

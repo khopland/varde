@@ -560,7 +560,7 @@ public final class FailureLab {
         }
     }
 
-    private void check(LabPostgres postgres, List<Node> nodes) throws SQLException {
+    private void check(LabPostgres postgres, List<Node> nodes) throws SQLException, InterruptedException {
         none(postgres, "tasks were lost", """
             SELECT p.task_id FROM lab.pushed p WHERE NOT EXISTS
                 (SELECT 1 FROM lab.effect e WHERE e.topic = p.topic AND e.task_id = p.task_id)""");
@@ -598,7 +598,7 @@ public final class FailureLab {
             WHERE w.input = '%s' AND s.started_at - f.ended_at < interval '1 second'""".formatted(LabNode.LONG));
         none(postgres, "workflow runs did not succeed", "SELECT business_key, status FROM varde.workflow_run WHERE status <> 3");
         none(postgres, "tasks became dead letters", "SELECT task_id FROM varde.task_outcome WHERE outcome = 6");
-        long leases = number(postgres, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND expires_at > now()");
+        long leases = waitForLeases(postgres, nodes.size(), Duration.ofSeconds(5));
         if (leases != nodes.size()) {
             problems.add(leases + " nodes have a lease, not " + nodes.size());
         }
@@ -606,6 +606,18 @@ public final class FailureLab {
             if (!node.process().isAlive()) {
                 problems.add(node.name + " has died; see its log");
             }
+        }
+    }
+
+    private static long waitForLeases(LabPostgres postgres, int expected, Duration timeout)
+            throws SQLException, InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            long leases = number(postgres, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND expires_at > now()");
+            if (leases == expected || System.nanoTime() > deadline) {
+                return leases;
+            }
+            Thread.sleep(100);
         }
     }
 

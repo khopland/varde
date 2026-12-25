@@ -134,4 +134,15 @@ final class UiOperationsTest {
         return ext.varde().admin().topic(Done.class).pushRaw(
             new ManualTask("raw", contentType, payload, Map.of(), Insertion.APPEND, null, false, null));
     }
+
+    @Test
+    void bulkActionsOnDeadLettersTouchOnlyWhatThePreviewCounts() throws Exception {
+        ext.varde().push(TaskDraft.of(Mail.class, "a", "bad"));
+        ext.tester().drain(Mail.class);
+
+        assertThat(get("topics/uo-mail/preview?scope=dead_letter&errorContains=other")).contains("\"count\":0");
+        assertThat(post("topics/uo-mail/dead-letters/discard?errorContains=other")).contains("\"discarded\":0");
+        assertThat(post("topics/uo-mail/dead-letters/revive?errorContains=other")).contains("\"revived\":0");
+        assertThat(post("topics/uo-mail/dead-letters/discard?errorContains=no%20such")).contains("\"discarded\":1");
+    }
 }

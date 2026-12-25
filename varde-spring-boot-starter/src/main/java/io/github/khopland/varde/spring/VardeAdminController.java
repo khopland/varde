@@ -15,6 +15,7 @@ import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -188,9 +189,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
-        int revived = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).revive()
-            : caller().tasks(toSelector(topic, body)).revive();
+        int revived = tasks(topic, body == null ? null : body.taskIds(), body).revive();
         return Map.of("revived", revived);
     }
 
@@ -222,6 +221,9 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
+        if (body != null && body.taskIds() != null) {
+            throw new IllegalArgumentException("decode-check takes filters, not taskIds");
+        }
         try {
             return ResponseEntity.ok(admin.checkDecode(toSelector(topic, body)));
         } catch (IllegalStateException e) {
@@ -237,9 +239,7 @@ public class VardeAdminController {
     ) {
         String reason = body != null ? body.reason() : null;
         String discardedBy = body != null ? body.discardedBy() : null;
-        int discarded = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).discard(reason, discardedBy)
-            : caller().tasks(toSelector(topic, body)).discard(reason, discardedBy);
+        int discarded = tasks(topic, body == null ? null : body.taskIds(), body).discard(reason, discardedBy);
         return Map.of("discarded", discarded);
     }
 
@@ -249,9 +249,7 @@ public class VardeAdminController {
         @RequestBody(required = false) @Nullable SuspendRequest body
     ) {
         String reason = body != null ? body.reason() : null;
-        int suspended = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).suspend(reason)
-            : caller().tasks(toSelector(topic, body)).suspend(reason);
+        int suspended = tasks(topic, body == null ? null : body.taskIds(), body).suspend(reason);
         return Map.of("suspended", suspended);
     }
 
@@ -260,9 +258,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
-        int resumed = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).resume()
-            : caller().tasks(toSelector(topic, body)).resume();
+        int resumed = tasks(topic, body == null ? null : body.taskIds(), body).resume();
         return Map.of("resumed", resumed);
     }
 
@@ -271,9 +267,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
-        int cancelled = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).cancel()
-            : caller().tasks(toSelector(topic, body)).cancel();
+        int cancelled = tasks(topic, body == null ? null : body.taskIds(), body).cancel();
         return Map.of("cancelled", cancelled);
     }
 
@@ -282,9 +276,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable BulkActionRequest body
     ) {
-        int promoted = (body != null && body.taskIds() != null && !body.taskIds().isEmpty())
-            ? caller().topic(topic).tasks(toLongArray(body.taskIds())).runNow()
-            : caller().tasks(toSelector(topic, body)).runNow();
+        int promoted = tasks(topic, body == null ? null : body.taskIds(), body).runNow();
         return Map.of("promoted", promoted);
     }
 
@@ -296,13 +288,7 @@ public class VardeAdminController {
         if (body == null || body.runAt() == null) {
             throw new IllegalArgumentException("runAt is required");
         }
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .identifier(body.identifier())
-            .limit(body.limit() != null ? body.limit() : 100);
-        if (body.headers() != null && !body.headers().isEmpty()) {
-            b.headers(body.headers());
-        }
-        return Map.of("rescheduled", caller().tasks(b.build()).reschedule(body.runAt()));
+        return Map.of("rescheduled", tasks(topic, body.taskIds(), body).reschedule(body.runAt()));
     }
 
     @GetMapping("/nodes")
@@ -495,6 +481,11 @@ public class VardeAdminController {
         return ResponseEntity.badRequest().body(Map.of("error", message));
     }
 
+    /** The tasks with these ids, none if the list is empty, or those that match the filters if there is no list. */
+    private TaskAdmin tasks(String topic, @Nullable List<@Nullable Long> taskIds, @Nullable SelectorFields filters) {
+        return taskIds != null ? caller().topic(topic).tasks(toLongArray(taskIds)) : caller().tasks(toSelector(topic, filters));
+    }
+
     private static long[] toLongArray(List<@Nullable Long> ids) {
         long[] out = new long[ids.size()];
         for (int i = 0; i < ids.size(); i++) {
@@ -681,8 +672,20 @@ public class VardeAdminController {
         @Nullable Instant runAt,
         @Nullable String identifier,
         @Nullable Integer limit,
-        @Nullable Map<String, String> headers
-    ) {
+        @Nullable Map<String, String> headers,
+        @Nullable List<@Nullable Long> taskIds,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore
+    ) implements SelectorFields {
+        public RescheduleRequest(
+            @Nullable Instant runAt,
+            @Nullable String identifier,
+            @Nullable Integer limit,
+            @Nullable Map<String, String> headers
+        ) {
+            this(runAt, identifier, limit, headers, null, null, null);
+        }
+
         public RescheduleRequest(
             @Nullable Instant runAt,
             @Nullable String identifier,

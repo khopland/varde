@@ -75,6 +75,9 @@ ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Bool
 
 VardeEngine.announce: removed call to TopicWorker::startOver [worker.startOver();]
 TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
+Committer.commit: removed call to Committer::startOver [startOver();]
+Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {]
+Committer.isReadyAgain: replaced boolean return with false [return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
 IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
@@ -85,6 +88,8 @@ IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
 EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
+BatchDeadline.<init>: changed conditional boundary [if (timeout != null && at - hardAt > 0) {]
+BatchDeadline.extend: changed conditional boundary [if (timeout != null && wanted - hardAt > 0) {]
     Of two equal times, it doesn't matter which one counts.
 
 Housekeeper.Tick.isFull: changed conditional boundary [return Math.max(promoted, expired) >= BATCH;]
@@ -97,6 +102,19 @@ Housekeeper.loop: Replaced long addition with subtraction [sleepMs += ThreadLoca
 Housekeeper.purgeBatch: replaced Integer return value with 0 [return outcome;]
 Housekeeper.purgeDeletedTopics: replaced Integer return value with 0 [.set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();]
     Nobody looks at it: only the number of rows counts.
+
+Committer.commit: changed conditional boundary [if (limit > 0 && hooks.isEmpty() && !isTransactional(done)) {]
+    A claim of no tasks finds none.
+
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);]
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);] #2
+Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(failure);]
+    When the JVM runs out of memory, the commit is then tried again, or given up. Either way the task runs again if nothing
+    was committed, and that uses up no attempt.
+
+Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
+Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
+    These run only if taking the next request out of the queue fails, which it doesn't.
 
 TopicWorker.stop: removed call to wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.

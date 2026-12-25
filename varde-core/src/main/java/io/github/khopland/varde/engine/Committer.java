@@ -44,12 +44,18 @@ final class Committer<T> {
     // Guarded by lock
     private int roundTrips;
     private final ArrayDeque<Request<T>> waiting = new ArrayDeque<>();
-    private final FifoCursor fifoCursor = new FifoCursor();
-    private final KeyedCursor keyedCursor = new KeyedCursor();
+    private final FifoCursor fifoCursor;
+    private final KeyedCursor keyedCursor;
 
     Committer(VardeEngine engine, TopicWorker<T> worker) {
+        this(engine, worker, new FifoCursor(), new KeyedCursor());
+    }
+
+    Committer(VardeEngine engine, TopicWorker<T> worker, FifoCursor fifoCursor, KeyedCursor keyedCursor) {
         this.engine = engine;
         this.worker = worker;
+        this.fifoCursor = fifoCursor;
+        this.keyedCursor = keyedCursor;
     }
 
     /** {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some. */

@@ -19,6 +19,7 @@ import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -50,6 +51,7 @@ class CommitterTest {
     private final JdbcProbe probe = new JdbcProbe();
     private final BlockingQueue<TaskEvent.Outcome> outcomes = new LinkedBlockingQueue<>();
     private final BlockingQueue<String> scopes = new LinkedBlockingQueue<>();
+    private final BlockingQueue<String> pushed = new LinkedBlockingQueue<>();
 
     @BeforeAll
     static void createDatabase() throws Exception {
@@ -71,6 +73,8 @@ class CommitterTest {
         public void onEvent(TaskEvent event) {
             if (event instanceof TaskEvent.Outcome outcome) {
                 outcomes.add(outcome);
+            } else if (event instanceof TaskEvent.Pushed push) {
+                pushed.add(push.identifier());
             }
         }
     };
@@ -234,16 +238,83 @@ class CommitterTest {
                 }
             }
         };
-        TopicOptions options = options(o -> o.concurrency(slots).pollInterval(Duration.ofMillis(5)));
+        TopicOptions options = options(o -> o.concurrency(slots).batchSize(1).pollInterval(Duration.ofMillis(5)));
         TestDb.seed(ds, "shared-failure", options, IntStream.range(0, slots).mapToObj(i -> "k" + i).toArray(String[]::new));
         CountDownLatch all = new CountDownLatch(slots);
-        try (VardeEngine _ = start("shared-failure", options, _ -> {
+        try (CapturedLog log = new CapturedLog(); VardeEngine _ = start("shared-failure", options, _ -> {
             all.countDown();
             return all.await(20, TimeUnit.SECONDS) ? Decision.success() : Decision.deadLetter(new IllegalStateException("a slot is gone"));
         })) {
             for (int i = 0; i < slots; i++) {
                 assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
             }
+            assertThat(log.lines("Worker on topic shared-failure failed")).as("more slots than claims").hasSizeGreaterThan(20)
+                .allSatisfy(line -> assertThat(line).contains("failed: io.github.khopland.varde.VardeException: ", "the claim is to blame"));
+        }
+    }
+
+    /** Where a poll starts to look, and what the claims learn from it. */
+    @Test
+    void aPollLooksWhereTheClaimsOfItsOrderingAre() {
+        long[] nanos = { 1_000 };
+        FifoCursor fifo = new FifoCursor(() -> nanos[0]);
+        KeyedCursor keyed = new KeyedCursor(() -> nanos[0]);
+        try (VardeEngine varde = start("cursors", options(o -> o.pollInterval(HOUR)), _ -> Decision.success())) {
+            TopicWorker<?> worker = varde.workers.get(varde.topicIds.get("cursors"));
+            Committer<?> committer = new Committer<>(varde, worker, fifo, keyed);
+            assertThat(committer.startPoll()).isEqualTo(Long.MIN_VALUE);
+            fifo.claimed(Long.MIN_VALUE, List.of(row(5)), 10, varde.now());
+            assertThat(committer.startPoll()).isEqualTo(5);
+            committer.startOver();
+            assertThat(committer.startPoll()).isEqualTo(Long.MIN_VALUE);
+            committer.polled(Long.MIN_VALUE, false);
+            assertThat(committer.startPoll()).as("it found nothing").isEqualTo(5);
+            committer.polled(5, true);
+            assertThat(committer.startPoll()).as("it found a task that the next claim finds too").isEqualTo(5);
+            committer.polled(Long.MIN_VALUE, true);
+            assertThat(committer.startPoll()).as("it may have found a task before 5").isEqualTo(Long.MIN_VALUE);
+
+            for (int i = 0; i < 3; i++) { // now claims on keys count as slow
+                keyed.claimed(new TaskStore.Claim(worker.topicId, 1, false, varde.nodeId(), 1, ""),
+                    new TaskStore.Committed(Map.of(), List.of(), "", true, HOUR.toNanos(), null));
+            }
+            keyed.startPoll(); // looks at all, and nobody else does for a while
+            assertThat(committer.nanosUntilStartOver()).isEqualTo(FifoCursor.START_OVER_NANOS);
+            worker.ordering = Ordering.SINGULAR.code();
+            assertThat(committer.nanosUntilStartOver()).isEqualTo(Duration.ofSeconds(10).toNanos());
+            committer.polled(KeyedCursor.ALL, true);
+            assertThat(committer.nanosUntilStartOver()).as("the next claim looks at all").isEqualTo(FifoCursor.START_OVER_NANOS);
+            assertThat(committer.startPoll()).isEqualTo(KeyedCursor.ALL);
+            assertThat(committer.nanosUntilStartOver()).as("the poll does so instead").isEqualTo(Duration.ofSeconds(10).toNanos());
+        }
+    }
+
+    private static ClaimedRow row(long id) {
+        return new ClaimedRow(id, 1, Instant.EPOCH, "k", 1, 0, (short) 0, "txt", null, Map.of(), Map.of(), null, null, null, true);
+    }
+
+    /** Postgres may refuse a commit at its very end, and take it the second time. */
+    @Test
+    void aFollowUpIsAnnouncedOnceWhenTheCommitRunsAgain() throws Exception {
+        TestDb.update(ds, "CREATE TABLE ends (k text)");
+        TestDb.update(ds, "CREATE SEQUENCE attempts");
+        TestDb.update(ds, "CREATE FUNCTION first_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('attempts') = 1 THEN "
+            + "RAISE EXCEPTION 'could not serialize access' USING ERRCODE = '40001'; END IF; RETURN NULL; END $$");
+        TestDb.update(ds, "CREATE CONSTRAINT TRIGGER ends AFTER INSERT ON ends DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+            + "EXECUTE FUNCTION first_fails()");
+        try (VardeEngine varde = start("announces", options(o -> o), task -> {
+            task.push(draft("next", "announced"));
+            task.onCommit(conn -> {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("INSERT INTO ends VALUES ('k')");
+                }
+            });
+            return Decision.success();
+        })) {
+            varde.push(draft("announces", "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(TestDb.query(ds, "SELECT nextval('attempts')")).as("the commit ran twice").isEqualTo(3);
+            assertThat(pushed.stream().filter("announced"::equals)).hasSize(1);
         }
     }
 
@@ -353,7 +424,8 @@ class CommitterTest {
                     .satisfies(e -> assertThat(e).hasMessageContaining("the hook failed first"));
             });
             assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
-            assertThat(log.lines("Worker on topic lost failed", "the commit is to blame")).hasSize(1);
+            assertThat(log.lines("Worker on topic lost failed", "the commit is to blame")).singleElement()
+                .satisfies(line -> assertThat(line).containsOnlyOnce("VardeException"));
         }
     }
 

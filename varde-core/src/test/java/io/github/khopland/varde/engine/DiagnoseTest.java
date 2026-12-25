@@ -47,6 +47,8 @@ class DiagnoseTest {
 
     private static final TopicOptions DEFAULTS = TopicOptions.defaults();
     /** Takes a transaction for forgotten after a while that no other in these tests lasts, or when 20 others have begun. */
+    /** At least the second that {@link #IMPATIENT} allows, and more on a busy machine. */
+    private static final String OPEN_FOR_A_WHILE = "has had a transaction open for [1-9]\\d*(\\.\\d)? s";
     private static final EngineDiagnosis.Limits IMPATIENT = new EngineDiagnosis.Limits(Duration.ofSeconds(10), Duration.ofSeconds(1), 20);
 
     private static final AtomicInteger ROLES = new AtomicInteger();
@@ -384,7 +386,8 @@ class DiagnoseTest {
             try (VardeEngine varde = started(DEFAULTS, "mail")) {
                 Finding finding = only(soon(varde));
                 assertThat(finding.problem()).isEqualTo(Problem.CLEANUP_BLOCKED);
-                assertThat(finding.message()).startsWith("Session " + pid(forgotten) + " (user postgres, report) has had a transaction open for 1")
+                assertThat(finding.message()).startsWith("Session " + pid(forgotten) + " (user postgres, report) has had a transaction open for ")
+                    .containsPattern(OPEN_FOR_A_WHILE)
                     .contains(", and is idle in transaction now. ");
                 assertThat(diagnose(varde)).as("not for five minutes yet").isEmpty();
                 assertThat(finding.advice()).contains("pg_terminate_backend(" + pid(forgotten) + ")", "idle_in_transaction_session_timeout");
@@ -519,7 +522,7 @@ class DiagnoseTest {
 
             TestDb.update(ds, "GRANT pg_read_all_stats TO " + own.getUsername());
             assertThat(diagnose(varde)).as("it sees that this has not been open for long").isEmpty();
-            assertThat(only(soon(varde)).message()).contains("has had a transaction open for 1");
+            assertThat(only(soon(varde)).message()).containsPattern(OPEN_FOR_A_WHILE);
         }
     }
 

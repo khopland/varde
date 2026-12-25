@@ -116,7 +116,7 @@ Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
 Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
     These run only if taking the next request out of the queue fails, which it doesn't.
 
-TopicWorker.stop: removed call to wakeAll [wakeAll();]
+TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
 
 TopicWorker.wake: Replaced long addition with subtraction [wakeUps++;]

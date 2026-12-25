@@ -78,9 +78,6 @@ jobs:
         if: matrix.with == 'release'
         run: |
           version=$(mvn -B -ntp help:evaluate -Dexpression=varde.api.baseline -q -DforceStdout)
-          case "$version" in
-            0.1.*|0.2.*) echo "Varde $version has other tables, so there is no release to run with yet" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
-          esac
           jars=()
           for module in varde-core varde-workflow; do
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$module.jar" \
@@ -101,7 +98,6 @@ jobs:
           KIND: ${{ matrix.with }}
         run: echo "OTHER=--standby=${KIND%-standby}" >> "$GITHUB_ENV"
       - name: Break things at random
-        if: matrix.with != 'release' || env.OTHER != ''
         env:
           DURATION: ${{ inputs.lab_duration || '10m' }}
           NODES: ${{ matrix.nodes }}

@@ -1,1 +1,6 @@
 # The SHA-256 of every schema script that has been in a release, from 0.3.0 on. They never change; see docs/development.md.
+23a68ba034f22a7feb6d1ff1e38076d0c5aaf923ea0d11c144e602a2194c4337  V001__varde_schema.sql
+ad28bbb8f1802e58035c379c0a4997075c91e4b2549268a43923cffd060e4c4d  V002__varde_recurring.sql
+e2dfd1c077206958cdd82dfe6a5ca44a29957300b6a8454c7d8b77268f99e9dc  V003__varde_feed.sql
+096cc00b8cc3c534227a15ccfd2f437dcf466e661766b09b301a1cdbe6fb2d85  V004__varde_workflow.sql
+8a4e139d5bc62faa8fa52b5573244ef11f65ca4495f711be521380da729ad259  V005__varde_resilience.sql

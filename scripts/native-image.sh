@@ -13,8 +13,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" != "--run-only" ]; then
+  # The version of the modules here. The example itself names the last release, or the next one just before that is out
+  version=$(sed -n 's/^  <version>\(.*\)<.*/\1/p' pom.xml | head -1)
   JAVA_HOME="${GRAALVM_HOME:?Set GRAALVM_HOME to a GraalVM for Java 25}" \
-    mvn -B -ntp -Pnative -DskipTests clean native:compile -f examples/shop
+    mvn -B -ntp -Pnative -DskipTests clean native:compile -f examples/shop -Dvarde.version="$version"
 fi
 read -ra shop <<< "${SHOP:-examples/shop/target/varde-shop}"
 

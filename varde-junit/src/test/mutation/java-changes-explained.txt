@@ -116,6 +116,13 @@ Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
 Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
     These run only if taking the next request out of the queue fails, which it doesn't.
 
+TopicWorker.Slot.turn: changed conditional boundary [if (!isStopping() && free > 0 && (contexts.isEmpty() || free == capacity)) {]
+    A slot that is full waits until a task has finished, so a round always starts with room.
+
+TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEmpty()) {]
+TopicWorker.Slot.turn: changed conditional boundary [boolean more = limit > 0 && !turn.drained();]
+    A turn that commits nothing and claims nothing does nothing, and never says that more is left.
+
 TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
 

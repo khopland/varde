@@ -12,7 +12,9 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -473,6 +475,34 @@ class TopicWorkerTest {
         closer.get().join(Duration.ofSeconds(20));
         assertThat(outcomes).isEmpty();
         TestDb.update(ds, "DELETE " + second);
+    }
+
+    /** A gate that lets through less than there is room for is asked again at once, not when a task has finished. */
+    @Test
+    void aSlotFillsUpThroughAGateThatLetsOneTaskInAtATime() throws Exception {
+        int tasks = 3;
+        TopicOptions options = options(o -> o.concurrency(tasks).batchSize(tasks).pollInterval(HOUR));
+        TestDb.seed(ds, "narrow", options, "a", "b", "c");
+        CountDownLatch together = new CountDownLatch(tasks);
+        TopicExtension narrow = new TopicExtension() {
+            @Override
+            public String name() {
+                return "narrow";
+            }
+
+            @Override
+            public ClaimGate claimGate(String topic, TopicOptions topicOptions) {
+                return max -> ClaimGate.ClaimPermit.allow(Math.min(max, 1));
+            }
+        };
+        try (VardeEngine _ = start(node(InternalTopic.of("narrow", TestDb.STRING, options, _ -> {
+            together.countDown();
+            return together.await(20, TimeUnit.SECONDS) ? Decision.success() : Decision.deadLetter(new IllegalStateException("alone"));
+        })).extension(narrow))) {
+            for (int i = 0; i < tasks; i++) {
+                assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            }
+        }
     }
 
     @Test

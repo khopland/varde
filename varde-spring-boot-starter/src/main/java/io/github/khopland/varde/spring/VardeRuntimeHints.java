@@ -85,8 +85,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.UiJson$DeletedTopicDto",
         "io.github.khopland.varde.ui.UiQueries$Capabilities",
         "io.github.khopland.varde.ui.UiQueries$TaskPayload",
-        "io.github.khopland.varde.ui.UiQueries$ScheduleRow",
-        "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto"
+        "io.github.khopland.varde.ui.UiQueries$ScheduleRow"
     };
 
     @Override

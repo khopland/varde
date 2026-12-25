@@ -114,7 +114,7 @@ also for Varde's SQL files.
 ## Schema migration
 
 With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of
-`varde-recurring`, `varde-feed` and `varde-workflow` when they are on the class path. Each script runs once, and its
+`varde-recurring`, `varde-feed`, `varde-workflow` and `varde-resilience` when they are on the class path. Each script runs once, and its
 version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
 `Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
 

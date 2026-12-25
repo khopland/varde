@@ -380,7 +380,8 @@ Each such method has a topic `scheduled.<name>` of its own, with the default opt
 the bean's class and the method, such as `report-service.send-daily-digest`; give one that stays put with `name`, since
 a new name starts a new schedule. The method takes nothing or the `Task`.
 
-`RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields. A time skipped by a
+`RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields, with optional month
+and day names (`0 7 * * MON-FRI`) and nicknames such as `@hourly`, `@daily` and `@weekly`. A time skipped by a
 daylight-saving change fires once after the change. When clocks go back, a time in the repeated hour fires once, such as
 `30 2 * * *`, but an expression whose minute or hour starts with `*`, such as `*/10 * * * *`, fires in both hours. Schedules coalesce: if the previous
 task is still waiting, the new one merges into it. A schedule that was paused skips the times it missed and fires at its
@@ -401,8 +402,8 @@ CircuitBreaker.builder().topics(PaymentsHandler.class)
     .build();
 
 PrioritizingTaskLimiter.builder(16)
-    .priority(SoknadHandler.class, 10)
-    .priority(HovedkjoringHandler.class, 0)
+    .priority(OrdersHandler.class, 10)
+    .priority(BackfillHandler.class, 0)
     .reserve(10, 4)
     .build();
 ```

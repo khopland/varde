@@ -33,8 +33,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(16)
- *     .priority(SoknadHandler.class, 10)
- *     .priority(HovedkjoringHandler.class, 0)
+ *     .priority(OrdersHandler.class, 10)
+ *     .priority(BackfillHandler.class, 0)
  *     .reserve(10, 4) // keep 4 permits available for priority >= 10 topics
  *     .build();
  * Varde.builder(dataSource).extension(limiter)...

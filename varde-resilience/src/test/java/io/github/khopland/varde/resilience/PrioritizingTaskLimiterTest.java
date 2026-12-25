@@ -27,55 +27,55 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PrioritizingTaskLimiterTest {
 
-    @VardeName("soknad")
-    interface SoknadTopic extends TopicSpec<String> {}
+    @VardeName("orders")
+    interface OrdersTopic extends TopicSpec<String> {}
 
-    @VardeName("hovedkjoring")
-    interface HovedkjoringTopic extends TopicSpec<String> {}
+    @VardeName("backfill")
+    interface BackfillTopic extends TopicSpec<String> {}
 
-    @VardeName("rapporter")
-    interface RapporterTopic extends TopicSpec<String> {}
+    @VardeName("reports")
+    interface ReportsTopic extends TopicSpec<String> {}
 
     @Test
     void capsSharedPermitsRefundsUnusedAndReleasesSplitBatches() {
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(6)
-            .priority(SoknadTopic.class, 10)
-            .priority(HovedkjoringTopic.class, 0)
+            .priority(OrdersTopic.class, 10)
+            .priority(BackfillTopic.class, 0)
             .build();
 
         try (ExtensionHarness h = ExtensionHarness.of(limiter)
-            .topic("soknad")
-            .topic("hovedkjoring")
+            .topic("orders")
+            .topic("backfill")
             .start()) {
 
             // Partial claim refunds unused permits immediately (requested 5, only 2 ready -> 2 held)
-            ExtensionHarness.Claim c1 = h.claim("hovedkjoring", 5, 2);
+            ExtensionHarness.Claim c1 = h.claim("backfill", 5, 2);
             assertThat(c1.allowed()).isEqualTo(5);
             assertThat(c1.claimed()).isEqualTo(2);
             assertThat(limiter.inUsePermits()).isEqualTo(2);
-            assertThat(limiter.inUsePermits(HovedkjoringTopic.class)).isEqualTo(2);
+            assertThat(limiter.inUsePermits(BackfillTopic.class)).isEqualTo(2);
             assertThat(limiter.availablePermits()).isEqualTo(4);
 
             // Second topic gets remaining 4 permits
-            ExtensionHarness.Claim c2 = h.claim("soknad", 10, 10);
+            ExtensionHarness.Claim c2 = h.claim("orders", 10, 10);
             assertThat(c2.claimed()).isEqualTo(4);
             assertThat(limiter.inUsePermits()).isEqualTo(6);
             assertThat(limiter.availablePermits()).isZero();
 
             // Pool full -> defers
-            ExtensionHarness.Claim c3 = h.claim("hovedkjoring", 2, 2);
+            ExtensionHarness.Claim c3 = h.claim("backfill", 2, 2);
             assertThat(c3.deferred()).isTrue();
 
-            // Split batch finishes (1 + 3 = 4); each release wakes waiting hovedkjoring
-            h.finishBatch("soknad", 1);
-            assertThat(limiter.inUsePermits(SoknadTopic.class)).isEqualTo(3);
-            assertThat(h.woken()).containsExactly("hovedkjoring");
-            h.finishBatch("soknad", 3);
-            assertThat(limiter.inUsePermits(SoknadTopic.class)).isZero();
+            // Split batch finishes (1 + 3 = 4); each release wakes waiting backfill
+            h.finishBatch("orders", 1);
+            assertThat(limiter.inUsePermits(OrdersTopic.class)).isEqualTo(3);
+            assertThat(h.woken()).containsExactly("backfill");
+            h.finishBatch("orders", 3);
+            assertThat(limiter.inUsePermits(OrdersTopic.class)).isZero();
             assertThat(limiter.availablePermits()).isEqualTo(4);
-            assertThat(h.woken()).containsExactly("hovedkjoring", "hovedkjoring");
+            assertThat(h.woken()).containsExactly("backfill", "backfill");
 
-            h.finishBatch("hovedkjoring", 2);
+            h.finishBatch("backfill", 2);
             assertThat(limiter.inUsePermits()).isZero();
         }
     }
@@ -83,33 +83,33 @@ class PrioritizingTaskLimiterTest {
     @Test
     void handsFreedPermitsToHigherPriorityWaiterAndBlocksLowPriorityPrefetchStealing() {
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(4)
-            .priority("soknad", 10)
-            .priority("hovedkjoring", 0)
+            .priority("orders", 10)
+            .priority("backfill", 0)
             .deferDelay(Duration.ofMillis(100))
             .build();
 
         try (ExtensionHarness h = ExtensionHarness.of(limiter)
-            .topic("soknad")
-            .topic("hovedkjoring")
+            .topic("orders")
+            .topic("backfill")
             .start()) {
 
             // Batch topic fills the pool
-            assertThat(h.claim("hovedkjoring", 4, 4).claimed()).isEqualTo(4);
+            assertThat(h.claim("backfill", 4, 4).claimed()).isEqualTo(4);
 
             // Interactive topic arrives and defers
-            assertThat(h.claim("soknad", 2, 2).deferred()).isTrue();
+            assertThat(h.claim("orders", 2, 2).deferred()).isTrue();
 
-            // Batch topic finishes 2 tasks -> wakes soknad
-            h.finishBatch("hovedkjoring", 2);
-            assertThat(h.woken()).containsExactly("soknad");
+            // Batch topic finishes 2 tasks -> wakes orders
+            h.finishBatch("backfill", 2);
+            assertThat(h.woken()).containsExactly("orders");
 
-            // Batch topic immediately tries to prefetch before soknad runs -> blocked!
-            assertThat(h.claim("hovedkjoring", 2, 2).deferred()).isTrue();
+            // Batch topic immediately tries to prefetch before orders runs -> blocked!
+            assertThat(h.claim("backfill", 2, 2).deferred()).isTrue();
 
             // Interactive topic claims the 2 freed permits
-            assertThat(h.claim("soknad", 2, 2).claimed()).isEqualTo(2);
-            assertThat(limiter.inUsePermits("soknad")).isEqualTo(2);
-            assertThat(limiter.inUsePermits("hovedkjoring")).isEqualTo(2);
+            assertThat(h.claim("orders", 2, 2).claimed()).isEqualTo(2);
+            assertThat(limiter.inUsePermits("orders")).isEqualTo(2);
+            assertThat(limiter.inUsePermits("backfill")).isEqualTo(2);
         }
     }
 
@@ -151,37 +151,37 @@ class PrioritizingTaskLimiterTest {
     @Test
     void reservationsKeepCapacityFreeForInteractiveTopicsEvenUnderBackfillSaturation() {
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(10)
-            .priority(SoknadTopic.class, 10)
-            .priority(RapporterTopic.class, 5)
-            .priority(HovedkjoringTopic.class, 0)
+            .priority(OrdersTopic.class, 10)
+            .priority(ReportsTopic.class, 5)
+            .priority(BackfillTopic.class, 0)
             .reserve(10, 4) // 4 permits always available for priority >= 10 (prio < 10 capped at 6)
             .reserve(5, 6)  // 6 permits always available for priority >= 5 (prio < 5 capped at 4)
             .build();
 
         try (ExtensionHarness h = ExtensionHarness.of(limiter)
-            .topic("soknad")
-            .topic("rapporter")
-            .topic("hovedkjoring")
+            .topic("orders")
+            .topic("reports")
+            .topic("backfill")
             .start()) {
 
             // Batch topic (prio 0) can take at most 4 (capped by reserve(5, 6))
-            assertThat(h.claim("hovedkjoring", 10, 10).claimed()).isEqualTo(4);
-            assertThat(h.claim("hovedkjoring", 1, 1).deferred()).isTrue();
+            assertThat(h.claim("backfill", 10, 10).claimed()).isEqualTo(4);
+            assertThat(h.claim("backfill", 1, 1).deferred()).isTrue();
 
             // Mid-priority topic (prio 5) can take 2 more (combined prio < 10 capped at 6)
-            assertThat(h.claim("rapporter", 10, 10).claimed()).isEqualTo(2);
-            assertThat(h.claim("rapporter", 1, 1).deferred()).isTrue();
+            assertThat(h.claim("reports", 10, 10).claimed()).isEqualTo(2);
+            assertThat(h.claim("reports", 1, 1).deferred()).isTrue();
 
             // Interactive topic (prio 10) still gets its 4 reserved slots immediately with zero wait
-            assertThat(h.claim("soknad", 10, 10).claimed()).isEqualTo(4);
+            assertThat(h.claim("orders", 10, 10).claimed()).isEqualTo(4);
             assertThat(limiter.inUsePermits()).isEqualTo(10);
 
             // When interactive topic holds 3 slots and batch holds 0, batch can still use its full 4 slots
-            h.finishBatch("hovedkjoring", 4);
-            h.finishBatch("rapporter", 2);
-            h.finishBatch("soknad", 1);
-            assertThat(limiter.inUsePermits("soknad")).isEqualTo(3);
-            assertThat(h.claim("hovedkjoring", 10, 10).claimed()).isEqualTo(4);
+            h.finishBatch("backfill", 4);
+            h.finishBatch("reports", 2);
+            h.finishBatch("orders", 1);
+            assertThat(limiter.inUsePermits("orders")).isEqualTo(3);
+            assertThat(h.claim("backfill", 10, 10).claimed()).isEqualTo(4);
         }
     }
 
@@ -270,28 +270,28 @@ class PrioritizingTaskLimiterTest {
     void scopesTopicsExposesDiagnosticsAndValidatesBuilderArguments() {
         PrioritizingTaskLimiter scoped = PrioritizingTaskLimiter.builder(4)
             .name("worker-pool")
-            .topics(SoknadTopic.class, HovedkjoringTopic.class)
-            .priority(SoknadTopic.class, 10)
+            .topics(OrdersTopic.class, BackfillTopic.class)
+            .priority(OrdersTopic.class, 10)
             .reserve(10, 1)
             .build();
 
         TopicOptions opts = TopicOptions.builder().build();
-        assertThat(scoped.appliesTo("soknad", opts)).isTrue();
-        assertThat(scoped.appliesTo("hovedkjoring", opts)).isTrue();
-        assertThat(scoped.appliesTo("rapporter", opts)).isFalse();
-        assertThat(scoped.priority(SoknadTopic.class)).isEqualTo(10);
-        assertThat(scoped.priority(HovedkjoringTopic.class)).isZero();
+        assertThat(scoped.appliesTo("orders", opts)).isTrue();
+        assertThat(scoped.appliesTo("backfill", opts)).isTrue();
+        assertThat(scoped.appliesTo("reports", opts)).isFalse();
+        assertThat(scoped.priority(OrdersTopic.class)).isEqualTo(10);
+        assertThat(scoped.priority(BackfillTopic.class)).isZero();
 
         try (ExtensionHarness h = ExtensionHarness.of(scoped)
-            .topic("soknad")
-            .topic("hovedkjoring")
+            .topic("orders")
+            .topic("backfill")
             .start()) {
-            h.claim("hovedkjoring", 3, 3);
-            h.claim("hovedkjoring", 1, 1); // deferred by reserve
+            h.claim("backfill", 3, 3);
+            h.claim("backfill", 1, 1); // deferred by reserve
             assertThat(h.diagnostics().get("worker-pool"))
                 .containsEntry("permits", "3/4 in use (1 available)")
                 .containsEntry("reservations", "priority>=10:1")
-                .containsEntry("topic.hovedkjoring", "3 in use (priority=0)")
+                .containsEntry("topic.backfill", "3 in use (priority=0)")
                 .containsKey("waiting");
         }
 
@@ -384,7 +384,7 @@ class PrioritizingTaskLimiterTest {
             .reserve(10, 2)
             .build();
 
-        @VardeName("soknad-live")
+        @VardeName("orders-live")
         final class InteractiveHandler implements TopicHandler<String> {
             @Override
             public void configure(TopicOptions.Builder options) {
@@ -405,7 +405,7 @@ class PrioritizingTaskLimiterTest {
             }
         }
 
-        @VardeName("hovedkjoring-live")
+        @VardeName("backfill-live")
         final class BackfillHandler implements TopicHandler<String> {
             @Override
             public void configure(TopicOptions.Builder options) {

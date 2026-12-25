@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
@@ -47,6 +48,17 @@ public final class TestTask<T> implements Task<T> {
 
     private static final AtomicLong IDS = new AtomicLong();
 
+    /** What the task comes from. */
+    private record Origin(
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        @Nullable Long revivedFrom,
+        @Nullable Long batchId,
+        @Nullable BatchSummary batchSummary
+    ) {
+        static final Origin NONE = new Origin(null, null, null, null, null);
+    }
+
     private final long id;
     private final String topic;
     private final String identifier;
@@ -55,8 +67,7 @@ public final class TestTask<T> implements Task<T> {
     private final int failures;
     private final int claimToken;
     private final Instant createdAt;
-    private final @Nullable Long parentId;
-    private final @Nullable Long rootId;
+    private final Origin origin;
     private final InstantSource clock;
     private final Map<Class<?>, Object> contexts;
 
@@ -76,8 +87,7 @@ public final class TestTask<T> implements Task<T> {
         int failures,
         int claimToken,
         Instant createdAt,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
+        Origin origin,
         Instant deadline,
         InstantSource clock,
         Map<Class<?>, Object> contexts
@@ -90,8 +100,7 @@ public final class TestTask<T> implements Task<T> {
         this.failures = failures;
         this.claimToken = claimToken;
         this.createdAt = createdAt;
-        this.parentId = parentId;
-        this.rootId = rootId;
+        this.origin = origin;
         this.deadline = new AtomicReference<>(deadline);
         this.clock = clock;
         this.contexts = Map.copyOf(contexts);
@@ -102,7 +111,7 @@ public final class TestTask<T> implements Task<T> {
         Instant now = InstantSource.system().instant();
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
-            Map.of(), 0, 1, now, null, null, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
+            Map.of(), 0, 1, now, Origin.NONE, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
             InstantSource.system(), Map.of());
     }
 
@@ -159,17 +168,17 @@ public final class TestTask<T> implements Task<T> {
 
     public TestTask<T> withId(long id) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withTopic(String topic) {
         return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers,
-            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock, contexts);
+            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
-            failures, claimToken, createdAt, parentId, rootId, deadline.get(), clock, contexts);
+            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts);
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -178,22 +187,41 @@ public final class TestTask<T> implements Task<T> {
             throw new IllegalArgumentException("failures must be >= 0");
         }
         return new TestTask<>(id, topic, identifier, payload, headers, failures, failures + 1,
-            createdAt, parentId, rootId, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            Objects.requireNonNull(createdAt, "createdAt"), parentId, rootId, deadline.get(), clock, contexts);
+            Objects.requireNonNull(createdAt, "createdAt"), origin, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
+        return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary));
+    }
+
+    /** As if the task had been revived from the dead letter with this id. */
+    public TestTask<T> withRevivedFrom(@Nullable Long revivedFrom) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary));
+    }
+
+    /** As if the task were a member of this batch. */
+    public TestTask<T> withBatchId(@Nullable Long batchId) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary));
+    }
+
+    /** As if the task were the {@code onComplete} task of a batch that ended like this. */
+    public TestTask<T> withBatchSummary(@Nullable BatchSummary batchSummary) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary));
+    }
+
+    private TestTask<T> withOrigin(Origin origin) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts);
     }
 
     public TestTask<T> withDeadline(Instant deadline) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, Objects.requireNonNull(deadline, "deadline"), clock, contexts);
+            createdAt, origin, Objects.requireNonNull(deadline, "deadline"), clock, contexts);
     }
 
     /**
@@ -202,7 +230,7 @@ public final class TestTask<T> implements Task<T> {
      */
     public TestTask<T> withClock(InstantSource clock) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), Objects.requireNonNull(clock, "clock"), contexts);
+            createdAt, origin, deadline.get(), Objects.requireNonNull(clock, "clock"), contexts);
     }
 
     /** Binds a batch context instance retrievable via {@link #context(Class)} and {@link #findContext(Class)}. */
@@ -212,7 +240,7 @@ public final class TestTask<T> implements Task<T> {
         Map<Class<?>, Object> next = new HashMap<>(contexts);
         next.put(type, context);
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, parentId, rootId, deadline.get(), clock, next);
+            createdAt, origin, deadline.get(), clock, next);
     }
 
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
@@ -280,12 +308,27 @@ public final class TestTask<T> implements Task<T> {
 
     @Override
     public @Nullable Long parentId() {
-        return parentId;
+        return origin.parentId;
     }
 
     @Override
     public @Nullable Long rootId() {
-        return rootId;
+        return origin.rootId;
+    }
+
+    @Override
+    public @Nullable Long revivedFrom() {
+        return origin.revivedFrom;
+    }
+
+    @Override
+    public @Nullable Long batchId() {
+        return origin.batchId;
+    }
+
+    @Override
+    public @Nullable BatchSummary batchSummary() {
+        return origin.batchSummary;
     }
 
     @Override

@@ -15,6 +15,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 
@@ -247,5 +248,16 @@ class VardeTesterAssertionsTest {
         assertThatThrownBy(() -> task.context(Integer.class))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("BatchContext");
+    }
+
+    @VardeName("assert-nobody")
+    interface NobodyTopic extends TopicSpec<String> {}
+
+    @Test
+    void drainSaysAtOnceThatNoNodeRunsTheTopic() {
+        ext.varde().push(NobodyTopic.class, "n-1", "x");
+
+        assertThatThrownBy(() -> ext.tester().drain(NobodyTopic.class, Duration.ofSeconds(5)))
+            .isInstanceOf(AssertionError.class).hasMessageContaining("No running node handles topic assert-nobody");
     }
 }

@@ -18,6 +18,11 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Added
 
+- Cron expressions take names of months and days (`0 7 * * MON-FRI`) and `@hourly`, `@daily`, `@midnight`, `@weekly`,
+  `@monthly`, `@yearly` and `@annually`. The error for one with seconds in front, or with `?`, says what to write instead.
+- `TestTask.withBatchSummary(...)`, `withBatchId(...)` and `withRevivedFrom(...)`, to test a batch's `onComplete` handler
+  and handlers of revived tasks without a database.
+- `POST /varde/admin/topics/{topic}/reschedule` takes `taskIds`, `createdAfter` and `createdBefore`, like the other actions.
 - `VardeTester.assertIdempotent(topic, identifier, payload, check)` pushes a task, crashes it just before its first commit,
   delivers it again with the same `idempotencyKey`, and then runs your check of its effects, which fails if the handler or
   its `onCommit` hooks did something twice. `runWithSimulatedCrashBeforeCommit(...)` does the same without the check. See
@@ -173,6 +178,11 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Changed
 
+- **Breaking:** `varde-recurring`: a day field that starts with `*`, such as `*/2`, no longer counts as a restriction when
+  the other day field is set, as in Vixie cron. `0 0 */2 * 1` fires on Mondays that are odd days of the month. Before, it
+  fired on every Monday and on every odd day.
+- **Breaking:** `varde-spring-boot-starter`: two schedules with the same name, whether `RecurringSchedule` beans or
+  `@VardeScheduled` methods, fail the start. Before, the last one silently replaced the others.
 - **Breaking:** `VardeAdmin.ActiveTaskInfo` and `VardeAdmin.QueuedTask` have a last component, `progress`, so code that
   constructs them needs one more argument.
 - **Breaking:** `task.idempotencyKey()` also contains when the task was pushed, because ids start over in a new or restored
@@ -403,6 +413,26 @@ API is smaller, and the sections below say what replaces what is gone.
 
 ### Fixed
 
+- `/varde/admin/topics/{topic}/...`: an empty list of `taskIds` changes nothing. Before, it was taken for no list, and the
+  action ran on up to 100 of the topic's tasks. `reschedule` ignored `taskIds` altogether and moved up to 100 tasks, and
+  `decode-check` now answers `400 Bad Request` to them.
+- The dashboard's API: reviving, discarding and checking the dead letters of a topic heeds all the filters that its preview
+  does, such as `errorContains`. Before, it heeded only `identifier`.
+- The dashboard: resuming a fixed-rate schedule whose last firing had failed keeps it on its grid, as
+  `VardeScheduler.resume` does.
+- `varde-spring-boot-starter`: `@VardeTask` and `@VardeScheduled` methods of lazy beans run, also with
+  `spring.main.lazy-initialization=true`. Before, they were silently left out. An unusable `cron` or `fixedRate` in
+  `@VardeScheduled` fails the start with an error that names the method.
+- `CircuitBreaker.forceOpen(...)` holds for the time it was given. Before, a task that was already running closed the
+  circuit when it succeeded.
+- `varde-recurring`: `*/30 2 25 10 *` and other expressions whose next regular time is after another change of the clock
+  also fire in the hour that the clock shows twice.
+- `varde-workflow`: a run whose `awaitAny` step got a signal that the step no longer waits for in a new release becomes
+  `STUCK` with an error that says so. Before, it failed with `NoSuchElementException` until its retries ran out.
+- `varde-kotlin`: a step after `returns { }` in `workflow { }` fails. Before, it was silently left out.
+- `VardeTester.drain(...)` fails at once, and says why, when no running node handles a topic that has tasks. Before, it
+  waited until its timeout.
+- `varde-opentelemetry`: the status of a span whose exception has no message names the exception instead of saying `null`.
 - An application with a `PublishedFeed` keeps its other metrics. With the starter, the feed made Spring create the meter registry
   too early, so metrics of the JVM and the connection pool, common tags and meter filters were all missing.
 - An application with a feed starts as a native image. It stopped with "must override onEntry", whatever its handler had.

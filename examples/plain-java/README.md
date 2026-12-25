@@ -3,10 +3,9 @@
 A program with a `main` method that signs up customers and sends each a welcome mail. The customer and the mail to send are
 committed in one JDBC transaction. It uses `varde-core`, a HikariCP pool and Jackson, and no framework.
 
-You need Java 25, Maven and Docker. Build Varde once, as the example uses the version in this repository:
+You need Java 25, Maven and Docker:
 
 ```sh
-mvn install -DskipTests                    # in the root of the repository
 cd examples/plain-java
 docker compose up -d --wait                # Postgres on port 5434
 mvn package

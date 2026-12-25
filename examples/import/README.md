@@ -4,11 +4,9 @@ Uploads a file of products, one line each. Every line is a task, all in one [bat
 line has finished, one more task runs and removes the products that were not in the file. It must not run a line too early, and
 not at all if a line could not be read.
 
-You need Java 25, Maven and Docker. Build Varde once, as the example uses the version in this repository, and start it. It starts
-Postgres in Docker by itself:
+You need Java 25, Maven and Docker. The example starts Postgres in Docker by itself:
 
 ```sh
-mvn install -DskipTests                    # in the root of the repository
 cd examples/import && mvn spring-boot:run
 ```
 

@@ -35,7 +35,7 @@
   </scm>
 
   <properties>
-    <!-- Release profile: true builds the Central bundle without uploading it, to check it locally. -->
+    <!-- Release profile: true makes `deploy` leave out Maven Central, and the SBOMs with it. `verify` is the better rehearsal. -->
     <central.skipPublishing>false</central.skipPublishing>
   </properties>
 

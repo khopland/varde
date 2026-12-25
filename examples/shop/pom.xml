@@ -18,7 +18,7 @@
 
   <properties>
     <java.version>25</java.version>
-    <varde.version>0.3.0-SNAPSHOT</varde.version>
+    <varde.version>0.3.0</varde.version>
   </properties>
 
   <dependencyManagement>

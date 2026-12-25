@@ -1,7 +1,7 @@
 # Configuration
 
 Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeWorkflows.Builder`. To reach those
-builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeFlowConfigurer` bean. They run after the
+builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeWorkflowConfigurer` bean. They run after the
 properties are applied, in `@Order`.
 
 ## Engine

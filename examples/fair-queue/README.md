@@ -4,11 +4,9 @@ Customers order reports that take a while to render. One of them orders hundreds
 topic is [`FAIR`](../../docs/tasks.md#fair-ordering), so its workers are shared between customers, and one customer gets at most
 four at a time.
 
-You need Java 25, Maven and Docker. Build Varde once, as the example uses the version in this repository, and start it. It starts
-Postgres in Docker by itself:
+You need Java 25, Maven and Docker. The example starts Postgres in Docker by itself:
 
 ```sh
-mvn install -DskipTests                    # in the root of the repository
 cd examples/fair-queue && mvn spring-boot:run
 ```
 

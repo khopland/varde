@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
+  count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and
   schedule an earlier poll.
 - `varde-junit`: `VardeTester.awaitIdle()` now waits for full worker and committer quiescence (including in-flight

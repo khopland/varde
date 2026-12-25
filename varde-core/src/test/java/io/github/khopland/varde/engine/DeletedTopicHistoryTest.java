@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin.DeletedTopic;
 import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
@@ -39,6 +40,28 @@ class DeletedTopicHistoryTest {
                 next.start();
                 TestDb.await(() -> count(ds, "") == 10);
                 assertThat(count(ds, "WHERE topic_id = (SELECT id FROM varde.topic WHERE name = 'kept')")).isEqualTo(10);
+            }
+        }
+    }
+
+    @Test
+    void aNodeThatStartsMeanwhileLeavesTheTasksToTheDeletionThatCountsThem() throws Exception {
+        try (HikariDataSource ds = TestDb.create(6)) {
+            JdbcProbe network = new JdbcProbe();
+            try (Varde admin = node(network.wrap(ds)); VardeEngine next = (VardeEngine) node(ds)) {
+                admin.start();
+                TestDb.seed(ds, "gone", TopicOptions.defaults());
+                finish(ds, "gone", 3);
+
+                AtomicInteger sweeps = new AtomicInteger();
+                network.before = sql -> {
+                    if (sql.contains("DELETE FROM varde.task_outcome") && sweeps.getAndIncrement() == 0) {
+                        next.housekeeper.sweep(); // the first thing a node does
+                    }
+                };
+                assertThat(admin.admin().topic("gone").delete()).contains(new DeletedTopic("gone", 3, 0));
+                assertThat(sweeps).hasPositiveValue();
+                assertThat(count(ds, "")).isZero();
             }
         }
     }

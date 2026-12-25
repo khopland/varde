@@ -5,10 +5,10 @@
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
                         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
-    <!-- varde-resilience tables. Included by io/github/khopland/varde/db/liquibase/varde-changelog.xml. -->
+    <!-- The varde-resilience tables. Included by io/github/khopland/varde/db/liquibase/varde-changelog.xml. -->
 
-    <changeSet id="varde-009-resilience" author="varde" dbms="postgresql">
-        <sqlFile path="../../V009__varde_resilience.sql"
+    <changeSet id="varde-005-resilience" author="varde" dbms="postgresql">
+        <sqlFile path="../../V005__varde_resilience.sql"
                  relativeToChangelogFile="true"
                  splitStatements="false"
                  stripComments="false"/>

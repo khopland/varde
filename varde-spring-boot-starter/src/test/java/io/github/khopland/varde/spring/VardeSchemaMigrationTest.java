@@ -44,12 +44,12 @@ class VardeSchemaMigrationTest {
             "V002__varde_recurring.sql",
             "V003__varde_feed.sql",
             "V004__varde_workflow.sql",
-            "V009__varde_resilience.sql");
+            "V005__varde_resilience.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "9");
+                .containsExactly("1", "2", "3", "4", "5");
             assertThat(rows(db.dataSource(), """
                 SELECT table_name FROM information_schema.tables
                  WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
@@ -65,8 +65,12 @@ class VardeSchemaMigrationTest {
             String changelog = "/io/github/khopland/varde/db/liquibase/changes/" + script.replace(".sql", ".xml");
             try (InputStream in = SchemaMigrator.class.getResourceAsStream(changelog)) {
                 assertThat(in).as("Liquibase changelog at %s", changelog).isNotNull();
-                NodeList sqlFiles = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in)
-                    .getElementsByTagName("sqlFile");
+                var doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in);
+                NodeList changeSets = doc.getElementsByTagName("changeSet");
+                assertThat(changeSets.getLength()).isEqualTo(1);
+                String versionPrefix = "varde-" + script.substring(1, script.indexOf("__")) + "-";
+                assertThat(((Element) changeSets.item(0)).getAttribute("id")).startsWith(versionPrefix);
+                NodeList sqlFiles = doc.getElementsByTagName("sqlFile");
                 assertThat(sqlFiles.getLength()).isEqualTo(1);
                 Element sqlFile = (Element) sqlFiles.item(0);
                 assertThat(sqlFile.getAttribute("path")).isEqualTo("../../" + script);
@@ -95,13 +99,13 @@ class VardeSchemaMigrationTest {
     @Test
     void migratesEveryModuleIntoAnotherSchema() throws Exception {
         assertThat(String.join("\n", SchemaMigrator.script("varde_alt")))
-            .contains("varde_alt.feed_seen_key", "varde_alt.schedule", "varde_alt.workflow_run")
+            .contains("varde_alt.feed_seen_key", "varde_alt.schedule", "varde_alt.workflow_run", "varde_alt.rate_limit_bucket")
             .doesNotContain("varde.");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource(), "varde_alt");
             SchemaMigrator.migrate(db.dataSource(), "varde_alt"); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde_alt.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "9");
+                .containsExactly("1", "2", "3", "4", "5");
             assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
         }
     }
@@ -118,7 +122,7 @@ class VardeSchemaMigrationTest {
             assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "9");
+                .containsExactly("1", "2", "3", "4", "5");
             // Varde's own migrator then has nothing left to do
             SchemaMigrator.migrate(db.dataSource());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
@@ -139,7 +143,7 @@ class VardeSchemaMigrationTest {
                     .execute());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "9");
+                .containsExactly("1", "2", "3", "4", "5");
         }
     }
 

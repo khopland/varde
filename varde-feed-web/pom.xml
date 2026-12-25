@@ -12,7 +12,7 @@
 
   <artifactId>varde-feed-web</artifactId>
   <name>Varde Feed Web</name>
-  <description>Experimental. Web and byte-log feed sources for Varde: Atom, RSS, JSON Feed, JSON-Seq, NDJSON, and SSE.</description>
+  <description>Experimental. Web and byte-log feed sources and formats for Varde: Atom, RSS, JSON Feed, HTTP APIs, JSON-Seq, NDJSON, and SSE.</description>
 
   <properties>
     <japicmp.skip>true</japicmp.skip>

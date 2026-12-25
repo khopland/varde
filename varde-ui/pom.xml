@@ -12,7 +12,7 @@
 
   <artifactId>varde-ui</artifactId>
   <name>Varde UI</name>
-  <description>Zero-dependency JDK 25 virtual-thread admin HTTP API and web dashboard for Varde.</description>
+  <description>Embedded JDK 25 virtual-thread admin HTTP API and web dashboard for Varde.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.ui</varde.module.name>

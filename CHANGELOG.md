@@ -162,7 +162,6 @@ API is smaller, and the sections below say what replaces what is gone.
   failed, and opens a step to show what it read and stored and the error it ended with. Operators can send a signal with a JSON
   payload and a deduplication key, reset an ended or stuck run to a step, and download a run's snapshot. The page warns when the
   code of the node does not fit the run. See [operations](docs/operations.md#workflow-runs).
-
 - **Producer-only nodes**, for a web tier whose tasks a separate worker deployment runs: `Varde.Builder.producerOnly()`, or
   `varde.mode=producer-only` with the starter. Such a node pushes tasks, manages batches and serves `VardeAdmin`, but starts
   no workers, opens no `LISTEN` connection, writes no row in `varde.node` and does no housekeeping. `VardeHealth.producerOnly()`
@@ -316,7 +315,8 @@ API is smaller, and the sections below say what replaces what is gone.
 - **Breaking:** in `/varde/admin/feeds`, each action is at `/{feed}/{action}` and `/{feed}/partitions/{partition}/{action}`.
   `POST .../seek` takes a time as well as a cursor, so `/seek-time` is gone, and so are `GET /{feed}/partitions` (the
   feed's own status has them) and `includeFinished`.
-- **Breaking:** `varde.feed.start-new-feeds-paused` is gone. Use `varde.feed.defaults.start-paused`.
+- **Breaking:** `varde.feed.start-new-feeds-paused` is gone. Use `varde.feed.defaults.start-paused`. `VardeFeedProperties`
+  and `VardeFeedProperties.FeedOverride` are now records.
 - **Breaking:** `REPLACE` and `REPLACE_WAITING` pushes need the topic to be stored as `replaceable`, also when another
   service pushes them.
 - **Breaking:** `VardeAdmin` is split up. `admin.topic(...)` has what concerns one topic, `admin.tasks(...)` what can be done to
@@ -387,7 +387,6 @@ API is smaller, and the sections below say what replaces what is gone.
   of meters are unchanged.
 - **Breaking:** `VardeHealth` and `VardeAdmin.NodeInfo` have a new component each, `producerOnly` and `topics`, so code that
   constructs them, as a test might, has to pass it.
-
 - **Breaking:** `varde-resilience`: a `RateLimit` with `acrossNodes()`, or with both `shared()` and `syncFromDatabase()`,
   needs a `name(...)`. The database knows it by that name, so two limits without one used the same bucket.
 - `varde-resilience`: a `RateLimit` with `acrossNodes()` puts far less load on Postgres. A node asks once whether a bucket is
@@ -423,7 +422,6 @@ API is smaller, and the sections below say what replaces what is gone.
   rebuild an index yourself.
 - **Breaking:** in `varde-workflow`: `stepConcurrent` and `doStepConcurrent` (use `step` and `doStep`), `StepOptions`,
   `StepFailedException`, `ChildHandle`, `RunHandle.outputType()` and `WorkflowOptions.toBuilder()`.
-
 - **Breaking:** `varde-resilience`: `CircuitBreaker.reset`. `forceClose` does the same, but returns false if the circuit was
   closed already, also when it forgets some failures.
 
@@ -555,7 +553,6 @@ API is smaller, and the sections below say what replaces what is gone.
 - `varde-feed-web`: a `PublishedFeedSource` with a `pageSize` over 1,000 failed each time. It now asks for 1,000 events at a time.
 - The dashboard could not set a rate limit of a whole number, not even the 25 per second it suggests: browsers accepted only
   0.1, 0.6, 1.1 and so on.
-
 - `varde-resilience`: topics with the same priority in a `PrioritizingTaskLimiter` take turns. The one that ran could take back
   each permit that it let go of, so another topic with the same priority, which is the default, waited until its whole
   backlog was done.
@@ -581,7 +578,7 @@ API is smaller, and the sections below say what replaces what is gone.
     `varde.task_view`, which still has a `state` by name.
   - A topic's options are in `topic.settings` (`jsonb`), and its live rate limit in `topic.rate_limit` (`jsonb`).
   - `node.topics` lists the topics that a node runs, and `node.progress` what its running tasks last reported.
-- `V009__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it. Its
+- `V005__varde_resilience.sql` (`varde-resilience`) owns `varde.rate_limit_bucket`, so core-only installs do not create it. Its
   column `last_granted` is gone.
 - **Breaking (direct SQL consumers):** `V003__varde_feed.sql` (`varde-feed`) is new and creates `feed`, `feed_seen_key` and
   `feed_event`. Partitions, replays and published feeds are rows of `feed`, and its `history` column has what was in

@@ -12,7 +12,7 @@
 
   <artifactId>varde-opentelemetry</artifactId>
   <name>Varde OpenTelemetry</name>
-  <description>Experimental. OpenTelemetry spans for Varde's pushes, tasks and pipeline steps, with the trace carried from push to task. Needs only opentelemetry-api.</description>
+  <description>Experimental. OpenTelemetry spans for Varde's pushes, tasks, batches and pipeline steps, with the trace carried from push to task. Needs only opentelemetry-api.</description>
 
   <properties>
     <japicmp.skip>true</japicmp.skip>

@@ -104,7 +104,7 @@ public class OrdersHandler implements PipelineHandler<Order> {
 
 - **Step names power observability and failure diagnostics.** Every step opens
   `VardeObserver.openStepScope(topic, stepName)`. With `varde-micrometer`, that sets MDC `varde.step`, times
-  `varde.pipeline.step.duration`, and opens a `varde.step` Micrometer Observation span. Non-success outcomes
+  `varde.pipeline.step.duration`, and opens a Micrometer Observation (`varde.step`, named after the step). Non-success outcomes
   (`TaskEvent.Retried`, `DeadLettered`, `Filtered`, `Suspended`, `Later`) carry the deciding `step()`, and persisted
   retry and dead-letter errors are prefixed with `[step:<name>] `.
 - **Failures stay small.** An exception in a per-task step (`withEach`, `doEach`, `withEachConcurrent`,

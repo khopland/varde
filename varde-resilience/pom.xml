@@ -12,7 +12,7 @@
 
   <artifactId>varde-resilience</artifactId>
   <name>Varde Resilience</name>
-  <description>Rate limiting and circuit breaking for Varde topics, as TopicExtensions.</description>
+  <description>Rate limits, circuit breakers, priority pools, and dead-letter guards for Varde topics, as TopicExtensions.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.resilience</varde.module.name>

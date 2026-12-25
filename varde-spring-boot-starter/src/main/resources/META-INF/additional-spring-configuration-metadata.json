@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "varde.opentelemetry.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Register OpenTelemetryVardeObserver when varde-opentelemetry and an OpenTelemetry bean are present.",
+      "defaultValue": true
+    }
+  ]
+}

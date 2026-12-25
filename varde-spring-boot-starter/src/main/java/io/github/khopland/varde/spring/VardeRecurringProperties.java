@@ -1,7 +1,5 @@
 package io.github.khopland.varde.spring;
 
-
-
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** Configuration properties for {@code varde-recurring} under {@code varde.recurring.*}. */

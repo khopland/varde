@@ -21,6 +21,7 @@ import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TaskTimeoutException;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
@@ -199,6 +200,12 @@ class ExecutionTimeoutAndProgressTest {
 
             String stored = awaitStoredProgress(taskId);
             assertThat(stored).contains("\"p\": 40").contains("halfway \\\"there\\\"");
+            try (Varde other = Varde.builder(ext.dataSource()).nodeName("other").processingEnabled(false).build()) {
+                other.start();
+                assertThat(other.admin().topic(ProgressTopic.class).activeTasks(10)).as("on another node").singleElement()
+                    .satisfies(task -> assertThat(task.progress()).extracting(TaskProgress::percent, TaskProgress::detail)
+                        .containsExactly(40, "halfway \"there\""));
+            }
         } finally {
             release.countDown();
         }
@@ -240,6 +247,8 @@ class ExecutionTimeoutAndProgressTest {
         assertThat(lastOrder.get()).isEqualTo(new Order("o-1", 5));
         assertThat(admin.topic(OrdersTopic.class).deadLetters(5)).isEmpty();
         assertThat(admin.reviveWithPayload(dead, "json", null)).isEmpty();
+        assertThat(admin.find(revived.orElseThrow())).isPresent();
+        assertThat(admin.reviveWithPayload(revived.orElseThrow(), "json", "{".getBytes(StandardCharsets.UTF_8))).as("no dead letter").isEmpty();
         assertThat(admin.history().ofTask(dead, null, 10)).anySatisfy(action -> {
             assertThat(action.kind()).isEqualTo(AdminAction.Kind.REVIVE);
             assertThat(action.who()).isEqualTo("alice");

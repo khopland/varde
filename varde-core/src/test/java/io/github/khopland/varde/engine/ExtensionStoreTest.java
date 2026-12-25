@@ -4,10 +4,12 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -17,6 +19,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,6 +40,7 @@ class ExtensionStoreTest {
 
     private final JdbcProbe probe = new JdbcProbe();
     private final CountDownLatch handled = new CountDownLatch(1);
+    private final Queue<TaskEvent> events = new ConcurrentLinkedQueue<>();
     private HikariDataSource ds;
     private Varde varde;
     private ExtensionStore store;
@@ -47,7 +52,12 @@ class ExtensionStoreTest {
         ds = TestDb.create(10);
         List<ExtensionContext> context = new ArrayList<>();
         varde = Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
-            .transactionBinding(() -> Optional.ofNullable(open))
+            .transactionBinding(() -> Optional.ofNullable(open)).observer(new VardeObserver() {
+                @Override
+                public void onEvent(TaskEvent event) {
+                    events.add(event);
+                }
+            })
             .internalTopic(InternalTopic.of(TOPIC, TestDb.STRING,
                 TopicOptions.builder().pollInterval(Duration.ofHours(1)).build(), _ -> {
                     handled.countDown();
@@ -94,6 +104,8 @@ class ExtensionStoreTest {
         assertThat(nodes).doesNotHaveDuplicates().hasSize(2);
         assertThat(count("node", "name IN ('x', 'y')")).isEqualTo(2);
         assertThat(count("run_queue", "identifier IN ('b', 'c')")).isEqualTo(2);
+        assertThat(events).filteredOn(TaskEvent.Pushed.class::isInstance).extracting(event -> ((TaskEvent.Pushed) event).identifier())
+            .containsExactlyInAnyOrder("warm-up", "warm-up", "a", "b", "c");
     }
 
     @Test

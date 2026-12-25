@@ -413,6 +413,17 @@ class TaskStoreTest {
         assertThat(TaskStore.isPlain(List.of(plain, once))).isFalse();
     }
 
+    /** Also when a later one could be written together with one before it. */
+    @Test
+    void theFirstOfSeveralPushesWithADedupKeyIsKept() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long batch = engine.batchStore.create(conn, "import", null, null);
+        List<PushResult> pushed = push(topic, deduplicated("a", "other", null), deduplicated("b", "same", batch), deduplicated("c", "same", null));
+        assertThat(pushed).extracting(PushResult::status)
+            .containsExactly(PushResult.Status.ENQUEUED, PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
+        assertThat(pushed.get(2).taskId()).isEqualTo(pushed.get(1).taskId());
+    }
+
     @Test
     void onlyTopicsWithChangedTasksAreWoken() {
         TaskStore.Effect sum = TaskStore.Effect.of(List.of(new TaskStore.Effect(0, Set.of(7), List.of(3L)),

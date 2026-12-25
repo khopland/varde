@@ -45,6 +45,7 @@ export function FlowStepInspector({
           </div>
           <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
             <span>path {item.stepPath || '—'}</span>
+            {item.source && <span>at {item.source}</span>}
             {item.durationMs ? <span>took {formatDurationMs(item.durationMs)}</span> : null}
             {item.createdAt && <span>{formatTimestamp(item.createdAt)}</span>}
             {item.frontier && <span className="text-primary">the run goes on here</span>}

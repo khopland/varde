@@ -65,11 +65,11 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
     private final List<ScheduledMethod> schedules = new CopyOnWriteArrayList<>();
     private volatile boolean registered;
     private @Nullable StringValueResolver values;
-    private @Nullable ConfigurableListableBeanFactory beans;
+    private @Nullable BeanFactory beans;
 
     @Override
     public void setBeanFactory(BeanFactory beanFactory) {
-        this.beans = beanFactory instanceof ConfigurableListableBeanFactory listable ? listable : null;
+        this.beans = beanFactory;
     }
 
     @Override
@@ -109,7 +109,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
 
     /** Registers what was found so far on {@code varde}; later beans with such methods fail. */
     void registerOn(Varde varde) {
-        makeLazyBeans();
+        makeLazyBeans(beans, ANNOTATIONS);
         registered = true;
         Map<String, String> methods = new HashMap<>();
         for (ScheduledMethod schedule : schedules) {
@@ -128,9 +128,8 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
     }
 
     /** Makes the lazy singletons that have such methods, as nothing else may ever ask for them. */
-    private void makeLazyBeans() {
-        ConfigurableListableBeanFactory factory = beans;
-        if (factory == null) {
+    static void makeLazyBeans(@Nullable BeanFactory beans, List<Class<? extends Annotation>> annotations) {
+        if (!(beans instanceof ConfigurableListableBeanFactory factory)) {
             return;
         }
         for (String name : factory.getBeanDefinitionNames()) {
@@ -139,15 +138,15 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                 continue;
             }
             Class<?> type = factory.getType(name, false);
-            if (type != null && hasMethods(ClassUtils.getUserClass(type))) {
+            if (type != null && hasMethods(ClassUtils.getUserClass(type), annotations)) {
                 factory.getBean(name);
             }
         }
     }
 
-    private static boolean hasMethods(Class<?> type) {
-        return AnnotationUtils.isCandidateClass(type, ANNOTATIONS) && !MethodIntrospector.selectMethods(type,
-            (ReflectionUtils.MethodFilter) method -> ANNOTATIONS.stream()
+    private static boolean hasMethods(Class<?> type, List<Class<? extends Annotation>> annotations) {
+        return AnnotationUtils.isCandidateClass(type, annotations) && !MethodIntrospector.selectMethods(type,
+            (ReflectionUtils.MethodFilter) method -> annotations.stream()
                 .anyMatch(annotation -> AnnotatedElementUtils.hasAnnotation(method, annotation))).isEmpty();
     }
 
@@ -271,11 +270,11 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         return (words.startsWith("-") ? words.substring(1) : words).toLowerCase(Locale.ROOT);
     }
 
-    private static String describe(Method method) {
+    static String describe(Method method) {
         return ClassUtils.getUserClass(method.getDeclaringClass()).getSimpleName() + "." + method.getName();
     }
 
-    private static VardeSetupException setupError(Method method, String problem, String action) {
+    static VardeSetupException setupError(Method method, String problem, String action) {
         return new VardeSetupException(describe(method) + " " + problem + ".", action);
     }
 }

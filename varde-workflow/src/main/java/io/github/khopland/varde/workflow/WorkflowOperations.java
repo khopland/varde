@@ -37,6 +37,24 @@ public abstract sealed class WorkflowOperations permits VardeWorkflows, VardeWor
         return start(WorkflowDescriptor.resolve(workflow), businessKey, input, options, null);
     }
 
+    /**
+     * Starts a run of the workflow that has this name, for one without a class of its own such as a
+     * {@link Workflow#named} one. {@code outputType} is the class of what it returns, {@code Void.class} for nothing.
+     */
+    public final <O> RunHandle<O> start(String workflow, String businessKey, @Nullable Object input, Class<O> outputType) {
+        return start(workflow, businessKey, input, outputType, StartOptions.defaults());
+    }
+
+    public final <O> RunHandle<O> start(
+        String workflow, String businessKey, @Nullable Object input, Class<O> outputType, StartOptions options
+    ) {
+        WorkflowDescriptor<Object, O> descriptor = engine().descriptor(workflow, outputType);
+        Class<?> inputType = Values.rawClass(descriptor.inputType().type());
+        Checks.that(input == null || inputType.isInstance(input), "Workflow '" + workflow + "' takes a " + inputType.getName()
+            + ", not a " + (input == null ? "null" : input.getClass().getName()));
+        return start(descriptor, businessKey, input, options, null);
+    }
+
     public final <I, O> RunHandle<O> startOrSignal(
         Class<? extends WorkflowSpec<I, O>> workflow, String businessKey, @Nullable I input, Object signal
     ) {

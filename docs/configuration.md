@@ -98,7 +98,7 @@ The Spring Boot starter works in a GraalVM native image, which you build
 
 The starter registers what Varde needs, and the payloads that it can see in the types of your beans: those of a
 `TopicHandler<Order>` and its relatives, a `WorkflowHandler<Order, Receipt>`, a `FeedHandler` and a `PublishedFeed`, and
-the topics of `@VardeTask` methods, which it lets Spring call. What only
+the topics of `@VardeTask` methods and the types of `@VardeWorkflow` methods, which it lets Spring call. What only
 appears inside a method, you register yourself:
 
 ```java

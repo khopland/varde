@@ -121,6 +121,12 @@ public final class VardeWorkflows extends WorkflowOperations implements Consumer
         return find(workflow, store().find(WorkflowDescriptor.nameOf(workflow), businessKey));
     }
 
+    /** The run of the workflow with this name that has this business key, see {@link #start(String, String, Object, Class)}. */
+    public <O> Optional<RunHandle<O>> run(String workflow, String businessKey, Class<O> outputType) {
+        TypeRef<O> output = engine().descriptor(workflow, outputType).outputType();
+        return Optional.ofNullable(store().find(workflow, businessKey)).map(run -> handle(run, output));
+    }
+
     private <O> Optional<RunHandle<O>> find(Class<? extends WorkflowSpec<?, O>> workflow, @Nullable Found run) {
         return run == null || !run.info().workflowName().equals(WorkflowDescriptor.nameOf(workflow)) ? Optional.empty()
             : Optional.of(handle(run, WorkflowDescriptor.outputOf(workflow)));

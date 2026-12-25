@@ -300,9 +300,14 @@ public final class SpecResolver {
     }
 
     private static String validateName(String name, Class<?> source) {
+        return requireName(name, source.getName());
+    }
+
+    /** Returns {@code name} if it may be stored as the name of a topic, workflow or the like, which {@code what} says. */
+    public static String requireName(String name, String what) {
         if (!SAFE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(
-                "Invalid name '" + name + "' for " + source.getName()
+                "Invalid name '" + name + "' for " + what
                     + ": must start with an alphanumeric character and contain only [A-Za-z0-9._:/-] (max 200 chars)");
         }
         return name;

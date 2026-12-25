@@ -108,7 +108,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
-| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
+| [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals, written as plain Java methods (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers, pipelines and workflows, and `suspend` handlers (`varde-kotlin`) |

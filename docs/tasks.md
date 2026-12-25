@@ -53,6 +53,7 @@ The method takes the payload, the `Task`, both or neither, and returns nothing, 
 throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. The topic's
 options come from `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than
 the payload's, fails the start. For options in code, batches and pipelines, write a handler class.
+[`@VardeWorkflow`](workflows.md#workflows-as-plain-methods) does the same for a method with several steps.
 
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic

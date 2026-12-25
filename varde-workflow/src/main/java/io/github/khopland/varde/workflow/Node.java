@@ -33,7 +33,24 @@ final class Node<I> {
     record Call<I>(Code<I> code, boolean batch, boolean sql, boolean pure) implements Body<I> {}
 
     /** Waits for one of some signals, or until a deadline. */
-    record Await<I>(List<Expected<I>> signals, @Nullable RunStep<I, Instant> deadline) implements Body<I> {}
+    record Await<I>(List<Expected<I>> signals, @Nullable RunStep<I, Instant> deadline) implements Body<I> {
+
+        /** Waits for the first of these. */
+        static <I> Await<I> any(Wait... waits) {
+            Checks.that(waits.length > 0, "awaitAny requires at least one Wait");
+            List<Expected<I>> signals = new ArrayList<>();
+            List<Wait.Timer> timers = new ArrayList<>();
+            for (Wait wait : waits) {
+                switch (wait) {
+                    case Wait.Signal<?> signal -> signals.add(new Expected<>(signal.signalName(), signal.signalType(),
+                        (_, payload) -> signal.accepts(payload)));
+                    case Wait.Timer timer -> timers.add(timer);
+                }
+            }
+            return new Await<>(signals, timers.isEmpty() ? null : (run, _) -> timers.stream()
+                .map(timer -> timer.end().apply(run.now())).min(Instant::compareTo).orElseThrow());
+        }
+    }
 
     record Expected<I>(String signal, Class<?> type, BiPredicate<Run<I>, @Nullable Object> filter) {}
 
@@ -75,16 +92,22 @@ final class Node<I> {
     Workflow.@Nullable RunErrorHandler<I> errorHandler;
     @Nullable RunStep<I, WorkflowDecision> onTimeout;
     @Nullable Undo<I> undo;
+    /** For a call of a {@link Flow}: the name of what it records, see {@link Journal.Entry#source}. */
+    @Nullable String source;
 
     Node(String name, String kind, Body<I> body, Workflow.@Nullable Key<?> output, List<List<Node<I>>> branches) {
-        Checks.notBlank(name, "step name");
-        Checks.that(name.chars().noneMatch(c -> c == '/' || c == '[' || c == ']' || c == Journal.VALUE),
-            "Step name '" + name + "' must not contain '/', '[', ']' or a line break");
-        this.name = name;
+        this.name = checkedName(name);
         this.kind = kind;
         this.body = body;
         this.output = output;
         this.branches = branches;
+    }
+
+    static String checkedName(String name) {
+        Checks.notBlank(name, "step name");
+        Checks.that(name.chars().noneMatch(c -> c == '/' || c == '[' || c == ']' || c == Journal.VALUE),
+            "Step name '" + name + "' must not contain '/', '[', ']' or a line break");
+        return name;
     }
 
     /** What the journal says that a step did. */

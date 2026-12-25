@@ -5,8 +5,114 @@
 > not experimental.
 
 A workflow is a sequence of named steps whose results are kept in Postgres. When a run is interrupted, retried or has to
-wait, it goes on where it was, and the steps it has completed do not run again. Like a [`Pipeline`](pipelines.md), its
-steps share a typed `Workflow.Context`, and one step can work on many runs at once.
+wait, it goes on where it was, and the steps it has completed do not run again. There are two ways to write one:
+
+| | |
+|---|---|
+| [A plain method](#workflows-as-plain-methods) | `if`, loops and variables between the steps. Start here |
+| [The builder](#the-builder) | A chain of steps, where one call can do a step for many runs at once |
+
+Both keep the same journal, and everything about [starting and operating runs](#starting-and-operating-runs) is the same.
+
+## Workflows as plain methods
+
+```java
+@VardeWorkflow("order-fulfillment")
+Receipt fulfil(OrderRequest order, Flow flow) {
+    var customer = flow.step("load", () -> customers.find(order.customerId()));
+
+    if (customer.isNew()) {
+        flow.await("approval", Approval.class, Duration.ofDays(2));  // fails the run if nobody approves
+    }
+
+    var charge = flow.step("charge", () -> payments.charge(customer, order, flow.idempotencyKey()));
+    flow.compensate("refund", () -> payments.refund(charge.id()));
+
+    flow.sleep(Duration.ofHours(1));                                 // holds no thread, survives a deploy
+    return flow.transact("paid", conn -> orders.markPaid(conn, charge));
+}
+```
+
+```java
+RunHandle<Receipt> run = workflows.start("order-fulfillment", "order-42", request, Receipt.class); // joins @Transactional
+run.signal(new Approval("kari"));
+Receipt receipt = run.await(Duration.ofMinutes(5));
+```
+
+With Spring, `@VardeWorkflow` makes a method of a bean a workflow. It takes a `Flow` and at most one input, and cannot be
+`@Transactional`. To start runs by a class instead of a name, declare `interface OrderFlow extends WorkflowSpec<OrderRequest,
+Receipt> {}` and write `@VardeWorkflow(spec = OrderFlow.class)`. Without Spring, or to set options in code, implement
+`FlowHandler<I, O>` or give a lambda to the builder:
+
+```java
+WorkflowHandler<OrderRequest, Receipt> orderFlow = Workflow.forSpec(OrderFlow.class)
+    .configure(opts -> opts.retention(Duration.ofDays(14)))
+    .method((order, flow) -> { ... });
+```
+
+| Method of `Flow` | What it does |
+|---|---|
+| `step` | Runs code once and records what it returns. `StepOptions` has its retries and timeout |
+| `transact`, `transactVoid` | SQL in the transaction that records the step, so it takes effect exactly once |
+| `sleep`, `sleepUntil` | Waits without holding a thread |
+| `await`, `awaitAny` | Waits for a [signal](#signals-and-waits), or for the first of several signals and timers. `await` throws `AwaitTimeoutException` when its time is up |
+| `fork` | Runs a branch at the same time, with a `Flow` of its own. `join()` gives its result |
+| `child`, `startChild` | [Runs of other workflows](#children) |
+| `compensate` | Undoes the step or child before it if the run fails or is cancelled. The last one is undone first |
+| `push`, `publish` | Pushes a task together with the record of the step, and sets what `run.query(...)` answers |
+| `patched` | Whether the run takes [code that a change has added](#changing-a-plain-method) |
+| `continueAsNew` | Starts the run over with a new input and an empty journal: `throw flow.continueAsNew(next)` |
+| `now`, `runId`, `businessKey`, `workflowVersion` | Say something about the run, and the same each time |
+
+**The method runs again from the top each time the run goes on**: after a wait, a retry or a crash. Calls that the run has
+recorded give back what they gave the first time and do nothing. So the code between them must make the same choices each
+time:
+
+- Use the input and what the calls returned. Read everything else in a step: the clock, random numbers, the database, a
+  configuration that may change. `flow.now()` is a time that stays the same.
+- Do nothing between the steps that must not happen twice. The [dashboard](operations.md#workflow-runs) and `replay` run
+  the method too, up to where the run waits.
+- Use the `Flow` only on the method's own thread and not inside a step. For steps at the same time, use `fork`.
+
+**Varde checks this.** Each call must be the one that the run recorded at the same place. If it is not, the run executes
+nothing more. It is `STUCK`, nothing is undone, and its error names both lines:
+
+```text
+The code does not do what the run has done. After 'load' (Orders.java:31) the run went on with step 'charge' at
+Orders.java:37, but the code now does step 'score' at Orders.java:34.
+```
+
+Fix the code and `revive` the run. Varde compares the kind, name and order of the calls, not what is inside a step: a step that
+is recorded is not run to see if it would give the same. A place with nothing recorded after it has nothing to compare with
+either, such as a wait without a timeout.
+
+**Failures.** A step is tried as its `StepOptions` or the workflow's `retryPolicy` says. After the last time it throws a
+`StepFailedException`, also each time the method runs again, so you can catch it and go on in another way. What the method
+throws itself fails the run at once, and undoes what has a `compensate`. An `Error`, such as a class that is missing after a
+bad deploy, is retried and then leaves the run `STUCK`.
+
+**Results** are read back as the class they had. If the class has type parameters, say the type:
+`flow.step("lines", new TypeRef<List<Line>>() {}, () -> ...)`. Without it the run is `STUCK`, and a test with
+[`Workflow.runner`](#testing) shows that at once.
+
+**Names may repeat.** In a loop, the second `charge` is recorded as `charge#2`:
+
+```java
+var forks = new ArrayList<Flow.Fork<Reservation>>();
+for (Line line : order.lines()) {
+    forks.add(flow.fork("line", branch -> branch.step("reserve", () -> stock.reserve(line))));  // line, line#2, ...
+}
+for (var fork : forks) {
+    fork.join();
+}
+```
+
+The method does not end before its branches have. A race between branches, and one call for many runs, are only in the builder.
+
+## The builder
+
+Here the steps are a chain, and one step can work on many runs at once. Like in a [`Pipeline`](pipelines.md), they share a typed
+`Workflow.Context`.
 
 ```java
 @VardeName("order-fulfillment")
@@ -75,7 +181,9 @@ that it is cancelled. A node takes up to `batchSize` runs of a workflow at a tim
 - **Conditions, items, times and the inputs of children are recorded with what comes after them**, so their functions may
   run again. They should only read what earlier steps have stored. `prefetch` runs again each time a run goes on.
 
-## Steps
+In a plain method, a step of a run waits for no other run.
+
+## Steps of the builder
 
 | Builder method | What it does |
 |---|---|
@@ -153,11 +261,16 @@ cancels it with its parent; change that with `businessKey(...)` and `onParentCan
   Children are cancelled with their parent, and then completed steps are undone.
 - **`workflows.admin()`** (`WorkflowAdmin`) lists runs, shows a workflow's steps (`stepGraph`) and everything about one run
   (`details`), and can `cancel`, `terminate`, `revive`, `retryFromFailure`, `rerunFromStart` and
-  `resetToStep(runId, stepPath)`. A run is `STUCK` when what it has stored cannot be read; fix the code, then `revive` it.
+  `resetToStep(runId, stepPath)`. A run is `STUCK` when what it has stored cannot be read, or its plain method makes other
+  calls than it has recorded; fix the code, then `revive` it. `stepGraph` is empty for a plain method, whose steps show only as
+  it runs; `details` has the line of code of each.
   `signal(runId, signalName, payload, dedupKey)` sends a signal by its name, with a payload that the codec of its class
   reads, and `snapshot` and `replay` check code against a run (see [testing](#testing-new-code-against-runs-in-production)).
   The [dashboard](operations.md#workflow-runs) does all this too.
 - **Finished runs** are deleted after `WorkflowOptions.retention`, 30 days by default.
+
+`retryFromFailure` tries the step again that made a plain method fail, and forgets the steps that came after it there, such as
+those in a `finally`.
 
 ### Limits
 
@@ -197,6 +310,22 @@ The steps of both branches have the paths they would have without the patch. Whe
 replace the patch with its new steps, and runs that took them go on as before. `WorkflowOptions.version`, which a run keeps from
 when it started (`run.workflowVersion()`), is for changes that only new runs should see.
 
+### Changing a plain method
+
+The same goes for a plain method, but it stops a run that a change does not fit, instead of doing the steps that are new. Put
+such a change in an `if`:
+
+```java
+if (flow.patched("fraud-check")) {
+    var score = flow.step("score", () -> fraud.score(order));
+    ...
+}
+```
+
+It is true for a run that gets there with this code, and false for one that had recorded something after that point. To take a step
+away, write `if (!flow.patched("no-more-gifts"))` around it. When no run is left that got false, remove the `if` and keep the new
+steps. New steps at the end, and other code in a step, need no patch.
+
 ## Testing
 
 - **In memory (no Postgres):** `Workflow.runner(handler)` runs one run or a batch (`run`, `runBatch`) in milliseconds. It
@@ -222,7 +351,8 @@ void newCodeFitsRunsInProduction(String file) throws IOException {
 
 `replay` goes through the run's journal with the new code and executes no step. `assertCompatible` fails if the code cannot read
 the input or a stored result (the run would be `STUCK`), lacks a step the run has done (`UNKNOWN_STEP`), or would do a step
-before one the run has already done (`OUT_OF_ORDER`: put it in `patched`). The `ReplayResult` also says where the run would go
+before one the run has already done (`OUT_OF_ORDER`: put it in `patched`). For a plain method, it fails if the method makes
+other calls than the run has recorded (`CODE_CHANGED`), and says on which line. The `ReplayResult` also says where the run would go
 on (`resumesAt`) and what each patch chose. `codecs` are those of the application; `typeAlias` on the runner reads classes that
 have moved. `WorkflowTester.replay(snapshot)` does the same with the registered workflows and the engine's codecs.
 

@@ -34,7 +34,9 @@ public record ReplayResult(
         /** The code has a step before one that the run has done, which the run would do now. */
         OUT_OF_ORDER,
         /** The run has done a step that the code does not have, so what it has stored there is lost. */
-        UNKNOWN_STEP
+        UNKNOWN_STEP,
+        /** The method of a {@link Flow} makes other calls than the run has recorded. The run would be stuck. */
+        CODE_CHANGED
     }
 
     /** {@code stepPath} is empty if the problem is not with one step. */

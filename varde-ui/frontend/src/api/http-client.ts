@@ -703,6 +703,7 @@ export const httpClient = {
         durationMs: number;
         payloadText: string | null;
         createdAt: string;
+        source?: string | null;
       }>;
       state: Array<{ key: string; payloadText: string | null }>;
       signals: Array<{

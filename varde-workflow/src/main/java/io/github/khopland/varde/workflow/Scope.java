@@ -65,7 +65,8 @@ final class Scope {
         }
     }
 
-    private void enter(Thread thread) {
+    /** The thread runs code that {@link #stop} may interrupt, until it leaves. */
+    void enter(Thread thread) {
         synchronized (this) {
             running.add(thread);
             if (stopped) {
@@ -77,7 +78,7 @@ final class Scope {
         }
     }
 
-    private void leave(Thread thread) {
+    void leave(Thread thread) {
         synchronized (this) {
             running.remove(thread);
         }

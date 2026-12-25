@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Repeats tests under CPU starvation to surface timing-dependent failures before CI does.
 #
-#   scripts/flake-hunt.sh [--fail-fast] [--fast-compile] [--no-stress] [--lanes N] [--summary-file PATH] [runs] [modules] [test-filter]
+#   scripts/flake-hunt.sh [--fail-fast] [--fast-compile] [--no-stress] [--no-random-order] [--jdbc-jitter-ms N] [--lanes N] [--summary-file PATH] [runs] [modules] [test-filter]
 #   scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'
 #
-# Uses the `stress` Maven profile (JVM sized for one CPU) unless --no-stress is passed. On Linux
-# with taskset, the whole Maven process tree, including the forked test JVM and embedded Postgres,
-# is pinned to one core. Elsewhere (macOS), set FLAKE_HUNT_HOGS=N to keep N busy-loop processes
-# running alongside the tests, e.g. FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu).
+# By default, each iteration randomizes JUnit test class and method execution order with a logged seed
+# (replayable via -Djunit.jupiter.execution.order.random.seed=<seed>), and uses the `stress` Maven profile
+# (JVM sized for one CPU) unless --no-stress is passed. Pass --jdbc-jitter-ms N to also inject seeded
+# [0, N] ms latency before JDBC executions and commits. On Linux with taskset, the whole Maven process tree,
+# including the forked test JVM and embedded Postgres, is pinned to one core. Elsewhere (macOS), set
+# FLAKE_HUNT_HOGS=N to keep N busy-loop processes running alongside the tests, e.g. FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu).
 #
 # --lanes N shares the runs among N lanes that work at the same time, each on a core of its own. A test filter is split as
 # well, so that a class that takes long doesn't hold up the others.
@@ -16,6 +18,8 @@ set -euo pipefail
 fail_fast="${FLAKE_HUNT_FAIL_FAST:-false}"
 fast_compile="${FLAKE_HUNT_FAST_COMPILE:-false}"
 stress=true
+random_order="${FLAKE_HUNT_RANDOM_ORDER:-true}"
+jdbc_jitter_ms="${FLAKE_HUNT_JDBC_JITTER_MS:-0}"
 lanes=1
 summary_file=""
 while [ $# -gt 0 ]; do
@@ -31,6 +35,14 @@ while [ $# -gt 0 ]; do
     --no-stress)
       stress=false
       shift
+      ;;
+    --no-random-order)
+      random_order=false
+      shift
+      ;;
+    --jdbc-jitter-ms)
+      jdbc_jitter_ms="$2"
+      shift 2
       ;;
     --lanes)
       lanes="$2"
@@ -105,6 +117,8 @@ if [ -n "$summary_file" ]; then
     echo "- Filter: \`${filter:-<all>}\`"
     echo "- Iterations requested: \`$runs\`"
     echo "- Stress (one CPU core): \`$stress\`"
+    echo "- Random test order: \`$random_order\`"
+    echo "- JDBC jitter (ms): \`$jdbc_jitter_ms\`"
     echo ""
     echo "| Run | Result | Duration |"
     echo "| --- | --- | --- |"
@@ -117,13 +131,24 @@ mkdir -p target/flake-hunt/taken
 # run <iteration> <part> <core>: one part of the filter, once
 run() {
   local i=$1 part=$2 core=$3 name="$1" reports result=PASS begin=$SECONDS
+  local seed=$(( $(date +%s) * 1000 + i * 31 + part ))
   if [ "${#parts[@]}" -gt 1 ]; then name="$i.$((part + 1))"; fi
   reports="target/flake-hunt/run-$name"
   local command=(${pin[@]+"${pin[@]}" "$core"} mvn "${args[@]}")
+  if [ "$random_order" = "true" ]; then
+    command+=(
+      '-Djunit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$Random'
+      '-Djunit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$Random'
+      "-Djunit.jupiter.execution.order.random.seed=$seed"
+    )
+  fi
+  if [ "$jdbc_jitter_ms" -gt 0 ] 2>/dev/null; then
+    command+=("-Dvarde.test.jdbcJitterMs=$jdbc_jitter_ms" "-Dvarde.test.jdbcJitterSeed=$seed")
+  fi
   if [ -n "${parts[$part]}" ]; then
     command+=("-Dtest=${parts[$part]}" "-Dsurefire.failIfNoSpecifiedTests=false")
   fi
-  echo "=== flake-hunt iteration $name of $runs ${pin[*]:+(pinned: ${pin[*]} $core)} hogs=${#hogs[@]}"
+  echo "=== flake-hunt iteration $name of $runs seed=$seed jitter=${jdbc_jitter_ms}ms ${pin[*]:+(pinned: ${pin[*]} $core)} hogs=${#hogs[@]}"
   if [ "$lanes" -gt 1 ]; then
     # Its own directories, because other lanes test the same modules, and Surefire deletes its temporary one when it is
     # done: another lane's JVM may be about to start from there

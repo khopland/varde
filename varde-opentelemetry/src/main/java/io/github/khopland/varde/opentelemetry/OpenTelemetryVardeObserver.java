@@ -186,7 +186,7 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
         @Override
         public void onError(Throwable error) {
             span.recordException(error);
-            span.setStatus(StatusCode.ERROR, String.valueOf(error.getMessage()));
+            span.setStatus(StatusCode.ERROR, error.getMessage() != null ? error.getMessage() : error.getClass().getName());
         }
 
         @Override

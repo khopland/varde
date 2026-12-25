@@ -2,10 +2,9 @@
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 
 CREATE TABLE IF NOT EXISTS varde.rate_limit_bucket (
-    bucket_key   text PRIMARY KEY,
-    tokens       double precision NOT NULL,
-    refilled_at  timestamptz NOT NULL,
-    last_granted integer NOT NULL DEFAULT 0
+    bucket_key  text PRIMARY KEY,
+    tokens      double precision NOT NULL,
+    refilled_at timestamptz NOT NULL
 ) WITH (fillfactor = 50);
 
 INSERT INTO varde.schema_version (version, needs, module, description)

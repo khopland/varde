@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.khopland.varde.resilience.CircuitBreaker;
+import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
 
@@ -29,6 +30,7 @@ import io.micrometer.core.instrument.binder.MeterBinder;
  *   <li>{@link PrioritizingTaskLimiter}: {@code varde.resilience.limiter.in_use},
  *       {@code varde.resilience.limiter.available}, {@code varde.resilience.limiter.max},
  *       {@code varde.resilience.limiter.waiting}, and {@code varde.resilience.limiter.deferred}.</li>
+ *   <li>{@link DeadLetterGuard}: {@code varde.resilience.dead_letter_guard.trips} (counter of topics it paused).</li>
  * </ul>
  */
 public final class VardeResilienceMetrics implements MeterBinder {
@@ -46,18 +48,23 @@ public final class VardeResilienceMetrics implements MeterBinder {
     public static final String LIMITER_WAITING = "varde.resilience.limiter.waiting";
     public static final String LIMITER_DEFERRED = "varde.resilience.limiter.deferred";
 
+    public static final String GUARD_TRIPS = "varde.resilience.dead_letter_guard.trips";
+
     private final List<CircuitBreaker> circuitBreakers;
     private final List<RateLimit> rateLimits;
     private final List<PrioritizingTaskLimiter> limiters;
+    private final List<DeadLetterGuard> guards;
 
     public VardeResilienceMetrics(
         Collection<CircuitBreaker> circuitBreakers,
         Collection<RateLimit> rateLimits,
-        Collection<PrioritizingTaskLimiter> limiters
+        Collection<PrioritizingTaskLimiter> limiters,
+        Collection<DeadLetterGuard> guards
     ) {
         this.circuitBreakers = List.copyOf(Objects.requireNonNull(circuitBreakers, "circuitBreakers"));
         this.rateLimits = List.copyOf(Objects.requireNonNull(rateLimits, "rateLimits"));
         this.limiters = List.copyOf(Objects.requireNonNull(limiters, "limiters"));
+        this.guards = List.copyOf(Objects.requireNonNull(guards, "guards"));
     }
 
     @Override
@@ -127,6 +134,13 @@ public final class VardeResilienceMetrics implements MeterBinder {
             FunctionCounter.builder(LIMITER_DEFERRED, limiter, PrioritizingTaskLimiter::deferredCount)
                 .description("Claims deferred by this prioritizing task limiter")
                 .tag("limiter", limiter.name())
+                .register(registry);
+        }
+
+        for (DeadLetterGuard guard : guards) {
+            FunctionCounter.builder(GUARD_TRIPS, guard, DeadLetterGuard::tripCount)
+                .description("Times this guard paused a topic because of its dead letters")
+                .tag("guard", guard.name())
                 .register(registry);
         }
     }

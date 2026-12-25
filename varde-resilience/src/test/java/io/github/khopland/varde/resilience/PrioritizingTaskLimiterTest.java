@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
@@ -211,6 +212,61 @@ class PrioritizingTaskLimiterTest {
     }
 
     @Test
+    void topicsWithTheSamePriorityTakeTurns() {
+        PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(4).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limiter).topic("a").topic("b").start()) {
+            assertThat(h.claim("a", 4, 4).claimed()).isEqualTo(4);
+            assertThat(h.claim("b", 4, 4).deferred()).isTrue();
+
+            // Whoever holds the fewest goes first, so a topic can't take back at once what it let go of
+            h.finishBatch("a", 1);
+            assertThat(h.woken()).containsExactly("b");
+            assertThat(h.claim("a", 1, 1).deferred()).isTrue();
+            assertThat(h.claim("b", 4, 4).claimed()).isEqualTo(1);
+
+            // With as many each, the one that has waited the longest
+            h.finishBatch("a", 3);
+            h.finishBatch("b", 1);
+            assertThat(h.claim("b", 4, 4).claimed()).as("all but the one that a waits for").isEqualTo(3);
+            assertThat(h.claim("a", 1, 1).claimed()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void aWorkerThatGetsPermitsLeavesTheOthersOfItsTopicWaiting() throws Exception {
+        PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(2).priority("high", 10).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limiter).topic("high").topic("low").start()) {
+            assertThat(h.claim("low", 2, 2).claimed()).isEqualTo(2);
+            assertThat(h.claim("high", 1, 1).deferred()).isTrue();
+            Thread.ofVirtual().start(() -> h.claim("high", 1, 1)).join();
+            assertThat(limiter.waitingTopicCount()).isEqualTo(1);
+            assertThat(h.diagnostics().get("prioritizing-task-limiter")).containsEntry("waiting", "high(p=10, demand=2)");
+
+            h.finishBatch("low", 1);
+            assertThat(h.claim("high", 1, 1).claimed()).isEqualTo(1);
+            h.finishBatch("low", 1);
+            assertThat(h.claim("low", 1, 1).deferred()).as("the other worker's turn").isTrue();
+        }
+    }
+
+    @Test
+    void wakesTheNextTopicWhenTheFirstTakesLessThanIsFree() {
+        PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(4).priority("high", 10).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limiter).topic("high").topic("low").topic("other").start()) {
+            assertThat(h.claim("other", 4, 4).claimed()).isEqualTo(4);
+            assertThat(h.claim("high", 4, 4).deferred()).isTrue();
+            assertThat(h.claim("low", 4, 4).deferred()).isTrue();
+            h.finishBatch("other", 4);
+            assertThat(h.woken()).containsExactly("high");
+            h.clearWoken();
+
+            assertThat(h.claim("high", 1, 1).claimed()).isEqualTo(1);
+            assertThat(h.woken()).containsExactly("low");
+            assertThat(h.claim("low", 4, 4).claimed()).isEqualTo(3);
+        }
+    }
+
+    @Test
     void scopesTopicsExposesDiagnosticsAndValidatesBuilderArguments() {
         PrioritizingTaskLimiter scoped = PrioritizingTaskLimiter.builder(4)
             .name("worker-pool")
@@ -251,6 +307,65 @@ class PrioritizingTaskLimiterTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PrioritizingTaskLimiter.builder(4).topicNames())
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Two topics with the default priority and more work than the pool has room for: neither may keep the other out. */
+    @Nested
+    class EqualTopicsOnTheEngine {
+
+        private final AtomicInteger first = new AtomicInteger();
+        private final AtomicInteger second = new AtomicInteger();
+
+        @VardeName("lim-first")
+        final class FirstHandler implements TopicHandler<String> {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.concurrency(4).batchSize(4);
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                first.incrementAndGet();
+                return Decision.success();
+            }
+        }
+
+        @VardeName("lim-second")
+        final class SecondHandler implements TopicHandler<String> {
+            private final CountDownLatch done = new CountDownLatch(20);
+
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.concurrency(4).batchSize(4);
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                second.incrementAndGet();
+                done.countDown();
+                return Decision.success();
+            }
+        }
+
+        private final SecondHandler secondHandler = new SecondHandler();
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create()
+            .configure(b -> b
+                .extension(PrioritizingTaskLimiter.builder(4).build())
+                .handler(new FirstHandler())
+                .handler(secondHandler));
+
+        @Test
+        void bothMakeProgress() throws InterruptedException {
+            int backlog = 4_000;
+            ext.varde().pushAll(IntStream.range(0, backlog).mapToObj(i -> TaskDraft.of(FirstHandler.class, "a" + i, "x")).toList());
+            ext.varde().pushAll(IntStream.range(0, 20).mapToObj(i -> TaskDraft.of(SecondHandler.class, "b" + i, "x")).toList());
+
+            assertThat(secondHandler.done.await(20, TimeUnit.SECONDS)).isTrue();
+            assertThat(second.get()).isEqualTo(20);
+            assertThat(first.get()).as("the second topic did not have to wait for the whole backlog").isLessThan(backlog);
+        }
     }
 
     @Nested

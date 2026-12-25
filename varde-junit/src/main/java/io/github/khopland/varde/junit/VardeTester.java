@@ -1225,23 +1225,25 @@ public final class VardeTester implements AutoCloseable {
                 throw new AssertionError("No running node handles topic " + focusedTopic + ", so its " + stats.ready()
                     + " ready task(s) would never run. Register a handler for it, or use assertPushed to check what was pushed.");
             }
-            return !isDeferredEverywhere(focusedTopic) && engines.getFirst().testHooks().hasClaimableReadyWork(focusedTopic);
+            return hasClaimableOrClaimedWork(admin, focusedTopic);
         }
         for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {
                 continue;
             }
             VardeAdmin.TopicStats stats = admin.topic(info.name()).stats();
-            if (stats.active() > 0) {
-                return true;
-            }
-            if (stats.ready() > 0
-                && !isDeferredEverywhere(info.name())
-                && engines.getFirst().testHooks().hasClaimableReadyWork(info.name())) {
+            if (stats.active() > 0 || (stats.ready() > 0 && hasClaimableOrClaimedWork(admin, info.name()))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** For a topic that had ready tasks a moment ago. */
+    private boolean hasClaimableOrClaimedWork(VardeAdmin admin, String topicName) {
+        return (!isDeferredEverywhere(topicName) && engines.getFirst().testHooks().hasClaimableReadyWork(topicName))
+            // Nothing to claim may mean that a worker has just claimed it, and has not counted that yet
+            || admin.topic(topicName).stats().active() > 0;
     }
 
     private boolean isDeferredEverywhere(String topicName) {

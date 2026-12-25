@@ -153,7 +153,8 @@ lane() {
   for ((i = 1; i <= runs; i++)); do
     for part in "${!parts[@]}"; do
       if [ "$fail_fast" = "true" ] && [ -e target/flake-hunt/FAIL ]; then return; fi
-      if mkdir "target/flake-hunt/taken/$i.$part" 2>/dev/null; then run "$i" "$part" "$core"; fi
+      # Bash creates the file only if there is none. The mkdir of Ubuntu 26.04 may tell two lanes that they made a directory
+      if (set -C; : > "target/flake-hunt/taken/$i.$part") 2>/dev/null; then run "$i" "$part" "$core"; fi
     done
   done
 }

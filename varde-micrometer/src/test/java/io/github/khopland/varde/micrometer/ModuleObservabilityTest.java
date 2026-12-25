@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import io.github.khopland.varde.workflow.WorkflowObserver;
 import io.github.khopland.varde.resilience.CircuitBreaker;
+import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
 
@@ -111,13 +112,14 @@ class ModuleObservabilityTest {
         CircuitBreaker cb = CircuitBreaker.builder().name("cb1").build();
         RateLimit rl = RateLimit.builder(10, Duration.ofSeconds(1)).name("rl1").build();
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(8).name("lim1").build();
-        new VardeResilienceMetrics(List.of(cb), List.of(rl), List.of(limiter)).bindTo(registry);
+        new VardeResilienceMetrics(List.of(cb), List.of(rl), List.of(limiter), List.of(DeadLetterGuard.builder().name("guard1").build())).bindTo(registry);
 
         cb.forceOpen("payments");
         assertThat(registry.get(VardeResilienceMetrics.CB_OPEN).tag("breaker", "cb1").gauge().value()).isEqualTo(1.0);
         assertThat(registry.get(VardeResilienceMetrics.CB_TRANSITIONS)
             .tag("breaker", "cb1").tag("topic", "payments").tag("from", "closed").tag("to", "open")
             .counter().count()).isEqualTo(1.0);
+        assertThat(registry.get(VardeResilienceMetrics.GUARD_TRIPS).tag("guard", "guard1").functionCounter().count()).isZero();
         assertThat(registry.get(VardeResilienceMetrics.RL_PERMITS).tag("limiter", "rl1").gauge().value()).isEqualTo(10.0);
         assertThat(registry.get(VardeResilienceMetrics.LIMITER_MAX).tag("limiter", "lim1").gauge().value()).isEqualTo(8.0);
         assertThat(registry.get(VardeResilienceMetrics.LIMITER_AVAILABLE).tag("limiter", "lim1").gauge().value()).isEqualTo(8.0);

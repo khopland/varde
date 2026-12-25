@@ -46,7 +46,10 @@ class DeadLetterGuardTest {
         .threshold(3)
         .window(Duration.ofMinutes(1))
         .countWhen(e -> !(e instanceof IllegalArgumentException))
-        .onTrip((topic, deadLetters, window, reason) -> trips.add(topic + ":" + deadLetters))
+        .onTrip((topic, deadLetters, window, reason) -> {
+            trips.add(topic + ":" + deadLetters);
+            throw new IllegalStateException("a listener that fails must not make it count again");
+        })
         .build();
 
     @RegisterExtension
@@ -78,6 +81,7 @@ class DeadLetterGuardTest {
         assertThat(info.pausedBy()).isEqualTo("payments-guard");
         assertThat(info.pausedReason()).contains("3 dead letters within PT1M").contains("downstream is down");
         assertThat(trips).containsExactly("dlg-guarded:3");
+        assertThat(guard.tripCount()).isEqualTo(1);
         assertThat(guard.count(GuardedTopic.class)).isZero(); // starts over after the pause
         assertThat(ext.varde().admin().history().ofTopic("dlg-guarded", null, 10)).anySatisfy(action -> {
             assertThat(action.kind()).isEqualTo(AdminAction.Kind.PAUSE_TOPIC);

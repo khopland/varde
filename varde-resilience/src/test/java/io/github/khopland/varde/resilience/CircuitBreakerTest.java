@@ -3,6 +3,7 @@ package io.github.khopland.varde.resilience;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +18,7 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskTimeoutException;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
@@ -252,29 +254,122 @@ class CircuitBreakerTest {
         }
     }
 
-    /** Outcomes of one batch apply as a unit: a success in it must not wake workers into a circuit that reopened. */
+    /** A success after the failures that opened the circuit, in the same batch, must neither close it nor wake workers. */
     @Test
-    void aBatchThatEndsWithTheCircuitOpenWakesNobody() {
+    void aBatchThatOpensTheCircuitWakesNobody() {
         CircuitBreaker cb = breaker();
         try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
-            open(h);
             List<Task<String>> batch = new ArrayList<>();
             for (int i = 1; i <= 4; i++) {
                 batch.add(TestTask.of("t" + i, "x").withId(i));
             }
-            h.runBatch(API, batch, tasks -> {
-                Map<Long, Decision> out = new LinkedHashMap<>();
-                for (Task<String> t : tasks) {
-                    out.put(t.id(), t.id() == 1 ? Decision.success() : fail(t));
-                }
-                return out;
+            h.runBatch(API, batch, tasks -> Map.of(1L, fail(batch.get(0)), 2L, fail(batch.get(1)), 3L, fail(batch.get(2))));
+
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+            assertThat(h.woken()).isEmpty();
+        }
+    }
+
+    /** A call that was made before the outage, or before an operator stepped in, says nothing about whether it is over. */
+    @Test
+    void aTaskFromBeforeTheCircuitOpenedDoesNotCloseIt() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            h.run(API, TestTask.of("slow", "x"), task -> {
+                cb.forceOpen(API, Duration.ofHours(1));
+                return ok(task);
             });
             assertThat(cb.state(API)).isEqualTo(State.OPEN);
             assertThat(h.woken()).isEmpty();
+        }
+    }
 
-            h.runBatch(API, batch, tasks -> Map.of());
+    @Test
+    void aTaskFromBeforeTheProbeNeitherSettlesTheCircuitNorFreesTheProbesSlot() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            h.run(API, TestTask.of("slow", "x"), slow -> {
+                open(h);
+                h.advanceClock(Duration.ofSeconds(30));
+                assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+                return fail(slow);
+            });
+            assertThat(cb.state(API)).isEqualTo(State.HALF_OPEN);
+
+            h.run(API, TestTask.of("probe", "x"), probe -> {
+                h.finishBatch(API, 1); // the slow task's
+                assertThat(h.claim(API, 10, 10).deferred()).isTrue();
+                return ok(probe);
+            });
             assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+        }
+    }
+
+    @Test
+    void onlyTheWorkerThatProbesGivesTheSlotBack() throws Exception {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            open(h);
+            h.advanceClock(Duration.ofSeconds(30));
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+
+            Thread.ofVirtual().start(() -> h.finishBatch(API, 1)).join();
+            assertThat(h.claim(API, 10, 10).deferred()).isTrue();
+        }
+    }
+
+    /** A forced stop may leave the probe behind, and the node may start again. */
+    @Test
+    void aNodeThatStartsAgainForgetsTheProbe() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            open(h);
+            h.advanceClock(Duration.ofSeconds(30));
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(1);
+        }
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            assertThat(h.claim(API, 10, 10).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void aTaskThatWasAskedToStopIsNotAFailure() {
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).build();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            TestTask<String> cancelled = TestTask.of("c", "x");
+            cancelled.requestCancel();
+            h.run(API, cancelled, _ -> {
+                throw new InterruptedException();
+            });
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+        }
+    }
+
+    @Test
+    void aHandlerThatRanForTooLongFailsWithATimeout() {
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(1).failureWhen(e -> e instanceof TaskTimeoutException).build();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            h.run(API, TestTask.of("interrupted", "x"), _ -> {
+                throw new InterruptedException();
+            });
+            assertThat(cb.state(API)).isEqualTo(State.CLOSED);
+
+            h.run(API, TestTask.of("late", "x").withDeadline(Instant.now().minusSeconds(1)), _ -> {
+                throw new InterruptedException();
+            });
+            assertThat(cb.state(API)).isEqualTo(State.OPEN);
+        }
+    }
+
+    @Test
+    void forcingItOpenForLessTimeWakesTheWorkersThatSleepForLonger() {
+        CircuitBreaker cb = breaker();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(API).start()) {
+            assertThat(cb.forceOpen(API, Duration.ofHours(1))).isTrue();
+            assertThat(h.woken()).isEmpty();
+            assertThat(cb.forceOpen(API, Duration.ofSeconds(1))).isFalse();
             assertThat(h.woken()).containsExactly(API);
+            assertThat(h.claim(API, 1, 1).deferredFor()).isEqualTo(Duration.ofSeconds(1));
         }
     }
 

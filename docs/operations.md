@@ -418,7 +418,7 @@ For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new O
 to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkflowObserver(registry)` and
 `new ObservationWorkflowObserver(observationRegistry)` to `VardeWorkflows.Builder.observer(...)`. For recurring schedules, pass
 `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
-`new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters)` to `registry`.
+`new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters, deadLetterGuards)` to `registry`.
 
 | Meter | Watch it for |
 |---|---|
@@ -435,7 +435,7 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 | `varde.workflow.runs.attention` | Workflow runs that are stuck |
 | `varde.workflow.activations`, `varde.workflow.activation.duration`, `varde.workflow.steps`, `varde.workflow.step.duration` | Workflow activation and step latency, counts, and outcomes |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
-| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*` | Circuit breaker states/transitions, rate-limit deferrals, and limiter utilization |
+| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, and topics that a `DeadLetterGuard` paused |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks and feeds that keep

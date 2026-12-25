@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.extension.SpecResolver;
@@ -181,18 +182,6 @@ class RateLimitTest {
     }
 
     @Test
-    void acrossNodesWithoutADatabaseFallsBackToALocalBucketThatTracksTheTopic() {
-        // Not started (or already closed): there is no DataSource, so claims use a local bucket.
-        RateLimit limit = RateLimit.builder(2, Duration.ofHours(1)).shared().acrossNodes().build();
-        ClaimGate a = Objects.requireNonNull(limit.claimGate("a", TopicOptions.builder().build()));
-
-        assertThat(a.beforeClaim(10)).isEqualTo(ClaimPermit.allow(2));
-        assertThat(a.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
-        // The deferred topic is "a", not the shared bucket's key, so a refund would wake the right topic.
-        assertThat(limit.bucket("").waiting()).containsExactly("a");
-    }
-
-    @Test
     void refundedTokensWakeTheTopicsThatWereDeferredMeanwhile() {
         RateLimit limit = RateLimit.builder(10, Duration.ofHours(1)).shared().build();
         TopicOptions options = TopicOptions.builder().build();
@@ -248,6 +237,47 @@ class RateLimitTest {
             assertThat(limit.available(EmailsTopic.class)).isEqualTo(limit.available("emails")).isEqualTo(1);
             assertThat(limit.hasOverride(EmailsTopic.class)).isFalse();
         }
+    }
+
+    /** With one token each millisecond, waiting for the next one would claim a backlog task by task. */
+    @Test
+    void waitsForAHandfulOfTokensWhenTheyComeFast() {
+        RateLimit limit = RateLimit.builder(1_000, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(h.claim("emails", 1_000, 1_000).claimed()).isEqualTo(1_000);
+            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(10));
+            assertThat(h.claim("emails", 1, 1).deferredFor()).isEqualTo(Duration.ofMillis(1));
+            assertThat(h.claim("emails", 1_000, 1_000).deferredFor()).isEqualTo(Duration.ofMillis(50));
+            h.advanceClock(Duration.ofMillis(10));
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
+        }
+        // Never so long that the bucket would overflow
+        RateLimit small = RateLimit.builder(1_000, Duration.ofSeconds(1)).burst(4).build();
+        try (ExtensionHarness h = ExtensionHarness.of(small).topic("emails").start()) {
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(4);
+            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(2));
+        }
+    }
+
+    @Test
+    void goesOnWhenTheClockIsSetBack() {
+        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
+            h.at(h.now().minus(Duration.ofHours(1)));
+            assertThat(h.claim("emails", 10, 10).deferred()).isTrue();
+            h.advanceClock(Duration.ofSeconds(1));
+            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void needsANameWhereTheDatabaseKnowsItByOne() {
+        RateLimit.Builder acrossNodes = RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes();
+        assertThatThrownBy(acrossNodes::build).isInstanceOf(IllegalStateException.class).hasMessageContaining("name(...)");
+        RateLimit.Builder sharedAndSet = RateLimit.builder(1, Duration.ofSeconds(1)).shared().syncFromDatabase();
+        assertThatThrownBy(sharedAndSet::build).isInstanceOf(IllegalStateException.class).hasMessageContaining("name(...)");
+        assertThat(RateLimit.builder(1, Duration.ofSeconds(1)).syncFromDatabase().build().name()).isEqualTo("rate-limit");
     }
 
     @Test
@@ -455,6 +485,35 @@ class RateLimitTest {
         }
     }
 
+    /** A limit in the database belongs to a topic, so a shared limit has one of its own. */
+    @Nested
+    class SharedOverrideOnTheEngine {
+
+        private final RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).name("partner-api").shared()
+            .syncFromDatabase().build();
+
+        @RegisterExtension
+        final VardeExtension ext = VardeExtension.create().configure(b -> b
+            .extension(limit)
+            .handler((RlOtherHandler) _ -> Decision.success()));
+
+        @Test
+        void isSetByTheNameOfTheLimit() {
+            ext.varde().admin().topic("partner-api").setRateLimit(5, Duration.ofSeconds(2), 3);
+            limit.refreshOverrides();
+            assertThat(limit.hasOverride(RlOtherTopic.class)).isTrue();
+            ext.varde().push(TaskDraft.of(RlOtherTopic.class, "makes-the-bucket", "x"));
+            ext.tester().awaitIdle();
+            assertThat(limit.diagnostics().get("shared")).endsWith("/3 tokens (override: 5 per 2s, burst 3)");
+
+            assertThat(ext.varde().admin().topic("partner-api").clearRateLimit()).isTrue();
+            limit.refreshOverrides();
+            assertThat(limit.hasOverride(RlOtherTopic.class)).isFalse();
+        }
+    }
+
+    private interface RlOtherHandler extends RlOtherTopic, TopicHandler<String> {}
+
     @Nested
     class AcrossNodesOnTheEngine {
 
@@ -463,10 +522,16 @@ class RateLimitTest {
         private final RateLimit limit = RateLimit.builder(4, Duration.ofSeconds(10))
             .burst(4)
             .topics(RlAcrossTopic.class)
-            .acrossNodes()
+            .name("rl-across").acrossNodes()
             .syncFromDatabase(Duration.ofMillis(50))
             .build();
         private volatile InstantSource engineClock;
+        private volatile ExtensionContext context;
+
+        /** The buckets as another node with the same name for its limit has them. */
+        private PostgresBuckets node(String name, Rate rate) {
+            return new PostgresBuckets(name, context, _ -> rate);
+        }
 
         private final class RlAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
             @Override
@@ -500,6 +565,7 @@ class RateLimitTest {
                 @Override
                 public void onStart(ExtensionContext context) {
                     engineClock = context.clock();
+                    AcrossNodesOnTheEngine.this.context = context;
                 }
             })
             .extension(limit)
@@ -522,7 +588,7 @@ class RateLimitTest {
                 }
                 assertThat(ranCount).hasValue(4);
                 assertThat(limit.available(SpecResolver.topicName(RlAcrossTopic.class))).isEqualTo(0);
-                assertThat(ext.varde().health().extensionDiagnostics().get("rate-limit"))
+                assertThat(ext.varde().health().extensionDiagnostics().get("rl-across"))
                     .containsEntry("mode", "cluster-wide (postgres)")
                     .containsEntry(SpecResolver.topicName(RlAcrossTopic.class), "0/4 tokens");
             }
@@ -534,7 +600,7 @@ class RateLimitTest {
             RateLimit secondLimit = RateLimit.builder(4, Duration.ofSeconds(10))
                 .burst(4)
                 .topics(RlAcrossTopic.class)
-                .acrossNodes()
+                .name("rl-across").acrossNodes()
                 .build();
             AtomicInteger node2Ran = new AtomicInteger();
             final class SecondAcrossHandler implements RlAcrossTopic, TopicHandler<String> {
@@ -594,10 +660,72 @@ class RateLimitTest {
             assertThat(Duration.between(sorted.get(0), sorted.get(7))).isGreaterThanOrEqualTo(Duration.ofSeconds(9));
         }
 
+        /** Its workers would otherwise ask Postgres one after the other, and hear the same. */
+        @Test
+        void aNodeAsksOnceWhetherABucketIsEmpty() throws Exception {
+            Rate rate = Rate.of(1, Duration.ofSeconds(4), 5);
+            PostgresBuckets here = node("once", rate);
+            PostgresBuckets elsewhere = node("once", rate);
+            assertThat(here.take("bucket", "a", 5)).isEqualTo(ClaimPermit.allow(5));
+            assertThat(here.take("bucket", "a", 5)).isInstanceOf(ClaimPermit.Defer.class);
+
+            setTokens("once:bucket", 5);
+            assertThat(here.take("bucket", "b", 5)).as("still knows what it was told").isInstanceOf(ClaimPermit.Defer.class);
+            assertThat(elsewhere.take("bucket", "a", 2)).isEqualTo(ClaimPermit.allow(2));
+
+            // Unless it puts tokens back itself, and then it wakes whoever waits for them
+            assertThat(here.refund("bucket", "a", 1, false)).containsExactlyInAnyOrder("a", "b");
+            assertThat(here.take("bucket", "b", 5)).isEqualTo(ClaimPermit.allow(4));
+        }
+
+        /** Another node may put tokens back long before the next one is due, and does not tell. */
+        @Test
+        void aWorkerLooksAgainAfterAWhileHoweverSlowTheRate() {
+            PostgresBuckets here = node("slow", Rate.of(1, Duration.ofDays(1)));
+            assertThat(here.take("bucket", "a", 1)).isEqualTo(ClaimPermit.allow(1));
+            assertThat(here.take("bucket", "a", 1)).isEqualTo(ClaimPermit.defer(PostgresBuckets.RECHECK));
+        }
+
+        @Test
+        void tokensEarnedBeforeTheRateChangesCountAtTheOldRate() throws Exception {
+            AtomicReference<Rate> rate = new AtomicReference<>(Rate.of(1, Duration.ofHours(1), 100));
+            PostgresBuckets buckets = new PostgresBuckets("changing", context, _ -> rate.get());
+            assertThat(buckets.take("bucket", "a", 100)).isEqualTo(ClaimPermit.allow(100));
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                st.execute("UPDATE varde.rate_limit_bucket SET refilled_at = refilled_at - interval '2 hours' WHERE bucket_key = 'changing:bucket'");
+            }
+            buckets.fill();
+            rate.set(Rate.of(1, Duration.ofMinutes(1), 100));
+            assertThat(buckets.available("bucket")).isEqualTo(2);
+        }
+
+        @Test
+        void anErrorHoldsTheTopicBack() throws Exception {
+            PostgresBuckets here = node("broken", Rate.of(10, Duration.ofSeconds(1)));
+            try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                st.execute("ALTER TABLE varde.rate_limit_bucket RENAME TO away");
+                try {
+                    assertThat(here.take("bucket", "a", 1)).isEqualTo(ClaimPermit.defer(Duration.ofSeconds(1)));
+                    assertThat(here.available("bucket")).isZero();
+                } finally {
+                    st.execute("ALTER TABLE varde.away RENAME TO rate_limit_bucket");
+                }
+            }
+            assertThat(here.available("bucket")).isEqualTo(10);
+        }
+
+        private void setTokens(String key, int tokens) throws Exception {
+            try (Connection conn = ext.dataSource().getConnection();
+                 PreparedStatement ps = conn.prepareStatement("UPDATE varde.rate_limit_bucket SET tokens = ? WHERE bucket_key = ?")) {
+                ps.setInt(1, tokens);
+                ps.setString(2, key);
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+        }
+
         @Test
         void concurrentDatabaseTakesNeverOverGrantTokens() throws Exception {
-            String key = "stress:concurrent-bucket";
-            // Seed with capacity 5 and negligible refill (1 per hour)
+            // One for each node: 5 tokens and negligible refill (1 per hour)
             int threads = 8;
             CountDownLatch ready = new CountDownLatch(threads);
             CountDownLatch go = new CountDownLatch(1);
@@ -609,8 +737,7 @@ class RateLimitTest {
                     futures.add(pool.submit(() -> {
                         ready.countDown();
                         go.await();
-                        ClaimPermit p = DatabaseRateLimitBuckets.take(
-                            ext.dataSource(), key, 5.0, 1.0 / 3600.0, 3, 0L);
+                        ClaimPermit p = node("stress", Rate.of(1, Duration.ofHours(1), 5)).take("bucket", "topic", 3);
                         if (p instanceof ClaimPermit.Allow(int n)) {
                             totalGranted.addAndGet(n);
                         }
@@ -626,18 +753,19 @@ class RateLimitTest {
                 pool.shutdownNow();
             }
             assertThat(totalGranted).hasValue(5);
-            assertThat(DatabaseRateLimitBuckets.peek(ext.dataSource(), key, 5.0, 1.0 / 3600.0, 0L)).isEqualTo(0);
+            assertThat(node("stress", Rate.of(1, Duration.ofHours(1), 5)).available("bucket")).isZero();
         }
 
         @Test
         void takeStatementUsesPrimaryKeyIndexPlan() throws Exception {
             // Seed enough rows so the planner prefers index lookup over seq scan
             try (Connection conn = ext.dataSource().getConnection();
-                 PreparedStatement ps = conn.prepareStatement(DatabaseRateLimitBuckets.SQL_SEED)) {
+                 PreparedStatement ps = conn.prepareStatement(PostgresBuckets.SEED)) {
                 for (int i = 0; i < 2_000; i++) {
                     ps.setString(1, "plan-key-" + i);
                     ps.setDouble(2, 10.0);
-                    ps.setLong(3, 0L);
+                    ps.setDouble(3, 1.0);
+                    ps.setLong(4, 0L);
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -648,12 +776,12 @@ class RateLimitTest {
                     st.execute("SET plan_cache_mode = force_generic_plan");
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                    "EXPLAIN (FORMAT TEXT) " + DatabaseRateLimitBuckets.SQL_TAKE)) {
+                    "EXPLAIN (FORMAT TEXT) " + PostgresBuckets.TAKE)) {
                     ps.setString(1, "plan-key-42");
                     ps.setDouble(2, 10.0);
                     ps.setDouble(3, 1.0);
-                    ps.setInt(4, 2);
-                    ps.setLong(5, 0L);
+                    ps.setLong(4, 0L);
+                    ps.setInt(5, 2);
                     try (ResultSet rs = ps.executeQuery()) {
                         StringBuilder plan = new StringBuilder();
                         while (rs.next()) {

@@ -12,7 +12,10 @@ import com.microsoft.playwright.options.ScreenshotAnimations;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+
+import org.jspecify.annotations.Nullable;
 
 import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
 
@@ -36,13 +39,22 @@ final class Visitor implements AutoCloseable {
     private final Locator dialog;
     private final BrowserContext context;
     private final String name;
-    private String token = "";
+    private final @Nullable String user;
 
     Visitor(Browser browser, VardeUiServer server, String name) {
+        this(browser, server, name, null);
+    }
+
+    Visitor(Browser browser, VardeUiServer server, String name, @Nullable String user) {
         this.name = name;
-        context = browser.newContext(new Browser.NewContextOptions()
+        this.user = user;
+        Browser.NewContextOptions options = new Browser.NewContextOptions()
             .setBaseURL("http://127.0.0.1:" + server.port()).setViewportSize(1440, 900)
-            .setPermissions(List.of("clipboard-write")));
+            .setPermissions(List.of("clipboard-write"));
+        if (user != null) {
+            options.setExtraHTTPHeaders(Map.of("X-Forwarded-User", user));
+        }
+        context = browser.newContext(options);
         context.setDefaultTimeout(10_000);
         page = context.newPage();
         dialog = page.getByRole(AriaRole.DIALOG);
@@ -55,6 +67,13 @@ final class Visitor implements AutoCloseable {
         page.onDialog(Dialog::accept);
         page.route("**/api/**", this::pass);
         page.navigate("/");
+        if (user != null) {
+            page.getByLabel("Auto-refresh interval").selectOption("Paused");
+            assertThat(main().getByText("Loading")).hasCount(0);
+            assertThat(page.locator("aside")).containsText("1 live node");
+            calls.clear();
+            complaints.clear();
+        }
     }
 
     private void pass(Route route) {
@@ -62,22 +81,6 @@ final class Visitor implements AutoCloseable {
         String path = route.request().url().replaceFirst("^https?://[^/]+", "");
         calls.add(new Call(route.request().method(), path, answer.status(), answer.text()));
         route.fulfill(new Route.FulfillOptions().setResponse(answer));
-    }
-
-    /** Signs in as people do, and has the pages stand still from then on. */
-    Visitor signIn(String token) {
-        this.token = token;
-        button("Auth").click();
-        page.getByPlaceholder("Paste bearer token").fill(token);
-        button("Save token").click();
-        assertThat(button("Token set")).isVisible();
-        page.getByLabel("Auto-refresh interval").selectOption("Paused");
-        assertThat(main().getByText("Loading")).hasCount(0);
-        assertThat(page.locator("aside")).containsText("1 live node");
-        // What was refused before they had signed in
-        calls.clear();
-        complaints.clear();
-        return this;
     }
 
     /** Goes to a page by its link in the menu, and waits for something that it shows. */
@@ -127,8 +130,12 @@ final class Visitor implements AutoCloseable {
 
     /** Sends what somebody else's dashboard has sent, past the dashboard, and gives the status. */
     int sendAgain(Call change) {
-        return context.request().fetch(change.path(), RequestOptions.create().setMethod(change.method())
-            .setHeader("Authorization", "Bearer " + token).setHeader("X-Varde-Csrf", "1")).status();
+        RequestOptions options = RequestOptions.create().setMethod(change.method())
+            .setHeader("X-Varde-Csrf", "1");
+        if (user != null) {
+            options.setHeader("X-Forwarded-User", user);
+        }
+        return context.request().fetch(change.path(), options).status();
     }
 
     @Override

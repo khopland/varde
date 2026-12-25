@@ -84,7 +84,7 @@ Each promise in the table [In short](#in-short) names a test that fails when the
 | [`SqlStateMachineRandomTest`](../varde-junit/src/test/java/io/github/khopland/varde/engine/SqlStateMachineRandomTest.java) | Runs random operations and compares every row with a small model in memory |
 | [TLA+ model](../model/README.md) | Goes through every order in which concurrent claims, crashes and lost leases can happen, for small queues |
 | [Failure lab](development.md#the-failure-lab) | Kills and freezes nodes, sets their clocks, cuts their network, restarts Postgres and lets a standby take over, also with PgBouncer in between, and then counts lost and doubled tasks |
-| The same with two versions, once 0.3.0 is out | Every second node runs the last release. It is skipped until then, as 0.2.0 has other tables |
+| The same with two versions | Every second node runs the last release |
 | Compatibility tests | An older node on newer tables, and what changed in the API |
 
 The model is checked every week and when it changes, the rest on every pull request or every night. The tests run on Postgres

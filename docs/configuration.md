@@ -64,13 +64,15 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.admin.enabled` | `false` | Serve the [admin endpoints](operations.md#http-endpoints) from your own Spring MVC application |
 | `varde.admin.path` | `/varde/admin` | Their base path |
 | `varde.admin.query-timeout` | `10s` | Timeout for each query the admin endpoints run, as the dashboard's; `0` turns it off |
-| `varde.ui.enabled` | `false` | Start the [dashboard](operations.md#dashboard-varde-ui) |
-| `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where it listens |
-| `varde.ui.bearer-token` | unset | Token for its API; needed for any action, and to listen on other addresses |
-| `varde.ui.viewer-token` | unset | Token that [only looks](operations.md#who-may-do-what) and sees no payloads |
+| `varde.ui.enabled` | auto | Enable the [dashboard](operations.md#dashboard-varde-ui); unset auto-enables when Spring Boot DevTools is on the classpath and disables otherwise |
+| `varde.ui.mode` | `auto` | Access mode: `auto` (`dev` with DevTools, `protected` otherwise), `dev` (anonymous local operator), or `protected` (fail-closed; requires auth) |
+| `varde.ui.path` | `/varde` | Mount path when embedded in Spring MVC |
+| `varde.ui.operator-roles` | empty | Servlet roles (`isUserInRole`) granted operator rights when using the default `Principal` resolver in `protected` mode |
+| `varde.ui.standalone` | `false` | Run standalone `VardeUiServer` on `host:port` even in a Spring MVC web app (non-web apps always run standalone) |
+| `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where the standalone server listens |
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
-| `varde.ui.allowed-hosts` | empty | Further hosts it is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
+| `varde.ui.allowed-hosts` | empty | Further hosts the standalone server is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.feed.enabled` | `true` | Configure `VardeFeeds` |

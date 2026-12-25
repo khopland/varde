@@ -18,6 +18,7 @@ import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
+import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUiServer;
 
 import org.junit.jupiter.api.Test;
@@ -39,9 +40,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.node-lease=2s",
         "varde.dedicated-heartbeat-pool=true",
         "varde.ui.enabled=true",
+        "varde.ui.standalone=true",
         "varde.ui.port=0",
-        "varde.ui.bearer-token=top-secret",
-        "varde.ui.viewer-token=may-look",
         "varde.ui.allowed-hosts=varde.example.com,10.0.0.5:8443"
     }
 )
@@ -93,7 +93,7 @@ class VardeAddonsAutoConfigTest {
         }
         assertThat(HANDLED).contains("tick");
 
-        // 3) UI server auto-started on ephemeral port with bearer-token auth on reads & writes + CSRF header
+        // 3) UI server auto-started on ephemeral port with custom users resolver on reads & writes + CSRF header
         String base = "http://127.0.0.1:" + uiServer.port();
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> unauthHealth = client.send(
@@ -104,7 +104,7 @@ class VardeAddonsAutoConfigTest {
 
         HttpResponse<String> health = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/health"))
-                .header("Authorization", "Bearer top-secret")
+                .header("X-Test-User", "admin")
                 .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );
@@ -128,7 +128,7 @@ class VardeAddonsAutoConfigTest {
 
         HttpResponse<String> allowed = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/dead-letters/999/revive"))
-                .header("Authorization", "Bearer top-secret")
+                .header("X-Test-User", "admin")
                 .header("X-Varde-Csrf", "1")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(),
@@ -139,18 +139,18 @@ class VardeAddonsAutoConfigTest {
     }
 
     @Test
-    void theViewerTokenOnlyLooksAndChangesAreLogged(CapturedOutput output) throws Exception {
+    void viewersOnlyLookAndOperatorChangesAreLogged(CapturedOutput output) throws Exception {
         String pause = "http://127.0.0.1:" + uiServer.port() + "/api/topics/spring-none/pause";
-        assertThat(statusOf(pause, "may-look")).isEqualTo(403);
-        assertThat(statusOf(pause, "guess")).isEqualTo(403);
+        assertThat(statusOf(pause, "viewer")).isEqualTo(403);
+        assertThat(statusOf(pause, "stranger")).isEqualTo(403);
         assertThat(output).doesNotContain("/api/topics/spring-none/pause");
-        assertThat(statusOf(pause, "top-secret")).isEqualTo(200);
-        assertThat(output).contains("dashboard did /api/topics/spring-none/pause: 200 {\"paused\":false}");
+        assertThat(statusOf(pause, "admin")).isEqualTo(200);
+        assertThat(output).contains("admin did /api/topics/spring-none/pause: 200 {\"paused\":false}");
     }
 
-    private static int statusOf(String url, String token) throws Exception {
+    private static int statusOf(String url, String user) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("Authorization", "Bearer " + token)
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("X-Test-User", user)
                 .header("X-Varde-Csrf", "1").POST(HttpRequest.BodyPublishers.noBody()).build();
             return client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
         }
@@ -163,7 +163,7 @@ class VardeAddonsAutoConfigTest {
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> caps = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/capabilities"))
-                .header("Authorization", "Bearer top-secret")
+                .header("X-Test-User", "admin")
                 .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );
@@ -173,7 +173,7 @@ class VardeAddonsAutoConfigTest {
         // An admin action on an unknown run reaches VardeWorkflows instead of answering 404 for a missing route
         HttpResponse<String> cancel = client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + java.util.UUID.randomUUID() + "/cancel"))
-                .header("Authorization", "Bearer top-secret")
+                .header("X-Test-User", "admin")
                 .header("X-Varde-Csrf", "1")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(),
@@ -186,7 +186,7 @@ class VardeAddonsAutoConfigTest {
 
     private static HttpRequest healthFrom(String base, String origin) {
         return HttpRequest.newBuilder(URI.create(base + "/api/health"))
-            .header("Authorization", "Bearer top-secret")
+            .header("X-Test-User", "admin")
             .header("Origin", origin)
             .GET().build();
     }
@@ -215,7 +215,19 @@ class VardeAddonsAutoConfigTest {
 
         @Bean
         VardeUiConfigurer uiConfigurer() {
-            return builder -> UI_CONFIGURED.set(true);
+            return builder -> {
+                UI_CONFIGURED.set(true);
+                builder.users(request -> {
+                    String name = request.getRequestHeaders().getFirst("X-Test-User");
+                    if ("admin".equals(name)) {
+                        return UiUser.operator(name);
+                    }
+                    if ("viewer".equals(name)) {
+                        return UiUser.viewer(name);
+                    }
+                    return null;
+                });
+            };
         }
     }
 }

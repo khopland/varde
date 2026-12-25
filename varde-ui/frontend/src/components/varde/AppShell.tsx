@@ -6,7 +6,6 @@ import {
   Boxes,
   CalendarClock,
   GitBranch,
-  KeyRound,
   Layers,
   ListTodo,
   Moon,
@@ -18,22 +17,13 @@ import {
   Sun,
   Workflow,
 } from 'lucide-react';
-import { api, getAuthToken, IS_FIXTURES_MODE } from '@/api/client';
+import { api, IS_FIXTURES_MODE } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
 import { countProblems, useDiagnosis } from '@/lib/use-diagnosis';
 import { useCapabilities } from '@/lib/use-capabilities';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { CommandPalette } from './CommandPalette';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 
@@ -47,12 +37,9 @@ interface NavItem {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { theme, setTheme, refreshMs, setRefreshMs, hasToken, saveToken, setCommandOpen } = useAppContext();
+  const { theme, setTheme, refreshMs, setRefreshMs, setCommandOpen } = useAppContext();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const queryClient = useQueryClient();
-
-  const [authOpen, setAuthOpen] = React.useState(false);
-  const [tokenInput, setTokenInput] = React.useState('');
 
   const { data: capabilities } = useCapabilities();
 
@@ -105,18 +92,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       visible: true,
     },
   ];
-
-  const handleOpenAuth = () => {
-    setTokenInput(getAuthToken());
-    setAuthOpen(true);
-  };
-
-  const handleSaveAuth = (e: React.FormEvent) => {
-    e.preventDefault();
-    saveToken(tokenInput);
-    setAuthOpen(false);
-    void queryClient.invalidateQueries();
-  };
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -240,17 +215,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <Button
               type="button"
-              variant={hasToken ? 'secondary' : 'outline'}
-              size="sm"
-              onClick={handleOpenAuth}
-              title="Configure Bearer token"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              {hasToken ? 'Token set' : 'Auth'}
-            </Button>
-
-            <Button
-              type="button"
               variant="outline"
               size="icon"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -266,32 +230,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <CommandPalette />
       <TaskDetailDrawer />
-
-      <Dialog open={authOpen} onOpenChange={setAuthOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Bearer token</DialogTitle>
-            <DialogDescription>
-              Stored in sessionStorage for this browser tab and sent as Authorization: Bearer on API requests.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleSaveAuth} className="space-y-3">
-            <Input
-              type="password"
-              placeholder="Paste bearer token (leave blank to clear)"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              autoFocus
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setAuthOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit">Save token</Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

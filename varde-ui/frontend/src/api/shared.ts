@@ -1,7 +1,5 @@
 import type { BulkAction, TaskSummary } from './types';
 
-const TOKEN_STORAGE_KEY = 'varde_ui_bearer_token';
-
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -10,24 +8,33 @@ export class ApiError extends Error {
   }
 }
 
-export function getAuthToken(): string {
-  try {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
+/**
+ * Mount path of the dashboard when embedded under a sub-path (for example `/varde`),
+ * injected by `VardeUi` into `<meta name="varde-base-path" content="/varde">`.
+ * Returns `""` when mounted at root.
+ */
+export function getBasePath(): string {
+  if (typeof document === 'undefined') return '';
+  const raw = document.querySelector('meta[name="varde-base-path"]')?.getAttribute('content')?.trim() ?? '';
+  if (!raw || raw === '/') return '';
+  const withLead = raw.startsWith('/') ? raw : `/${raw}`;
+  return withLead.endsWith('/') ? withLead.slice(0, -1) : withLead;
 }
 
-export function setAuthToken(token: string): void {
-  try {
-    if (token.trim()) {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
-    } else {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+/** Reads the standard `XSRF-TOKEN` cookie (used by Spring Security's `CookieCsrfTokenRepository`), if present. */
+export function getXsrfCookie(): string {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  for (const part of document.cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === 'XSRF-TOKEN') {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
     }
-  } catch {
-    // ignore storage errors in restricted environments
   }
+  return '';
 }
 
 export function mapBackendState(raw: string): TaskSummary['state'] {

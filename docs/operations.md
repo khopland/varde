@@ -212,30 +212,38 @@ and concurrency.
 
 ## Dashboard (`varde-ui`)
 
-With `varde-ui` on the classpath, set `varde.ui.enabled=true` and open <http://127.0.0.1:8085>. It shows [what is wrong](#something-is-wrong), topics, tasks and
-their lineage, batches, workflows, feeds, schedules, nodes and indexes, and how far running tasks have come
-([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard, cancel, run, suspend and resume
-tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether dead letters' payloads still decode,
-pause topics, feeds and schedules, cancel batches, set rate limits and delete retired topics.
+With `varde-ui` on the classpath in a Spring Boot web application, the dashboard mounts inside your own server at `/varde`
+(`varde.ui.path`). It auto-enables in `dev` mode when `spring-boot-devtools` is on the classpath — which Spring Boot strips
+from packaged production JARs — and stays off otherwise unless you set `varde.ui.enabled=true`. It shows
+[what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, workflows, feeds, schedules, nodes and
+indexes, and how far running tasks have come ([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard,
+cancel, run, suspend and resume tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether
+dead letters' payloads still decode, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired
+topics.
 
-It is read-only until you set `varde.ui.bearer-token` and enter that token in the dashboard, and it refuses to listen on
-anything but loopback without a token. `Host` and `Origin` are checked on every request, and every `POST` needs the `X-Varde-Csrf` header.
-
-The server only answers to the host and port it listens on. If people open it at another name, as they do behind a proxy,
-list that name in `varde.ui.allowed-hosts`, written as the browser shows it: `varde.example.com`, `10.0.0.5:8443` or
-`[2001:db8::1]`. An entry without a port is allowed with any port. To listen on every interface (`0.0.0.0` or `::`) you must
-list at least one.
+In `dev` mode (local development, or test environments with `varde.ui.enabled=true` and `varde.ui.mode=dev`), anonymous
+operator access is enabled so you can inspect and act on tasks immediately. In production (`varde.ui.mode=protected`, the
+default whenever DevTools is absent), the dashboard is **fail-closed**: it refuses to start unless you provide a
+`VardeUiUserResolver` bean or have Spring Security on the classpath.
 
 A request is given up with HTTP 503 after 30 seconds (`requestTimeout` on the builder, `varde.ui.request-timeout`), and
 each of its queries after 5 or 10. At most 8 requests run at once (`maxConcurrentRequests`,
-`varde.ui.max-concurrent-requests`).
+`varde.ui.max-concurrent-requests`). Every `POST` requires the `X-Varde-Csrf` header (and forwards `X-XSRF-TOKEN` when an
+`XSRF-TOKEN` cookie is present).
 An action that timed out may still have taken effect, so look before you repeat it. Lists are cut off at a fixed length, and
-outcomes are read at most 31 days back from where the request starts. To also limit how long a client may take to send its
-request, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
+outcomes are read at most 31 days back from where the request starts.
 
-Without Spring, build a `VardeUiServer` with your own `authorizer` or `users`. Workflow runs need `.workflows(workflows)` and
-live feed actions (pause/resume per partition, poll now, peek, seek, replay, skip failing, clear dedup, reset, complete)
-need `.feeds(feeds)`. The starter passes both `VardeWorkflows` and `VardeFeeds` when those modules are on the classpath.
+**Non-web / standalone server:** In Spring Boot applications without Spring MVC (or with `varde.ui.standalone=true`), or
+without Spring at all, `VardeUiServer` runs on its own JDK virtual-thread HTTP server (`127.0.0.1:8085`). It validates
+`Host` and `Origin` on every request, refuses non-loopback addresses without `users(...)` or `authorizer(...)`, and needs
+`allowedHosts` (`varde.ui.allowed-hosts`) behind a proxy or on `0.0.0.0` / `::`. To also limit how long a client may take to
+send its request on the standalone server, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
+
+**Any other HTTP framework (Ktor, Javalin, Jakarta Servlet, Helidon, Quarkus, etc.):** Build a transport-agnostic `VardeUi`
+with `VardeUi.builder(varde, dataSource).basePath("/varde").build()`, pass requests through your framework's own auth
+middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`. Workflow runs need
+`.workflows(workflows)` and live feed actions need `.feeds(feeds)`. The Spring starter passes both when those modules are
+on the classpath.
 
 ### Workflow runs
 
@@ -259,13 +267,37 @@ says what is wrong.
 
 ### Who may do what
 
-`varde.ui.bearer-token` does everything. Give `varde.ui.viewer-token` to those who should only look: they can't change anything,
-and the payloads of tasks, workflow runs and feed entries are hidden from them. Editing a dead letter's payload needs a user who
-may change things and see payloads; a payload check shows the others only whether each payload decodes, not why not. They do see identifiers, headers and errors,
-so keep personal data out of those.
+Varde does not ship its own login system or static bearer tokens. Instead, the embedded dashboard runs inside your
+application's HTTP stack so your existing authentication and authorization package (Spring Security, OIDC/OAuth2, Apache
+Shiro, Pac4j, custom JWT/session filters, or a reverse proxy) protects `/varde/**`, and a `UiUser` tells Varde what each
+signed-in person may do:
 
-To give each person their own name and rights, tell the dashboard who a request is from. Behind a proxy that signs people in,
-that is a header it adds:
+- `UiUser.operator(name)`: may change things and see payloads.
+- `UiUser.viewer(name)`: read-only, and task/workflow/feed payloads are hidden (identifiers, headers and errors are still
+  shown, so keep personal data out of those).
+- `null`: API requests are refused with HTTP 403.
+
+In Spring Boot, register a `VardeUiUserResolver` bean to bridge any auth library into `UiUser`:
+
+```java
+@Bean
+VardeUiUserResolver vardeUiUsers() {
+    return request -> {
+        Principal user = request.getUserPrincipal();
+        if (user == null) return null;
+        return request.isUserInRole("VARDE_ADMIN")
+            ? UiUser.operator(user.getName())
+            : UiUser.viewer(user.getName());
+    };
+}
+```
+
+With Spring Security on the classpath and no custom `VardeUiUserResolver` bean, Varde uses `request.getUserPrincipal()` by
+default: authenticated users get viewer access, or operator access if one of `varde.ui.operator-roles` matches
+`request.isUserInRole(role)`. Make sure your `SecurityFilterChain` requires authentication for `/varde/**`.
+
+For the standalone `VardeUiServer` (non-web apps or `varde.ui.standalone=true`), configure `VardeUiConfigurer` to read the
+identity added by a proxy in front (and make sure the port is only reachable through that proxy):
 
 ```java
 @Bean
@@ -276,8 +308,6 @@ VardeUiConfigurer dashboardUsers() {
     });
 }
 ```
-
-Make sure that the dashboard can only be reached through the proxy, as anyone else could set the header too.
 
 Every change is logged at `INFO` by `io.github.khopland.varde.ui.changes`, with who made it, what they asked for and how it
 went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. What they do to tasks, topics and batches is also in

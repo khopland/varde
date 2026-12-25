@@ -1,83 +1,238 @@
 package io.github.khopland.varde.spring;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.function.Consumer;
+import java.security.Principal;
+import java.util.List;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.ui.UiUser;
+import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
+import io.github.khopland.varde.workflow.VardeWorkflows;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
+import org.springframework.boot.autoconfigure.condition.ConditionOutcome;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnNotWebApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.ResourceLoader;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.StringUtils;
+import org.springframework.web.bind.annotation.RequestMapping;
 
 /**
- * Auto-configures {@link VardeUiServer} when {@code varde-ui} is on the classpath and
- * {@code varde.ui.enabled=true}. With {@code varde-workflow} on the classpath and a {@link VardeWorkflows} bean, the
- * dashboard's workflow pages can also cancel, terminate, revive, retry and rerun runs.
+ * Auto-configures the Varde dashboard when {@code varde-ui} is on the classpath and either {@code varde.ui.enabled=true}
+ * or Spring Boot DevTools is present (and {@code varde.ui.enabled} is not {@code false}).
+ *
+ * <p>In a Spring MVC web application, the dashboard mounts inside the application's own servlet container at
+ * {@code varde.ui.path} (default {@code /varde}) so the application's authentication and authorization stack covers it.
+ * In non-web applications (or when {@code varde.ui.standalone=true}), it starts the standalone {@link VardeUiServer}.
  */
 @AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeWorkflowAutoConfiguration.class})
-@ConditionalOnClass(VardeUiServer.class)
+@ConditionalOnClass(VardeUi.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
-@ConditionalOnProperty(prefix = "varde.ui", name = "enabled", havingValue = "true")
+@Conditional(VardeUiAutoConfiguration.UiEnabledCondition.class)
 @EnableConfigurationProperties({VardeProperties.class, VardeUiProperties.class})
 public class VardeUiAutoConfiguration {
 
-    @Bean
-    @ConditionalOnMissingBean
-    public VardeUiServer vardeUiServer(
-        Varde varde,
-        BeanFactory beanFactory,
-        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
-        ObjectProvider<DataSource> defaultDataSource,
-        VardeProperties properties,
-        VardeUiProperties ui,
-        ObjectProvider<UiBuilderCustomizer> customizers,
-        ObjectProvider<VardeUiConfigurer> configurers
-    ) {
-        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
-        VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
-            .host(ui.getHost())
-            .port(ui.getPort())
-            .allowedHosts(ui.getAllowedHosts())
-            .requestTimeout(ui.getRequestTimeout())
-            .maxConcurrentRequests(ui.getMaxConcurrentRequests());
-        boolean operators = StringUtils.hasText(ui.getBearerToken());
-        boolean viewers = StringUtils.hasText(ui.getViewerToken());
-        if (operators || viewers) {
-            builder.users(request -> {
-                String given = request.getRequestHeaders().getFirst("Authorization");
-                return operators && isToken(ui.getBearerToken(), given) ? UiUser.operator("dashboard")
-                    : viewers && isToken(ui.getViewerToken(), given) ? UiUser.viewer("viewer") : null;
-            });
+    static final String DEVTOOLS_CLASS = "org.springframework.boot.devtools.restart.Restarter";
+    static final String SPRING_SECURITY_CLASS = "org.springframework.security.web.SecurityFilterChain";
+
+    private static final Logger log = LoggerFactory.getLogger(VardeUiAutoConfiguration.class);
+
+    static VardeUiProperties.Mode resolveMode(VardeUiProperties ui, @Nullable ClassLoader classLoader) {
+        if (ui.getMode() != VardeUiProperties.Mode.AUTO) {
+            return ui.getMode();
         }
-        customizers.orderedStream().forEach(customizer -> customizer.accept(builder));
-        configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
-        return builder.build();
+        return ClassUtils.isPresent(DEVTOOLS_CLASS, classLoader)
+            ? VardeUiProperties.Mode.DEV
+            : VardeUiProperties.Mode.PROTECTED;
     }
 
-    private static boolean isToken(@Nullable String token, @Nullable String given) {
-        return given != null && MessageDigest.isEqual(("Bearer " + token).getBytes(StandardCharsets.UTF_8),
-            given.getBytes(StandardCharsets.UTF_8));
+    /** Matches when {@code varde.ui.enabled=true}, or unset while Spring Boot DevTools is on the classpath. */
+    static final class UiEnabledCondition extends SpringBootCondition {
+
+        @Override
+        public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            String property = context.getEnvironment().getProperty("varde.ui.enabled");
+            if (property != null) {
+                boolean enabled = Boolean.parseBoolean(property.strip());
+                return enabled
+                    ? ConditionOutcome.match("varde.ui.enabled=true")
+                    : ConditionOutcome.noMatch("varde.ui.enabled=false");
+            }
+            if (ClassUtils.isPresent(DEVTOOLS_CLASS, context.getClassLoader())) {
+                return ConditionOutcome.match("Spring Boot DevTools is on the classpath and varde.ui.enabled is unset");
+            }
+            return ConditionOutcome.noMatch("varde.ui.enabled is not set and Spring Boot DevTools is absent");
+        }
     }
 
-    /** Adjusts the {@link VardeUiServer.Builder} before the server is built; used to keep optional modules optional. */
-    @FunctionalInterface
-    interface UiBuilderCustomizer extends Consumer<VardeUiServer.Builder> {}
+    /** Matches when the dashboard should run on the standalone {@link VardeUiServer} instead of Spring MVC. */
+    static final class StandaloneUiCondition extends AnyNestedCondition {
+
+        StandaloneUiCondition() {
+            super(ConfigurationPhase.PARSE_CONFIGURATION);
+        }
+
+        @ConditionalOnProperty(prefix = "varde.ui", name = "standalone", havingValue = "true")
+        static class ExplicitStandalone {}
+
+        @ConditionalOnNotWebApplication
+        static class NotWebApplication {}
+
+        @ConditionalOnMissingClass("org.springframework.web.bind.annotation.RequestMapping")
+        static class NoSpringMvc {}
+    }
+
+    /** Embedded Spring MVC dashboard mounted inside the application's own servlet container. */
+    @Configuration(proxyBeanMethods = false)
+    @Conditional(UiEnabledCondition.class)
+    @ConditionalOnClass({RequestMapping.class, HttpServletRequest.class})
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnProperty(prefix = "varde.ui", name = "standalone", havingValue = "false", matchIfMissing = true)
+    static class EmbeddedMvcConfiguration {
+
+        @Bean(destroyMethod = "close")
+        @ConditionalOnMissingBean
+        public VardeUi vardeUi(
+            Varde varde,
+            BeanFactory beanFactory,
+            @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+            ObjectProvider<DataSource> defaultDataSource,
+            VardeProperties properties,
+            VardeUiProperties ui,
+            ObjectProvider<UiModuleCustomizer> customizers
+        ) {
+            DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
+            VardeUi.Builder builder = VardeUi.builder(varde, dataSource)
+                .basePath(ui.getPath())
+                .requestTimeout(ui.getRequestTimeout())
+                .maxConcurrentRequests(ui.getMaxConcurrentRequests());
+            customizers.orderedStream().forEach(customizer -> customizer.customize(builder));
+            return builder.build();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        public VardeUiController vardeUiController(
+            VardeUi ui,
+            ObjectProvider<VardeUiUserResolver> userResolverProvider,
+            VardeUiProperties properties,
+            ResourceLoader resourceLoader
+        ) {
+            VardeUiUserResolver resolver = resolveUserResolver(
+                ui, userResolverProvider.getIfAvailable(), properties, resourceLoader.getClassLoader());
+            return new VardeUiController(ui, resolver);
+        }
+
+        private static VardeUiUserResolver resolveUserResolver(
+            VardeUi ui,
+            @Nullable VardeUiUserResolver custom,
+            VardeUiProperties properties,
+            @Nullable ClassLoader classLoader
+        ) {
+            String mount = ui.basePath().isEmpty() ? "/" : ui.basePath();
+            if (custom != null) {
+                log.info("Varde UI mounted at {} with custom VardeUiUserResolver", mount);
+                return custom;
+            }
+            VardeUiProperties.Mode mode = resolveMode(properties, classLoader);
+            if (mode == VardeUiProperties.Mode.DEV) {
+                log.info("Varde UI mounted at {} in dev mode (anonymous operator access enabled)", mount);
+                return request -> {
+                    Principal principal = request.getUserPrincipal();
+                    String name = principal != null && StringUtils.hasText(principal.getName())
+                        ? principal.getName()
+                        : "dev";
+                    return UiUser.operator(name);
+                };
+            }
+            if (!ClassUtils.isPresent(SPRING_SECURITY_CLASS, classLoader)) {
+                throw new IllegalStateException("Varde UI is enabled in protected mode without authentication. "
+                    + "Register a VardeUiUserResolver bean, add Spring Security to protect '" + mount + "/**', "
+                    + "or set varde.ui.mode=dev for local/test environments.");
+            }
+            List<String> operatorRoles = List.copyOf(properties.getOperatorRoles());
+            log.info("Varde UI mounted at {} in protected mode (using authenticated request Principal)", mount);
+            return request -> {
+                Principal principal = request.getUserPrincipal();
+                if (principal == null || !StringUtils.hasText(principal.getName())) {
+                    return null;
+                }
+                boolean isOperator = !operatorRoles.isEmpty()
+                    && operatorRoles.stream().anyMatch(request::isUserInRole);
+                return isOperator ? UiUser.operator(principal.getName()) : UiUser.viewer(principal.getName());
+            };
+        }
+    }
+
+    /** Standalone JDK HTTP server for non-web applications or when {@code varde.ui.standalone=true}. */
+    @Configuration(proxyBeanMethods = false)
+    @Conditional({UiEnabledCondition.class, StandaloneUiCondition.class})
+    static class StandaloneConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public VardeUiServer vardeUiServer(
+            Varde varde,
+            BeanFactory beanFactory,
+            @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+            ObjectProvider<DataSource> defaultDataSource,
+            VardeProperties properties,
+            VardeUiProperties ui,
+            ObjectProvider<UiModuleCustomizer> customizers,
+            ObjectProvider<VardeUiConfigurer> configurers,
+            ResourceLoader resourceLoader
+        ) {
+            DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
+            VardeUiServer.Builder builder = VardeUiServer.builder(varde, dataSource)
+                .host(ui.getHost())
+                .port(ui.getPort())
+                .allowedHosts(ui.getAllowedHosts())
+                .requestTimeout(ui.getRequestTimeout())
+                .maxConcurrentRequests(ui.getMaxConcurrentRequests());
+            if (resolveMode(ui, resourceLoader.getClassLoader()) == VardeUiProperties.Mode.DEV) {
+                builder.users(_ -> UiUser.operator("dev"));
+            }
+            customizers.orderedStream().forEach(customizer -> customizer.customize(builder));
+            configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
+            return builder.build();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(name = "vardeUiLifecycle")
+        public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
+            return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 80, server::start, server::close);
+        }
+    }
+
+    /** Adjusts the dashboard builder before it is built; used to keep optional modules optional. */
+    interface UiModuleCustomizer {
+        default void customize(VardeUi.Builder builder) {}
+
+        default void customize(VardeUiServer.Builder builder) {}
+    }
 
     /** Mounts the workflow admin actions when {@code varde-workflow} is present; without it the class is never loaded. */
     @Configuration(proxyBeanMethods = false)
@@ -85,8 +240,18 @@ public class VardeUiAutoConfiguration {
     static class FlowsUiConfiguration {
 
         @Bean
-        UiBuilderCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeWorkflows> flows) {
-            return builder -> flows.ifAvailable(builder::workflows);
+        UiModuleCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeWorkflows> flows) {
+            return new UiModuleCustomizer() {
+                @Override
+                public void customize(VardeUi.Builder builder) {
+                    flows.ifAvailable(builder::workflows);
+                }
+
+                @Override
+                public void customize(VardeUiServer.Builder builder) {
+                    flows.ifAvailable(builder::workflows);
+                }
+            };
         }
     }
 
@@ -96,14 +261,18 @@ public class VardeUiAutoConfiguration {
     static class FeedsUiConfiguration {
 
         @Bean
-        UiBuilderCustomizer vardeUiFeedsCustomizer(ObjectProvider<VardeFeeds> feeds) {
-            return builder -> feeds.ifAvailable(builder::feeds);
-        }
-    }
+        UiModuleCustomizer vardeUiFeedsCustomizer(ObjectProvider<VardeFeeds> feeds) {
+            return new UiModuleCustomizer() {
+                @Override
+                public void customize(VardeUi.Builder builder) {
+                    feeds.ifAvailable(builder::feeds);
+                }
 
-    @Bean
-    @ConditionalOnMissingBean(name = "vardeUiLifecycle")
-    public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
-        return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 80, server::start, server::close);
+                @Override
+                public void customize(VardeUiServer.Builder builder) {
+                    feeds.ifAvailable(builder::feeds);
+                }
+            };
+        }
     }
 }

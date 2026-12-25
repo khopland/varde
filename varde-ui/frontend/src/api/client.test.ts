@@ -314,3 +314,46 @@ describe('workflow operations', () => {
     await expect(api.flowSignal('r1', { name: 'x', payloadJson: '{}' })).rejects.toThrow("No step waits for signal 'x'");
   });
 });
+
+describe('embedded base path and XSRF forwarding', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.head.querySelectorAll('meta[name="varde-base-path"]').forEach((el) => el.remove());
+    document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+  });
+
+  it('prefixes API URLs with varde-base-path and forwards XSRF-TOKEN cookie on POST', async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'varde-base-path';
+    meta.content = '/varde';
+    document.head.appendChild(meta);
+    document.cookie = 'XSRF-TOKEN=abc-123; path=/';
+
+    const calls: Array<{ url: string; headers: Record<string, string>; credentials: RequestCredentials | undefined }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({
+          url,
+          headers: init.headers as Record<string, string>,
+          credentials: init.credentials,
+        });
+        return new Response(JSON.stringify({ resumed: 1 }), { status: 200 });
+      }),
+    );
+
+    await api.resumeTask(42);
+
+    expect(calls).toEqual([
+      {
+        url: '/varde/api/tasks/42/resume',
+        headers: {
+          Accept: 'application/json',
+          'X-Varde-Csrf': '1',
+          'X-XSRF-TOKEN': 'abc-123',
+        },
+        credentials: 'same-origin',
+      },
+    ]);
+  });
+});

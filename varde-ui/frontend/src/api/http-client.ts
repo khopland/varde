@@ -28,7 +28,7 @@ import type {
   TaskReason,
   TaskSummary,
 } from './types';
-import { ApiError, getAuthToken, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './shared';
+import { ApiError, getBasePath, getXsrfCookie, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './shared';
 
 /** The server outcomes (`VardeAdmin.Outcome`) each finished dashboard state stands for. */
 const OUTCOMES_BY_STATE = {
@@ -41,17 +41,22 @@ async function request<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: s
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  const token = getAuthToken();
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
   if (method === 'POST') {
     headers['X-Varde-Csrf'] = '1';
+    const xsrf = getXsrfCookie();
+    if (xsrf) {
+      headers['X-XSRF-TOKEN'] = xsrf;
+    }
   }
   if (body !== undefined) {
     headers['Content-Type'] = 'text/plain; charset=utf-8';
   }
-  const response = await fetch(path, body === undefined ? { method, headers } : { method, headers, body });
+  const url = `${getBasePath()}${path}`;
+  const init: RequestInit =
+    body === undefined
+      ? { method, headers, credentials: 'same-origin' }
+      : { method, headers, body, credentials: 'same-origin' };
+  const response = await fetch(url, init);
   const text = await response.text();
   let parsed: unknown = null;
   if (text) {

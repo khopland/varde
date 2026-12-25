@@ -21,7 +21,7 @@ curl localhost:8080/orders/<id>
 
 | Look at | Where |
 |---|---|
-| The dashboard: topics, tasks, workflow runs and their steps | <http://localhost:8085>, with the token `demo` |
+| The dashboard: topics, tasks, workflow runs and their steps | <http://localhost:8080/varde> |
 | The [feed](../../docs/feeds.md#publishing-a-feed) of shipped orders, for other systems | <http://localhost:8080/feeds/shipped-orders> |
 | Grafana with [Varde's dashboard](../../monitoring/grafana-dashboard.json) | <http://localhost:3000> |
 | Prometheus with [Varde's alerts](../../monitoring/prometheus-alerts.yml) | <http://localhost:9090/alerts> |
@@ -35,7 +35,7 @@ curl localhost:8080/orders/<id>
   docker compose exec postgres psql -U shop -c "SELECT status, count(*) FROM orders GROUP BY status" -c "SELECT * FROM stock"
   ```
 
-- **Start another one**, with `mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8081 --varde.ui.port=8086"`.
+- **Start another one**, with `mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=8081"`.
   The two share the work, and the sales report still runs once a minute.
 - **Stop Postgres** with `docker compose restart postgres`, while orders are being handled.
 - **Buy the last lamp twice** with `"product": "last-lamp"`. The second order is refused.

@@ -123,6 +123,20 @@ TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEm
 TopicWorker.Slot.turn: changed conditional boundary [boolean more = limit > 0 && !turn.drained();]
     A turn that commits nothing and claims nothing does nothing, and never says that more is left.
 
+TopicWorker.Slot.run: removed call to ReentrantLock::lock [lock.lock();]
+    The slot is done: it says so all the same, and the exception from unlock() ends a thread that was about to end.
+
+TopicWorker.Slot.unreadable: changed conditional boundary [if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {]
+    A task that is exactly that old may wait once more or not. The limit is a round number.
+
+TopicWorker.Slot.openContexts: replaced boolean return with true [return true;]
+TopicWorker.Slot.openContexts: replaced boolean return with false [return false;]
+    That is what it returns.
+
+TopicWorker.Slot.openContexts: removed call to List::forEach [tasks.forEach(ActiveTaskHandle::detach);]
+    The handlers, or applyContexts if there is nothing to run, attach their own thread right after this, and detach it. Only
+    an interrupt in the moment between would reach the slot.
+
 TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
 

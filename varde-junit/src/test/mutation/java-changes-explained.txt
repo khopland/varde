@@ -133,6 +133,9 @@ TopicWorker.startPoll: replaced long return with 0 [return committer.startPoll()
 TopicWorker.polled: removed call to Committer::polled [committer.polled(after, found);]
     The claims then look at all tasks again by themselves, a tenth of a second later, or up to 10 s when claims are slow.
 
+NodeLease.stop: changed conditional boundary [if (id > 0) {]
+    A node that runs no tasks has id 0. It then ends the lease of a node that isn't there, and puts back none of its tasks.
+
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {]
 WakeUpBus.<init>: negated conditional [if (direct == null && !PoolInfo.unpooled(dataSource)) {] #2
     Only decides about a line in the log, at level INFO.

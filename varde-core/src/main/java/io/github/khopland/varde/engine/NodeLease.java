@@ -30,6 +30,7 @@ final class NodeLease {
     private static final int MAX_PROGRESS_ENTRIES = 1_000;
 
     private final VardeEngine engine;
+    private final NanoClock clock;
     /** Held while the lease is written, so that a stop or a test clock change never meets a heartbeat. */
     final ReentrantLock lock = new ReentrantLock(true);
     volatile long id = -1;
@@ -44,12 +45,17 @@ final class NodeLease {
     private @Nullable Instant server;
 
     NodeLease(VardeEngine engine) {
+        this(engine, NanoClock.SYSTEM);
+    }
+
+    NodeLease(VardeEngine engine, NanoClock clock) {
         this.engine = engine;
+        this.clock = clock;
     }
 
     /** A node that runs no tasks has no lease to lose; it gets id 0. */
     void register(boolean processes) {
-        long start = System.nanoTime();
+        long start = clock.nanoTime();
         long registered = 0;
         if (processes) {
             registered = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
@@ -70,7 +76,7 @@ final class NodeLease {
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
     private void readClock() {
-        long start = System.nanoTime();
+        long start = clock.nanoTime();
         engine.databaseClock.told(engine.tx.heartbeat(conn ->
             engine.db.sql(CLOCK).list(conn, rs -> Db.time(rs, "server_time"))).getFirst(), start);
     }
@@ -95,7 +101,7 @@ final class NodeLease {
     /** Whether this node must not touch its tasks now: it lost its lease, or may have. */
     boolean isFenced() {
         if (!fenced && id > 0 && !engine.closed
-                && System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {
+                && clock.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {
             fence("no heartbeat succeeded for almost its whole lease");
         }
         return fenced;
@@ -121,7 +127,7 @@ final class NodeLease {
     }
 
     void heartbeat() {
-        long start = System.nanoTime();
+        long start = clock.nanoTime();
         lock.lock();
         try {
             if (engine.closed || id <= 0) {
@@ -235,7 +241,7 @@ final class NodeLease {
     }
 
     private void observe(boolean alive, long startNanos) {
-        engine.observe(() -> engine.config.observer().onHeartbeat(alive, Duration.ofNanos(System.nanoTime() - startNanos)));
+        engine.observe(() -> engine.config.observer().onHeartbeat(alive, Duration.ofNanos(clock.nanoTime() - startNanos)));
     }
 
     /** Puts back tasks that the database says run here but do not, once two looks in a row found the same claim. */

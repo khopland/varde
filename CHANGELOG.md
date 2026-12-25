@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and
+  schedule an earlier poll.
+- `varde-junit`: `VardeTester.awaitIdle()` now waits for full worker and committer quiescence (including in-flight
+  shared round trips and monotonic claim/completion activity) rather than only checking `inFlight > 0`.
 - `varde-ui`: extracted transport-agnostic `VardeUi` (`UiRequest` / `UiResponse`) with sub-path mounting (`basePath`), so
   the dashboard can run inside any HTTP framework (Spring MVC, Jakarta Servlet, Ktor, Javalin, etc.) behind the
   application's own authentication and authorization stack.

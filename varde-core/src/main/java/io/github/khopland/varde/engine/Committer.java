@@ -14,15 +14,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
 
@@ -40,10 +36,7 @@ final class Committer<T> {
 
     private final VardeEngine engine;
     private final TopicWorker<T> worker;
-    private final ReentrantLock lock = new ReentrantLock();
-    // Guarded by lock
-    private int roundTrips;
-    private final ArrayDeque<Request<T>> waiting = new ArrayDeque<>();
+    private final RoundTripGate<T> gate = new RoundTripGate<>(ROUND_TRIPS);
     private final FifoCursor fifoCursor;
     private final KeyedCursor keyedCursor;
 
@@ -61,8 +54,10 @@ final class Committer<T> {
     /** {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some. */
     record Turn(List<ClaimedRow> claimed, boolean drained, boolean passed) {}
 
-    /** What a slot wants committed and claimed. It gets a null turn when it must do that itself. */
-    private record Request<T>(List<ActiveTaskHandle<T>> done, int limit, CompletableFuture<@Nullable Turn> turn) {}
+    /** Whether any shared round trip is in flight or waiting. */
+    boolean isBusy() {
+        return gate.isBusy();
+    }
 
     /**
      * Commits {@code done} and claims up to {@code limit} tasks; either may be nothing. Slots that have to wait for a
@@ -72,64 +67,7 @@ final class Committer<T> {
         if (contexts != null || isTransactional(done)) {
             return turnAlone(done, contexts, limit);
         }
-        Request<T> mine = new Request<>(done, limit, new CompletableFuture<>());
-        lock.lock();
-        try {
-            if (roundTrips < ROUND_TRIPS) {
-                roundTrips++;
-                mine.turn.complete(null);
-            } else {
-                waiting.add(mine);
-            }
-        } finally {
-            lock.unlock();
-        }
-        try {
-            Turn turn = mine.turn.join();
-            return turn != null ? turn : share(mine);
-        } catch (CompletionException e) {
-            throw e.getCause() instanceof RuntimeException cause ? cause : e;
-        }
-    }
-
-    /** Makes a round trip for one slot and for all that wait now, then leaves the next one to the first that waits by then. */
-    private Turn share(Request<T> mine) {
-        List<Request<T>> requests = new ArrayList<>(List.of(mine));
-        lock.lock();
-        try {
-            requests.addAll(waiting);
-            waiting.clear();
-        } finally {
-            lock.unlock();
-        }
-        List<Request<T>> others = requests.subList(1, requests.size());
-        try {
-            Turn all = turnAlone(requests.stream().flatMap(r -> r.done.stream()).toList(), null,
-                requests.stream().mapToInt(Request::limit).sum());
-            int from = Math.min(mine.limit, all.claimed.size());
-            Turn first = new Turn(all.claimed.subList(0, from), all.drained, all.passed);
-            for (Request<T> request : others) {
-                int to = Math.min(from + request.limit, all.claimed.size());
-                request.turn.complete(new Turn(all.claimed.subList(from, to), all.drained, all.passed));
-                from = to;
-            }
-            return first;
-        } catch (Throwable t) {
-            others.forEach(request -> request.turn.completeExceptionally(t));
-            throw t;
-        } finally {
-            lock.lock();
-            try {
-                Request<T> next = waiting.poll();
-                if (next != null) {
-                    next.turn.complete(null);
-                } else {
-                    roundTrips--;
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
+        return gate.turn(done, limit, (allDone, allLimit) -> turnAlone(allDone, null, allLimit));
     }
 
     private boolean isTransactional(List<ActiveTaskHandle<T>> done) {

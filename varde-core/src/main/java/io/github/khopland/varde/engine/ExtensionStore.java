@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
@@ -32,6 +33,15 @@ public final class ExtensionStore {
 
         private Push(PushPath.Prepared prepared) {
             this.prepared = prepared;
+        }
+    }
+
+    /** A node's claim on a task that it handles, to give to {@link #heldBy}. {@link Task#findContext} has it. */
+    public static final class Claim {
+        private final TaskStore.Held held;
+
+        Claim(TaskStore.Held held) {
+            this.held = held;
         }
     }
 
@@ -78,6 +88,12 @@ public final class ExtensionStore {
 
     public Db.Call sql(Sql sql) {
         return engine.db.sql(sql);
+    }
+
+    /** Sets the parameters {@code held_ids}, {@code held_nodes}, {@code held_claims} and {@code held_created}, one claim per item. */
+    public Db.Call heldBy(Db.Call call, List<Claim> claims) {
+        return call.column("held_ids", claims, claim -> claim.held.taskId()).column("held_nodes", claims, claim -> claim.held.node())
+            .column("held_claims", claims, claim -> claim.held.claims()).column("held_created", claims, claim -> claim.held.createdAt());
     }
 
     public <T> List<T> list(Db.Call call, Db.Row<T> row) {

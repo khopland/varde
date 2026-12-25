@@ -2,6 +2,7 @@ package io.github.khopland.varde.workflow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.workflow.Backend.Message;
 import io.github.khopland.varde.workflow.Backend.NewRun;
@@ -80,9 +81,11 @@ final class WorkflowPlanTest {
             }
             List<UUID> open = IntStream.range(0, BATCH).mapToObj(i -> UUID.fromString("%08d-0000-7000-8000-000000000000"
                 .formatted(70_000 + i * 100))).toList();
+            List<RunRow> loaded = engine.store.load("flow", open);
             Map<String, Hot> statements = new LinkedHashMap<>();
             statements.put("load with waiting messages", new Hot(110, store -> assertThat(store.load("flow", open)).hasSize(BATCH)
                 .allSatisfy(run -> assertThat(run.waiting).hasSize(2))));
+            statements.put("remove waiting messages", new Hot(90, _ -> remove(conn, loaded)));
             statements.put("save a step", new Hot(110, store -> save(store, open, now, false)));
             statements.put("save and finish", new Hot(250, store -> save(store, open, now, true)));
             statements.put("start a run", new Hot(30, store -> assertThat(store.insert(newRun(now, "new"), List.of())).isTrue()));
@@ -152,6 +155,16 @@ final class WorkflowPlanTest {
                 List.of(), List.of(), List.of()));
         }
         store.saveAll(saves.stream().map(store::prepare).toList());
+    }
+
+    /** Looks up the waiting messages, and for each one that this node handles. It has none of those, so all of them stay. */
+    private static void remove(Connection conn, List<RunRow> runs) throws SQLException {
+        List<RunRow.Waiting> waiting = runs.stream().map(run -> run.waiting.getLast()).toList();
+        List<RunRow.Waiting> handled = runs.stream().map(run -> run.waiting.getFirst()).toList();
+        assertThat(new Db(() -> Duration.ZERO).sql(RunStore.REMOVE)
+            .column("tasks", waiting, RunRow.Waiting::task).column("created", waiting, RunRow.Waiting::createdAt)
+            .column("held_ids", handled, RunRow.Waiting::task).column("held_nodes", handled, _ -> 1L)
+            .column("held_claims", handled, _ -> 1).column("held_created", handled, RunRow.Waiting::createdAt).update(conn)).isZero();
     }
 
     /** What this connection did that the statistics collector does not have yet. */

@@ -189,7 +189,7 @@ class NodeOutageTest {
         try (Varde varde = builder("outage-batch", 1, _ -> Decision.success()).handler((ImportDone) task -> {
             completions.add(task);
             return Decision.success();
-        }).build()) {
+        }).build(); CapturedLog log = new CapturedLog()) {
             varde.start();
             varde.admin().topic("outage-batch").pause();
             long batch = varde.batches().create("import").onComplete(ImportDone.class, "import", "p").open();
@@ -205,8 +205,9 @@ class NodeOutageTest {
             };
             varde.admin().topic("outage-batch").resume();
             await(() -> count("SELECT pending_count FROM varde.task_batch WHERE batch_id = " + batch) == 0);
-            await(() -> refused.get() > 0);
+            await(() -> !log.lines("Could not complete batches").isEmpty());
             network.before = JdbcProbe.Hook.NONE;
+            assertThat(refused.get()).isPositive();
             assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.SEALED);
 
             engine(varde).housekeeper.sweep(); // comes by itself twice a minute

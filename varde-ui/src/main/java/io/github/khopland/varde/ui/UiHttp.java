@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
 /** HTTP security checks, URL/query parsing, and response helpers for {@link VardeUiServer}. */
 final class UiHttp {
 
-    private static final String CSP_HEADER =
+    static final String CSP_HEADER =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'";
 
     private UiHttp() {}

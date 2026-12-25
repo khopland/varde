@@ -3,12 +3,11 @@ import { httpClient, type ApiClient } from './http-client';
 
 export {
   ApiError,
-  getAuthToken,
+  getBasePath,
   mapBackendState,
   QUEUE_STATES,
   rateToPermitsPerMs,
   resolveBulkTarget,
-  setAuthToken,
   toQueueStateParam,
   type BulkTarget,
 } from './shared';

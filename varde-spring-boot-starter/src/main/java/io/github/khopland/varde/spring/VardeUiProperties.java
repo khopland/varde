@@ -3,6 +3,7 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -10,15 +11,43 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /** Dashboard configuration under {@code varde.ui.*}. */
 @ConfigurationProperties(prefix = "varde.ui")
 public class VardeUiProperties {
-    private boolean enabled = false;
+
+    /**
+     * Access mode for the dashboard.
+     */
+    public enum Mode {
+        /** {@link #DEV} when Spring Boot DevTools is on the classpath, {@link #PROTECTED} otherwise. */
+        AUTO,
+        /** Local / test mode: permits anonymous operator access when no user is authenticated. */
+        DEV,
+        /** Production mode: fail-closed; requires authentication via a {@link VardeUiUserResolver} or Spring Security. */
+        PROTECTED
+    }
+
+    /**
+     * Whether to enable the dashboard. When unset ({@code null}), auto-enabled if Spring Boot DevTools is on the
+     * classpath and disabled otherwise.
+     */
+    private @Nullable Boolean enabled;
+    /** Access mode: {@code auto} (default), {@code dev}, or {@code protected}. */
+    private Mode mode = Mode.AUTO;
+    /** Mount path when embedded in Spring MVC (default {@code /varde}). */
+    private String path = "/varde";
+    /**
+     * Roles (checked via {@code HttpServletRequest.isUserInRole}) that grant operator access when using the default
+     * {@code Principal}-based resolver in {@link Mode#PROTECTED}. Authenticated users without a matching role get
+     * read-only viewer access without payloads.
+     */
+    private List<String> operatorRoles = new ArrayList<>();
+    /**
+     * Run the standalone {@code VardeUiServer} on {@code host:port} instead of mounting inside Spring MVC.
+     * Non-web applications always run standalone.
+     */
+    private boolean standalone = false;
     private String host = "127.0.0.1";
     private int port = 8085;
-    /** Token of those who may do everything. */
-    private @Nullable String bearerToken;
-    /** Token of those who may only look, and not at payloads. */
-    private @Nullable String viewerToken;
     /**
-     * Further hosts the dashboard is opened at, such as varde.example.com or 10.0.0.5:8085. Needed
+     * Further hosts the standalone dashboard is opened at, such as varde.example.com or 10.0.0.5:8085. Needed
      * behind a proxy, and to listen on every interface (0.0.0.0 or ::).
      */
     private List<String> allowedHosts = new ArrayList<>();
@@ -27,12 +56,47 @@ public class VardeUiProperties {
     /** API requests served at once; another waits up to 2 s for a slot, then gets {@code 503} (default 8). */
     private int maxConcurrentRequests = 8;
 
-    public boolean isEnabled() {
+    public @Nullable Boolean getEnabled() {
         return enabled;
     }
 
-    public void setEnabled(boolean enabled) {
+    public void setEnabled(@Nullable Boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public Mode getMode() {
+        return mode;
+    }
+
+    public void setMode(Mode mode) {
+        this.mode = Objects.requireNonNull(mode, "varde.ui.mode must not be null");
+    }
+
+    public String getPath() {
+        return path;
+    }
+
+    public void setPath(String path) {
+        if (path == null || path.isBlank()) {
+            throw new IllegalArgumentException("varde.ui.path must not be blank");
+        }
+        this.path = path;
+    }
+
+    public List<String> getOperatorRoles() {
+        return operatorRoles;
+    }
+
+    public void setOperatorRoles(@Nullable List<String> operatorRoles) {
+        this.operatorRoles = operatorRoles != null ? new ArrayList<>(operatorRoles) : new ArrayList<>();
+    }
+
+    public boolean isStandalone() {
+        return standalone;
+    }
+
+    public void setStandalone(boolean standalone) {
+        this.standalone = standalone;
     }
 
     public String getHost() {
@@ -54,27 +118,11 @@ public class VardeUiProperties {
         this.port = port;
     }
 
-    public @Nullable String getBearerToken() {
-        return bearerToken;
-    }
-
-    public void setBearerToken(@Nullable String bearerToken) {
-        this.bearerToken = bearerToken;
-    }
-
-    public @Nullable String getViewerToken() {
-        return viewerToken;
-    }
-
-    public void setViewerToken(@Nullable String viewerToken) {
-        this.viewerToken = viewerToken;
-    }
-
     public List<String> getAllowedHosts() {
         return allowedHosts;
     }
 
-    public void setAllowedHosts(List<String> allowedHosts) {
+    public void setAllowedHosts(@Nullable List<String> allowedHosts) {
         this.allowedHosts = allowedHosts != null ? new ArrayList<>(allowedHosts) : new ArrayList<>();
     }
 

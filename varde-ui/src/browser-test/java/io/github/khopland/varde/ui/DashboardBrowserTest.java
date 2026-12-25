@@ -178,9 +178,9 @@ class DashboardBrowserTest {
         }
 
         server = VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).workflows(flows).feeds(feeds).users(request ->
-            switch (request.getRequestHeaders().getFirst("Authorization")) {
-                case "Bearer for-kari" -> UiUser.operator("kari");
-                case "Bearer for-bob" -> UiUser.viewer("bob");
+            switch (request.getRequestHeaders().getFirst("X-Forwarded-User")) {
+                case "kari" -> UiUser.operator("kari");
+                case "bob" -> UiUser.viewer("bob");
                 case null, default -> null;
             }).build();
         server.start();
@@ -192,11 +192,11 @@ class DashboardBrowserTest {
     }
 
     private Visitor kari() {
-        return new Visitor(browser, server, "operator").signIn("for-kari");
+        return new Visitor(browser, server, "operator", "kari");
     }
 
     private Visitor bob() {
-        return new Visitor(browser, server, "viewer").signIn("for-bob");
+        return new Visitor(browser, server, "viewer", "bob");
     }
 
     /** Everything in the database but what a node writes about itself, to see whether any of it has changed. */

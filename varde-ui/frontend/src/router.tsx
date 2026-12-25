@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
+import { getBasePath } from '@/api/shared';
 import { AppShell } from '@/components/varde/AppShell';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { DiagnosisPage } from '@/pages/DiagnosisPage';
@@ -94,6 +95,7 @@ const routeTree = rootRoute.addChildren([
 
 export const router = createRouter({
   routeTree,
+  basepath: getBasePath() || '/',
   defaultNotFoundComponent: OverviewPage,
 });
 

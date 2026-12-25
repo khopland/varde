@@ -25,8 +25,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest(properties = {
     "varde.ui.enabled=true",
-    "varde.ui.port=0",
-    "varde.ui.bearer-token=quickstart-secret"
+    "varde.ui.mode=dev",
+    "varde.ui.port=0"
 })
 @VardeTest
 class QuickstartTest {
@@ -94,11 +94,10 @@ class QuickstartTest {
     }
 
     @Test
-    void adminUiReportsUpAndListsTopicsWithBearerToken() throws Exception {
+    void adminUiReportsUpAndListsTopics() throws Exception {
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> health = client.send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/health"))
-                .header("Authorization", "Bearer quickstart-secret")
                 .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );
@@ -107,7 +106,6 @@ class QuickstartTest {
 
         HttpResponse<String> topics = client.send(
             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/topics"))
-                .header("Authorization", "Bearer quickstart-secret")
                 .GET().build(),
             HttpResponse.BodyHandlers.ofString()
         );

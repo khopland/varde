@@ -8,4 +8,4 @@ management.endpoints.web.exposure.include: health, prometheus
 varde:
   ui:
     enabled: true
-    bearer-token: demo # a real one belongs in a secret store
+    mode: dev # local/demo only; omit or use protected mode with auth in production

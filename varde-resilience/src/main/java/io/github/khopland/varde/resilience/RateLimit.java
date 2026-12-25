@@ -1,7 +1,6 @@
 package io.github.khopland.varde.resilience;
 
 import java.time.Duration;
-import java.time.InstantSource;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -32,7 +31,6 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)) // 100 tasks a second...
  *     .burst(20)                                                 // ...at most 20 at once
- *     .name("email-api").acrossNodes()                           // on all nodes together
  *     .topics(EmailHandler.class)
  *     .build();
  * Varde.builder(dataSource).extension(limit)...
@@ -44,11 +42,14 @@ import org.slf4j.LoggerFactory;
  * tasks at a time. Tokens refill continuously at {@code permits / per}, up to {@link Builder#burst} (default:
  * {@code permits}).
  *
- * <p>By default every topic it applies to has a bucket of its own; {@link Builder#shared()} puts them all
- * on one bucket, for example several topics that call the same API.
+ * <p>Buckets are kept in Postgres ({@code varde.rate_limit_bucket}), so all nodes together share one rate and one burst.
+ * Nodes that don't process a topic take nothing from its bucket. Each claim costs a statement on
+ * {@code varde.rate_limit_bucket}, and another if it got fewer tasks than it asked for. They don't wait for the disk, so a
+ * few tokens may be spent twice after a crash of Postgres.
  *
- * <p>By default buckets are held in memory on each node, so with N nodes the cluster runs up to N times the
- * rate. {@link Builder#acrossNodes()} keeps them in Postgres instead, for one rate and one burst on all nodes together.
+ * <p>By default every topic it applies to has a bucket of its own; {@link Builder#shared()} puts them all
+ * on one bucket, for example several topics that call the same API, and needs a {@link Builder#name} so another shared limit
+ * doesn't use the same bucket.
  *
  * <p>{@link #update(int, Duration)} changes the rate at runtime on the node it is called on, and
  * {@link Builder#syncFromDatabase()} lets an operator change it on every node.
@@ -63,12 +64,11 @@ public final class RateLimit implements TopicExtension {
     private final String name;
     private final BiPredicate<String, TopicOptions> appliesTo;
     private final boolean shared;
-    private final boolean acrossNodes;
     private final @Nullable Duration syncEvery;
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private final LongAdder deferredCount = new LongAdder();
     private volatile Rate rate;
-    private volatile TokenBuckets buckets = new LocalBuckets(InstantSource.system(), this::rateOf); // until it starts
+    private volatile @Nullable PostgresBuckets buckets;
     private volatile @Nullable RateOverrides overrides;
     private volatile @Nullable ExtensionContext context;
 
@@ -77,7 +77,6 @@ public final class RateLimit implements TopicExtension {
         this.appliesTo = builder.appliesTo;
         this.rate = builder.rate;
         this.shared = builder.shared;
-        this.acrossNodes = builder.acrossNodes;
         this.syncEvery = builder.syncEvery;
     }
 
@@ -108,7 +107,7 @@ public final class RateLimit implements TopicExtension {
     public void onStart(ExtensionContext context) {
         overrides = syncEvery != null
             ? new RateOverrides(name, syncEvery, context.admin(), context.clock(), this::change) : null;
-        buckets = acrossNodes ? new PostgresBuckets(name, context, this::rateOf) : new LocalBuckets(context.clock(), this::rateOf);
+        buckets = new PostgresBuckets(name, context, this::rateOf);
         this.context = context;
     }
 
@@ -128,7 +127,9 @@ public final class RateLimit implements TopicExtension {
                 if (synced != null) {
                     synced.refreshIfDue();
                 }
-                ClaimPermit permit = buckets.take(key, topic, maxTasks);
+                PostgresBuckets active = buckets;
+                ClaimPermit permit = active != null
+                    ? active.take(key, topic, maxTasks) : ClaimPermit.defer(Duration.ofSeconds(1));
                 if (permit instanceof ClaimPermit.Defer) {
                     deferredCount.increment();
                 }
@@ -137,8 +138,9 @@ public final class RateLimit implements TopicExtension {
 
             @Override
             public void afterClaim(int allowed, int claimed) {
-                if (claimed < allowed) {
-                    wake(buckets.refund(key, topic, allowed - claimed, claimed == 0));
+                PostgresBuckets active = buckets;
+                if (claimed < allowed && active != null) {
+                    wake(active.refund(key, topic, allowed - claimed, claimed == 0));
                 }
             }
         };
@@ -169,7 +171,10 @@ public final class RateLimit implements TopicExtension {
     /** Credits the time until now at the old rate before {@code change} makes it another. */
     private void change(Runnable change) {
         synchronized (this) {
-            buckets.fill();
+            PostgresBuckets active = buckets;
+            if (active != null) {
+                active.fill();
+            }
             change.run();
         }
         wake(gatedTopics);
@@ -182,7 +187,7 @@ public final class RateLimit implements TopicExtension {
         }
     }
 
-    /** Tasks allowed per {@link #per()}, across the cluster with {@link Builder#acrossNodes()}. */
+    /** Tasks allowed per {@link #per()} across the cluster. */
     public int permits() {
         return rate.permits();
     }
@@ -195,11 +200,6 @@ public final class RateLimit implements TopicExtension {
     /** Most tasks that may start at once after an idle period. */
     public int burst() {
         return rate.burst();
-    }
-
-    /** True when this rate limit keeps its token buckets in Postgres for all nodes. */
-    public boolean isAcrossNodes() {
-        return acrossNodes;
     }
 
     /** True when all matching topics share a single token bucket. */
@@ -225,7 +225,9 @@ public final class RateLimit implements TopicExtension {
     /** Whole tokens available now in {@code topic}'s bucket (or the shared bucket). */
     public int available(String topic) {
         Objects.requireNonNull(topic, "topic");
-        return buckets.available(shared ? SHARED : topic);
+        String key = shared ? SHARED : topic;
+        PostgresBuckets active = buckets;
+        return active != null ? active.available(key) : rateOf(key).burst();
     }
 
     /** Whether an operator has set another limit for {@code topic} (or for this shared limit) in the database. */
@@ -261,17 +263,17 @@ public final class RateLimit implements TopicExtension {
     public Map<String, String> diagnostics() {
         Map<String, String> out = new LinkedHashMap<>();
         out.put("rate", rate.describe());
-        if (acrossNodes) {
-            out.put("mode", "cluster-wide (postgres)");
-        }
         RateOverrides synced = overrides;
         if (synced != null) {
             out.put("dbOverrides", synced.size() == 0 ? "none" : synced.size() + " active");
         }
-        for (String key : buckets.keys()) {
-            Rate override = override(key);
-            out.put(key.equals(SHARED) ? "shared" : key, buckets.available(key) + "/" + rateOf(key).burst() + " tokens"
-                + (override == null ? "" : " (override: " + override.describe() + ")"));
+        PostgresBuckets active = buckets;
+        if (active != null) {
+            for (String key : active.keys()) {
+                Rate override = override(key);
+                out.put(key.equals(SHARED) ? "shared" : key, active.available(key) + "/" + rateOf(key).burst() + " tokens"
+                    + (override == null ? "" : " (override: " + override.describe() + ")"));
+            }
         }
         return out;
     }
@@ -279,7 +281,6 @@ public final class RateLimit implements TopicExtension {
     public static final class Builder extends ExtensionBuilder<Builder> {
         private Rate rate;
         private boolean shared;
-        private boolean acrossNodes;
         private @Nullable Duration syncEvery;
 
         private Builder(Rate rate) {
@@ -298,22 +299,9 @@ public final class RateLimit implements TopicExtension {
             return this;
         }
 
-        /** One bucket for every topic it applies to, instead of one per topic. */
+        /** One bucket for every topic it applies to, instead of one per topic. Needs a {@link #name}. */
         public Builder shared() {
             this.shared = true;
-            return this;
-        }
-
-        /**
-         * Makes the limit one for all nodes together, by keeping the buckets in Postgres. Nodes that don't process the topic
-         * take nothing from them. Nodes share a bucket by the limit's {@link #name}, which this needs, and should agree on the
-         * rate.
-         *
-         * <p>Each claim costs a statement on {@code varde.rate_limit_bucket}, and another if it got fewer tasks than it asked
-         * for. They don't wait for the disk, so a few tokens may be spent twice after a crash of Postgres.
-         */
-        public Builder acrossNodes() {
-            this.acrossNodes = true;
             return this;
         }
 
@@ -338,11 +326,11 @@ public final class RateLimit implements TopicExtension {
             return this;
         }
 
-        /** @throws IllegalStateException if the limit is known by its name in the database, and has none */
+        /** @throws IllegalStateException if the limit is {@link #shared()} and has no {@link #name} */
         public RateLimit build() {
-            if (!isNamed() && (acrossNodes || (shared && syncEvery != null))) {
-                throw new IllegalStateException("Give the rate limit a name(...). In the database it is known by that name, "
-                    + "so another limit without one would be taken for the same");
+            if (!isNamed() && shared) {
+                throw new IllegalStateException("Give the shared rate limit a name(...). In the database it is known by that name, "
+                    + "so another shared limit without one would be taken for the same");
             }
             return new RateLimit(this);
         }

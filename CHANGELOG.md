@@ -387,12 +387,13 @@ API is smaller, and the sections below say what replaces what is gone.
   of meters are unchanged.
 - **Breaking:** `VardeHealth` and `VardeAdmin.NodeInfo` have a new component each, `producerOnly` and `topics`, so code that
   constructs them, as a test might, has to pass it.
-- **Breaking:** `varde-resilience`: a `RateLimit` with `acrossNodes()`, or with both `shared()` and `syncFromDatabase()`,
-  needs a `name(...)`. The database knows it by that name, so two limits without one used the same bucket.
-- `varde-resilience`: a `RateLimit` with `acrossNodes()` puts far less load on Postgres. A node asks once whether a bucket is
-  empty instead of once per worker, no statement waits for the disk, and giving tokens back no longer wakes every node. With
-  200 tasks a second and a backlog, the bucket is read less than a tenth as often. After a crash of Postgres, a few tokens may
-  be spent twice.
+- **Breaking:** `varde-resilience`: `RateLimit` always keeps its token buckets in Postgres (`varde.rate_limit_bucket`), so
+  all nodes together share one rate and burst instead of multiplying by the number of nodes. Removed
+  `RateLimit.Builder.acrossNodes()` and `RateLimit.isAcrossNodes()`. A `shared()` limit always needs a `name(...)` so two
+  shared limits do not collide on the same bucket.
+- `varde-resilience`: `RateLimit` puts far less load on Postgres. A node asks once whether a bucket is empty instead of once
+  per worker, no statement waits for the disk, and giving tokens back no longer wakes every node. With 200 tasks a second and
+  a backlog, the bucket is read less than a tenth as often. After a crash of Postgres, a few tokens may be spent twice.
 - `varde-resilience`: with a rate over 20 a second, workers that wait for a `RateLimit` claim the tokens of about 50 ms
   together, instead of claiming a backlog one task at a time.
 - **Breaking:** `varde-resilience`: tasks that were running before a `CircuitBreaker` changed state no longer count. A slow

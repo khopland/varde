@@ -408,18 +408,16 @@ PrioritizingTaskLimiter.builder(16)
     .build();
 ```
 
-A `RateLimit` is per node by default (in memory, no extra database work), so N nodes run up to N times the rate.
-Options:
+A `RateLimit` keeps its token buckets in Postgres (`varde.rate_limit_bucket`), so all nodes together share one rate and
+burst. Nodes that don't run a topic take nothing from its bucket. Each claim costs an extra statement or two, which don't
+wait for the disk: if Postgres crashes, a few tokens may be spent twice. Options:
 
-- `.name("email-api").acrossNodes()` keeps the tokens in Postgres (`varde.rate_limit_bucket`), so that all nodes together
-  share one rate and burst. Nodes that don't run the topic take nothing. Nodes find the bucket by the limit's name, so it
-  needs one. Each claim costs an extra statement or two, which don't wait for the disk: if Postgres crashes, a few tokens may
-  be spent twice.
-- `.shared()` puts several topics on one bucket.
+- `.name("partner-api").shared()` puts several topics on one bucket (a shared limit needs a name so another shared limit
+  doesn't use the same bucket).
 - `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.topic(...).setRateLimit`, on every node within
   one sync interval. A worker the old limit held back waits at most that long before it looks again. A `.shared()` limit is
-  set by its own name, `admin.topic("partner-api").setRateLimit(...)`. It needs a name for that, one that no topic has, and is
-  listed among the topics.
+  set by its own name, `admin.topic("partner-api").setRateLimit(...)`. No topic may have the same name, and it is listed
+  among the topics.
 - `limit.update(...)` changes the rate on the node you call it on.
 
 A worker without tokens sleeps until the next one is due. With more than 20 a second it sleeps for about 50 ms instead, and

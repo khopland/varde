@@ -30,7 +30,7 @@ import org.slf4j.LoggerFactory;
  * <p>A node asks for a bucket from one worker at a time. They would only wait for the row in Postgres, each with a
  * connection of its own, and once one of them finds the bucket empty the others know how long to wait without asking.
  */
-final class PostgresBuckets implements TokenBuckets {
+final class PostgresBuckets {
 
     /** Another node may give back tokens, or go away with them, so a worker looks again at least this often. */
     static final Duration RECHECK = Duration.ofSeconds(5);
@@ -57,18 +57,22 @@ final class PostgresBuckets implements TokenBuckets {
         this.rates = rates;
     }
 
-    @Override
-    public ClaimPermit take(String key, String topic, int maxTasks) {
+    /** Takes up to {@code maxTasks} tokens for a claim on {@code topic}, or tells how long to wait for some. */
+    ClaimPermit take(String key, String topic, int maxTasks) {
         return buckets.computeIfAbsent(key, Bucket::new).take(topic, maxTasks);
     }
 
-    @Override
-    public Set<String> refund(String key, String topic, int unused, boolean claimedNothing) {
+    /**
+     * Puts back the tokens that a claim did not use, and returns the topics with workers to wake: those sleep until the next
+     * token is due, which may be long after these came back. A topic that {@code claimedNothing} has no work for its other
+     * workers either, so it is left out: waking it would only start the same empty claim again.
+     */
+    Set<String> refund(String key, String topic, int unused, boolean claimedNothing) {
         return buckets.computeIfAbsent(key, Bucket::new).refund(topic, unused, claimedNothing);
     }
 
-    @Override
-    public int available(String key) {
+    /** Whole tokens available now. */
+    int available(String key) {
         Rate rate = rates.apply(key);
         Double tokens = run("read", key, conn -> {
             try (PreparedStatement ps = prepare(conn, PEEK, key, rate); ResultSet rs = ps.executeQuery()) {
@@ -78,13 +82,13 @@ final class PostgresBuckets implements TokenBuckets {
         return tokens != null ? (int) (double) tokens : 0;
     }
 
-    @Override
-    public List<String> keys() {
+    /** The keys this node has used, sorted. */
+    List<String> keys() {
         return buckets.keySet().stream().sorted().toList();
     }
 
-    @Override
-    public void fill() {
+    /** Fills the buckets up to now, before the rate changes. */
+    void fill() {
         buckets.forEach((key, bucket) -> bucket.refund("", 0, false));
     }
 
@@ -153,7 +157,7 @@ final class PostgresBuckets implements TokenBuckets {
                     }
                 });
                 emptyUntil = null;
-                return LocalBuckets.wake(waiting, topic, claimedNothing);
+                return wake(waiting, topic, claimedNothing);
             } finally {
                 lock.unlock();
             }
@@ -190,6 +194,16 @@ final class PostgresBuckets implements TokenBuckets {
             }
             return null;
         }
+    }
+
+    /** Empties {@code waiting}, and returns whom of them to wake. */
+    private static Set<String> wake(Set<String> waiting, String topic, boolean claimedNothing) {
+        if (claimedNothing) {
+            waiting.remove(topic);
+        }
+        Set<String> wake = Set.copyOf(waiting);
+        waiting.clear();
+        return wake;
     }
 
     private static String load(String name) {

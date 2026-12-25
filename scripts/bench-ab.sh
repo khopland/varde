@@ -78,10 +78,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mvn_quiet=(-B -ntp -q -DskipTests -Dmaven.javadoc.skip=true)
+# Error Prone and NullAway only check, they don't change the classes
+mvn_quiet=(-B -ntp -q -T 1C -Pfast-compile -DskipTests -Dmaven.javadoc.skip=true)
 
-echo "==> Building the harness from this working tree"
-mvn "${mvn_quiet[@]}" -pl varde-bench -am package
+ref_a=${refs[0]}
+ref_b=${refs[1]:-WORKTREE}
+label() { if [[ "$1" == "WORKTREE" ]]; then echo "working tree"; else echo "$1"; fi; }
+commit() { if [[ "$1" == "WORKTREE" ]]; then git rev-parse HEAD; else git rev-parse "$1^{commit}"; fi; }
+
+echo "==> Building A ($(label "$ref_a")), B ($(label "$ref_b")) and the harness from this working tree"
+mvn "${mvn_quiet[@]}" -pl varde-bench -am package &
+harness_build=$!
 harness="$root/varde-bench/target"
 # The harness goes on the classpath as target/classes, not varde-bench.jar: the jar's manifest Class-Path
 # names lib/varde-core-*.jar, which would shadow the jars under test on both sides.
@@ -90,7 +97,6 @@ classes="$harness/classes"
 libs_in() {
   find "$1" -name '*.jar' ! -name 'varde-core-*.jar' ! -name 'varde-workflow-*.jar' | sort | tr '\n' ':'
 }
-libs=$(libs_in "$harness/lib")
 # The main jar of module $2 built in tree $1
 jar_in() {
   find "$1/$2/target" -maxdepth 1 -name "$2-*.jar" ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -1
@@ -134,13 +140,11 @@ build_harness() {
   harness_cp="$dir/varde-bench/target/classes:$(libs_in "$dir/varde-bench/target/lib")"
 }
 
-ref_a=${refs[0]}
-ref_b=${refs[1]:-WORKTREE}
-label() { if [[ "$1" == "WORKTREE" ]]; then echo "working tree"; else echo "$1"; fi; }
-commit() { if [[ "$1" == "WORKTREE" ]]; then git rev-parse HEAD; else git rev-parse "$1^{commit}"; fi; }
-
-echo "==> Building A ($(label "$ref_a")) and B ($(label "$ref_b"))"
+# The working tree's own jars come out of the harness build, so only another ref can be built beside it
+if [[ "$ref_a" == "WORKTREE" ]]; then wait "$harness_build"; fi
 build_side a "$ref_a"; dir_a=$side_dir
+if [[ "$ref_a" != "WORKTREE" ]]; then wait "$harness_build"; fi
+libs=$(libs_in "$harness/lib")
 # Same ref twice (an A/A run) reuses the jars
 if [[ "$ref_b" == "$ref_a" ]]; then cp -R "$work/side-a" "$work/side-b"; dir_b=$dir_a; else build_side b "$ref_b"; dir_b=$side_dir; fi
 build_harness a "$dir_a"; harness_a=$harness_cp

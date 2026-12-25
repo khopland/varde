@@ -31,7 +31,7 @@ fi
 
 test_files="$(printf '%s\n' "$changed" \
   | grep -E '^(varde-[a-z-]+/)?varde-[a-z-]+/src/test/java/.+Test\.java$' \
-  | grep -v '^varde-bench/' || true)"
+  | grep -v -e '^varde-bench/' -e '/SqlStateMachineRandomTest\.java$' || true)" # that one gets a soak instead, and has no timing
 
 modules_list="$(printf '%s\n' "$test_files" | sed -n 's#/src/test/java/.*##p' | sed '/^$/d')"
 classes_list="$(printf '%s\n' "$test_files" | sed -n 's#.*/\([^/]*\)\.java$#\1#p')"

@@ -150,6 +150,7 @@ class TaskStoreTest {
 
     @Test
     void whatWasDoneByHandIsForgottenOnceItsRetentionHasPassed() throws SQLException {
+        TestDb.update(ds, "TRUNCATE varde.admin_action"); // other tests here do things by hand too
         for (int days : new int[] {60, 31, 29, 0}) {
             TestDb.update(ds, "INSERT INTO varde.admin_action (at, action, node, tasks) VALUES (now() - interval '" + days
                 + " days', 'OTHER', 'n" + days + "', 0)");

@@ -97,6 +97,11 @@ class DiagnoseTest {
         TestDb.update(ds, "UPDATE varde.run_queue SET run_at = run_at - interval '" + interval + "' WHERE stage = 0");
     }
 
+    /** Waits until a pool, which fills up in the background, opens no more connections. */
+    private static void awaitFull(HikariDataSource pool) throws InterruptedException {
+        TestDb.await(() -> pool.getHikariPoolMXBean().getTotalConnections() >= pool.getMinimumIdle());
+    }
+
     private static List<Finding> diagnose(VardeEngine varde) {
         return varde.admin().diagnose().findings();
     }
@@ -491,6 +496,8 @@ class DiagnoseTest {
         try (HikariDataSource own = unprivileged(); Connection forgotten = session("postgres", null);
              VardeEngine varde = (VardeEngine) Varde.builder(own).nodeName("here").migrateSchema(false).listenNotifications(false).build()) {
             varde.start();
+            awaitFull(ds); // a session that starts looks old as well to a user that may not see it
+            awaitFull(own);
             forgotten.setAutoCommit(false);
             execute(forgotten, "SELECT pg_current_xact_id()");
             Finding hidden = only(varde);
@@ -570,7 +577,7 @@ class DiagnoseTest {
             through.setValidationTimeout(250);
             try (VardeEngine varde = (VardeEngine) Varde.builder(through).migrateSchema(false).listenNotifications(false).build()) {
                 varde.start();
-                TestDb.await(() -> through.getHikariPoolMXBean().getTotalConnections() == 4); // one that comes later would work
+                awaitFull(through); // or a connection opened in between would get an answer
                 network.startingUp(1_000);
                 network.drop();
                 EngineDiagnosis.Limits hurried = new EngineDiagnosis.Limits(Duration.ofSeconds(5), Duration.ofMinutes(5), 500_000);

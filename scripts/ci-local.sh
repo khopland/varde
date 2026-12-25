@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the full local equivalent of GitHub Actions CI before pushing:
-#   1. mvn install (tests run with -XX:ActiveProcessorCount=2 by default to match CI)
+#   1. Every check of the compiler, and the tests of all modules at once (scripts/test-all.sh; one by one with --docker).
+#      Tests run with -XX:ActiveProcessorCount=2 by default to match CI
 #   2. The dashboard in a browser (not with --docker, which has none of the libraries that Chromium needs)
 #   3. Standalone examples/* verification against the installed snapshot
 #   4. 1-CPU stress repeats (scripts/flake-hunt.sh) on changed tests + affected harness tests
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
     --docker)
       use_docker=true; shift ;;
     -h|--help)
-      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *)
       echo "Unknown argument: $1" >&2
@@ -73,7 +74,13 @@ if ! git rev-parse --verify --quiet "$base_ref" >/dev/null; then
 fi
 
 echo "=== [1/5] Build, test, and install all modules (ActiveProcessorCount=2) ==="
-mvn -B -ntp install
+if [ -f /.dockerenv ]; then
+  mvn -B -ntp install
+else
+  mvn -B -ntp -T 1C install -DskipTests
+  scripts/test-all.sh
+  mvn -B -ntp -Pfast-compile -pl varde-bench surefire:test -Dvarde.test.forks=4
+fi
 
 echo "=== [2/5] Test the dashboard in a browser ==="
 if [ -f /.dockerenv ]; then
@@ -83,12 +90,7 @@ else
 fi
 
 echo "=== [3/5] Test standalone examples against installed snapshot ==="
-version="$(mvn -B -ntp help:evaluate -Dexpression=project.version -q -DforceStdout)"
-for example in examples/*/; do
-  [ -f "$example/pom.xml" ] || continue
-  echo "--- Verifying $example (varde.version=$version) ---"
-  mvn -B -ntp verify -f "$example" -Dvarde.version="$version"
-done
+scripts/test-examples.sh
 
 modules=""
 classes=""
@@ -103,9 +105,10 @@ done < <(scripts/stress-targets.sh "$base_ref" --include-working-tree)
 
 echo "=== [4/5] 1-CPU stress repeats (base=$base_ref, runs=$runs, hogs=$hogs) ==="
 if [ -n "$classes" ] && [ "$runs" -gt 0 ]; then
+  if [ -f /.dockerenv ]; then lanes=1; else lanes=4; fi
   echo "Stress modules: $modules"
   echo "Stress classes: $classes"
-  FLAKE_HUNT_HOGS="$hogs" scripts/flake-hunt.sh "$runs" "$modules" "$classes"
+  FLAKE_HUNT_HOGS="$hogs" scripts/flake-hunt.sh --lanes "$lanes" "$runs" "$modules" "$classes"
 else
   echo "No changed or affected test classes to stress-repeat."
 fi

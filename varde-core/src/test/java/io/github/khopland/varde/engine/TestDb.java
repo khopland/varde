@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 
@@ -29,31 +30,52 @@ public final class TestDb {
 
     static final TypeRef<String> STRING = TypeRef.of(String.class);
     private static final AtomicInteger DATABASES = new AtomicInteger();
+    private static final String TEMPLATE = "migrated";
     private static EmbeddedPostgres server;
+    private static boolean migrated;
 
     private TestDb() {}
 
     /** A pool on a new database that has Varde's schema. */
-    public static HikariDataSource create(int poolSize) throws SQLException, IOException {
-        HikariDataSource ds = createEmpty(poolSize);
-        SchemaMigrator.migrate(ds);
-        return ds;
+    public static synchronized HikariDataSource create(int poolSize) throws SQLException, IOException {
+        if (!migrated) {
+            try (HikariDataSource ds = createFrom("template1", TEMPLATE, 1)) {
+                SchemaMigrator.migrate(ds);
+            }
+            migrated = true;
+        }
+        return createFrom(TEMPLATE, "test" + DATABASES.incrementAndGet(), poolSize);
     }
 
     public static synchronized HikariDataSource createEmpty(int poolSize) throws SQLException, IOException {
+        return createFrom("template1", "test" + DATABASES.incrementAndGet(), poolSize);
+    }
+
+    private static HikariDataSource createFrom(String template, String name, int poolSize) throws SQLException, IOException {
         if (server == null) {
             server = EmbeddedPostgres.builder().setServerConfig("fsync", "off").setServerConfig("synchronous_commit", "off")
                 .setServerConfig("max_connections", "300").setServerConfig("max_prepared_transactions", "5").start();
         }
-        String name = "test" + DATABASES.incrementAndGet();
         try (Connection conn = server.getPostgresDatabase().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("CREATE DATABASE " + name);
+            // The pool that migrated the template is closed, but its sessions may take a moment to end
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    st.execute("CREATE DATABASE " + name + " TEMPLATE " + template + " STRATEGY FILE_COPY");
+                    break;
+                } catch (SQLException e) {
+                    if (!"55006".equals(e.getSQLState()) || attempt == 50) {
+                        throw e;
+                    }
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+                }
+            }
         }
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl("jdbc:postgresql://localhost:" + server.getPort() + "/" + name);
         config.setUsername("postgres");
         config.setPassword("");
         config.setMaximumPoolSize(poolSize);
+        config.setMinimumIdle(Math.min(2, poolSize));
         return new HikariDataSource(config);
     }
 

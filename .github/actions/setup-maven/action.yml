@@ -5,11 +5,16 @@ description: >-
 
 inputs:
   restore-cache:
-    description: Restore the shared varde-maven-v5 repository cache
+    description: Restore the shared varde-maven-v6 repository cache
     required: false
     default: 'true'
   offline:
     description: Enable Maven offline mode (-o) when the cache is an exact hit
+    required: false
+    default: 'true'
+
+  memory-tmp:
+    description: Keep /tmp in memory, where the tests' databases are. Not for runs that make databases for hours
     required: false
     default: 'true'
 
@@ -33,10 +38,16 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.m2/repository
-        key: varde-maven-v5-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+        key: varde-maven-v6-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
         restore-keys: |
+          varde-maven-v6-${{ runner.os }}-
           varde-maven-v5-${{ runner.os }}-
-          varde-maven-v4-${{ runner.os }}-
+
+    # Where embedded Postgres keeps its data. Tests create a database each, which is a lot of small files
+    - name: Keep temporary files in memory
+      if: inputs.memory-tmp == 'true'
+      shell: bash
+      run: mountpoint -q /tmp || sudo mount -t tmpfs -o mode=1777 tmpfs /tmp
 
     - name: Configure Maven mirror, retries, and offline mode
       shell: bash
@@ -52,6 +63,8 @@ runs:
         fi
 
         opts="-Daether.transport.http.retryHandler.count=6 -Daether.transport.http.retryHandler.interval=2000 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504 -Dmaven.artifact.threads=3"
+        # A build is over before the optimizing compiler pays off
+        opts="-XX:TieredStopAtLevel=1 ${opts}"
         if [ -n "${MAVEN_OPTS:-}" ]; then
           opts="${MAVEN_OPTS} ${opts}"
         fi
@@ -70,3 +83,5 @@ runs:
           echo "Maven online mode configured with Google Maven Central mirror."
         fi
         echo "MAVEN_ARGS=${args}" >> "$GITHUB_ENV"
+        # For steps that may have to download something
+        echo "VARDE_MVN=${GITHUB_WORKSPACE}/.github/scripts/mvn-with-fallback.sh" >> "$GITHUB_ENV"

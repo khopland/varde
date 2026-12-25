@@ -20,6 +20,9 @@ import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
@@ -159,8 +162,22 @@ class SqlStateMachineRandomTest {
         synchronized (COVERAGE) {
             COVERAGE.clear();
         }
+        // Each seed has a database of its own and waits for it most of the time, so several run at once
+        ExecutorService seedRuns = Executors.newFixedThreadPool(2 * Runtime.getRuntime().availableProcessors());
         Stream<DynamicTest> runs = seeds().stream()
-            .map(seed -> DynamicTest.dynamicTest("seed " + seed, () -> run(seed, steps)));
+            .map(seed -> Map.entry(seed, seedRuns.submit(() -> {
+                run(seed, steps);
+                return seed;
+            })))
+            .toList().stream()
+            .map(result -> DynamicTest.dynamicTest("seed " + result.getKey(), () -> {
+                try {
+                    result.getValue().get();
+                } catch (ExecutionException e) {
+                    throw e.getCause();
+                }
+            }));
+        seedRuns.shutdown();
         Stream<DynamicTest> coverage = Stream.of(DynamicTest.dynamicTest("coverage", () -> {
             synchronized (COVERAGE) {
                 System.out.println("SqlStateMachineRandomTest coverage: " + COVERAGE);

@@ -8,7 +8,8 @@ mvn install                                           # build and test everythin
 mvn install -DskipTests -DskipFrontend=true           # just build
 mvn -pl varde-junit -am install -DskipTests           # then run one test:
 mvn -pl varde-junit test -Dtest=VardeTesterTest
-mvn verify -f examples/quickstart                     # after mvn install; the other examples too
+scripts/test-all.sh                                   # compile and test all modules but varde-bench, in about a minute
+scripts/test-examples.sh                              # after mvn install
 scripts/ci-local.sh                                   # what CI runs, before you push
 ```
 
@@ -107,6 +108,7 @@ changed test classes 10 times on one CPU. To do that yourself:
 
 ```bash
 scripts/flake-hunt.sh 10 varde-junit 'VardeTesterTest,AdminBulkSelectorTest'  # runs, modules, optional test filter
+scripts/flake-hunt.sh --lanes 4 10 varde-junit VardeTesterTest                # four runs at a time
 FLAKE_HUNT_HOGS=$(sysctl -n hw.ncpu) scripts/flake-hunt.sh 5 varde-junit      # macOS: keep every core busy too
 scripts/ci-local.sh --runs 10 --docker                                        # in a 2-CPU Linux container
 ```
@@ -201,6 +203,18 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `bench`, `flake-hunt` | By hand |
 | `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |
+
+### Keeping `build` fast
+
+- **`scripts/test-all.sh` runs the modules in streams beside each other**, on one runner for each version of Postgres. It says
+  how long each stream took. A new module goes in the shortest one; the script fails until it is in one. A test class that takes
+  over 15 seconds holds up its stream, so split it.
+- **GitHub runs 20 jobs at a time for the whole account.** Another job makes pull requests wait longer when several are open.
+- **No job waits for another**, except `build`, the check that a pull request must pass, and `coverage`, which only informs.
+- **`maven-cache` saves the Maven repository** after a change to a `pom.xml`. The other jobs don't wait for it: they start from
+  an older one and download what is missing.
+- **Test JVMs skip the optimizing compiler**, because they don't live long enough for it to pay off. `-Dvarde.test.jvm=` turns
+  it on.
 
 ## Documentation
 

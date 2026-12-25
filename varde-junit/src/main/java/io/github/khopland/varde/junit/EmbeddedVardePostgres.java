@@ -38,7 +38,8 @@ public final class EmbeddedVardePostgres {
             for (int attempt = 1; ; attempt++) {
                 stmt.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + tpl + "' AND pid <> pg_backend_pid()");
                 try {
-                    stmt.execute("CREATE DATABASE " + name + " TEMPLATE " + tpl);
+                    // The default strategy writes every page of the template to the WAL, which takes twice as long
+                    stmt.execute("CREATE DATABASE " + name + " TEMPLATE " + tpl + " STRATEGY FILE_COPY");
                     return new TestDatabase(s, name);
                 } catch (SQLException e) {
                     if (!"55006".equals(e.getSQLState()) || attempt == 50) {

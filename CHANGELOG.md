@@ -193,6 +193,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - **Breaking:** `Varde.Builder.maxDbInFlight` is no more than the size of a smaller HikariCP pool unless you set it, and
   `VardeProperties.getMaxDbInFlight()` is null then. It used to be 16, also with a pool of 10, and workers then waited for
   connections until they timed out.
+- `varde-junit`: a test gets its database in about half the time.
 - `varde-junit`: `VardeExtension.simulateLeaseLoss()` returns once the node is back under a new id. It used to leave the node
   stopped.
 - A topic's finished tasks and its next claims share round trips to the database: what finishes while a few are on

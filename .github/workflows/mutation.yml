@@ -57,6 +57,7 @@ jobs:
         with:
           # The cache does not have PIT
           offline: 'false'
+          memory-tmp: 'false'
       - name: Build modules
         run: mvn -B -ntp -T 1C -Pfast-compile -pl varde-junit -am install -DskipTests
       - name: Change one thing at a time

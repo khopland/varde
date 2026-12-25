@@ -80,6 +80,9 @@ final class RunStore {
 
     private record Key(String workflow, String key) {}
 
+    /** A waiting message, and the claim on the one that its run handles. */
+    private record Received(Waiting message, ExtensionStore.Claim by) {}
+
     private final ExtensionStore store;
     private final DataSource dataSource;
     private final Flusher<Write, Boolean> saves;
@@ -146,7 +149,7 @@ final class RunStore {
                 List<RunRow> runs = results.list(RunStore::run);
                 Map<UUID, List<Waiting>> waiting = new HashMap<>();
                 results.list(rs -> waiting.computeIfAbsent(UUID.fromString(rs.getString(1)), _ -> new ArrayList<>())
-                    .add(new Waiting(rs.getLong(2), rs.getBytes(3))));
+                    .add(new Waiting(rs.getLong(2), Db.time(rs, "created_at"), rs.getBytes(4))));
                 runs.forEach(run -> run.waiting = waiting.getOrDefault(run.id, List.of()));
                 return runs;
             });
@@ -312,9 +315,11 @@ final class RunStore {
         if (!children.isEmpty()) {
             calls.add(insert(INSERT_CHILDREN, children));
         }
-        List<Long> received = all.stream().flatMap(save -> save.received().stream()).sorted().toList();
+        List<Received> received = all.stream().flatMap(save -> save.run().claim == null ? Stream.empty()
+            : save.received().stream().map(message -> new Received(message, save.run().claim))).toList();
         if (!received.isEmpty()) {
-            calls.add(store.sql(REMOVE).set("tasks", received));
+            calls.add(store.heldBy(store.sql(REMOVE).column("tasks", received, r -> r.message.task())
+                .column("created", received, r -> r.message.createdAt()), received.stream().map(Received::by).toList()));
         }
         store.write(calls, writes.stream().flatMap(write -> write.pushes().stream()).toList(), results -> {
             for (int i = 0; i < calls.size(); i++) {

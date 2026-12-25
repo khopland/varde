@@ -4,6 +4,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.workflow.Journal.Chunk;
 import io.github.khopland.varde.workflow.Journal.Entry;
+import io.github.khopland.varde.workflow.RunRow.Waiting;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.sql.Connection;
 import java.time.Instant;
@@ -88,9 +89,12 @@ interface Backend {
         }
     }
 
-    /** What to write for a run in one transaction. {@code received} are waiting messages that the run needs no more. */
+    /**
+     * What to write for a run in one transaction. {@code received} are waiting messages that the run needs no more, as long as
+     * it has the one that this node handles.
+     */
     record Save(RunRow run, Chunk chunk, Instant at, @Nullable Instant expiresAt, @Nullable Stored newInput,
-                List<NewRun> children, List<Message> messages, List<TaskDraft<?>> pushes, List<Long> received) {}
+                List<NewRun> children, List<Message> messages, List<TaskDraft<?>> pushes, List<Waiting> received) {}
 
     @FunctionalInterface
     interface SqlCode<R extends @Nullable Object> {

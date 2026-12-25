@@ -159,6 +159,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     @Override
     public <C> Optional<C> findContext(Class<C> type) {
+        if (type == ExtensionStore.Claim.class) { // this way, a task that an interceptor has wrapped has it too
+            return Optional.of(type.cast(new ExtensionStore.Claim(row.claim())));
+        }
         return Optional.ofNullable(type.cast(contexts.get(Objects.requireNonNull(type, "type"))));
     }
 

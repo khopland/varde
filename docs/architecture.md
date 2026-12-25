@@ -174,6 +174,10 @@ writes its last step and its end together, and branches that wait for their turn
 **Fence.** Every update of a run names the `revision` it read and adds one. An update that finds another revision fails the
 whole write, so what a node writes after it has lost a run changes nothing.
 
+A node that was frozen may still read a run after another node has taken its message over, and then the revision is right. So
+a save takes messages that wait off the queue only while its node still holds the message it handles. Otherwise the other
+node could finish that message, and nothing would be left to wake the run.
+
 **Journal format.** New entries go in front of the others in the column `journal` as a chunk, so an update logs only the
 bytes that are new. When they take more than 1,200 bytes, they move to the first free one of the columns `part1` to `part6`.
 Postgres rewrites a value as a whole, but only when it changes, so the other parts cost nothing. When all six are in use, the

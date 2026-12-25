@@ -399,7 +399,7 @@ class VardeEngineTest {
             && System.nanoTime() < listenDeadline) {
             Thread.sleep(10);
         }
-        Thread.sleep(300);
+        varde.awaitIdle(WakeOnConnTopic.class, Duration.ofSeconds(5));
 
         try (Connection conn = varde.dataSource().getConnection()) {
             conn.setAutoCommit(false);

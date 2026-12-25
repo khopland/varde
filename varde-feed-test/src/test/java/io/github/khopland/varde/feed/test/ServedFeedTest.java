@@ -165,7 +165,7 @@ final class ServedFeedTest {
 
     @Test
     void appendingWakesSinksBeforeTheirNextPoll() throws Exception {
-        Thread.sleep(500); // the first poll has run, and the next is in an hour
+        ext.tester().awaitIdle(); // the first poll has run, and the next is in an hour
         releases.append(null, "v1");
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (sunk.isEmpty() && System.nanoTime() < deadline) {

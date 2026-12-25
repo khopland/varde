@@ -540,6 +540,13 @@ public final class FailureLab {
                 Thread.sleep(100);
             }
         }
+        // After an async failover, a node whose last renewal was lost may still run a task before its next heartbeat rejoins
+        while (number(postgres, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND expires_at > now()") != nodes.size()) {
+            if (System.nanoTime() > end) {
+                break;
+            }
+            Thread.sleep(100);
+        }
     }
 
     private void drain(LabPostgres postgres) throws SQLException, InterruptedException {

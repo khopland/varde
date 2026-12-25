@@ -11,20 +11,25 @@ import java.time.zone.ZoneOffsetTransition;
 import java.time.zone.ZoneRules;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 /**
  * 5-field Vixie-compatible Unix cron expression parser ({@code minute hour dayOfMonth month dayOfWeek})
- * supporting wildcards, steps, ranges ({@code a-b}), and comma-separated lists.
+ * supporting wildcards, steps, ranges ({@code a-b}), comma-separated lists, names of months and days ({@code JAN},
+ * {@code MON-FRI}) and the nicknames {@code @hourly}, {@code @daily}, {@code @midnight}, {@code @weekly},
+ * {@code @monthly}, {@code @yearly} and {@code @annually}.
  *
  * <p>Semantics:
  * <ul>
  *   <li>Day of week accepts {@code 0} or {@code 7} for Sunday through {@code 6} for Saturday.</li>
  *   <li>A day that no selected month has, such as {@code 0 0 31 2 *}, is rejected by {@link #parse}.</li>
- *   <li>When both {@code dayOfMonth} and {@code dayOfWeek} are restricted (neither is {@code *}),
- *       standard Vixie OR semantics apply (matches if either field matches).</li>
+ *   <li>When both {@code dayOfMonth} and {@code dayOfWeek} are restricted (neither starts with {@code *}),
+ *       standard Vixie OR semantics apply (matches if either field matches). Otherwise both must match, so
+ *       {@code 0 0 *}{@code /2 * 1} fires on the Mondays that are odd days of the month.</li>
  *   <li>When the clocks go back, an expression whose minute or hour starts with {@code *}, such as
  *       {@code *}{@code /15 * * * *}, goes on through the repeated hour. One with a fixed time, such as
  *       {@code 30 2 * * *}, fires once, the first time that the clock shows it (Vixie behavior).</li>
@@ -32,6 +37,16 @@ import org.jspecify.annotations.Nullable;
  * </ul>
  */
 public final class CronExpression {
+
+    private static final Map<String, String> NICKNAMES = Map.of("@hourly", "0 * * * *", "@daily", "0 0 * * *",
+        "@midnight", "0 0 * * *", "@weekly", "0 0 * * 0", "@monthly", "0 0 1 * *", "@yearly", "0 0 1 1 *",
+        "@annually", "0 0 1 1 *");
+    private static final List<String> MONTHS =
+        List.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
+    private static final List<String> DAYS = List.of("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT");
+
+    /** A 29 February on a given day of the week can be this far away. */
+    private static final int LIMIT_YEARS = 40;
 
     private final String expression;
     private final BitSet minutes;
@@ -69,17 +84,21 @@ public final class CronExpression {
     public static CronExpression parse(String expression) {
         Objects.requireNonNull(expression, "expression");
         String trimmed = expression.trim();
-        String[] parts = trimmed.split("\\s+", -1);
+        String[] parts = NICKNAMES.getOrDefault(trimmed.toLowerCase(Locale.ROOT), trimmed).split("\\s+", -1);
         if (parts.length != 5) {
-            throw new IllegalArgumentException("Expected 5-field cron expression (min hour dom month dow): " + expression);
+            throw new IllegalArgumentException("Expected 5-field cron expression (min hour dom month dow): " + expression
+                + (parts.length == 6 ? " (it has 6 fields: leave out the seconds in front, which don't exist here)" : ""));
         }
-        BitSet mins = parseField(parts[0], 0, 59, false);
-        BitSet hrs = parseField(parts[1], 0, 23, false);
-        BitSet doms = parseField(parts[2], 1, 31, false);
-        BitSet mons = parseField(parts[3], 1, 12, false);
-        BitSet dows = parseField(parts[4], 0, 7, true);
-        boolean domWildcard = "*".equals(parts[2]);
-        boolean dowWildcard = "*".equals(parts[4]);
+        if (trimmed.contains("?")) {
+            throw new IllegalArgumentException("Write * instead of ? in the cron expression: " + expression);
+        }
+        BitSet mins = parseField(parts[0], 0, 59, List.of());
+        BitSet hrs = parseField(parts[1], 0, 23, List.of());
+        BitSet doms = parseField(parts[2], 1, 31, List.of());
+        BitSet mons = parseField(parts[3], 1, 12, MONTHS);
+        BitSet dows = parseField(parts[4], 0, 7, DAYS);
+        boolean domWildcard = parts[2].startsWith("*");
+        boolean dowWildcard = parts[4].startsWith("*");
         // With a day of week as well, either field can match, so the date alone does not have to exist
         if (!domWildcard && dowWildcard && !anyDateExists(doms, mons)) {
             throw new IllegalArgumentException("Cron expression never matches: no selected month has day "
@@ -139,14 +158,25 @@ public final class CronExpression {
 
     /** The first match between {@code after} and {@code before} in an hour that the clock showed for the second time. */
     private @Nullable Instant nextRepeated(Instant after, Instant before, ZoneRules rules) {
-        ZoneOffsetTransition last = rules.previousTransition(before);
-        if (last == null || !last.isOverlap()) {
-            return null;
+        // The hour may have begun before `after`, or begin at any change of the clock until `before`
+        ZoneOffsetTransition change = rules.previousTransition(after.plusNanos(1));
+        if (change == null) {
+            change = rules.nextTransition(after);
         }
-        ZoneOffset offset = last.getOffsetAfter();
-        LocalDateTime from = last.getInstant().isAfter(after) ? last.getDateTimeAfter()
+        for (; change != null && change.getInstant().isBefore(before); change = rules.nextTransition(change.getInstant())) {
+            Instant match = change.isOverlap() ? firstRepeated(after, change) : null;
+            if (match != null) {
+                return match;
+            }
+        }
+        return null;
+    }
+
+    private @Nullable Instant firstRepeated(Instant after, ZoneOffsetTransition change) {
+        ZoneOffset offset = change.getOffsetAfter();
+        LocalDateTime from = change.getInstant().isAfter(after) ? change.getDateTimeAfter()
             : LocalDateTime.ofInstant(after, offset).truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
-        for (LocalDateTime time = from; time.isBefore(last.getDateTimeBefore()); time = time.plusMinutes(1)) {
+        for (LocalDateTime time = from; time.isBefore(change.getDateTimeBefore()); time = time.plusMinutes(1)) {
             if (months.get(time.getMonthValue()) && matchesDay(time) && hours.get(time.getHour()) && minutes.get(time.getMinute())) {
                 return time.toInstant(offset);
             }
@@ -159,7 +189,7 @@ public final class CronExpression {
         ZonedDateTime afterZdt = after.atZone(zone);
         // Start from the wall-clock minute following `after` (or `after`'s minute if sub-minute truncated)
         LocalDateTime cursor = afterZdt.toLocalDateTime().truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
-        LocalDateTime limit = cursor.plusYears(8);
+        LocalDateTime limit = cursor.plusYears(LIMIT_YEARS);
 
         while (cursor.isBefore(limit)) {
             if (!months.get(cursor.getMonthValue())) {
@@ -186,23 +216,16 @@ public final class CronExpression {
             // The first time that the clock showed it has passed
             cursor = cursor.plusMinutes(1);
         }
-        throw new IllegalStateException("No matching execution time within 8 years for cron: " + expression);
+        throw new IllegalStateException("No matching execution time within " + LIMIT_YEARS + " years for cron: " + expression);
     }
 
     private boolean matchesDay(LocalDateTime dt) {
         int dom = dt.getDayOfMonth();
         int dow = dt.getDayOfWeek().getValue() % 7; // Sunday=0 .. Saturday=6
-        if (domWildcard && dowWildcard) {
-            return true;
-        }
-        if (domWildcard) {
-            return daysOfWeek.get(dow);
-        }
-        if (dowWildcard) {
-            return daysOfMonth.get(dom);
-        }
         // Standard Vixie cron OR when both DOM and DOW are restricted
-        return daysOfMonth.get(dom) || daysOfWeek.get(dow);
+        return (domWildcard || dowWildcard)
+            ? (daysOfMonth.get(dom) && daysOfWeek.get(dow))
+            : (daysOfMonth.get(dom) || daysOfWeek.get(dow));
     }
 
     /**
@@ -227,7 +250,8 @@ public final class CronExpression {
         return local.atZone(ZoneId.ofOffset("UTC", rules.getOffset(local))).toInstant();
     }
 
-    private static BitSet parseField(String field, int min, int max, boolean normalizeSunday) {
+    private static BitSet parseField(String field, int min, int max, List<String> names) {
+        boolean normalizeSunday = max == 7;
         BitSet set = new BitSet(max + 1);
         for (String token : field.split(",", -1)) {
             if (token.isEmpty()) {
@@ -252,10 +276,13 @@ public final class CronExpression {
             } else {
                 int dash = rangePart.indexOf('-');
                 if (dash >= 0) {
-                    start = parseInt(rangePart.substring(0, dash), token);
-                    end = parseInt(rangePart.substring(dash + 1), token);
+                    start = parseValue(rangePart.substring(0, dash), token, min, names);
+                    end = parseValue(rangePart.substring(dash + 1), token, min, names);
+                    if (start > 0 && rangePart.substring(dash + 1).equalsIgnoreCase("SUN")) {
+                        end = 7; // as in SAT-SUN
+                    }
                 } else {
-                    start = parseInt(rangePart, token);
+                    start = parseValue(rangePart, token, min, names);
                     if (slash >= 0) {
                         // A step runs to the end of the week, so Sunday written as 7 has to count as 0 here
                         start = normalizeSunday && start == 7 ? 0 : start;
@@ -280,11 +307,16 @@ public final class CronExpression {
         return set;
     }
 
+    private static int parseValue(String raw, String token, int min, List<String> names) {
+        int name = names.indexOf(raw.toUpperCase(Locale.ROOT));
+        return name >= 0 ? min + name : parseInt(raw, token);
+    }
+
     private static int parseInt(String raw, String token) {
         try {
             return Integer.parseInt(raw);
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid numeric value in cron token: " + token, e);
+            throw new IllegalArgumentException("Invalid value in cron token: " + token, e);
         }
     }
 }

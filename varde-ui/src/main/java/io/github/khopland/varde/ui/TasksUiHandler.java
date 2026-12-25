@@ -180,9 +180,9 @@ final class TasksUiHandler implements UiEndpoint {
             case "tasks/*/resume" -> UiAnswer.done("resumed", admin.tasks(call.id()).resume());
             case "tasks/*/run-now" -> UiAnswer.done("promoted", admin.tasks(call.id()).runNow());
             case "batches/*/cancel" -> UiAnswer.done("cancelled", admin.batches().cancel(call.id()));
-            case "topics/*/dead-letters/revive" -> UiAnswer.done("revived", admin.tasks(deadLetters(call)).revive());
+            case "topics/*/dead-letters/revive" -> UiAnswer.done("revived", admin.tasks(selector(call, 500)).revive());
             case "topics/*/dead-letters/discard" ->
-                UiAnswer.done("discarded", admin.tasks(deadLetters(call)).discard(call.reason(), by));
+                UiAnswer.done("discarded", admin.tasks(selector(call, 500)).discard(call.reason(), by));
             case "topics/*/tasks/cancel" -> UiAnswer.done("cancelled", admin.tasks(selector(call, 500)).cancel());
             case "topics/*/tasks/suspend" -> UiAnswer.done("suspended", admin.tasks(selector(call, 500)).suspend(call.reason()));
             case "topics/*/tasks/resume" -> UiAnswer.done("resumed", admin.tasks(selector(call, 500)).resume());
@@ -215,7 +215,7 @@ final class TasksUiHandler implements UiEndpoint {
     /** Whether the payloads of the dead letters that the parameters pick decode, changing nothing. */
     private static UiAnswer decodeCheck(VardeAdmin admin, UiCall call) {
         try {
-            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(deadLetters(call)), call.user().seesPayloads()));
+            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(selector(call, 500)), call.user().seesPayloads()));
         } catch (IllegalStateException e) {
             return UiAnswer.error(409, "unknown_codec");
         }
@@ -247,10 +247,6 @@ final class TasksUiHandler implements UiEndpoint {
         }
         boolean pause = feed.action().equals("pause");
         return UiAnswer.done(feed.action() + "d", feeds.pause(feed, pause, call.reason(), call.user().name()));
-    }
-
-    private static VardeAdmin.Selector deadLetters(UiCall call) {
-        return VardeAdmin.Selector.builder(call.name()).identifier(call.param("identifier")).limit(call.limit(500)).build();
     }
 
     private static VardeAdmin.Selector selector(UiCall call, int defaultLimit) {

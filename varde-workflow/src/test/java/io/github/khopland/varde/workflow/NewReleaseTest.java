@@ -6,6 +6,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTester;
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -102,5 +103,36 @@ final class NewReleaseTest {
             assertThat(workflows.admin().revive(id)).as("a finished run").isFalse();
         });
         assertThat(chosen).as("the step ran once").hasValue(1);
+    }
+
+    record Stop() {}
+
+    private WorkflowHandler<String, String> waitFor(Wait wait) {
+        return Workflow.forSpec(Pay.class)
+            .awaitAny("wait", wait, Wait.timer(Duration.ofDays(1)))
+            .await("go", Go.class)
+            .returns((run, ctx) -> String.valueOf(ctx.require(run, WaitResult.class)));
+    }
+
+    @Test
+    void aRunThatGotASignalWhichItsStepNoLongerWaitsForIsStuckAndSaysWhy() {
+        AtomicReference<UUID> started = new AtomicReference<>();
+        release(waitFor(Wait.signal(Stop.class)), (workflows, tester) -> {
+            RunHandle<String> run = tester.start(Pay.class, "order-2", "anna");
+            workflows.signal(run.id(), new Stop());
+            assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
+            started.set(run.id());
+        });
+        UUID id = started.get();
+
+        release(waitFor(Wait.signal(Card.class)), (workflows, tester) -> {
+            workflows.signal(id, new Go("bo"));
+            tester.driveAll();
+
+            WorkflowAdmin.RunInfo stuck = workflows.admin().run(id).orElseThrow();
+            assertThat(stuck.status()).isEqualTo(RunStatus.STUCK);
+            assertThat(stuck.error()).isNotNull();
+            assertThat(stuck.error().message()).contains("wait", "no longer waits for");
+        });
     }
 }

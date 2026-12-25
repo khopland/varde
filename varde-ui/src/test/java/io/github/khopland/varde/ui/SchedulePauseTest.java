@@ -64,4 +64,22 @@ class SchedulePauseTest {
         return UiQueries.listSchedules(ext.dataSource()).stream()
             .collect(Collectors.toMap(UiQueries.ScheduleRow::name, nextFireAt));
     }
+
+    @Test
+    void resumingFromTheDashboardKeepsTheGridOfAFixedRateThatHadFailed() throws Exception {
+        try (VardeScheduler scheduler = new VardeScheduler(
+                 ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO);
+             Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            scheduler.register(RecurringSchedule.fixedRate("hourly", TicksTopic.class, "hourly", "x", Duration.ofHours(1)));
+            Instant registered = nextFires().get("hourly");
+            // A failed firing: the slot it was due in, and a retry a bit later
+            st.execute("UPDATE varde.schedule SET phase_at = next_fire_at - interval '2 hours', "
+                + "next_fire_at = next_fire_at - interval '2 hours' + interval '7 minutes'");
+            assertThat(UiQueries.setSchedulePaused(ext.dataSource(), "hourly", true)).isTrue();
+
+            assertThat(UiQueries.setSchedulePaused(ext.dataSource(), "hourly", false)).isTrue();
+
+            assertThat(nextFires().get("hourly")).isEqualTo(registered);
+        }
+    }
 }

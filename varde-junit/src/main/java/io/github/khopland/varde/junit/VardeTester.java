@@ -1217,9 +1217,15 @@ public final class VardeTester implements AutoCloseable {
             if (stats.active() > 0) {
                 return true;
             }
-            return stats.ready() > 0
-                && !isDeferredEverywhere(focusedTopic)
-                && engines.getFirst().testHooks().hasClaimableReadyWork(focusedTopic);
+            if (stats.ready() == 0) {
+                return false;
+            }
+            if (!hasUnheldWorker(focusedTopic) && admin.cluster().nodes().stream()
+                .noneMatch(node -> node.alive() && node.topics().contains(focusedTopic))) {
+                throw new AssertionError("No running node handles topic " + focusedTopic + ", so its " + stats.ready()
+                    + " ready task(s) would never run. Register a handler for it, or use assertPushed to check what was pushed.");
+            }
+            return !isDeferredEverywhere(focusedTopic) && engines.getFirst().testHooks().hasClaimableReadyWork(focusedTopic);
         }
         for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {

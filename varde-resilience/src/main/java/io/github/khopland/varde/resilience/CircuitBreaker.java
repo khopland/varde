@@ -54,9 +54,10 @@ import org.slf4j.LoggerFactory;
  *       without an outcome (its payload did not decode, or it was released on a pause) is replaced by another.</li>
  * </ul>
  *
- * <p>Tasks already claimed when the circuit opens still run, and their outcomes still count. Decisions
- * that are neither success nor failure (filtered, later, cancelled) leave the circuit as it is. The state
- * is per node, held in memory: each node finds out about an outage on its own.
+ * <p>Tasks already claimed when the circuit opens still run, and their outcomes still count, except that
+ * they don't close a circuit that {@link #forceOpen} opened. Decisions that are neither success nor failure
+ * (filtered, later, cancelled) leave the circuit as it is. The state is per node, held in memory: each node
+ * finds out about an outage on its own.
  *
  * <p>{@link #state(String)} and {@link io.github.khopland.varde.VardeHealth#extensionDiagnostics()} report
  * each circuit; an open circuit never changes the node's health status.
@@ -150,7 +151,8 @@ public final class CircuitBreaker implements TopicExtension {
     }
 
     /**
-     * Forces {@code topic}'s circuit into {@link State#OPEN} for {@code duration}.
+     * Forces {@code topic}'s circuit into {@link State#OPEN} for {@code duration}, whatever becomes of the tasks that
+     * already run.
      * Returns {@code true} if the state changed to {@code OPEN}.
      */
     public boolean forceOpen(String topic, Duration duration) {
@@ -317,6 +319,8 @@ public final class CircuitBreaker implements TopicExtension {
         private int consecutiveFailures;
         private @Nullable Instant openUntil;
         private boolean probeClaimed;
+        /** Whether it was opened by {@link #forceOpen}, so that only time or an operator ends that. */
+        private boolean forced;
 
         Circuit(String topic) {
             this.topic = topic;
@@ -338,6 +342,7 @@ public final class CircuitBreaker implements TopicExtension {
                     }
                     state = State.HALF_OPEN;
                     probeClaimed = false;
+                    forced = false;
                     transitionedToHalfOpen = true;
                 }
                 if (state == State.HALF_OPEN) {
@@ -367,6 +372,7 @@ public final class CircuitBreaker implements TopicExtension {
                 consecutiveFailures = 0;
                 openUntil = null;
                 probeClaimed = false;
+                forced = false;
             }
             if (prev != State.CLOSED) {
                 notifyStateChange(topic, prev, State.CLOSED);
@@ -383,6 +389,7 @@ public final class CircuitBreaker implements TopicExtension {
                 state = State.OPEN;
                 openUntil = clock.instant().plus(duration);
                 probeClaimed = false;
+                forced = true;
             }
             if (prev != State.OPEN) {
                 notifyStateChange(topic, prev, State.OPEN);
@@ -399,6 +406,7 @@ public final class CircuitBreaker implements TopicExtension {
                 consecutiveFailures = 0;
                 openUntil = null;
                 probeClaimed = false;
+                forced = false;
             }
             if (prev != State.CLOSED) {
                 notifyStateChange(topic, prev, State.CLOSED);
@@ -456,7 +464,7 @@ public final class CircuitBreaker implements TopicExtension {
             switch (outcome) {
                 case SUCCESS -> {
                     consecutiveFailures = 0;
-                    if (state != State.CLOSED) {
+                    if (state != State.CLOSED && !forced) {
                         state = State.CLOSED;
                         openUntil = null;
                         probeClaimed = false;

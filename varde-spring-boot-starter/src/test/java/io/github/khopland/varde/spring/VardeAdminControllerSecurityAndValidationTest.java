@@ -234,4 +234,71 @@ class VardeAdminControllerSecurityAndValidationTest {
                 });
         }
     }
+
+    @Test
+    void anEmptyListOfTaskIdsTouchesNoTask() {
+        withAlphaAndBeta((varde, mvc) -> {
+            VardeAdmin.TopicStats before = pushOneReadyOneDelayedOneSuspended(varde);
+            for (String action : new String[] {"dead-letters/revive", "dead-letters/discard", "suspend", "suspended/resume",
+                "cancel", "run-now"}) {
+                mvc.perform(post("/varde/admin/topics/sec.alpha/" + action)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"taskIds\":[]}"))
+                    .andExpect(status().isOk());
+            }
+            mvc.perform(post("/varde/admin/topics/sec.alpha/reschedule")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"taskIds\":[],\"runAt\":\"2100-01-01T00:00:00Z\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rescheduled").value(0));
+            assertThat(varde.admin().topic("sec.alpha").stats()).isEqualTo(before);
+        });
+    }
+
+    @Test
+    void rescheduleMovesOnlyTheTasksItIsGiven() {
+        withAlphaAndBeta((varde, mvc) -> {
+            long moved = pushDelayed(varde, "moved");
+            pushDelayed(varde, "left");
+            mvc.perform(post("/varde/admin/topics/sec.alpha/reschedule")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"taskIds\":[" + moved + "],\"runAt\":\"2100-01-01T00:00:00Z\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rescheduled").value(1));
+            assertThat(varde.admin().topic("sec.alpha").queuedTasks(null, 0, 10))
+                .filteredOn(task -> task.runAt().equals(Instant.parse("2100-01-01T00:00:00Z")))
+                .extracting(VardeAdmin.QueuedTask::taskId).containsExactly(moved);
+        });
+    }
+
+    private static long pushDelayed(Varde varde, String identifier) {
+        return varde.push(TaskDraft.builder(AlphaHandler.class, identifier).payload("p").delay(Duration.ofHours(1)).build()).taskId();
+    }
+
+    private static VardeAdmin.TopicStats pushOneReadyOneDelayedOneSuspended(Varde varde) {
+        varde.push(TaskDraft.of(AlphaHandler.class, "ready", "p"));
+        pushDelayed(varde, "delayed");
+        varde.admin().tasks(varde.push(TaskDraft.of(AlphaHandler.class, "suspended", "p")).taskId()).suspend("wait");
+        return varde.admin().topic("sec.alpha").stats();
+    }
+
+    @FunctionalInterface
+    private interface Check {
+        void run(Varde varde, MockMvc mvc) throws Exception;
+    }
+
+    private static void withAlphaAndBeta(Check check) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+                .withBean(DataSource.class, db::dataSource)
+                .withBean(AlphaHandler.class, AlphaHandler::new)
+                .withBean(BetaHandler.class, BetaHandler::new)
+                .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false",
+                    "varde.processing.enabled=false")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    check.run(ctx.getBean(Varde.class),
+                        MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build());
+                });
+        }
+    }
 }

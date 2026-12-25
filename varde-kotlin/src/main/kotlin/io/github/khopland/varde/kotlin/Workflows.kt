@@ -38,9 +38,16 @@ public fun <I : Any, O : Any> workflow(spec: KClass<out WorkflowSpec<I, O>>, ste
 /** The steps of a [workflow], in the order they run. */
 @Experimental
 @VardeDsl
-public class WorkflowScope<I : Any, O : Any> internal constructor(@PublishedApi internal val builder: Workflow.Builder<I, O>) {
+public class WorkflowScope<I : Any, O : Any> internal constructor(private val steps: Workflow.Builder<I, O>) {
 
     internal var result: Workflow<I, O>? = null
+
+    @PublishedApi
+    internal val builder: Workflow.Builder<I, O>
+        get() {
+            check(result == null) { "returns { } must be the last call in a workflow: what comes after it would be left out" }
+            return steps
+        }
 
     /** Sets the workflow's options, starting from the defaults. */
     public fun configure(options: WorkflowOptions.Builder.() -> Unit) {
@@ -81,7 +88,7 @@ public class WorkflowScope<I : Any, O : Any> internal constructor(@PublishedApi 
         builder.timeout(timeout)
     }
 
-    /** What the workflow returns, once all steps have run. */
+    /** What the workflow returns, once all steps have run. Must come last. */
     public fun returns(output: (Workflow.Run<I>, Workflow.Context) -> O?) {
         result = builder.returns { run, ctx -> output(run, ctx) }
     }

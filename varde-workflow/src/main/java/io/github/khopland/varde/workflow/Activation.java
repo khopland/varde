@@ -1098,7 +1098,9 @@ final class Activation<I, O> {
         } else if (signal == null) {
             scope.put(node.output.slot(), new WaitResult.TimedOut(entry.deadline()));
         } else {
-            Expected<I> expected = await.signals().stream().filter(e -> e.signal().equals(signal.name())).findFirst().orElseThrow();
+            Expected<I> expected = await.signals().stream().filter(e -> e.signal().equals(signal.name())).findFirst()
+                .orElseThrow(() -> new CheckpointException("The step '" + node.name + "' got the signal '" + signal.name()
+                    + "', which it no longer waits for. Add it back, or change the step under patched()."));
             scope.put(node.output.slot(), (Scope.Encoded) _ -> new WaitResult.Signalled(expected.signal(), payload(signal, expected)));
         }
     }

@@ -295,6 +295,9 @@ With the Spring starter:
   queries.
   - All three answer an unknown task, run or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
     action that does not apply now, such as feed actions before the feeds start, with `409 Conflict`.
+  - The actions under `/varde/admin/topics/{topic}` that change tasks take either `taskIds` or filters (`identifier`,
+    `headers`, `createdAfter`, `createdBefore`, `limit`). With `taskIds` they touch only those, so an empty list changes
+    nothing. Without it they touch what matches the filters, at most 100 tasks unless `limit` says otherwise.
   - `POST /varde/admin/topics/{topic}/dead-letters/discard` accepts optional `reason` and `discardedBy` fields, stored on
     the discarded outcome and returned by `GET /varde/admin/tasks/{taskId}`.
   - `GET`, `PUT`, and `DELETE /varde/admin/rate-limits/{topic}` support HTTP `ETag`, `If-Match`, and `If-None-Match`

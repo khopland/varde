@@ -82,4 +82,24 @@ class CircuitBreakerControlsTest {
             assertThat(limiter.deferredCount()).isEqualTo(1L);
         }
     }
+
+    @Test
+    void aTaskThatWasRunningDoesNotCloseACircuitThatWasForcedOpen() {
+        CircuitBreaker cb = CircuitBreaker.builder().failureThreshold(2).openDuration(Duration.ofSeconds(30)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(cb).topic(TOPIC).start()) {
+            h.run(TOPIC, TestTask.of("1", "x"), _ -> {
+                cb.forceOpen(TOPIC, Duration.ofMinutes(10));
+                return Decision.success();
+            });
+            assertThat(cb.state(TOPIC)).isEqualTo(State.OPEN);
+            h.advanceClock(Duration.ofMinutes(9));
+            assertThat(h.claim(TOPIC, 5, 5).deferred()).isTrue();
+
+            // Then it probes as after any other failure
+            h.advanceClock(Duration.ofMinutes(2));
+            assertThat(h.claim(TOPIC, 5, 5).claimed()).isEqualTo(1);
+            h.run(TOPIC, TestTask.of("2", "x"), _ -> Decision.success());
+            assertThat(cb.state(TOPIC)).isEqualTo(State.CLOSED);
+        }
+    }
 }

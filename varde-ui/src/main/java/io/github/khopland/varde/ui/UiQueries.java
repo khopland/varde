@@ -179,9 +179,10 @@ final class UiQueries {
                        next_fire_at = CASE
                            WHEN NOT paused OR next_fire_at > now() THEN next_fire_at
                            WHEN interval_ms IS NULL THEN 'epoch'::timestamptz
-                           ELSE next_fire_at + interval '1 millisecond' * (interval_ms
-                               * (floor(extract(epoch FROM now() - next_fire_at) * 1000 / interval_ms) + 1))
+                           ELSE COALESCE(phase_at, next_fire_at) + interval '1 millisecond' * (interval_ms
+                               * (floor(extract(epoch FROM now() - COALESCE(phase_at, next_fire_at)) * 1000 / interval_ms) + 1))
                        END,
+                       phase_at = CASE WHEN NOT paused OR next_fire_at > now() THEN phase_at END,
                        updated_at = now()
                  WHERE name = ?
                 """;

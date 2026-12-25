@@ -7,6 +7,7 @@ import java.lang.reflect.Modifier;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +29,11 @@ import io.github.khopland.varde.extension.SpecResolver;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.BeanFactoryAware;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.EmbeddedValueResolverAware;
 import org.springframework.core.MethodIntrospector;
@@ -43,7 +48,7 @@ import org.springframework.util.StringValueResolver;
  * Finds the {@link VardeTask} and {@link VardeScheduled} methods of beans as they are made, and turns them into handlers
  * that {@link VardeAutoConfiguration} registers on {@link Varde} together with the handler beans.
  */
-final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResolverAware {
+final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, EmbeddedValueResolverAware {
 
     static final String SCHEDULED_TOPIC_PREFIX = "scheduled.";
     private static final String SCHEDULER = "io.github.khopland.varde.recurring.VardeScheduler";
@@ -52,7 +57,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResol
         List.of(VardeTask.class, VardeScheduled.class);
 
     /** A {@link VardeScheduled} method, without the types of {@code varde-recurring}, which may be missing. */
-    record ScheduledMethod(String name, String topicName, @Nullable String cron, @Nullable Duration interval, ZoneId zone) {}
+    record ScheduledMethod(String method, String name, String topicName, @Nullable String cron, @Nullable Duration interval, ZoneId zone) {}
 
     private final Set<Class<?>> plain = ConcurrentHashMap.newKeySet();
     private final List<TopicSpec<?>> handlers = new CopyOnWriteArrayList<>();
@@ -60,6 +65,12 @@ final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResol
     private final List<ScheduledMethod> schedules = new CopyOnWriteArrayList<>();
     private volatile boolean registered;
     private @Nullable StringValueResolver values;
+    private @Nullable ConfigurableListableBeanFactory beans;
+
+    @Override
+    public void setBeanFactory(BeanFactory beanFactory) {
+        this.beans = beanFactory instanceof ConfigurableListableBeanFactory listable ? listable : null;
+    }
 
     @Override
     public void setEmbeddedValueResolver(StringValueResolver resolver) {
@@ -82,7 +93,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResol
         }
         if (registered) {
             throw new VardeSetupException("Bean '" + beanName + "' has @VardeTask or @VardeScheduled methods, but was made after "
-                + "Varde had registered its handlers, so they would never run.", "Make it a singleton that is not lazy.");
+                + "Varde had registered its handlers, so they would never run.", "Make it a singleton.");
         }
         for (Map.Entry<Method, VardeTask> entry : tasks.entrySet()) {
             if (scheduled.containsKey(entry.getKey())) {
@@ -98,13 +109,46 @@ final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResol
 
     /** Registers what was found so far on {@code varde}; later beans with such methods fail. */
     void registerOn(Varde varde) {
+        makeLazyBeans();
         registered = true;
+        Map<String, String> methods = new HashMap<>();
+        for (ScheduledMethod schedule : schedules) {
+            String other = methods.putIfAbsent(schedule.name(), schedule.method());
+            if (other != null) {
+                throw new VardeSetupException("The @VardeScheduled methods " + other + " and " + schedule.method()
+                    + " have the same name, " + schedule.name() + ".", "Set another name in one of them.");
+            }
+        }
         if (!schedules.isEmpty() && !ClassUtils.isPresent(SCHEDULER, VardeMethodHandlers.class.getClassLoader())) {
             throw new VardeSetupException("@VardeScheduled methods need varde-recurring, which is not on the class path: "
                 + schedules.stream().map(ScheduledMethod::name).toList() + ".", "Add io.github.khopland.varde:varde-recurring.");
         }
         handlers.forEach(varde::register);
         scheduledTopics.forEach(varde::registerInternal);
+    }
+
+    /** Makes the lazy singletons that have such methods, as nothing else may ever ask for them. */
+    private void makeLazyBeans() {
+        ConfigurableListableBeanFactory factory = beans;
+        if (factory == null) {
+            return;
+        }
+        for (String name : factory.getBeanDefinitionNames()) {
+            BeanDefinition definition = factory.getMergedBeanDefinition(name);
+            if (definition.isAbstract() || !definition.isSingleton() || !definition.isLazyInit() || factory.containsSingleton(name)) {
+                continue;
+            }
+            Class<?> type = factory.getType(name, false);
+            if (type != null && hasMethods(ClassUtils.getUserClass(type))) {
+                factory.getBean(name);
+            }
+        }
+    }
+
+    private static boolean hasMethods(Class<?> type) {
+        return AnnotationUtils.isCandidateClass(type, ANNOTATIONS) && !MethodIntrospector.selectMethods(type,
+            (ReflectionUtils.MethodFilter) method -> ANNOTATIONS.stream()
+                .anyMatch(annotation -> AnnotatedElementUtils.hasAnnotation(method, annotation))).isEmpty();
     }
 
     List<ScheduledMethod> schedules() {
@@ -140,7 +184,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, EmbeddedValueResol
         String topicName = SCHEDULED_TOPIC_PREFIX + name;
         Invoker invoker = invoker(bean, method, null, "@VardeScheduled");
         scheduledTopics.add(InternalTopic.configured(topicName, TypeRef.of(Void.class), _ -> {}, invoker::call));
-        schedules.add(new ScheduledMethod(name, topicName, cron.isEmpty() ? null : cron, interval, zone));
+        schedules.add(new ScheduledMethod(describe(method), name, topicName, cron.isEmpty() ? null : cron, interval, zone));
     }
 
     private String resolve(String value) {

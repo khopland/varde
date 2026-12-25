@@ -54,15 +54,15 @@ seven fields, Varde's have five. To convert one:
 
 1. Take away the seconds in front and the year at the end. Varde can't start a schedule on a given second.
 2. Replace `?` with `*`.
-3. **Subtract one from the days of the week.** Sunday is 1 in Quartz, and 0 in Varde. Names such as `MON` become numbers, and
-   so do the names of months.
+3. **Subtract one from the days of the week that are numbers.** Sunday is 1 in Quartz, and 0 in Varde. Names such as `MON`
+   and `JAN` stay as they are.
 4. `L`, `W` and `#` don't exist here. Use a schedule that fires more often, and let the handler return
    `Decision.filtered(...)` on the other days.
 
 | Quartz | Varde | |
 |---|---|---|
 | `0 0 3 * * ?` | `0 3 * * *` | Every night at 3 |
-| `0 0/15 8-17 ? * MON-FRI` | `*/15 8-17 * * 1-5` | Every 15 minutes in working hours |
+| `0 0/15 8-17 ? * MON-FRI` | `*/15 8-17 * * MON-FRI` | Every 15 minutes in working hours |
 | `0 30 6 ? * 2` | `30 6 * * 1` | Mondays at 6:30 |
 
 A time that doesn't exist on the day the clocks go forward is skipped by Quartz. Varde fires it once, right after the change.

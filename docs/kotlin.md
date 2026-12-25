@@ -94,7 +94,8 @@ val greeting = workflow(Greeting::class) {
 }
 ```
 
-`retry` and `timeout` apply to the step before them, as in Java. A workflow without `returns` returns nothing.
+`retry` and `timeout` apply to the step before them, as in Java. `returns` comes last, and a workflow without it
+returns nothing.
 `java { ... }` gives the Java `Workflow.Builder`. See [workflows](workflows.md).
 
 ## Testing

@@ -136,4 +136,14 @@ class VardeKotlinTest {
 
         assertThat(Workflow.runner(greeting).run("k-1", "ada")).isEqualTo(RunOutcome.Completed("HELLO ADA"))
     }
+
+    @Test
+    fun `a step after returns fails instead of being left out`() {
+        assertThatThrownBy {
+            workflow(Greeting::class) {
+                returns { run, _ -> run.input() }
+                doStep("lost") { _, _ -> }
+            }
+        }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("returns")
+    }
 }

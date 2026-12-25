@@ -1,7 +1,7 @@
 package io.github.khopland.varde.spring;
 
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -9,6 +9,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.recurring.CronExpression;
 import io.github.khopland.varde.recurring.RecurringSchedule;
@@ -71,20 +72,31 @@ public class VardeRecurringAutoConfiguration {
         ObjectProvider<VardeMethodHandlers> methodHandlers
     ) {
         return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
+            Map<String, RecurringSchedule<?>> all = new LinkedHashMap<>();
+            schedules.orderedStream().forEach(schedule -> add(all, schedule));
+            methodHandlers.ifAvailable(found -> found.schedules().forEach(method -> add(all, schedule(method))));
             scheduler.start();
-            List<String> registered = new ArrayList<>();
-            schedules.orderedStream().forEach(s -> {
-                scheduler.register(s);
-                registered.add(s.name());
-            });
-            methodHandlers.ifAvailable(found -> found.schedules().forEach(m -> {
-                scheduler.register(new RecurringSchedule<>(m.name(), m.topicName(), TypeRef.of(Void.class), m.name(), null,
-                    Map.of(), m.cron() == null ? null : CronExpression.parse(m.cron()), m.interval(), m.zone()));
-                registered.add(m.name());
-            }));
+            all.values().forEach(scheduler::register);
             if (recurring.isPruneUnregistered()) {
-                scheduler.pruneExcept(registered);
+                scheduler.pruneExcept(all.keySet());
             }
         }, scheduler::close);
+    }
+
+    private static void add(Map<String, RecurringSchedule<?>> all, RecurringSchedule<?> schedule) {
+        if (all.putIfAbsent(schedule.name(), schedule) != null) {
+            throw new VardeSetupException("Two schedules have the name " + schedule.name() + ", so only one of them would run.",
+                "Give each RecurringSchedule bean and each @VardeScheduled method a name of its own.");
+        }
+    }
+
+    private static RecurringSchedule<Void> schedule(VardeMethodHandlers.ScheduledMethod m) {
+        try {
+            return new RecurringSchedule<>(m.name(), m.topicName(), TypeRef.of(Void.class), m.name(), null, Map.of(),
+                m.cron() == null ? null : CronExpression.parse(m.cron()), m.interval(), m.zone());
+        } catch (IllegalArgumentException e) {
+            throw new VardeSetupException("@VardeScheduled on " + m.method() + " has a schedule that can't be used: "
+                + e.getMessage() + ".", "Write a cron expression such as 0 7 * * MON-FRI, or a fixedRate of 1ms or more.", e);
+        }
     }
 }

@@ -52,6 +52,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     // guarded by this
     private @Nullable Thread thread;
     private boolean interruptOnCancel;
+    private boolean interrupted;
     private boolean interruptedForDeadline;
     private final List<CommitHook> hooks = new ArrayList<>(0);
     private final List<Staged> staged = new ArrayList<>(0);
@@ -76,7 +77,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
     synchronized void attach(Thread thread, boolean interruptOnCancel) {
         this.thread = thread;
         this.interruptOnCancel = interruptOnCancel;
-        if (deadline.isPassed()) {
+        if (interrupted) {
+            thread.interrupt();
+        } else if (deadline.isPassed()) {
             interruptedForDeadline = true;
             thread.interrupt();
         } else if (cancelRequested && interruptOnCancel) {
@@ -89,6 +92,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     synchronized void interrupt() {
+        interrupted = true;
         if (thread != null) {
             thread.interrupt();
         }
@@ -96,8 +100,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     synchronized void requestCancel() {
         cancelRequested = true;
-        if (interruptOnCancel) {
-            interrupt();
+        if (interruptOnCancel && thread != null) {
+            thread.interrupt();
         }
     }
 

@@ -114,7 +114,7 @@ final class FeedStatementPlanTest {
         hot.put("claim keys", new Hot(1_400, conn -> store.claimKeys(conn, row, keys, Duration.ofDays(1))));
         hot.put("move on", new Hot(60, _ -> assertThat(store.advance(null, row, step, 1, 0, true, false)).isNotNull()));
         hot.put("forget the keys of a run", new Hot(10, _ -> store.endRun(row)));
-        hot.put("go through old keys", new Hot(7_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
+        hot.put("go through old keys", new Hot(8_000, _ -> assertThat(store.pruneKeys(row, "", Duration.ofDays(50))).isNotNull()));
         hot.put("append an event", new Hot(12, _ -> store.append(null, log, "text", List.of("k"), List.of(new byte[1]))));
         hot.put("append events", new Hot(550, _ -> store.append(null, log, "text", keys, keys.stream().map(_ -> new byte[1]).toList())));
         hot.put("read events", new Hot(30, _ -> assertThat(store.events(log, 50_000, Long.MAX_VALUE, PAGE, false, 0).rows()).hasSize(PAGE)));

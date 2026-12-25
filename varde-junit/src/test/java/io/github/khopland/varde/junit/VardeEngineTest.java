@@ -393,13 +393,16 @@ class VardeEngineTest {
 
     @Test
     void explicitConnectionPushWakesWorkersAfterCommit() throws Exception {
-        // Wait for LISTEN to be up and the worker to finish its first (empty) claim and settle into its 30s poll wait
+        // Wait for LISTEN to be up and the worker to drain its startup wake-up and settle into its 30s poll wait
         long listenDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (!((io.github.khopland.varde.engine.VardeEngine) varde.varde()).isListening()
             && System.nanoTime() < listenDeadline) {
             Thread.sleep(10);
         }
-        Thread.sleep(300);
+        varde.varde().push(TaskDraft.of(WakeOnConnTopic.class, "w-0", "warmup"));
+        varde.awaitIdle(WakeOnConnTopic.class, Duration.ofSeconds(5));
+        assertThat(wakeHandled).containsExactly("warmup");
+        wakeHandled.clear();
 
         try (Connection conn = varde.dataSource().getConnection()) {
             conn.setAutoCommit(false);

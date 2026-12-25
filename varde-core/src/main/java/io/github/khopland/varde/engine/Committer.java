@@ -409,7 +409,7 @@ final class Committer<T> {
             }
         }
         return new Decided(task.row.claim(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
-            trace, delay, kind == 1 && detail == null && task.row.lean());
+            trace, delay, kind == 1 && task.row.lean());
     }
 
     /** Throws for a task that is no longer ours, so that the others commit one by one without this one's writes. */

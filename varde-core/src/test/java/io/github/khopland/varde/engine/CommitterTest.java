@@ -225,6 +225,60 @@ class CommitterTest {
         }
     }
 
+    /** The connection may have failed after the claim, and then the database holds a task for this node that it doesn't know of. */
+    @ParameterizedTest
+    @ValueSource(strings = { "XX000", "23505" })
+    void theNodeLooksForTasksThatAFailedCommitMayHaveClaimed(String state) throws Exception {
+        String topic = "suspect-" + state;
+        AtomicBoolean fails = new AtomicBoolean();
+        probe.before = sql -> {
+            if (HotPathTest.isClaim(sql) && fails.getAndSet(false)) {
+                throw new SQLException("the claim is to blame", state);
+            }
+        };
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        try (VardeEngine varde = (VardeEngine) node(probe.wrap(ds), topic, options(o -> o), _ -> {
+            ref.get().lease.suspectLost = false;
+            fails.set(true);
+            return Decision.success();
+        }).heartbeatInterval(HOUR).nodeLease(Duration.ofHours(3)).build()) {
+            ref.set(varde);
+            varde.start();
+            varde.push(draft(topic, "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(fails).isFalse();
+            assertThat(varde.lease.suspectLost).as("unless another node was faster").isEqualTo(!state.equals("23505"));
+        }
+    }
+
+    @Test
+    void aFifthRoundTripWaitsForOneOfTheOthers() throws Exception {
+        AtomicInteger claims = new AtomicInteger();
+        CountDownLatch go = new CountDownLatch(1);
+        try (VardeEngine varde = start("round-trips", options(o -> o.pollInterval(HOUR)), _ -> Decision.success())) {
+            TopicWorker<?> worker = varde.workers.get(varde.topicIds.get("round-trips"));
+            TestDb.await(() -> !worker.isBusy());
+            probe.before = sql -> {
+                if (HotPathTest.isClaim(sql)) {
+                    claims.incrementAndGet();
+                    assertThat(go.await(20, TimeUnit.SECONDS)).isTrue();
+                }
+            };
+            Committer<?> committer = new Committer<>(varde, worker);
+            List<Thread> slots = IntStream.range(0, 5).mapToObj(_ -> new Thread(() -> committer.turn(List.of(), null, 1))).toList();
+            slots.subList(0, 4).forEach(Thread::start);
+            TestDb.await(() -> claims.get() == 4);
+            slots.getLast().start();
+            TestDb.await(() -> claims.get() == 5 || slots.getLast().getState() == Thread.State.WAITING);
+            assertThat(claims).hasValue(4);
+            go.countDown();
+            for (Thread slot : slots) {
+                assertThat(slot.join(Duration.ofSeconds(20))).isTrue();
+            }
+            assertThat(claims).as("the fifth got its turn").hasValue(5);
+        }
+    }
+
     /** Slots share round trips, and with them how those fail. */
     @Test
     void noSlotIsLostWhenSharedClaimsFail() throws Exception {

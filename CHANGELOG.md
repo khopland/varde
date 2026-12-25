@@ -448,6 +448,8 @@ API is smaller, and the sections below say what replaces what is gone.
 - `varde-kotlin`: a step after `returns { }` in `workflow { }` fails. Before, it was silently left out.
 - `VardeTester.drain(...)` fails at once, and says why, when no running node handles a topic that has tasks. Before, it
   waited until its timeout.
+- `VardeTester.awaitIdle()` waits for a task that a worker claims while it looks. Before, it could return while that task
+  was still running.
 - `varde-opentelemetry`: the status of a span whose exception has no message names the exception instead of saying `null`.
 - An application with a `PublishedFeed` keeps its other metrics. With the starter, the feed made Spring create the meter registry
   too early, so metrics of the JVM and the connection pool, common tags and meter filters were all missing.

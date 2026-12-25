@@ -13,6 +13,11 @@ inputs:
     required: false
     default: 'true'
 
+  memory-tmp:
+    description: Keep /tmp in memory, where the tests' databases are. Not for runs that make databases for hours
+    required: false
+    default: 'true'
+
 outputs:
   cache-hit:
     description: Whether the exact Maven cache key matched
@@ -40,6 +45,7 @@ runs:
 
     # Where embedded Postgres keeps its data. Tests create a database each, which is a lot of small files
     - name: Keep temporary files in memory
+      if: inputs.memory-tmp == 'true'
       shell: bash
       run: mountpoint -q /tmp || sudo mount -t tmpfs -o mode=1777 tmpfs /tmp
 

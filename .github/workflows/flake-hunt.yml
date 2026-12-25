@@ -19,6 +19,10 @@ on:
         description: 'Pin tests to one CPU core and size the JVM for one CPU (-Pstress)'
         type: boolean
         default: true
+      jdbc_jitter_ms:
+        description: 'Optional max seeded JDBC jitter in milliseconds (0 disables)'
+        type: string
+        default: '0'
       stop_on_failure:
         description: 'Stop immediately on first failing iteration to save CI minutes'
         type: boolean
@@ -44,6 +48,7 @@ jobs:
           TEST_FILTER: ${{ inputs.test }}
           STOP_ON_FAILURE: ${{ inputs.stop_on_failure }}
           STRESS: ${{ inputs.stress }}
+          JDBC_JITTER_MS: ${{ inputs.jdbc_jitter_ms }}
         run: |
           flags=(--summary-file "$GITHUB_STEP_SUMMARY")
           if [ "$STOP_ON_FAILURE" = "true" ]; then
@@ -51,6 +56,9 @@ jobs:
           fi
           if [ "$STRESS" != "true" ]; then
             flags+=(--no-stress)
+          fi
+          if [ "${JDBC_JITTER_MS:-0}" != "0" ]; then
+            flags+=(--jdbc-jitter-ms "$JDBC_JITTER_MS")
           fi
           scripts/flake-hunt.sh "${flags[@]}" "$RUNS" "$MODULES" "$TEST_FILTER"
       - name: Upload failing surefire reports

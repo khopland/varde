@@ -139,9 +139,14 @@ public final class EmbeddedVardePostgres {
 
         HikariDataSource newPool(String db, int maxPoolSize) {
             HikariConfig cfg = new HikariConfig();
-            cfg.setJdbcUrl(jdbcUrl(db));
-            cfg.setUsername("postgres");
-            cfg.setPassword("");
+            long jitterMs = JdbcJitter.configuredMaxJitterMs();
+            if (jitterMs > 0) {
+                cfg.setDataSource(JdbcJitter.pgDataSource(host, port, db, jitterMs, JdbcJitter.configuredSeed()));
+            } else {
+                cfg.setJdbcUrl(jdbcUrl(db));
+                cfg.setUsername("postgres");
+                cfg.setPassword("");
+            }
             cfg.setMaximumPoolSize(maxPoolSize);
             cfg.setMinimumIdle(Math.min(2, maxPoolSize));
             cfg.setConnectionTimeout(5_000);

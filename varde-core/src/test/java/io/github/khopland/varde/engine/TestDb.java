@@ -11,7 +11,10 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -19,9 +22,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -71,12 +76,105 @@ public final class TestDb {
             }
         }
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl("jdbc:postgresql://localhost:" + server.getPort() + "/" + name);
-        config.setUsername("postgres");
-        config.setPassword("");
+        long jitterMs = Math.max(0L, Long.getLong("varde.test.jdbcJitterMs", 0L));
+        if (jitterMs > 0) {
+            PGSimpleDataSource pg = new PGSimpleDataSource();
+            pg.setServerNames(new String[] {"localhost"});
+            pg.setPortNumbers(new int[] {server.getPort()});
+            pg.setDatabaseName(name);
+            pg.setUser("postgres");
+            pg.setPassword("");
+            config.setDataSource(jitterDataSource(pg, jitterMs, Long.getLong("varde.test.jdbcJitterSeed", 0x56A2DE_42L)));
+        } else {
+            config.setJdbcUrl("jdbc:postgresql://localhost:" + server.getPort() + "/" + name);
+            config.setUsername("postgres");
+            config.setPassword("");
+        }
         config.setMaximumPoolSize(poolSize);
         config.setMinimumIdle(Math.min(2, poolSize));
         return new HikariDataSource(config);
+    }
+
+    private static DataSource jitterDataSource(DataSource target, long maxJitterMs, long seed) {
+        long maxNanos = TimeUnit.MILLISECONDS.toNanos(maxJitterMs);
+        AtomicLong state = new AtomicLong(seed != 0 ? seed : 0x9E3779B97F4A7C15L);
+        return (DataSource) Proxy.newProxyInstance(
+            TestDb.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (_, method, args) -> {
+                if ("unwrap".equals(method.getName()) && args != null && args.length == 1
+                        && args[0] instanceof Class<?> iface && iface.isInstance(target)) {
+                    return target;
+                }
+                if ("isWrapperFor".equals(method.getName()) && args != null && args.length == 1
+                        && args[0] instanceof Class<?> iface && iface.isInstance(target)) {
+                    return true;
+                }
+                Object res = invokeUnwrapped(method, target, args);
+                if ("getConnection".equals(method.getName()) && res instanceof Connection conn) {
+                    return jitterConnection(conn, maxNanos, state);
+                }
+                return res;
+            });
+    }
+
+    private static Connection jitterConnection(Connection target, long maxNanos, AtomicLong state) {
+        return (Connection) Proxy.newProxyInstance(
+            TestDb.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (_, method, args) -> {
+                String name = method.getName();
+                if ("unwrap".equals(name) || "isWrapperFor".equals(name)) {
+                    return invokeUnwrapped(method, target, args);
+                }
+                if ("commit".equals(name)) {
+                    parkJitter(maxNanos, state);
+                }
+                Object res = invokeUnwrapped(method, target, args);
+                if (res instanceof PreparedStatement ps) {
+                    return jitterStatement(ps, PreparedStatement.class, maxNanos, state);
+                }
+                if (res instanceof Statement st) {
+                    return jitterStatement(st, Statement.class, maxNanos, state);
+                }
+                return res;
+            });
+    }
+
+    private static <S extends Statement> S jitterStatement(S target, Class<S> type, long maxNanos, AtomicLong state) {
+        return type.cast(Proxy.newProxyInstance(
+            TestDb.class.getClassLoader(),
+            new Class<?>[] {type},
+            (_, method, args) -> {
+                if (method.getName().startsWith("execute")) {
+                    parkJitter(maxNanos, state);
+                }
+                return invokeUnwrapped(method, target, args);
+            }));
+    }
+
+    private static void parkJitter(long maxNanos, AtomicLong state) {
+        if (Thread.currentThread().isInterrupted()) {
+            return;
+        }
+        long next = state.updateAndGet(x -> {
+            long z = x + 0x9E3779B97F4A7C15L;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            return z ^ (z >>> 31);
+        });
+        long delay = Long.remainderUnsigned(next, maxNanos + 1);
+        if (delay > 0) {
+            LockSupport.parkNanos(delay);
+        }
+    }
+
+    private static Object invokeUnwrapped(java.lang.reflect.Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
     }
 
     /** Pushes one task per key from a node that runs nothing, so that a node started later finds them all. */

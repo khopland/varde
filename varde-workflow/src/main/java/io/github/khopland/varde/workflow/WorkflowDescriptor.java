@@ -7,7 +7,8 @@ import java.util.Set;
 /** The name and types that a {@link WorkflowSpec} declares. */
 record WorkflowDescriptor<I, O>(String name, TypeRef<I> inputType, TypeRef<O> outputType) {
 
-    private static final Set<Class<?>> BASES = Set.of(WorkflowSpec.class, WorkflowHandler.class, VoidWorkflowHandler.class);
+    private static final Set<Class<?>> BASES = Set.of(WorkflowSpec.class, WorkflowHandler.class, VoidWorkflowHandler.class,
+        FlowHandler.class);
 
     private static final ClassValue<WorkflowDescriptor<?, ?>> CACHE = new ClassValue<>() {
         @Override
@@ -37,6 +38,9 @@ record WorkflowDescriptor<I, O>(String name, TypeRef<I> inputType, TypeRef<O> ou
     /** A handler may be an implementation of a spec, or carry one that its class does not say. */
     @SuppressWarnings("unchecked")
     static <I, O> WorkflowDescriptor<I, O> of(WorkflowHandler<I, O> handler) {
+        if (handler instanceof Workflow<I, O> workflow && workflow.descriptor() != null) {
+            return workflow.descriptor();
+        }
         Class<?> spec = handler.workflowSpec();
         return (WorkflowDescriptor<I, O>) CACHE.get(spec != null ? spec : handler.getClass());
     }

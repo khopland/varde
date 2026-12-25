@@ -47,6 +47,19 @@ final class Engine implements Backend {
         this.nextPrune = new AtomicReference<>(now().plus(FIRST_PRUNE));
     }
 
+    /** The workflow that is registered with this name, if it returns {@code outputType}. */
+    @SuppressWarnings("unchecked")
+    <O> WorkflowDescriptor<Object, O> descriptor(String workflow, Class<O> outputType) {
+        WorkflowDefinition<?, ?> definition = definitions.get(workflow);
+        if (definition == null) {
+            throw new IllegalArgumentException("Workflow '" + workflow + "' is not registered");
+        }
+        Class<?> returned = Values.rawClass(definition.descriptor().outputType().type());
+        Checks.that(outputType.isAssignableFrom(returned), "Workflow '" + workflow + "' returns a " + returned.getName()
+            + ", not a " + outputType.getName());
+        return (WorkflowDescriptor<Object, O>) definition.descriptor();
+    }
+
     Duration retention(String workflow) {
         WorkflowDefinition<?, ?> definition = definitions.get(workflow);
         return (definition == null ? WorkflowOptions.defaults() : definition.options()).retention();

@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import io.github.khopland.varde.workflow.Flow;
+
 import org.jspecify.annotations.Nullable;
 import org.springframework.aot.hint.BindingReflectionHintsRegistrar;
 import org.springframework.aot.hint.ReflectionHints;
@@ -22,11 +24,14 @@ import org.springframework.util.ClassUtils;
  * Lets a native image read and write what the handlers, workflows and feeds take, as far as the types of their beans tell.
  * What only a method body mentions, such as the result of a workflow step, is up to the application, with
  * {@code @RegisterReflectionForBinding}. Also lets Varde see which methods a feed handler has, and reads the payloads of
- * {@link VardeTask} methods.
+ * {@link VardeTask} and {@link VardeWorkflow} methods.
  */
 final class HandlerHints implements BeanRegistrationAotProcessor {
 
     private static final String FEED_HANDLER = "io.github.khopland.varde.feed.FeedHandler";
+
+    private static final boolean HAS_WORKFLOWS =
+        ClassUtils.isPresent("io.github.khopland.varde.workflow.Flow", HandlerHints.class.getClassLoader());
 
     /** What has the types of its payloads as type arguments, by name so that the jars stay optional. */
     private static final List<Class<?>> SPECS = Stream.of(
@@ -40,7 +45,7 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
 
     @Override
     public @Nullable BeanRegistrationAotContribution processAheadOfTime(RegisteredBean bean) {
-        Class<?>[] payloads = Stream.concat(Stream.of(payloadsOf(bean.getBeanType())), Stream.of(taskMethodPayloads(bean.getBeanClass())))
+        Class<?>[] payloads = Stream.concat(Stream.of(payloadsOf(bean.getBeanType())), Stream.of(methodPayloads(bean.getBeanClass())))
             .distinct().toArray(Class<?>[]::new);
         Class<?> feedHandler = isFeedHandler(bean.getBeanClass()) ? bean.getBeanClass() : null;
         if (payloads.length == 0 && feedHandler == null) {
@@ -64,6 +69,28 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
             .values().stream()
             .flatMap(task -> Stream.of(payloadsOf(ResolvableType.forClass(task.value()))))
             .distinct().toArray(Class<?>[]::new);
+    }
+
+    /** What the {@link VardeTask} and {@link VardeWorkflow} methods of a bean take and return. */
+    private static Class<?>[] methodPayloads(Class<?> type) {
+        return Stream.concat(Stream.of(taskMethodPayloads(type)), HAS_WORKFLOWS ? workflowMethodPayloads(type) : Stream.empty())
+            .toArray(Class<?>[]::new);
+    }
+
+    /** The inputs and results of {@link VardeWorkflow} methods. The results of their steps show only in their code. */
+    private static Stream<Class<?>> workflowMethodPayloads(Class<?> type) {
+        Set<Class<?>> payloads = new LinkedHashSet<>();
+        if (AnnotationUtils.isCandidateClass(type, VardeWorkflow.class)) {
+            VardeWorkflowMethods.methodsOf(type).keySet().forEach(method -> {
+                collect(ResolvableType.forMethodReturnType(method), payloads);
+                for (int i = 0; i < method.getParameterCount(); i++) {
+                    if (method.getParameterTypes()[i] != Flow.class) {
+                        collect(ResolvableType.forMethodParameter(method, i), payloads);
+                    }
+                }
+            });
+        }
+        return payloads.stream();
     }
 
     private static boolean isFeedHandler(Class<?> type) {

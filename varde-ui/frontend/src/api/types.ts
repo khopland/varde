@@ -240,6 +240,8 @@ export interface FlowEvent {
   durationMs?: number;
   payloadJson: string | null;
   createdAt: string;
+  /** The line of code that made the step, in a workflow that is a plain method. */
+  source?: string | null;
 }
 
 export interface FlowSignal {
@@ -254,7 +256,7 @@ export interface FlowSignal {
 
 /** Why the code of the server's node does not fit a run, from `WorkflowAdmin.replay`. */
 export interface FlowReplayProblem {
-  kind: 'UNREADABLE' | 'OUT_OF_ORDER' | 'UNKNOWN_STEP' | string;
+  kind: 'UNREADABLE' | 'OUT_OF_ORDER' | 'UNKNOWN_STEP' | 'CODE_CHANGED' | string;
   /** Empty if the problem is not with one step. */
   stepPath: string;
   message: string;

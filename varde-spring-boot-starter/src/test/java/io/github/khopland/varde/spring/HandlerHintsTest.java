@@ -11,6 +11,7 @@ import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.source.FeedSource;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.Workflow;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowSpec;
@@ -63,6 +64,19 @@ class HandlerHintsTest {
         public void onEntry(Event event, FeedContext ctx) {}
     }
 
+    record Booking(List<Seat> seats) {}
+
+    record Seat(String row) {}
+
+    record Pass(String code) {}
+
+    static class Bookings {
+        @VardeWorkflow("bookings")
+        Pass book(Booking booking, Flow flow) {
+            return new Pass("1");
+        }
+    }
+
     static class EventReader extends ReaderBase {
         @Override
         public FeedSource source() {
@@ -93,6 +107,11 @@ class HandlerHintsTest {
         }
 
         @Bean
+        Bookings bookings() {
+            return new Bookings();
+        }
+
+        @Bean
         EventReader events() {
             return new EventReader();
         }
@@ -102,7 +121,8 @@ class HandlerHintsTest {
     void registersThePayloadsOfHandlersAndWorkflowsThatAreBeans() {
         RuntimeHints hints = hintsOf(Config.class);
 
-        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class, Trip.class, Ticket.class, Event.class)) {
+        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class, Trip.class, Ticket.class, Event.class,
+                Booking.class, Seat.class, Pass.class)) {
             assertThat(RuntimeHintsPredicates.reflection().onConstructorInvocation(payload.getDeclaredConstructors()[0]))
                 .accepts(hints);
             assertThat(RuntimeHintsPredicates.reflection().onMethodInvocation(payload.getRecordComponents()[0].getAccessor()))

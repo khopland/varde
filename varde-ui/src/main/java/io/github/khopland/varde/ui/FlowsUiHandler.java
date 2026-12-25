@@ -106,7 +106,7 @@ final class FlowsUiHandler implements UiEndpoint {
             return new RunDetailDto(RunDto.of(run.run()), text(payloads, "input", null), text(payloads, "output", null),
                 run.journal().stream().limit(MAX_JOURNAL).map(e -> new JournalDto(e.stepPath(), branchOf(e.stepPath()),
                     e.kind().name(), e.name(), e.status().name(), e.durationMs(),
-                    text(payloads, "step/" + e.stepPath(), e.contentType()), e.createdAt())).toList(),
+                    text(payloads, "step/" + e.stepPath(), e.contentType()), e.createdAt(), e.source())).toList(),
                 run.state().stream().map(s -> new StateDto(s.stateKey(),
                     text(payloads, "state/" + s.stateKey(), s.contentType()), s.updatedAt())).toList(),
                 run.signals().stream().limit(MAX_RELATED).map(s -> new SignalDto(s.id(), s.signalName(), s.dedupKey(),
@@ -211,7 +211,7 @@ final class FlowsUiHandler implements UiEndpoint {
     }
 
     record JournalDto(String stepPath, String branchPath, String kind, String name, String status, int durationMs,
-                      @Nullable String payloadText, Instant createdAt) {}
+                      @Nullable String payloadText, Instant createdAt, @Nullable String source) {}
 
     record StateDto(String key, @Nullable String payloadText, Instant updatedAt) {}
 

@@ -52,7 +52,7 @@ public final class WorkflowAdmin {
         return workflows.definitions().keySet().stream().sorted().toList();
     }
 
-    /** The steps of a workflow that this node has registered. */
+    /** The steps of a workflow that this node has registered. Empty for one that is a plain method. */
     public Optional<List<StepDescriptor>> stepGraph(String workflowName) {
         return Optional.ofNullable(workflows.definitions().get(workflowName)).map(known -> known.workflow().stepGraph());
     }
@@ -120,9 +120,10 @@ public final class WorkflowAdmin {
                 String path = shownPath(entry, starts);
                 key = "step/" + path;
                 if (path.indexOf(Journal.VALUE) < 0) {
-                    String name = entry.name() != null ? entry.name() : path.substring(path.lastIndexOf('/') + 1);
+                    String name = entry.name() != null && entry.source() == null ? entry.name()
+                        : path.substring(path.lastIndexOf('/') + 1);
                     journal.add(new JournalEntry(path, entry.kind(), name, entry.status(), value == null ? null : value.type(),
-                        contentType, size, entry.durationMs(), entry.at()));
+                        contentType, size, entry.durationMs(), entry.at(), entry.source()));
                 }
             }
             if (value != null && entry.kind() != EventKind.CHILD_START) {
@@ -147,7 +148,10 @@ public final class WorkflowAdmin {
             .map(definition -> Replay.of(definition, workflows.engine().values(), snapshot)));
     }
 
-    /** The names of the signals that the steps of a workflow wait for, if this node has the workflow. */
+    /**
+     * The names of the signals that the steps of a workflow wait for, if this node has the workflow. Of one that is a plain
+     * method, those that a run has waited for on this node, also in a {@link #replay}.
+     */
     public Optional<List<String>> signalNames(String workflowName) {
         return Optional.ofNullable(workflows.definitions().get(workflowName))
             .map(definition -> List.copyOf(definition.workflow().signals().keySet()));
@@ -167,8 +171,11 @@ public final class WorkflowAdmin {
         if (run == null) {
             return SignalDelivery.NOT_FOUND;
         }
-        Map<String, Class<?>> signals = Optional.ofNullable(workflows.definitions().get(run.workflowName()))
-            .map(definition -> definition.workflow().signals()).orElse(Map.of());
+        WorkflowDefinition<?, ?> definition = workflows.definitions().get(run.workflowName());
+        if (definition != null && definition.workflow().method() != null) {
+            replay(runId); // which gets to what the run waits for
+        }
+        Map<String, Class<?>> signals = definition == null ? Map.of() : definition.workflow().signals();
         Class<Object> type = (Class<Object>) signals.get(signalName);
         if (type == null) {
             throw new IllegalArgumentException("No step of workflow '" + run.workflowName() + "' waits for signal '" + signalName
@@ -227,7 +234,26 @@ public final class WorkflowAdmin {
             Set<String> undone = new HashSet<>();
             run.journal().entries(e -> e.kind() == EventKind.COMPENSATION)
                 .forEach(e -> undone.add(e.path().substring("/comp/".length())));
-            return e -> e.kind() != EventKind.COMPENSATION && !undone.contains(Journal.stepOf(e));
+            List<Entry> kept = new ArrayList<>();
+            Set<String> ended = new HashSet<>(); // methods and branches that went no further than a failed step
+            List<String> gone = new ArrayList<>();
+            for (Entry entry : run.journal().entries()) {
+                String path = entry.path();
+                String in = path.substring(0, path.lastIndexOf('/') + 1);
+                if (entry.kind() == EventKind.COMPENSATION) {
+                    continue;
+                }
+                if (!entry.isLoose() && (Activation.UNCAUGHT.equals(entry.ref()) || ended.contains(in)
+                        || gone.stream().anyMatch(path::startsWith))) {
+                    ended.add(in);
+                    gone.add(path + "/");
+                } else if (!undone.contains(Journal.stepOf(entry))) {
+                    kept.add(entry);
+                } else if (entry.source() != null) { // its place among the steps must stay
+                    kept.add(entry.with(StepStatus.PENDING, null, null));
+                }
+            }
+            return kept;
         });
     }
 
@@ -236,10 +262,11 @@ public final class WorkflowAdmin {
         Checks.notBlank(stepPath, "stepPath");
         return reopen(runId, run -> {
             Set<String> kept = new HashSet<>();
-            for (Entry entry : run.journal().entries()) {
+            List<Entry> all = run.journal().entries();
+            for (Entry entry : all) {
                 String step = Journal.stepOf(entry);
                 if (step.equals(stepPath) || step.startsWith(stepPath + "/") || step.startsWith(stepPath + "[")) {
-                    return e -> e.isLoose() || kept.contains(e.path());
+                    return all.stream().filter(e -> e.isLoose() || kept.contains(e.path())).toList();
                 }
                 kept.add(entry.path());
             }
@@ -252,21 +279,25 @@ public final class WorkflowAdmin {
         return reopen(runId, run -> {
             List<Entry> open = run.journal().openSignals();
             run.generation++;
-            return open::contains;
+            return run.journal().entries(open::contains);
         });
     }
 
     /** Opens a run again with a part of its journal, or not at all if {@code selection} has none. */
-    private boolean reopen(UUID runId, Function<RunRow, @Nullable Predicate<Entry>> selection) {
+    private boolean reopen(UUID runId, Function<RunRow, @Nullable List<Entry>> selection) {
         return change(runId, status -> status.isTerminal() || status == RunStatus.STUCK, (run, messages) -> {
-            Predicate<Entry> selected = selection.apply(run);
+            List<Entry> selected = selection.apply(run);
             if (selected == null) {
                 return;
             }
-            List<Entry> kept = new ArrayList<>(run.journal().entries(selected));
+            List<Entry> kept = new ArrayList<>(selected);
             // The result of a child that failed may have changed since, so the run must ask for it
             Set<String> failed = new HashSet<>();
-            kept.removeIf(e -> e.kind() == EventKind.CHILD_DONE && e.status() == StepStatus.FAILED && failed.add(e.path()));
+            Set<String> caught = new HashSet<>(); // by a method, which must get the same again
+            kept.stream().filter(e -> e.kind() == EventKind.CHILD_START && e.source() != null)
+                .forEach(e -> caught.add(Journal.childPath(e.text())));
+            kept.removeIf(e -> e.kind() == EventKind.CHILD_DONE && e.status() == StepStatus.FAILED
+                && (Activation.UNCAUGHT.equals(e.ref()) || !caught.contains(e.path())) && failed.add(e.path()));
             kept.replaceAll(e -> e.kind() == EventKind.CHILD_START && failed.contains(Journal.childPath(e.text()))
                 ? e.with(e.status(), e.value(), Activation.FOREIGN) : e);
             run.replaceJournal(Journal.of(kept));
@@ -323,9 +354,10 @@ public final class WorkflowAdmin {
         @Nullable Instant expiresAt
     ) {}
 
+    /** {@code source} is the line of code that made the step, in a workflow that is a plain method. */
     public record JournalEntry(
         String stepPath, EventKind kind, String name, StepStatus status, @Nullable String valueType,
-        @Nullable String contentType, int payloadBytes, int durationMs, Instant createdAt
+        @Nullable String contentType, int payloadBytes, int durationMs, Instant createdAt, @Nullable String source
     ) {}
 
     /** {@code consumedStepPath} is the step that waited for the signal. */

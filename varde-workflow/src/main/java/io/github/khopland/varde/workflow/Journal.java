@@ -52,6 +52,9 @@ final class Journal {
     private static final byte[] NONE = {};
     private static final Base64.Encoder ID = Base64.getUrlEncoder().withoutPadding();
 
+    /** Begins the name of what a {@link Flow} records, which says where in the code that was. */
+    static final char SOURCE = '@';
+
     /** {@code name} says more than the path, {@code ref} is the path of the signal that ended a wait, or its dedup key. */
     record Entry(String path, EventKind kind, StepStatus status, Instant at, int durationMs, @Nullable String name,
                  @Nullable Stored value, @Nullable String ref) {
@@ -75,6 +78,12 @@ final class Journal {
 
         Entry with(StepStatus newStatus, @Nullable Stored newValue, @Nullable String newRef) {
             return new Entry(path, kind, newStatus, at, durationMs, name, newValue, newRef);
+        }
+
+        /** The line of code that made a {@link Flow} record this, or null if nothing did. */
+        @Nullable String source() {
+            return name != null && !name.isEmpty() && name.charAt(0) == SOURCE && kind != EventKind.COMPENSATION && !isSignal()
+                ? name.substring(1) : null;
         }
 
         boolean isDone() {

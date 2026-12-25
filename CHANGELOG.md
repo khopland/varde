@@ -7,6 +7,18 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-workflow`: a workflow can be a plain method, with `if`, loops and variables between its steps. Implement
+  `FlowHandler<I, O>`, or give a lambda to `Workflow.forSpec(...).method(...)`, and do the work with the `Flow` that it gets:
+  `step`, `transact`, `sleep`, `await`, `fork`, `child`, `compensate` and more. When a run goes on, the method runs again and
+  gets back what its steps recorded. If it makes other calls than before, the run is `STUCK` before it does anything, and the
+  error says which step and lines differ; `replay` finds this in a test, as `CODE_CHANGED`. The builder stays, for one call that
+  serves many runs. See [workflows](docs/workflows.md#workflows-as-plain-methods).
+- `varde-spring-boot-starter`: `@VardeWorkflow(spec = OrderFlow.class)` makes a method of a Spring bean such a workflow, and
+  `@VardeWorkflow("name")` does it without an interface.
+- `varde-workflow`: `Workflow.named(name, inputType, outputType)` builds a workflow without a class for it, and
+  `workflows.start(name, key, input, Receipt.class)` and `workflows.run(name, key, Receipt.class)` start and find its runs.
+- **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step, if the
+  workflow is a plain method. The dashboard shows it. `CheckpointException` is no longer final.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
   count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and

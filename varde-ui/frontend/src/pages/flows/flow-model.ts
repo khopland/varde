@@ -93,6 +93,8 @@ export interface TimelineItem {
   durationMs?: number;
   payloadJson: string | null;
   createdAt: string | null;
+  /** The line of code that made the step, if the workflow is a plain method. */
+  source: string | null;
   /** A step the run goes on at, which it has not done. */
   frontier: boolean;
   /** The run's error, on the step that it ended at. */
@@ -118,6 +120,7 @@ export function buildTimeline(detail: FlowRunDetail): TimelineItem[] {
     durationMs: ev.durationMs,
     payloadJson: ev.payloadJson,
     createdAt: ev.createdAt,
+    source: ev.source ?? null,
     frontier: false,
     error: null,
     isCompensation: ev.kind === 'COMPENSATION',
@@ -141,6 +144,7 @@ export function buildTimeline(detail: FlowRunDetail): TimelineItem[] {
       branchPath: slash > 0 ? path.slice(0, slash) : '',
       payloadJson: null,
       createdAt: null,
+      source: null,
       frontier: true,
       error: failed,
       isCompensation: false,

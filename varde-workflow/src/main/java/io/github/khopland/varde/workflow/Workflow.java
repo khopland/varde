@@ -29,8 +29,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -52,16 +52,27 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
     /** What steps record beside their own entry, under their path. */
     private static final Set<String> PARTS = Set.of("start", "items", "poll");
 
+    /** A workflow as a plain method, see {@link FlowHandler}. */
+    @FunctionalInterface
+    public interface Method<I, O> {
+        @Nullable O run(I input, Flow flow) throws Exception;
+    }
+
     private final @Nullable Class<? extends WorkflowSpec<I, O>> spec;
+    private final @Nullable WorkflowDescriptor<I, O> descriptor;
     private final Consumer<WorkflowOptions.Builder> options;
+    /** What the workflow does instead of the nodes, if it is a plain method. */
+    private final @Nullable Method<I, O> method;
     private final List<Node<I>> nodes;
     private final RunStep<I, O> output;
     private final List<StepDescriptor> stepGraph;
     private final Set<String> paths = new HashSet<>();
-    private final Map<String, Class<?>> signals = new TreeMap<>();
+    private final Map<String, Class<?>> signals = new ConcurrentSkipListMap<>();
 
-    private Workflow(Builder<I, O> builder, RunStep<I, O> output) {
+    private Workflow(Builder<I, O> builder, @Nullable Method<I, O> method, RunStep<I, O> output) {
         this.spec = builder.spec;
+        this.descriptor = builder.descriptor;
+        this.method = method;
         this.options = builder.options;
         this.nodes = builder.nodes();
         this.output = output;
@@ -96,15 +107,26 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
         return slash > 0 && PARTS.contains(path.substring(slash + 1)) && paths.contains(path.substring(0, slash));
     }
 
-    /** The signals that the steps wait for, by name. */
+    /** The signals that the steps wait for, by name. Of a method, those that a run on this node has got to. */
     Map<String, Class<?>> signals() {
         return Collections.unmodifiableMap(signals);
+    }
+
+    /** Remembers a signal that a method waits for. */
+    void expect(String signal, Class<?> type) {
+        signals.put(signal, type);
     }
 
     /** Builds the workflow of a spec without a handler class of its own. */
     public static <I, O> Builder<I, O> forSpec(Class<? extends WorkflowSpec<I, O>> spec) {
         WorkflowDescriptor.resolve(spec);
-        return new Builder<>(spec);
+        return new Builder<>(spec, null);
+    }
+
+    /** Builds a workflow that no class stands for. Start it by its name. */
+    public static <I, O> Builder<I, O> named(String name, TypeRef<I> inputType, TypeRef<O> outputType) {
+        return new Builder<>(null, new WorkflowDescriptor<>(SpecResolver.requireName(name, "workflow"),
+            Objects.requireNonNull(inputType, "inputType"), Objects.requireNonNull(outputType, "outputType")));
     }
 
     /** Runs a workflow in memory, for unit tests. */
@@ -137,13 +159,21 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
         return this;
     }
 
-    /** The steps, as a tree. */
+    /** The steps, as a tree. Empty for a {@linkplain Builder#method plain method}, whose steps show only when it runs. */
     public List<StepDescriptor> stepGraph() {
         return stepGraph;
     }
 
     List<Node<I>> nodes() {
         return nodes;
+    }
+
+    @Nullable Method<I, O> method() {
+        return method;
+    }
+
+    @Nullable WorkflowDescriptor<I, O> descriptor() {
+        return descriptor;
     }
 
     RunStep<I, O> output() {
@@ -492,18 +522,7 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
         }
 
         public SELF awaitAny(String name, Key<WaitResult> key, Wait... waits) {
-            Checks.that(waits.length > 0, "awaitAny requires at least one Wait");
-            List<Expected<I>> signals = new ArrayList<>();
-            List<Wait.Timer> timers = new ArrayList<>();
-            for (Wait wait : waits) {
-                switch (wait) {
-                    case Wait.Signal<?> signal -> signals.add(new Expected<>(signal.signalName(), signal.signalType(),
-                        (_, payload) -> signal.accepts(payload)));
-                    case Wait.Timer timer -> timers.add(timer);
-                }
-            }
-            return add(name, "AWAIT_ANY", new Await<>(signals, timers.isEmpty() ? null : (run, _) -> timers.stream()
-                .map(timer -> timer.end().apply(run.now())).min(Instant::compareTo).orElseThrow()), key, List.of());
+            return add(name, "AWAIT_ANY", Await.any(waits), key, List.of());
         }
 
         public SELF when(String name, RunStep<I, Boolean> condition, Consumer<BranchBuilder<I>> then) {
@@ -770,15 +789,23 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
     /** The steps of a whole workflow, and what it returns. */
     public static final class Builder<I, O> extends StepBuilder<I, Builder<I, O>> {
         private final @Nullable Class<? extends WorkflowSpec<I, O>> spec;
+        private final @Nullable WorkflowDescriptor<I, O> descriptor;
         private Consumer<WorkflowOptions.Builder> options = _ -> {};
 
-        Builder(@Nullable Class<? extends WorkflowSpec<I, O>> spec) {
+        Builder(@Nullable Class<? extends WorkflowSpec<I, O>> spec, @Nullable WorkflowDescriptor<I, O> descriptor) {
             this.spec = spec;
+            this.descriptor = descriptor;
         }
 
         public Builder<I, O> configure(Consumer<WorkflowOptions.Builder> configurer) {
             options = options.andThen(configurer);
             return this;
+        }
+
+        /** Uses a plain method instead of steps, see {@link FlowHandler}. */
+        public Workflow<I, O> method(Method<I, O> method) {
+            Checks.that(nodes().isEmpty(), "A workflow has either steps or a method, not both");
+            return new Workflow<>(this, Objects.requireNonNull(method, "method"), (_, _) -> null);
         }
 
         /** Returns the result of the step that produced this type. */
@@ -791,7 +818,7 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
         }
 
         public Workflow<I, O> returns(RunStep<I, O> output) {
-            return new Workflow<>(this, output);
+            return new Workflow<>(this, null, output);
         }
 
         /** Returns nothing. */

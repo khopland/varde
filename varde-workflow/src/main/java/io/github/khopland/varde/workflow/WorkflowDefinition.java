@@ -15,7 +15,7 @@ record WorkflowDefinition<I, O>(WorkflowDescriptor<I, O> descriptor, WorkflowOpt
         Map<String, Consumer<WorkflowOptions.Builder>> overrides
     ) {
         WorkflowDescriptor<I, O> descriptor = WorkflowDescriptor.of(handler);
-        Workflow<I, O> workflow = Objects.requireNonNull(handler.workflow(new Workflow.Builder<>(null)),
+        Workflow<I, O> workflow = Objects.requireNonNull(handler.workflow(new Workflow.Builder<>(null, null)),
             "WorkflowHandler.workflow() returned null");
         WorkflowOptions.Builder options = WorkflowOptions.builder();
         defaults.accept(options);

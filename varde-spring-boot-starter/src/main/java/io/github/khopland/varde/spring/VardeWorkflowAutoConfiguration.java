@@ -23,7 +23,7 @@ import org.springframework.context.annotation.Bean;
 
 /**
  * Auto-configures {@link VardeWorkflows} when {@code varde-workflow} is on the classpath, registering all
- * {@link WorkflowHandler} beans after singleton creation (avoiding circular DI) and wiring
+ * {@link WorkflowHandler} beans and {@link VardeWorkflow} methods after singleton creation (avoiding circular DI) and wiring
  * workflow lifecycle and YAML overrides onto {@code Varde.Builder}.
  */
 @AutoConfiguration(
@@ -53,13 +53,21 @@ public class VardeWorkflowAutoConfiguration {
         return builder.build();
     }
 
+    /** Finds {@link VardeWorkflow} methods. */
+    @Bean
+    static VardeWorkflowMethods vardeWorkflowMethods() {
+        return new VardeWorkflowMethods();
+    }
+
     @Bean
     public SmartInitializingSingleton vardeWorkflowHandlerRegistrar(
         VardeWorkflows flows,
+        VardeWorkflowMethods methods,
         ObjectProvider<WorkflowHandler<?, ?>> workflowHandlers,
         ObjectProvider<WorkflowHandlers> groupedWorkflowHandlers
     ) {
         return () -> {
+            methods.registerOn(flows);
             workflowHandlers.orderedStream().forEach(flows::register);
             groupedWorkflowHandlers.orderedStream().flatMap(group -> group.handlers().stream()).forEach(flows::register);
         };

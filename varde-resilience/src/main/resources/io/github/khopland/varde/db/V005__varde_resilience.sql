@@ -1,4 +1,4 @@
--- Varde schema V005 (varde-resilience): shared cluster-wide rate-limit token buckets (RateLimit.acrossNodes()).
+-- Varde schema V005 (varde-resilience): cluster-wide rate-limit token buckets (RateLimit).
 -- Pure DDL (zero PL/pgSQL functions); rewritten to the engine's schema by SqlSchema.
 
 CREATE TABLE IF NOT EXISTS varde.rate_limit_bucket (

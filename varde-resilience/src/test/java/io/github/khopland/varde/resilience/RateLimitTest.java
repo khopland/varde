@@ -63,73 +63,6 @@ class RateLimitTest {
     interface RlCrossNodeWakeTopic extends TopicSpec<String> {}
 
     @Test
-    void grantsUpToTheTokensThenDefersUntilTheNextOneIsDue() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(h.claim("emails", 4, 4).claimed()).isEqualTo(4);
-            assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(6);
-
-            ExtensionHarness.Claim empty = h.claim("emails", 10, 10);
-            assertThat(empty.deferred()).isTrue();
-            assertThat(empty.deferredFor()).isEqualTo(Duration.ofMillis(100));
-
-            h.advanceClock(Duration.ofMillis(350));
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
-            // the half token left over counts toward the next one
-            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(50));
-        }
-    }
-
-    @Test
-    void withoutAcrossNodesEachNodeGetsTheWholeRate() {
-        RateLimit limit = RateLimit.builder(12, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").liveNodes(3).start()) {
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(12);
-            assertThat(limit.isAcrossNodes()).isFalse();
-            assertThat(h.diagnostics().get("rate-limit")).doesNotContainKey("mode");
-        }
-    }
-
-    @Test
-    void updateChangesTheRateAtTheNextClaimAndWakesTheTopics() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
-            h.claim("sms", 1, 1);
-            h.clearWoken();
-            h.advanceClock(Duration.ofMillis(500));
-
-            limit.update(100, Duration.ofSeconds(1));
-
-            assertThat(h.woken()).containsExactlyInAnyOrder("emails", "sms");
-            assertThat(limit.permits()).isEqualTo(100);
-            assertThat(limit.burst()).isEqualTo(100);  // no explicit burst: it follows permits
-            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "100 per 1s, burst 100");
-            // the half second before the change earned tokens at the old rate
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(5);
-            h.advanceClock(Duration.ofMillis(100));
-            assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
-        }
-    }
-
-    @Test
-    void updateKeepsAnExplicitBurstAndALowerBurstCutsTheBucket() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(8).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(limit.available("emails")).isEqualTo(8);
-
-            limit.update(20, Duration.ofMinutes(1));
-            assertThat(limit.burst()).isEqualTo(8);
-            assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "20 per 1m, burst 8");
-
-            limit.update(20, Duration.ofMinutes(1), 3);
-            assertThat(limit.available("emails")).isEqualTo(3);
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
-            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofSeconds(3));  // 20 a minute
-        }
-    }
-
-    @Test
     void updateRejectsBadValuesAndKeepsTheOldRate() {
         RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
 
@@ -141,143 +74,26 @@ class RateLimitTest {
         assertThat(limit.burst()).isEqualTo(10);
     }
 
-    @Test
-    void refundsTokensTheClaimDidNotUse() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            ExtensionHarness.Claim claim = h.claim("emails", 8, 3);
-
-            assertThat(claim.allowed()).isEqualTo(8);
-            assertThat(claim.claimed()).isEqualTo(3);
-            assertThat(limit.available("emails")).isEqualTo(7);
-            assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
-        }
-    }
-
-    @Test
-    void burstCapsTheBucketAndRefillNeverExceedsIt() {
-        RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).burst(5).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(5);
-            h.advanceClock(Duration.ofHours(1));
-            assertThat(limit.available("emails")).isEqualTo(5);
-        }
-    }
-
-    @Test
-    void topicsHaveTheirOwnBucketUnlessShared() {
-        RateLimit own = RateLimit.builder(3, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(own).topic("a").topic("b").start()) {
-            assertThat(h.claim("a", 10, 10).claimed()).isEqualTo(3);
-            assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(3);
-        }
-
-        RateLimit shared = RateLimit.builder(3, Duration.ofSeconds(1)).shared().build();
-        try (ExtensionHarness h = ExtensionHarness.of(shared).topic("a").topic("b").start()) {
-            assertThat(h.claim("a", 2, 2).claimed()).isEqualTo(2);
-            assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(1);
-            assertThat(h.claim("a", 10, 10).deferred()).isTrue();
-            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate", "shared");
-        }
-    }
-
-    @Test
-    void refundedTokensWakeTheTopicsThatWereDeferredMeanwhile() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofHours(1)).shared().build();
-        TopicOptions options = TopicOptions.builder().build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("a").topic("b").start()) {
-            ClaimGate a = Objects.requireNonNull(limit.claimGate("a", options));
-            ClaimGate b = Objects.requireNonNull(limit.claimGate("b", options));
-
-            // a's claim holds every token while b looks; a finds nothing and gives them back
-            assertThat(a.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
-            assertThat(a.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
-            assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
-            a.afterClaim(10, 0);
-            // a has no work for its other workers either: waking it would start the same empty claim again
-            assertThat(h.woken()).containsExactly("b");
-            assertThat(b.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
-
-            // b did find work, so its own deferred workers may have some too
-            assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
-            h.clearWoken();
-            b.afterClaim(10, 4);
-            assertThat(h.woken()).containsExactly("b");
-
-            // nobody waits: a refund wakes no one
-            h.clearWoken();
-            h.claim("a", 2, 1);
-            assertThat(h.woken()).isEmpty();
-        }
-    }
-
-    @Test
-    void askingForAnUnknownTopicDoesNotCreateABucket() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(4).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(limit.available("no-such-topic")).isEqualTo(4);
-            assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate");
-        }
-    }
-
-    @Test
-    void topicsLimitsWhereItApplies() {
-        RateLimit limit = RateLimit.builder(1, Duration.ofSeconds(1)).topics(EmailsTopic.class).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").topic("sms").start()) {
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
-            assertThat(h.claim("sms", 10, 10).claimed()).isEqualTo(10);
-        }
-    }
-
-    @Test
-    void availableAndHasOverrideTakeTheTopicClass() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(4).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            h.claim("emails", 3, 3);
-            assertThat(limit.available(EmailsTopic.class)).isEqualTo(limit.available("emails")).isEqualTo(1);
-            assertThat(limit.hasOverride(EmailsTopic.class)).isFalse();
-        }
-    }
-
     /** With one token each millisecond, waiting for the next one would claim a backlog task by task. */
     @Test
     void waitsForAHandfulOfTokensWhenTheyComeFast() {
-        RateLimit limit = RateLimit.builder(1_000, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(h.claim("emails", 1_000, 1_000).claimed()).isEqualTo(1_000);
-            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(10));
-            assertThat(h.claim("emails", 1, 1).deferredFor()).isEqualTo(Duration.ofMillis(1));
-            assertThat(h.claim("emails", 1_000, 1_000).deferredFor()).isEqualTo(Duration.ofMillis(50));
-            h.advanceClock(Duration.ofMillis(10));
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
-        }
+        Rate fast = Rate.of(1_000, Duration.ofSeconds(1));
+        assertThat(fast.untilWorthwhile(0.0, 10)).isEqualTo(Duration.ofMillis(10));
+        assertThat(fast.untilWorthwhile(0.0, 1)).isEqualTo(Duration.ofMillis(1));
+        assertThat(fast.untilWorthwhile(0.0, 1_000)).isEqualTo(Duration.ofMillis(50));
+
         // Never so long that the bucket would overflow
-        RateLimit small = RateLimit.builder(1_000, Duration.ofSeconds(1)).burst(4).build();
-        try (ExtensionHarness h = ExtensionHarness.of(small).topic("emails").start()) {
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(4);
-            assertThat(h.claim("emails", 10, 10).deferredFor()).isEqualTo(Duration.ofMillis(2));
-        }
+        Rate small = Rate.of(1_000, Duration.ofSeconds(1), 4);
+        assertThat(small.untilWorthwhile(0.0, 10)).isEqualTo(Duration.ofMillis(2));
     }
 
     @Test
-    void goesOnWhenTheClockIsSetBack() {
-        RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).build();
-        try (ExtensionHarness h = ExtensionHarness.of(limit).topic("emails").start()) {
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
-            h.at(h.now().minus(Duration.ofHours(1)));
-            assertThat(h.claim("emails", 10, 10).deferred()).isTrue();
-            h.advanceClock(Duration.ofSeconds(1));
-            assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
-        }
-    }
-
-    @Test
-    void needsANameWhereTheDatabaseKnowsItByOne() {
-        RateLimit.Builder acrossNodes = RateLimit.builder(1, Duration.ofSeconds(1)).acrossNodes();
-        assertThatThrownBy(acrossNodes::build).isInstanceOf(IllegalStateException.class).hasMessageContaining("name(...)");
-        RateLimit.Builder sharedAndSet = RateLimit.builder(1, Duration.ofSeconds(1)).shared().syncFromDatabase();
-        assertThatThrownBy(sharedAndSet::build).isInstanceOf(IllegalStateException.class).hasMessageContaining("name(...)");
+    void needsANameWhenShared() {
+        RateLimit.Builder shared = RateLimit.builder(1, Duration.ofSeconds(1)).shared();
+        assertThatThrownBy(shared::build).isInstanceOf(IllegalStateException.class).hasMessageContaining("name(...)");
         assertThat(RateLimit.builder(1, Duration.ofSeconds(1)).syncFromDatabase().build().name()).isEqualTo("rate-limit");
+        assertThat(RateLimit.builder(1, Duration.ofSeconds(1)).name("shared-api").shared().build().name())
+            .isEqualTo("shared-api");
     }
 
     @Test
@@ -293,29 +109,223 @@ class RateLimitTest {
         assertThatThrownBy(() -> RateLimit.builder(1, Duration.ofSeconds(1)).burst(0)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    /** The harness follows the engine's gate contract: narrowing, first defer wins, reverse unwind. */
-    @Test
-    void harnessRunsGatesInOrderNarrowsAndUnwindsInReverse() {
-        List<String> log = new ArrayList<>();
-        RateLimit first = RateLimit.builder(4, Duration.ofSeconds(1)).name("first").build();
-        RecordingGate second = new RecordingGate("second", log, 2);
-        RecordingGate third = new RecordingGate("third", log, -1);
+    @Nested
+    class WithHarness {
 
-        try (ExtensionHarness h = ExtensionHarness.of(first, second, third).topic("t").start()) {
-            log.clear();
-            ExtensionHarness.Claim claim = h.claim("t", 10, 1);
+        @RegisterExtension
+        final VardeExtension db = VardeExtension.create().manualProcessing();
 
-            assertThat(claim.allowed()).isEqualTo(2);
-            assertThat(log).containsExactly(
-                "second.before(4)", "third.before(2)", "third.after(2,1)", "second.after(2,1)");
-            // first allowed 4 and saw 1 claimed: 3 refunded
-            assertThat(first.available("t")).isEqualTo(3);
+        private ExtensionHarness harness(TopicExtension... extensions) {
+            return ExtensionHarness.of(extensions).dataSource(db.dataSource());
+        }
 
-            log.clear();
-            third.deferNext = true;
-            assertThat(h.claim("t", 10, 10).deferred()).isTrue();
-            assertThat(log).containsExactly("second.before(3)", "third.before(2)", "second.after(2,0)");
-            assertThat(first.available("t")).isEqualTo(3);
+        @Test
+        void grantsUpToTheTokensThenDefersUntilTheNextOneIsDue() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(10)).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                assertThat(h.claim("emails", 4, 4).claimed()).isEqualTo(4);
+                assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(6);
+
+                ExtensionHarness.Claim empty = h.claim("emails", 10, 10);
+                assertThat(empty.deferred()).isTrue();
+                assertThat(empty.deferredFor()).isBetween(Duration.ofMillis(500), Duration.ofSeconds(1));
+
+                h.advanceClock(Duration.ofMillis(3_500));
+                assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
+                // the half token left over counts toward the next one
+                assertThat(h.claim("emails", 10, 10).deferredFor())
+                    .isBetween(Duration.ofMillis(100), Duration.ofMillis(500));
+            }
+        }
+
+        @Test
+        void exposesDeferralAndGatedTopics() {
+            RateLimit rl = RateLimit.builder(1, Duration.ofSeconds(10)).name("rl-test").build();
+            try (ExtensionHarness h = harness(rl).topic("emails").start()) {
+                assertThat(h.claim("emails", 1, 1).claimed()).isEqualTo(1);
+                assertThat(rl.deferredCount()).isZero();
+                assertThat(h.claim("emails", 1, 1).deferred()).isTrue();
+                assertThat(rl.deferredCount()).isEqualTo(1L);
+                assertThat(rl.gatedTopics()).contains("emails");
+            }
+        }
+
+        @Test
+        void updateChangesTheRateAtTheNextClaimAndWakesTheTopics() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(10)).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").topic("sms").start()) {
+                assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+                h.claim("sms", 1, 1);
+                h.clearWoken();
+                h.advanceClock(Duration.ofSeconds(5));
+
+                limit.update(100, Duration.ofSeconds(10));
+
+                assertThat(h.woken()).containsExactlyInAnyOrder("emails", "sms");
+                assertThat(limit.permits()).isEqualTo(100);
+                assertThat(limit.burst()).isEqualTo(100);  // no explicit burst: it follows permits
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "100 per 10s, burst 100");
+                // the 5 seconds before the change earned tokens at the old rate
+                assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(5);
+                h.advanceClock(Duration.ofSeconds(1));
+                assertThat(h.claim("emails", 100, 100).claimed()).isEqualTo(10);
+            }
+        }
+
+        @Test
+        void updateKeepsAnExplicitBurstAndALowerBurstCutsTheBucket() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(8).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                assertThat(limit.available("emails")).isEqualTo(8);
+
+                limit.update(20, Duration.ofMinutes(1));
+                assertThat(limit.burst()).isEqualTo(8);
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("rate", "20 per 1m, burst 8");
+
+                limit.update(20, Duration.ofMinutes(1), 3);
+                assertThat(limit.available("emails")).isEqualTo(3);
+                assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(3);
+                assertThat(h.claim("emails", 10, 10).deferredFor())
+                    .isBetween(Duration.ofSeconds(2), Duration.ofSeconds(3));  // 20 a minute
+            }
+        }
+
+        @Test
+        void refundsTokensTheClaimDidNotUse() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofMinutes(1)).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                ExtensionHarness.Claim claim = h.claim("emails", 8, 3);
+
+                assertThat(claim.allowed()).isEqualTo(8);
+                assertThat(claim.claimed()).isEqualTo(3);
+                assertThat(limit.available("emails")).isEqualTo(7);
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
+            }
+        }
+
+        @Test
+        void burstCapsTheBucketAndRefillNeverExceedsIt() {
+            RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).burst(5).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                assertThat(h.claim("emails", 50, 50).claimed()).isEqualTo(5);
+                h.advanceClock(Duration.ofHours(1));
+                assertThat(limit.available("emails")).isEqualTo(5);
+            }
+        }
+
+        @Test
+        void topicsHaveTheirOwnBucketUnlessShared() {
+            RateLimit own = RateLimit.builder(3, Duration.ofMinutes(1)).build();
+            try (ExtensionHarness h = harness(own).topic("a").topic("b").start()) {
+                assertThat(h.claim("a", 10, 10).claimed()).isEqualTo(3);
+                assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(3);
+            }
+
+            RateLimit shared = RateLimit.builder(3, Duration.ofMinutes(1)).name("shared-limit").shared().build();
+            try (ExtensionHarness h = harness(shared).topic("a").topic("b").start()) {
+                assertThat(h.claim("a", 2, 2).claimed()).isEqualTo(2);
+                assertThat(h.claim("b", 10, 10).claimed()).isEqualTo(1);
+                assertThat(h.claim("a", 10, 10).deferred()).isTrue();
+                assertThat(h.diagnostics().get("shared-limit")).containsOnlyKeys("rate", "shared");
+            }
+        }
+
+        @Test
+        void refundedTokensWakeTheTopicsThatWereDeferredMeanwhile() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofHours(1)).name("shared-wake").shared().build();
+            TopicOptions options = TopicOptions.builder().build();
+            try (ExtensionHarness h = harness(limit).topic("a").topic("b").start()) {
+                ClaimGate a = Objects.requireNonNull(limit.claimGate("a", options));
+                ClaimGate b = Objects.requireNonNull(limit.claimGate("b", options));
+
+                // a's claim holds every token while b looks; a finds nothing and gives them back
+                assertThat(a.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
+                assertThat(a.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+                assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+                a.afterClaim(10, 0);
+                // a has no work for its other workers either: waking it would start the same empty claim again
+                assertThat(h.woken()).containsExactly("b");
+                assertThat(b.beforeClaim(10)).isEqualTo(ClaimPermit.allow(10));
+
+                // b did find work, so its own deferred workers may have some too
+                assertThat(b.beforeClaim(10)).isInstanceOf(ClaimPermit.Defer.class);
+                h.clearWoken();
+                b.afterClaim(10, 4);
+                assertThat(h.woken()).containsExactly("b");
+
+                // nobody waits: a refund wakes no one
+                h.clearWoken();
+                h.claim("a", 2, 1);
+                assertThat(h.woken()).isEmpty();
+            }
+        }
+
+        @Test
+        void askingForAnUnknownTopicDoesNotCreateABucket() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(1)).burst(4).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                assertThat(limit.available("no-such-topic")).isEqualTo(4);
+                assertThat(h.diagnostics().get("rate-limit")).containsOnlyKeys("rate");
+            }
+        }
+
+        @Test
+        void topicsLimitsWhereItApplies() {
+            RateLimit limit = RateLimit.builder(1, Duration.ofMinutes(1)).topics(EmailsTopic.class).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").topic("sms").start()) {
+                assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
+                assertThat(h.claim("sms", 10, 10).claimed()).isEqualTo(10);
+            }
+        }
+
+        @Test
+        void availableAndHasOverrideTakeTheTopicClass() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofMinutes(1)).burst(4).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                h.claim("emails", 3, 3);
+                assertThat(limit.available(EmailsTopic.class)).isEqualTo(limit.available("emails")).isEqualTo(1);
+                assertThat(limit.hasOverride(EmailsTopic.class)).isFalse();
+            }
+        }
+
+        @Test
+        void goesOnWhenTheClockIsSetBack() {
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(10)).build();
+            try (ExtensionHarness h = harness(limit).topic("emails").start()) {
+                assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
+                assertThat(h.claim("emails", 10, 10).deferred()).isTrue();
+                h.at(h.now().minus(Duration.ofHours(1)));
+                // The local emptyUntil cache must not keep the worker waiting for an hour
+                assertThat(h.claim("emails", 10, 10).deferredFor()).isLessThanOrEqualTo(PostgresBuckets.RECHECK);
+                h.advanceClock(Duration.ofHours(1).plusSeconds(10));
+                assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(10);
+            }
+        }
+
+        /** The harness follows the engine's gate contract: narrowing, first defer wins, reverse unwind. */
+        @Test
+        void harnessRunsGatesInOrderNarrowsAndUnwindsInReverse() {
+            List<String> log = new ArrayList<>();
+            RateLimit first = RateLimit.builder(4, Duration.ofMinutes(1)).name("first").build();
+            RecordingGate second = new RecordingGate("second", log, 2);
+            RecordingGate third = new RecordingGate("third", log, -1);
+
+            try (ExtensionHarness h = harness(first, second, third).topic("t").start()) {
+                log.clear();
+                ExtensionHarness.Claim claim = h.claim("t", 10, 1);
+
+                assertThat(claim.allowed()).isEqualTo(2);
+                assertThat(log).containsExactly(
+                    "second.before(4)", "third.before(2)", "third.after(2,1)", "second.after(2,1)");
+                // first allowed 4 and saw 1 claimed: 3 refunded
+                assertThat(first.available("t")).isEqualTo(3);
+
+                log.clear();
+                third.deferNext = true;
+                assertThat(h.claim("t", 10, 10).deferred()).isTrue();
+                assertThat(log).containsExactly("second.before(3)", "third.before(2)", "second.after(2,0)");
+                assertThat(first.available("t")).isEqualTo(3);
+            }
         }
     }
 
@@ -522,7 +532,7 @@ class RateLimitTest {
         private final RateLimit limit = RateLimit.builder(4, Duration.ofSeconds(10))
             .burst(4)
             .topics(RlAcrossTopic.class)
-            .name("rl-across").acrossNodes()
+            .name("rl-across")
             .syncFromDatabase(Duration.ofMillis(50))
             .build();
         private volatile InstantSource engineClock;
@@ -589,7 +599,6 @@ class RateLimitTest {
                 assertThat(ranCount).hasValue(4);
                 assertThat(limit.available(SpecResolver.topicName(RlAcrossTopic.class))).isEqualTo(0);
                 assertThat(ext.varde().health().extensionDiagnostics().get("rl-across"))
-                    .containsEntry("mode", "cluster-wide (postgres)")
                     .containsEntry(SpecResolver.topicName(RlAcrossTopic.class), "0/4 tokens");
             }
         }
@@ -600,7 +609,7 @@ class RateLimitTest {
             RateLimit secondLimit = RateLimit.builder(4, Duration.ofSeconds(10))
                 .burst(4)
                 .topics(RlAcrossTopic.class)
-                .name("rl-across").acrossNodes()
+                .name("rl-across")
                 .build();
             AtomicInteger node2Ran = new AtomicInteger();
             final class SecondAcrossHandler implements RlAcrossTopic, TopicHandler<String> {

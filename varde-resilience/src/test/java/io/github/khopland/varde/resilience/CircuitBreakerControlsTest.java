@@ -63,16 +63,7 @@ class CircuitBreakerControlsTest {
     }
 
     @Test
-    void rateLimitAndLimiterExposeDeferralAndWaitingCounts() {
-        RateLimit rl = RateLimit.builder(1, Duration.ofSeconds(10)).name("rl-test").build();
-        try (ExtensionHarness h = ExtensionHarness.of(rl).topic(TOPIC).start()) {
-            assertThat(h.claim(TOPIC, 1, 1).claimed()).isEqualTo(1);
-            assertThat(rl.deferredCount()).isZero();
-            assertThat(h.claim(TOPIC, 1, 1).deferred()).isTrue();
-            assertThat(rl.deferredCount()).isEqualTo(1L);
-            assertThat(rl.gatedTopics()).contains(TOPIC);
-        }
-
+    void limiterExposesDeferralAndWaitingCounts() {
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(1).name("lim-test").build();
         try (ExtensionHarness h = ExtensionHarness.of(limiter).topic("t1").topic("t2").start()) {
             assertThat(h.claim("t1", 1, 1).claimed()).isEqualTo(1);

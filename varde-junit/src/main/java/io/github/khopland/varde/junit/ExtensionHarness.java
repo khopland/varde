@@ -66,6 +66,7 @@ public final class ExtensionHarness implements AutoCloseable {
     private final List<TopicExtension> extensions;
     private final Map<String, TopicOptions> topics = new LinkedHashMap<>();
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
+    private final AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
     private final InstantSource clock = now::get;
     private final List<String> woken = new CopyOnWriteArrayList<>();
     private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
@@ -117,7 +118,11 @@ public final class ExtensionHarness implements AutoCloseable {
 
     /** Sets the harness clock (default 2030-01-01T00:00:00Z). */
     public ExtensionHarness at(Instant instant) {
-        now.set(Objects.requireNonNull(instant, "instant"));
+        Instant previous = now.getAndSet(Objects.requireNonNull(instant, "instant"));
+        if (started) {
+            Duration shift = Duration.between(previous, instant);
+            clockOffset.updateAndGet(o -> o.plus(shift));
+        }
         return this;
     }
 
@@ -144,6 +149,7 @@ public final class ExtensionHarness implements AutoCloseable {
             throw new IllegalArgumentException("delta must be >= 0");
         }
         now.updateAndGet(t -> t.plus(delta));
+        clockOffset.updateAndGet(o -> o.plus(delta));
     }
 
     /**
@@ -463,7 +469,7 @@ public final class ExtensionHarness implements AutoCloseable {
 
         @Override
         public Duration clockOffset() {
-            return Duration.ZERO;
+            return clockOffset.get();
         }
 
         /**

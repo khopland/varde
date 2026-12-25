@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.engine.ExtensionStore.Claim;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.time.Instant;
 import java.util.List;
@@ -9,9 +10,9 @@ import org.jspecify.annotations.Nullable;
 /** A run as its row has it. The activation that works on the run changes it, and saves it with {@link Backend#save}. */
 final class RunRow {
 
-    /** A message that still waits in the queue. */
+    /** A message that still waits in the queue. Its id alone may be another one's after a failover. */
     @SuppressWarnings("ArrayRecordComponent")
-    record Waiting(long task, byte[] payload) {}
+    record Waiting(long task, Instant createdAt, byte[] payload) {}
 
     final UUID id;
     final String workflow;
@@ -30,6 +31,8 @@ final class RunRow {
     @Nullable WorkflowError error;
     @Nullable Stored output;
     List<Waiting> waiting = List.of();
+    /** The claim on the message that this node handles. Null if it handles none. */
+    @Nullable Claim claim;
     List<byte[]> parts = List.of(new byte[0]);
     private @Nullable Journal journal;
 

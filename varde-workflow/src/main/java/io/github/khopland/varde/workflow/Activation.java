@@ -123,7 +123,7 @@ final class Activation<I, O> {
     private List<NewRun> children = new ArrayList<>();
     private List<Message> messages = new ArrayList<>();
     private List<TaskDraft<?>> pushes = new ArrayList<>();
-    private List<Long> received = new ArrayList<>();
+    private List<RunRow.Waiting> received = new ArrayList<>();
     /** Whether the row must be written though the journal has nothing new. */
     private boolean touched;
     /** How many times the run was to be saved, and the last of them that succeeded. */
@@ -209,7 +209,7 @@ final class Activation<I, O> {
                 // This message waits too if the node has lost its lease. It must stay: it is what wakes the run after a failure
                 if (other.task() != messageId) {
                     Journal.decode(other.payload()).forEach(entry -> receive(other.task(), entry));
-                    received.add(other.task());
+                    received.add(other);
                 }
             }
             boolean early = row.startsAt != null && now().isBefore(row.startsAt);

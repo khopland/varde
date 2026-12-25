@@ -4,6 +4,7 @@ import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.engine.ExtensionStore;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +39,7 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
         for (RunRow run : runs) {
             Task<byte[]> task = messages.get(run.id);
             if (task != null) {
+                run.claim = task.findContext(ExtensionStore.Claim.class).orElse(null);
                 activations.add(() -> decisions.put(task.id(), activate(engine, batch, run, task)));
             }
         }

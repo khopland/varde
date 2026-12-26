@@ -48,7 +48,7 @@ class SchemaCompatibilityTest {
         try (Varde varde = varde(true)) {
             assertThatThrownBy(varde::start).isInstanceOf(VardeSetupException.class)
                 .hasMessage("A newer version of varde-core has changed the tables in the schema \"varde\" (script 900), and this version, "
-                    + "which knows them up to script 7, can't work with them. Upgrade this application.");
+                    + "which knows them up to script 6, can't work with them. Upgrade this application.");
             assertThat(varde.isRunning()).isFalse();
         }
     }
@@ -68,8 +68,7 @@ class SchemaCompatibilityTest {
     void saysWhichScriptsHaveNotRun() throws SQLException {
         try (Varde varde = varde(false)) {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
-                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql, V006__varde_topic_concurrency.sql, "
-                    + "V007__varde_topic_aliases.sql.");
+                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql, V006__varde_topics.sql.");
                 assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
             });
 

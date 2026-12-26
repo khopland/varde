@@ -15,6 +15,7 @@ import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.engine.Debugger;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
@@ -104,13 +105,16 @@ public class VardeAutoConfiguration {
         ObjectProvider<VardeConfigurer> configurers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
-        boolean devToolsFast = properties.getDevtools().isFastLifecycle()
-            && ClassUtils.isPresent(VardeUiAutoConfiguration.DEVTOOLS_CLASS, resourceLoader.getClassLoader());
-        LifecycleTimings timings = resolveTimings(properties, environment, devToolsFast);
+        boolean devTools = ClassUtils.isPresent(VardeUiAutoConfiguration.DEVTOOLS_CLASS, resourceLoader.getClassLoader());
+        // DevTools is left out of a packaged application, so with it a debug port is not one of production
+        boolean debugging = properties.getDebugging() != null ? properties.getDebugging()
+            : Debugger.startedThisJvm() || (devTools && Debugger.isPossible());
+        LifecycleTimings timings =
+            resolveTimings(properties, environment, devTools && properties.getDevtools().isFastLifecycle(), debugging);
         if (timings.devToolsApplied()) {
             log.info("Spring Boot DevTools detected: using fast local lifecycle defaults "
-                    + "(shutdown-drain-timeout={}, node-lease={}, heartbeat-interval={})",
-                timings.shutdownDrainTimeout(), timings.nodeLease(), timings.heartbeatInterval());
+                    + "(shutdown-drain-timeout={}, node-lease={}, heartbeat-interval={})", timings.shutdownDrainTimeout(),
+                timings.nodeLease() != null ? timings.nodeLease() : Debugger.NODE_LEASE, timings.heartbeatInterval());
         }
         Varde.Builder builder = Varde.builder(dataSource)
             .migrateSchema(properties.isMigrateSchema())
@@ -121,7 +125,7 @@ public class VardeAutoConfiguration {
             .processingEnabled(!properties.producerOnly())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())
             .heartbeatInterval(timings.heartbeatInterval())
-            .nodeLease(timings.nodeLease())
+            .debugging(debugging)
             .nodeRetention(properties.getNodeRetention())
             .batchRetention(properties.getBatchRetention())
             .adminHistoryRetention(properties.getAdminHistoryRetention())
@@ -129,6 +133,9 @@ public class VardeAutoConfiguration {
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
 
+        if (timings.nodeLease() != null) {
+            builder.nodeLease(timings.nodeLease());
+        }
         if (properties.getMaxDbInFlight() != null) {
             builder.maxDbInFlight(properties.getMaxDbInFlight());
         }
@@ -220,19 +227,24 @@ public class VardeAutoConfiguration {
         return new VardeCommitTransaction(dataSource);
     }
 
+    /** The node lease is null if it is up to the engine, since the JVM is being debugged. */
     record LifecycleTimings(
         Duration shutdownDrainTimeout,
         Duration heartbeatInterval,
-        Duration nodeLease,
+        @Nullable Duration nodeLease,
         boolean devToolsApplied
     ) {}
 
-    static LifecycleTimings resolveTimings(VardeProperties properties, Environment environment, boolean devToolsFast) {
+    static LifecycleTimings resolveTimings(
+        VardeProperties properties, Environment environment, boolean devToolsFast, boolean debugging
+    ) {
+        boolean ownLease = environment.containsProperty("varde.node-lease")
+            || !properties.getNodeLease().equals(new VardeProperties().getNodeLease());
         if (!devToolsFast) {
             return new LifecycleTimings(
                 properties.getShutdownDrainTimeout(),
                 properties.getHeartbeatInterval(),
-                properties.getNodeLease(),
+                ownLease || !debugging ? properties.getNodeLease() : null,
                 false
             );
         }
@@ -248,8 +260,9 @@ public class VardeAutoConfiguration {
             applied = true;
         }
         Duration lease = properties.getNodeLease();
-        if (!environment.containsProperty("varde.node-lease")
-                && DEVTOOLS_NODE_LEASE.compareTo(heartbeat.multipliedBy(2)) >= 0) {
+        if (!ownLease && debugging) {
+            lease = null;
+        } else if (!ownLease && DEVTOOLS_NODE_LEASE.compareTo(heartbeat.multipliedBy(2)) >= 0) {
             lease = DEVTOOLS_NODE_LEASE;
             applied = true;
         }

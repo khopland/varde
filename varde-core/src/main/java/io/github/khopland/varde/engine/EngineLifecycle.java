@@ -17,6 +17,7 @@ import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
@@ -166,6 +167,12 @@ final class EngineLifecycle {
             if (VardeEngine.log.isInfoEnabled()) {
                 VardeEngine.log.info("{}", new StartSummary(engine).text());
             }
+            if (engine.config.debugging() && engine.config.processingEnabled()) {
+                VardeEngine.log.info("This JVM is being debugged, so handlers may wait at a breakpoint: this node keeps its tasks for {} "
+                    + "without a heartbeat, and handlers may run for {}. Limits that you set yourself still apply. "
+                    + "varde.debugging=false, or Varde.Builder.debugging(false), turns this off",
+                    FailureLog.format(engine.config.nodeLease()), FailureLog.format(Debugger.DEADLINE));
+            }
             if (engine.config.processingEnabled()) { // the nodes that run tasks say so, and may just be on their way up
                 engine.unhandled.warn(false);
             }
@@ -237,6 +244,7 @@ final class EngineLifecycle {
         var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
         long flushMs = FailureLog.INTERVAL.toMillis();
         var _ = timers.scheduleWithFixedDelay(engine.failures::flush, flushMs, flushMs, TimeUnit.MILLISECONDS);
+        engine.killedNodes.takeOver();
         housekeeper = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::loop);
         List<TopicWorker<?>> workers = new ArrayList<>();
         for (String topic : workerTopics.keySet()) {
@@ -395,8 +403,17 @@ final class EngineLifecycle {
         Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
         pending.values().forEach(topic -> resolved.put(topic.name(), resolveOptions(topic)));
         for (TopicExtension extension : engine.config.extensions()) {
-            extension.onBeforeStart(topic -> add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic")),
-                "the extension " + extension.name()));
+            extension.onBeforeStart(new InternalTopicRegistrar() {
+                @Override
+                public void register(InternalTopic<?> topic) {
+                    add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic")), "the extension " + extension.name());
+                }
+
+                @Override
+                public Duration defaultDeadline(Duration usual) {
+                    return engine.config.debugging() ? Debugger.DEADLINE : usual;
+                }
+            });
         }
         engine.config.topicOverrides().forEach((name, overrides) -> {
             InternalTopic<?> topic = resolved.get(name);
@@ -434,14 +451,24 @@ final class EngineLifecycle {
     private InternalTopic<?> resolveOptions(InternalTopic<?> topic) {
         Retention retention = engine.config.defaultRetention();
         TopicOptions options = topic.options();
+        boolean debugging = engine.config.debugging();
         if (topic.configurer() != null) {
             TopicOptions.Builder builder = TopicOptions.builder().retention(retention);
+            if (debugging) {
+                builder.batchDeadline(Debugger.DEADLINE);
+            }
             engine.config.defaultTopicOptions().accept(builder);
             topic.configurer().accept(builder);
             return topic.withOptions(builder.build());
         }
-        return options != null && options.retention() == Retention.defaults()
-            ? topic.withOptions(options.toBuilder().retention(retention).build()) : topic;
+        if (options == null) {
+            return topic;
+        }
+        boolean ownRetention = options.retention() != Retention.defaults();
+        boolean ownDeadline = !debugging || !options.batchDeadline().equals(TopicOptions.DEFAULT_BATCH_DEADLINE);
+        return ownRetention && ownDeadline ? topic : topic.withOptions(options.toBuilder()
+            .retention(ownRetention ? options.retention() : retention)
+            .batchDeadline(ownDeadline ? options.batchDeadline() : Debugger.DEADLINE).build());
     }
 
     private static boolean matches(Collection<Pattern> patterns, String topic) {

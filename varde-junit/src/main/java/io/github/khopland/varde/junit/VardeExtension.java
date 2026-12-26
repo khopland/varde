@@ -15,6 +15,7 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.Debugger;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
@@ -96,8 +97,10 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
             .migrateSchema(migrate)
             .clockOffsetSupplier(clock)
             .defaultRetention(Retention.allOutcomes(Duration.ofDays(7)))
-            .heartbeatInterval(Duration.ofMillis(200))
-            .nodeLease(Duration.ofSeconds(2));
+            .heartbeatInterval(Duration.ofMillis(200));
+        if (!Debugger.startedThisJvm()) { // or else a test that stops at a breakpoint would lose its task
+            builder.nodeLease(Duration.ofSeconds(2));
+        }
         for (Consumer<Varde.Builder> c : customizers) {
             c.accept(builder);
         }

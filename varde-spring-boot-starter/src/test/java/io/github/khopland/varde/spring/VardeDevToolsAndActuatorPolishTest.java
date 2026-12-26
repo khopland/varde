@@ -97,21 +97,37 @@ class VardeDevToolsAndActuatorPolishTest {
         VardeProperties props = new VardeProperties();
         MockEnvironment empty = new MockEnvironment();
 
-        var fast = VardeAutoConfiguration.resolveTimings(props, empty, true);
+        var fast = VardeAutoConfiguration.resolveTimings(props, empty, true, false);
         assertThat(fast.devToolsApplied()).isTrue();
         assertThat(fast.shutdownDrainTimeout()).isEqualTo(Duration.ofSeconds(2));
         assertThat(fast.heartbeatInterval()).isEqualTo(Duration.ofSeconds(2));
         assertThat(fast.nodeLease()).isEqualTo(Duration.ofSeconds(6));
 
-        var disabled = VardeAutoConfiguration.resolveTimings(props, empty, false);
+        var disabled = VardeAutoConfiguration.resolveTimings(props, empty, false, false);
         assertThat(disabled.devToolsApplied()).isFalse();
         assertThat(disabled.shutdownDrainTimeout()).isEqualTo(Duration.ofSeconds(30));
 
         props.setShutdownDrainTimeout(Duration.ofSeconds(15));
         MockEnvironment custom = new MockEnvironment().withProperty("varde.shutdown-drain-timeout", "15s");
-        var partial = VardeAutoConfiguration.resolveTimings(props, custom, true);
+        var partial = VardeAutoConfiguration.resolveTimings(props, custom, true, false);
         assertThat(partial.shutdownDrainTimeout()).isEqualTo(Duration.ofSeconds(15));
         assertThat(partial.nodeLease()).isEqualTo(Duration.ofSeconds(6));
+    }
+
+    @Test
+    void aDebuggedApplicationLeavesTheLeaseToTheEngineUnlessItIsSet() {
+        MockEnvironment empty = new MockEnvironment();
+        var debugged = VardeAutoConfiguration.resolveTimings(new VardeProperties(), empty, true, true);
+        assertThat(debugged.nodeLease()).isNull();
+        assertThat(debugged.shutdownDrainTimeout()).isEqualTo(Duration.ofSeconds(2));
+        assertThat(VardeAutoConfiguration.resolveTimings(new VardeProperties(), empty, false, true).nodeLease()).isNull();
+
+        VardeProperties props = new VardeProperties();
+        props.setNodeLease(Duration.ofSeconds(20));
+        assertThat(VardeAutoConfiguration.resolveTimings(props, empty, true, true).nodeLease()).isEqualTo(Duration.ofSeconds(20));
+        MockEnvironment asTheDefault = new MockEnvironment().withProperty("varde.node-lease", "30s");
+        assertThat(VardeAutoConfiguration.resolveTimings(new VardeProperties(), asTheDefault, false, true).nodeLease())
+            .isEqualTo(Duration.ofSeconds(30));
     }
 
     @Test

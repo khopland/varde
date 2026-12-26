@@ -7,6 +7,11 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
+  the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
+  When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
+  breakpoint, the next start on the same machine takes its tasks over at once. What you have set yourself still applies, and
+  `varde.debugging=false` or `Varde.Builder.debugging(false)` turns it off. See [tasks](docs/tasks.md#breakpoints).
 - `varde-core`, `varde-spring-boot-starter`: **Spring Boot DX Bundle**.
   - **Zero-boilerplate `@VardeTask` & `TopicRef<T>`**: declare topics directly on `@VardeTask` methods without a
     `TopicSpec` interface (`@VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)`

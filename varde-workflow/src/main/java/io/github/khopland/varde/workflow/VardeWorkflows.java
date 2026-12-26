@@ -161,12 +161,12 @@ public final class VardeWorkflows extends WorkflowOperations implements Consumer
             synchronized (VardeWorkflows.this) {
                 frozen = true;
             }
-            definitions.values().forEach(definition -> registrar.register(topic(definition)));
+            definitions.values().forEach(definition -> registrar.register(topic(registrar, definition)));
         }
 
-        private <I, O> InternalTopic<byte[]> topic(WorkflowDefinition<I, O> definition) {
+        private <I, O> InternalTopic<byte[]> topic(InternalTopicRegistrar registrar, WorkflowDefinition<I, O> definition) {
             return InternalTopic.batch(WorkflowDefinition.topic(definition.name()), TypeRef.of(byte[].class),
-                definition.topicOptions(), new WorkflowDriver<>(definition, VardeWorkflows.this::engine));
+                definition.topicOptions(registrar), new WorkflowDriver<>(definition, VardeWorkflows.this::engine));
         }
 
         @Override

@@ -1,7 +1,10 @@
 package io.github.khopland.varde.spring.test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import io.github.khopland.varde.engine.Debugger;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -40,12 +43,15 @@ final class VardeTestContextCustomizerFactory implements ContextCustomizerFactor
         @Override
         public void customizeContext(ConfigurableApplicationContext context, MergedContextConfiguration mergedConfig) {
             ConfigurableEnvironment env = context.getEnvironment();
-            MapPropertySource defaults = new MapPropertySource(PROPERTY_SOURCE_NAME, Map.of(
+            Map<String, Object> properties = new HashMap<>(Map.of(
                 EMBEDDED_POSTGRES_PROPERTY, Boolean.toString(embeddedPostgres),
                 PROCESSING_PROPERTY, processing.name(),
-                "varde.heartbeat-interval", "200ms",
-                "varde.node-lease", "2s"
+                "varde.heartbeat-interval", "200ms"
             ));
+            if (!Debugger.startedThisJvm()) { // or else a test that stops at a breakpoint would lose its task
+                properties.put("varde.node-lease", "2s");
+            }
+            MapPropertySource defaults = new MapPropertySource(PROPERTY_SOURCE_NAME, properties);
             MutablePropertySources sources = env.getPropertySources();
             if (sources.contains(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)) {
                 sources.addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, defaults);

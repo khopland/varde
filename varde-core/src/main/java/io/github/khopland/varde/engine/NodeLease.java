@@ -58,7 +58,7 @@ final class NodeLease {
     /** A node that runs no tasks has no lease to lose; it gets id 0. */
     void register(boolean processes) {
         long start = clock.nanoTime();
-        long registered = 0;
+        Registered registered = null;
         if (processes) {
             registered = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
                 .set("name", engine.config.nodeName())
@@ -66,15 +66,20 @@ final class NodeLease {
                 .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
                     engine.databaseClock.told(Db.time(rs, "server_time"), start);
                     server = Db.time(rs, "server_started");
-                    return rs.getLong("id");
+                    return new Registered(rs.getLong("id"), Db.time(rs, "started_at"));
                 })).getFirst();
         } else {
             readClock();
         }
         renewed(start); // first, or the new id would be fenced for the silence of the old one
-        id = registered;
+        id = registered != null ? registered.id : 0;
         fenced = false;
+        if (registered != null && engine.config.debugging()) {
+            engine.killedNodes.remember(registered.id, registered.startedAt);
+        }
     }
+
+    private record Registered(long id, Instant startedAt) {}
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
     private void readClock() {
@@ -306,6 +311,7 @@ final class NodeLease {
                     engine.db.sql(STOP).set("node", id).update(conn);
                     return engine.tasks.settleNodeless(conn, id);
                 }));
+                engine.killedNodes.forget();
             }
         } finally {
             healthy = false;

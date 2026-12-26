@@ -188,3 +188,6 @@ source.
   `Varde.builder(ds).listenUrl(url)`, to the JDBC URL of Postgres itself: each node opens one connection there. Without it, a
   node logs a warning and finds what other nodes push by polling, every `poll-interval`. You need PgBouncer 1.21 or later
   with `max_prepared_statements` set. On older versions, set `prepareThreshold=0`.
+- If you set HikariCP's `initializationFailTimeout` to a negative number, so that the application starts without a database, also
+  set its `transactionIsolation` to `TRANSACTION_READ_COMMITTED`. HikariCP 7.1 otherwise asks the first connection for the
+  level, and if the database goes away just then, the pool gets no connection until the application restarts.

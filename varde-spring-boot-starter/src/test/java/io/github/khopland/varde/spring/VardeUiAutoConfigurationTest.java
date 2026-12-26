@@ -17,8 +17,15 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Verifies embedded Spring MVC dashboard auto-configuration, DevTools-based auto-enable / mode defaults,
@@ -87,6 +94,23 @@ class VardeUiAutoConfigurationTest {
                 assertThat(ctx).doesNotHaveBean(VardeUiController.class);
             });
     }
+
+    /** Asks Spring MVC, which has rules of its own for what is a controller. */
+    @Test
+    void springMvcSendsTheDashboardItsRequests() {
+        webRunner()
+            .withUserConfiguration(Mvc.class)
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.mode=dev", "varde.ui.path=/admin/queue")
+            .run(ctx -> {
+                MockMvc mvc = MockMvcBuilders.webAppContextSetup(ctx).build();
+                mvc.perform(get("/admin/queue/api/capabilities")).andExpect(status().isOk()).andExpect(jsonPath("$.user").value("dev"));
+                mvc.perform(post("/admin/queue/api/topics/none/resume")).andExpect(status().isForbidden()); // no CSRF header
+                mvc.perform(get("/varde/api/capabilities")).andExpect(status().isNotFound());
+            });
+    }
+
+    @EnableWebMvc // no @Configuration, or the applications of other tests would find it
+    static class Mvc {}
 
     @Test
     void protectedModeFailsFastWithoutAuthPackageOrResolver() {

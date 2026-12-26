@@ -127,4 +127,5 @@ export const fixturesClient: ApiClient = {
     fixtures.mutateFixtureSchedulePause(name, false);
     return { ok: true };
   },
+  runScheduleNow: async (name) => ({ fired: fixtures.mutateFixtureScheduleRun(name) }),
 };

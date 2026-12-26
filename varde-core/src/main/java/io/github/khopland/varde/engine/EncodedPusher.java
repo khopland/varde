@@ -7,11 +7,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 /** For Varde's own modules: queues tasks whose payload is encoded already, on the caller's connection. */
 public final class EncodedPusher {
+
+    /** In {@code system_meta}: the time in its schedule that a task is for. */
+    static final String SCHEDULED_FOR = "scheduled_for";
 
     private final Db db;
     private final TopicStore topics;
@@ -28,12 +32,13 @@ public final class EncodedPusher {
         return db.now(conn);
     }
 
-    /** Pushes with {@link Insertion#COALESCE}. */
+    /** Pushes the task of a schedule for the time {@code scheduledFor}, with {@link Insertion#COALESCE}. */
     public void coalesce(
-        Connection conn, String topic, String identifier, String contentType, byte @Nullable [] payload, @Nullable String headersJson
+        Connection conn, String topic, String identifier, String contentType, byte @Nullable [] payload,
+        @Nullable String headersJson, Instant scheduledFor
     ) throws SQLException {
         tasks.push(conn, topics.idOf(conn, topic, null), List.of(new EncodedPush(identifier, contentType, payload, headersJson,
-            null, Insertion.COALESCE, (short) 0, null, null, null, null, null, null, null, false, null, null, false)), true,
+            HeadersJson.encode(Map.of(SCHEDULED_FOR, scheduledFor.toString())), Insertion.COALESCE, (short) 0, null, null, null, null, null, null, null, false, null, null, false)), true,
             new ArrayList<>());
     }
 }

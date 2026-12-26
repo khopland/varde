@@ -908,6 +908,12 @@ export function mutateFixtureSchedulePause(name: string, paused: boolean): void 
   if (sched) sched.paused = paused;
 }
 
+export function mutateFixtureScheduleRun(name: string): boolean {
+  const sched = fixtureSchedules.find((s) => s.name === name);
+  if (sched) sched.lastRunAt = iso(0);
+  return sched !== undefined;
+}
+
 export function previewFixtureBulk(
   action: BulkAction,
   params: { topic?: string; state?: string },

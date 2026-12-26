@@ -27,11 +27,13 @@ class VardeSchedulerControlsTest {
     interface CtrlTicksTopic extends TopicSpec<String> {}
 
     private final List<String> received = new CopyOnWriteArrayList<>();
+    private final List<Instant> scheduledFor = new CopyOnWriteArrayList<>();
 
     private final class CtrlTicksHandler implements CtrlTicksTopic, TopicHandler<String> {
         @Override
         public Decision handle(Task<String> task) {
             received.add(task.payload());
+            scheduledFor.add(task.scheduledFor());
             return Decision.success();
         }
     }
@@ -96,6 +98,7 @@ class VardeSchedulerControlsTest {
 
         ext.tester().drain(CtrlTicksTopic.class);
         assertThat(received).containsExactly("A");
+        assertThat(scheduledFor).containsExactly(afterTrigger.lastFiredAt());
 
         assertThat(scheduler.resume("alpha")).isTrue();
         assertThat(scheduler.resume("alpha")).isFalse(); // already resumed

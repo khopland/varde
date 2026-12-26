@@ -12,8 +12,13 @@ import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -111,6 +116,51 @@ final class UiOperationsTest {
             assertThat(post("schedules/night%2Bshift/resume")).isEqualTo("{\"resumed\":true}");
             assertThat(scheduler.find("night+shift").orElseThrow().paused()).isFalse();
             assertThat(post("schedules/unknown/pause")).isEqualTo("{\"paused\":false}");
+        }
+    }
+
+    /** The dashboard does it with SQL of its own, so it has to leave what the scheduler would. */
+    @Test
+    void runsAScheduleNowAlsoWhilePaused() throws Exception {
+        try (VardeScheduler scheduler = new VardeScheduler(
+                 ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset)) {
+            scheduler.register(RecurringSchedule.fixedRate("night+shift", Mail.class, "x", "ok", Duration.ofHours(1))
+                .withHeaders(Map.of("tenant", "acme")));
+            scheduler.pause("night+shift");
+            Instant next = scheduler.find("night+shift").orElseThrow().nextFireAt();
+
+            assertThat(post("schedules/night%2Bshift/run-now")).isEqualTo("{\"fired\":true}");
+            var byDashboard = pushedTask();
+            var after = scheduler.find("night+shift").orElseThrow();
+            assertThat(after.nextFireAt()).isEqualTo(next);
+            assertThat(after.paused()).isTrue();
+            assertThat(byDashboard).containsEntry("scheduled_for", after.lastFiredAt().toString());
+
+            assertThat(scheduler.triggerNow("night+shift")).isTrue();
+            var byScheduler = pushedTask();
+            byDashboard.remove("scheduled_for");
+            byScheduler.remove("scheduled_for");
+            assertThat(byDashboard).isEqualTo(byScheduler).containsEntry("payload", "ok");
+            assertThat(post("schedules/unknown/run-now")).isEqualTo("{\"fired\":false}");
+        }
+    }
+
+    /** The one queued task, which it removes. */
+    private Map<String, String> pushedTask() throws SQLException {
+        try (Connection conn = ext.dataSource().getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("""
+                 DELETE FROM varde.run_queue
+                 RETURNING identifier, content_type, convert_from(payload, 'UTF8') AS payload, headers::text AS headers,
+                           coalescable::text AS coalescable, system_meta ->> 'scheduled_for' AS scheduled_for
+                 """)) {
+            assertThat(rs.next()).isTrue();
+            Map<String, String> row = new HashMap<>();
+            for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                row.put(rs.getMetaData().getColumnName(i), rs.getString(i));
+            }
+            assertThat(rs.next()).isFalse();
+            return row;
         }
     }
 

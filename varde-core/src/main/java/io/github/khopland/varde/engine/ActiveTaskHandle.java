@@ -180,6 +180,12 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     @Override
+    public @Nullable Instant scheduledFor() {
+        String time = row.systemMeta().get(EncodedPusher.SCHEDULED_FOR);
+        return time != null ? Instant.parse(time) : null;
+    }
+
+    @Override
     public String idempotencyKey() {
         String firstRun = row.systemMeta().get("first_run");
         return firstRun != null ? topic() + ":" + firstRun : Task.super.idempotencyKey();

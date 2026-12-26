@@ -407,6 +407,19 @@ daylight-saving change fires once after the change. When clocks go back, a time 
 task is still waiting, the new one merges into it. A schedule that was paused skips the times it missed and fires at its
 next regular one after it is resumed. Without Spring, create a `VardeScheduler`.
 
+`task.scheduledFor()` is the time that a task is for, which a report for a certain day should go by instead of the clock:
+
+```java
+Instant due = task.scheduledFor(); // 03:00, also when the task runs at 03:07, or is retried or revived the day after
+LocalDate day = due.atZone(ZoneId.of("Europe/Oslo")).toLocalDate().minusDays(1);
+```
+
+When one task makes up for times that were missed, it is the first of them. When a schedule fires while its last task is
+still waiting, the task that they merge into is for the later time. It is null for a task that no schedule pushed.
+
+**Run now** in the [dashboard](operations.md#dashboard-varde-ui) and `VardeScheduler.triggerNow(name)` push a schedule's task at
+once, also while the schedule is paused. Its next time stays as it is, and the task is for the time it was pushed.
+
 ## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
 
 The first three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with

@@ -75,6 +75,11 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public @Nullable Instant scheduledFor() {
+        return delegate().scheduledFor();
+    }
+
+    @Override
     public int claimToken() {
         return delegate().claimToken();
     }

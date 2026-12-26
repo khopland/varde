@@ -1011,6 +1011,9 @@ export const httpClient = {
     await request(`/api/schedules/${encodeURIComponent(name)}/resume`, 'POST');
     return { ok: true };
   },
+
+  runScheduleNow: (name: string): Promise<{ fired: boolean }> =>
+    request<{ fired: boolean }>(`/api/schedules/${encodeURIComponent(name)}/run-now`, 'POST'),
 };
 
 export type ApiClient = typeof httpClient;

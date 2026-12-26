@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -1054,6 +1055,19 @@ public final class VardeTester implements AutoCloseable {
             throw new IllegalStateException("This VardeTester has no movable clock attached");
         }
         moveClock(advancer, delta);
+    }
+
+    /**
+     * Moves the simulated DB clock to {@code target} (forward or backward), then runs housekeeping and wakes workers.
+     *
+     * @throws IllegalStateException if this tester has no movable clock attached
+     */
+    public void setClock(Instant target) {
+        Objects.requireNonNull(target, "target");
+        Duration delta = Duration.between(primaryEngine().testHooks().now(), target);
+        if (!delta.isZero()) {
+            advanceClock(delta);
+        }
     }
 
     private void moveClock(Consumer<Duration> advancer, Duration delta) {

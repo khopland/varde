@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.SqlSchema;
 
@@ -101,9 +102,11 @@ public final class VardeUi implements AutoCloseable {
     }
 
     private VardeUi(Builder b) {
+        UiEndpoint workflowsEndpoint = b.workflows == null ? null
+            : new FlowsUiHandler(b.workflows, b.reproRedactor, b.allowUnredactedRepro);
         UiEndpoint tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
-            b.workflows != null, b.feeds != null);
-        this.endpoints = Stream.of(b.workflows, b.feeds, tasks).filter(Objects::nonNull).toList();
+            workflowsEndpoint != null, b.feeds != null, b.reproRedactor, b.allowUnredactedRepro);
+        this.endpoints = Stream.of(workflowsEndpoint, b.feeds, tasks).filter(Objects::nonNull).toList();
         this.basePath = b.basePath;
         this.requestTimeout = b.requestTimeout;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -350,11 +353,13 @@ public final class VardeUi implements AutoCloseable {
     public static final class Builder {
         private final Varde varde;
         private final DataSource dataSource;
-        private @Nullable UiEndpoint workflows;
+        private io.github.khopland.varde.workflow.@Nullable VardeWorkflows workflows;
         private @Nullable UiEndpoint feeds;
         private String basePath = "";
         private int maxConcurrentRequests = 8;
         private Duration requestTimeout = Duration.ofSeconds(30);
+        private ReproRedactor reproRedactor = ReproRedactor.defaults();
+        private boolean allowUnredactedRepro;
 
         private Builder(Varde varde, DataSource dataSource) {
             this.varde = Objects.requireNonNull(varde, "varde");
@@ -389,8 +394,19 @@ public final class VardeUi implements AutoCloseable {
 
         /** Shows the runs of {@code workflows} and lets operators change them. Without this the dashboard has no workflows. */
         public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
-            Objects.requireNonNull(workflows, "workflows");
-            this.workflows = new FlowsUiHandler(workflows);
+            this.workflows = Objects.requireNonNull(workflows, "workflows");
+            return this;
+        }
+
+        /** Sets the PII/secret redactor used by {@code /repro} export endpoints (defaults to {@link ReproRedactor#defaults()}). */
+        public Builder reproRedactor(ReproRedactor redactor) {
+            this.reproRedactor = Objects.requireNonNull(redactor, "redactor");
+            return this;
+        }
+
+        /** Allows callers with {@link UiUser#seesPayloads()} to request {@code ?redact=none} on {@code /repro} exports. */
+        public Builder allowUnredactedRepro(boolean allow) {
+            this.allowUnredactedRepro = allow;
             return this;
         }
 

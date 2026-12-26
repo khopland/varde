@@ -12,13 +12,25 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
+import io.github.khopland.varde.ReproJson;
+import io.github.khopland.varde.ReproOptions;
+import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.workflow.ReplayResult;
 import io.github.khopland.varde.workflow.RunSnapshot;
 import io.github.khopland.varde.workflow.RunStatus;
 import io.github.khopland.varde.workflow.SignalDelivery;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowAdmin;
+import io.github.khopland.varde.workflow.WorkflowAdmin.ForkOptions;
+import io.github.khopland.varde.workflow.WorkflowAdmin.ForkPreview;
+import io.github.khopland.varde.workflow.WorkflowAdmin.ForkResult;
+import io.github.khopland.varde.workflow.WorkflowAdmin.PatchOptions;
+import io.github.khopland.varde.workflow.WorkflowAdmin.PatchResult;
+import io.github.khopland.varde.workflow.WorkflowAdmin.PatchedValue;
+import io.github.khopland.varde.workflow.WorkflowAdmin.RevisionConflictException;
+import io.github.khopland.varde.workflow.WorkflowAdmin.RewindCompensationPolicy;
 import io.github.khopland.varde.workflow.WorkflowError;
+import java.util.LinkedHashMap;
 
 import org.jspecify.annotations.Nullable;
 
@@ -30,12 +42,17 @@ final class FlowsUiHandler implements UiEndpoint {
     private static final int MAX_PAYLOAD_PREVIEW_BYTES = 16 * 1024;
     private static final String RUNS = "/api/flows/runs";
     private static final String SNAPSHOT = "/snapshot";
+    private static final String REPRO = "/repro";
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final VardeWorkflows flows;
+    private final ReproRedactor reproRedactor;
+    private final boolean allowUnredactedRepro;
 
-    FlowsUiHandler(VardeWorkflows flows) {
+    FlowsUiHandler(VardeWorkflows flows, ReproRedactor reproRedactor, boolean allowUnredactedRepro) {
         this.flows = flows;
+        this.reproRedactor = reproRedactor;
+        this.allowUnredactedRepro = allowUnredactedRepro;
     }
 
     private WorkflowAdmin admin() {
@@ -61,17 +78,42 @@ final class FlowsUiHandler implements UiEndpoint {
         }
         String rest = call.path().substring(RUNS.length() + 1);
         int slash = rest.indexOf('/');
-        if (slash >= 0 && !rest.substring(slash).equals(SNAPSHOT)) {
+        String suffix = slash < 0 ? "" : rest.substring(slash);
+        if (slash >= 0 && !SNAPSHOT.equals(suffix) && !REPRO.equals(suffix)) {
             return null;
         }
         UUID runId = parseUuid(slash < 0 ? rest : rest.substring(0, slash));
         if (runId == null) {
             return UiAnswer.error(400, "bad run id");
         }
-        if (slash >= 0) {
+        if (SNAPSHOT.equals(suffix)) {
             return snapshot(runId, call.user());
         }
+        if (REPRO.equals(suffix)) {
+            return repro(runId, call);
+        }
         return detail(runId, call.user().seesPayloads()).map(run -> UiAnswer.ok(UiJson.write(run))).orElse(UiAnswer.NOT_FOUND);
+    }
+
+    private UiAnswer repro(UUID runId, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        boolean unredacted = "none".equalsIgnoreCase(call.param("redact"));
+        if (unredacted && !allowUnredactedRepro) {
+            return UiAnswer.error(403, "unredacted_repro_disabled");
+        }
+        ReproOptions options = unredacted
+            ? ReproOptions.unredacted()
+            : ReproOptions.defaults().withRedactor(reproRedactor);
+        return admin().exportRepro(runId, options)
+            .map(bundle -> UiAnswer.ok(UiJson.write(new TasksUiHandler.ReproExportDto(
+                bundle.suggestedFileName(),
+                bundle.redaction().profile(),
+                bundle.redaction().redactedPaths(),
+                bundle.toJson()
+            ))))
+            .orElse(UiAnswer.NOT_FOUND);
     }
 
     /** The run's input and journal as text, for a test of new code: payloads, so only for those who may see them. */
@@ -156,14 +198,120 @@ final class FlowsUiHandler implements UiEndpoint {
                     yield step == null ? UiAnswer.error(400, "step is required") : updated(admin.resetToStep(runId, step));
                 }
                 case "signal" -> signal(admin, runId, call);
+                case "fork/preview" -> previewFork(admin, runId, call);
+                case "fork" -> forkRun(admin.by(call.user().name()), runId, call);
+                case "patch-resume" -> patchResume(admin.by(call.user().name()), runId, call);
                 default -> null;
             };
+        } catch (RevisionConflictException e) {
+            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "revision_conflict"));
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_request"));
         } catch (IllegalStateException e) {
-            if (!(e.getCause() instanceof SQLException sql) || !UNIQUE_VIOLATION.equals(sql.getSQLState())) {
-                throw e;
+            if (e.getCause() instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) {
+                return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "business_key_in_use"));
             }
-            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "business_key_in_use"));
+            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "conflict"));
         }
+    }
+
+    private static UiAnswer previewFork(WorkflowAdmin admin, UUID runId, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        ParsedTimeTravel req = parseTimeTravelRequest(call.body());
+        ForkPreview preview = req.inPlace()
+            ? admin.previewPatch(runId, req.toPatchOptions())
+            : admin.previewFork(runId, req.toForkOptions());
+        return UiAnswer.ok(UiJson.write(preview));
+    }
+
+    private static UiAnswer forkRun(WorkflowAdmin admin, UUID runId, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        ParsedTimeTravel req = parseTimeTravelRequest(call.body());
+        ForkResult result = admin.forkFromStep(runId, req.toForkOptions());
+        return UiAnswer.ok(UiJson.write(result));
+    }
+
+    private static UiAnswer patchResume(WorkflowAdmin admin, UUID runId, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        ParsedTimeTravel req = parseTimeTravelRequest(call.body());
+        PatchResult result = admin.patchAndResume(runId, req.toPatchOptions());
+        return UiAnswer.ok(UiJson.write(result));
+    }
+
+    private record ParsedTimeTravel(
+        boolean inPlace,
+        @Nullable String newBusinessKey,
+        @Nullable String rewindToStep,
+        Map<String, PatchedValue> stepOverrides,
+        @Nullable PatchedValue inputOverride,
+        boolean includeOpenSignals,
+        @Nullable Long expectedRevision,
+        RewindCompensationPolicy compensationPolicy,
+        @Nullable String reason
+    ) {
+        ForkOptions toForkOptions() {
+            return new ForkOptions(newBusinessKey, rewindToStep, stepOverrides, inputOverride,
+                includeOpenSignals, expectedRevision, compensationPolicy, reason);
+        }
+
+        PatchOptions toPatchOptions() {
+            return new PatchOptions(rewindToStep, stepOverrides, inputOverride,
+                includeOpenSignals, expectedRevision, compensationPolicy, reason);
+        }
+    }
+
+    private static ParsedTimeTravel parseTimeTravelRequest(@Nullable String body) {
+        if (body == null || body.isBlank()) {
+            return new ParsedTimeTravel(false, null, null, Map.of(), null, true, null,
+                RewindCompensationPolicy.REJECT, null);
+        }
+        ReproJson.Obj obj = ReproJson.parse(body).asObj();
+        boolean inPlace = obj.boolOrFalse("inPlace");
+        String newBusinessKey = obj.stringOrNull("newBusinessKey");
+        String rewindToStep = obj.stringOrNull("rewindToStep");
+        ReproJson.Value incSignals = obj.get("includeOpenSignals");
+        boolean includeOpenSignals = incSignals == null || incSignals instanceof ReproJson.Null || incSignals.asBool();
+        Long expectedRevision = obj.longOrNull("expectedRevision");
+        String policyRaw = obj.stringOrNull("compensationPolicy");
+        RewindCompensationPolicy policy = policyRaw == null ? RewindCompensationPolicy.REJECT
+            : RewindCompensationPolicy.valueOf(policyRaw.toUpperCase(Locale.ROOT));
+        String reason = obj.stringOrNull("reason");
+        Map<String, PatchedValue> overrides = new LinkedHashMap<>();
+        ReproJson.Obj overridesObj = obj.objOrNull("stepOverrides");
+        if (overridesObj != null) {
+            overridesObj.fields().forEach((step, val) -> overrides.put(step, parsePatchedValue(val)));
+        }
+        ReproJson.Value inputVal = obj.get("inputOverride");
+        PatchedValue inputOverride = inputVal == null || inputVal instanceof ReproJson.Null ? null : parsePatchedValue(inputVal);
+        return new ParsedTimeTravel(inPlace, newBusinessKey, rewindToStep, overrides, inputOverride,
+            includeOpenSignals, expectedRevision, policy, reason);
+    }
+
+    private static PatchedValue parsePatchedValue(ReproJson.Value val) {
+        if (val instanceof ReproJson.Str s) {
+            return PatchedValue.json(s.value());
+        }
+        ReproJson.Obj o = val.asObj();
+        String ct = Objects.requireNonNullElse(o.stringOrNull("contentType"), "json");
+        String valueType = o.stringOrNull("valueType");
+        String text = o.stringOrNull("text");
+        if ("null".equals(ct)) {
+            return PatchedValue.ofNull();
+        }
+        if (text != null) {
+            return new PatchedValue(ct, text.getBytes(StandardCharsets.UTF_8), valueType);
+        }
+        ReproJson.Value json = o.get("json");
+        if (json != null && !(json instanceof ReproJson.Null)) {
+            return new PatchedValue(ct, ReproJson.write(json).getBytes(StandardCharsets.UTF_8), valueType);
+        }
+        return PatchedValue.ofNull();
     }
 
     /** Sends the signal that {@code name} names, with the body as its payload: none if the body is empty. */
@@ -198,13 +346,13 @@ final class FlowsUiHandler implements UiEndpoint {
 
     /** A run as the dashboard shows it. */
     record RunDto(
-        String id, String workflow, String businessKey, String status, int generation, int version, int failedActivations,
+        String id, String workflow, String businessKey, String status, long revision, int generation, int version, int failedActivations,
         boolean cancelRequested, @Nullable String cancelReason, @Nullable String parentRunId, @Nullable WorkflowError error,
         Instant createdAt, Instant updatedAt, @Nullable Instant finishedAt
     ) {
         static RunDto of(WorkflowAdmin.RunInfo r) {
             UUID parent = r.parentRunId();
-            return new RunDto(r.id().toString(), r.workflowName(), r.businessKey(), r.status().name(), r.generation(),
+            return new RunDto(r.id().toString(), r.workflowName(), r.businessKey(), r.status().name(), r.revision(), r.generation(),
                 r.workflowVersion(), r.failedActivations(), r.cancelRequested(), r.cancelReason(),
                 parent == null ? null : parent.toString(), r.error(), r.createdAt(), r.updatedAt(), r.finishedAt());
         }

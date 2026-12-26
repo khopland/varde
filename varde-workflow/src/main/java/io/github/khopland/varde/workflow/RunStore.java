@@ -2,6 +2,7 @@ package io.github.khopland.varde.workflow;
 
 import static java.util.stream.Collectors.joining;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.ExtensionJdbc;
@@ -54,6 +55,7 @@ final class RunStore {
     static final Sql UPDATE = Sql.load(RunStore.class, "update_runs");
     static final Sql INSERT_CHILDREN = Sql.load(RunStore.class, "insert_runs", "conflict", "");
     static final Sql INSERT_NEW = Sql.load(RunStore.class, "insert_runs", "conflict", "ON CONFLICT DO NOTHING RETURNING id");
+    static final Sql INSERT_FORKED = Sql.load(RunStore.class, "insert_forked_run");
     static final Sql FIND_BY_ID = Sql.load(RunStore.class, "find_runs", "filter", "id = ANY(:ids::uuid[])");
     /** Looks up one key after the other, also when Postgres knows little about the table and would rather read an index whole. */
     static final Sql FIND_BY_KEY = Sql.load(RunStore.class, "find_runs", "filter", """
@@ -300,6 +302,54 @@ final class RunStore {
 
     void save(Save save) {
         saves.write(prepare(save));
+    }
+
+    /** Inserts a forked run with its initial {@code part1} journal chunk, wake-up message, and audit row atomically. */
+    void insertForked(
+        NewRun run, byte[] part1, List<Message> messages, @Nullable String who, @Nullable String auditDetail
+    ) {
+        List<Db.Call> calls = new ArrayList<>();
+        calls.add(store.sql(INSERT_FORKED)
+            .set("id", run.id())
+            .set("workflow", run.workflow())
+            .set("key", run.key())
+            .set("key_window", run.uniqueness().windowMillis())
+            .set("version", run.version())
+            .set("input_type", run.input().contentType())
+            .set("input", run.input().bytes())
+            .set("created_at", run.createdAt())
+            .set("chunk", part1));
+        Db.Call audit = store.adminActionCall(AdminAction.Kind.FORK_WORKFLOW,
+            WorkflowDefinition.topic(run.workflow()), who, auditDetail);
+        if (audit != null) {
+            calls.add(audit);
+        }
+        List<Push> pushes = messages.stream().map(m -> store.prepare(m.draft())).toList();
+        store.write(calls, pushes, results -> {
+            for (int i = 0; i < calls.size(); i++) {
+                results.skip();
+            }
+            return true;
+        });
+    }
+
+    /** Saves a patched/rewound run with its wake-up message and {@code PATCH_WORKFLOW} audit row atomically. */
+    void savePatched(Save save, @Nullable String who, @Nullable String auditDetail) {
+        List<Db.Call> calls = new ArrayList<>();
+        calls.add(update(List.of(save)));
+        Db.Call audit = store.adminActionCall(AdminAction.Kind.PATCH_WORKFLOW,
+            WorkflowDefinition.topic(save.run().workflow), who, auditDetail);
+        if (audit != null) {
+            calls.add(audit);
+        }
+        List<Push> pushes = Stream.concat(save.messages().stream().map(Message::draft), save.pushes().stream())
+            .map(store::prepare).toList();
+        store.write(calls, pushes, results -> {
+            for (int i = 0; i < calls.size(); i++) {
+                results.skip();
+            }
+            return true;
+        });
     }
 
     Write prepare(Save save) {

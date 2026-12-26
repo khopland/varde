@@ -77,6 +77,10 @@ public record AdminAction(
         SET_CONCURRENCY,
         /** {@link TopicAdmin#clearConcurrency()}. */
         CLEAR_CONCURRENCY,
+        /** Forked a workflow run into a new run from a past step. */
+        FORK_WORKFLOW,
+        /** Patched and resumed a workflow run in place from a past step. */
+        PATCH_WORKFLOW,
         /** Something that only a newer version of Varde does. */
         OTHER
     }

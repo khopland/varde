@@ -1,10 +1,12 @@
-import { AlertTriangle, History, Radio } from 'lucide-react';
+import * as React from 'react';
+import { AlertTriangle, GitFork, History, Radio } from 'lucide-react';
 import type { FlowRunDetail } from '@/api/types';
 import { canResetRun, isResettableStep } from '@/lib/flow-actions';
 import { formatDurationMs, formatTimestamp } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { JsonCodeBlock } from '@/components/varde/JsonCodeBlock';
 import { StatusBadge } from '@/components/varde/StatusBadge';
+import { FlowForkDialog } from './FlowForkDialog';
 import type { TimelineItem } from './flow-model';
 
 /**
@@ -15,13 +17,20 @@ export function FlowStepInspector({
   item,
   detail,
   canMutate,
+  seesPayloads,
   onResetToStep,
+  onForked,
+  onPatched,
 }: {
   item: TimelineItem;
   detail: FlowRunDetail;
   canMutate: boolean;
+  seesPayloads?: boolean;
   onResetToStep: (stepPath: string) => void;
+  onForked?: (newRunId: string) => void;
+  onPatched?: () => void;
 }) {
+  const [forkOpen, setForkOpen] = React.useState(false);
   const signals = detail.signals.filter((s) => s.consumedStepPath === item.stepPath);
   const resettable = isResettableStep(item.kind, item.stepPath);
   const runEnded = canResetRun(detail.run.state);
@@ -52,23 +61,48 @@ export function FlowStepInspector({
           </div>
         </div>
         {canMutate && resettable && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 gap-1 px-2.5 text-xs"
-            disabled={!runEnded}
-            title={
-              runEnded
-                ? 'Reopen the run as if it had done only the steps before this one'
-                : 'Only a run that has ended or is stuck can be reset: cancel or terminate it first'
-            }
-            onClick={() => onResetToStep(item.stepPath)}
-          >
-            <History className="h-3 w-3" />
-            Reset to this step
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {seesPayloads && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 px-2.5 text-xs"
+                title="Edit this step's output and fork into a new run or patch in place"
+                onClick={() => setForkOpen(true)}
+              >
+                <GitFork className="h-3 w-3" />
+                Edit &amp; fork
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2.5 text-xs"
+              disabled={!runEnded}
+              title={
+                runEnded
+                  ? 'Reopen the run as if it had done only the steps before this one'
+                  : 'Only a run that has ended or is stuck can be reset: cancel or terminate it first'
+              }
+              onClick={() => onResetToStep(item.stepPath)}
+            >
+              <History className="h-3 w-3" />
+              Reset to this step
+            </Button>
+          </div>
         )}
       </div>
+
+      {canMutate && seesPayloads && resettable && (
+        <FlowForkDialog
+          open={forkOpen}
+          onOpenChange={setForkOpen}
+          item={item}
+          detail={detail}
+          onForked={(newRunId) => onForked?.(newRunId)}
+          onPatched={() => onPatched?.()}
+        />
+      )}
 
       {item.error && (
         <div className="space-y-1 rounded-md border border-red-500/30 bg-red-500/5 p-2.5">

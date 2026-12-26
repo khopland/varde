@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -63,6 +64,20 @@ public final class VardeTestClock implements Supplier<Duration> {
             e.testHooks().advanceSimulatedClock(current.negated(), () -> offset.set(Duration.ZERO));
         } else {
             offset.set(Duration.ZERO);
+        }
+    }
+
+    /** Moves the simulated clock to {@code target}, shifting the live node lease with it. */
+    public void setTo(Instant target) {
+        Objects.requireNonNull(target, "target");
+        VardeEngine e = engine;
+        if (e != null) {
+            Duration delta = Duration.between(e.testHooks().now(), target);
+            if (!delta.isZero()) {
+                advance(delta);
+            }
+        } else {
+            offset.set(Duration.between(Instant.now(), target));
         }
     }
 }

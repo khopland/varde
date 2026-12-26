@@ -176,3 +176,32 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 
 Workflows have [`WorkflowTester`](workflows.md#testing), and custom feed sources have test kits in `varde-feed-test`.
+
+## Production Repro Replay
+
+Export a redacted, human-diffable `.varde-repro.json` bundle from production using `VardeAdmin.exportRepro(taskId)`,
+`WorkflowAdmin.exportRepro(runId)`, or the **Export repro** button in the dashboard (`varde-ui`). By default,
+`ReproRedactor.defaults()` scrubs sensitive headers and JSON PII fields while preserving JSON types so records still
+deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when cross-step identifier equality matters).
+
+Drop the exported file into `src/test/resources/repro/` and step directly into the production failure in your IDE with a
+frozen clock and zero external calls:
+
+```java
+// Task replay (zero-DB on the JUnit thread, or full Postgres with .on(tester))
+ReproBundle bundle = ReproBundle.fromResource("repro/orders-4711.varde-repro.json");
+var outcome = VardeRepro.replay(bundle)
+    .codecs(codecs)
+    .handle(Order.class, new OrdersHandler(repo));
+
+// Workflow replay (earlier steps return journaled outputs; execution starts at the failure)
+ReproBundle wfBundle = ReproBundle.fromResource("repro/order-flow-order-42.varde-repro.json");
+var result = WorkflowRepro.of(new OrderFlow(mockCustomers, realPayments, mockOrders), codecs)
+    .fromFailure()
+    .overrideStep("load", patchedCustomer) // optional
+    .stopAfter("charge")                   // optional: halt before downstream steps
+    .replay(wfBundle);
+```
+
+`VardeTestClock.setTo(Instant)` and `VardeTester.setClock(Instant)` also let Postgres-backed tests jump directly to
+`bundle.dbClock()`.

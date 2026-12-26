@@ -197,6 +197,8 @@ Varde varde = Varde.builder(ds).codecs(codecs).upcasters(upcasters).build(); // 
 - **Give every application that pushes to the topic the same chain.** One without it would push payloads without a version, which
   are then read as version 1.
 - **In a rolling deploy**, a node of the old release can't read a new payload. It puts the task back for a node that can.
+- **Have all nodes on Varde 0.4.0 or later before you add the first chain.** Older nodes ignore the version, and may read a new
+  payload as the old type without an error.
 - Once no task of a version is left, also not among the dead letters, remove its step. The others keep their numbers.
 - `TestTask.upcasted(...)` tests a chain; see [testing](testing.md#without-a-database).
 

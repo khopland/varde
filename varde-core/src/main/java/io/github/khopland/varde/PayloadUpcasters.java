@@ -31,7 +31,8 @@ import org.jspecify.annotations.Nullable;
  * every application that pushes to the topic needs the same chain, or its payloads are taken for the oldest version.
  *
  * <p>In a rolling deploy, a node that still has the shorter chain can't read a newer version. It puts such tasks back, for up
- * to an hour after the push, until a node that can read them gets them.
+ * to an hour after the push, until a node that can read them gets them. Nodes on Varde 0.3 don't check the version, and may take
+ * such a payload for the old type. So have all nodes on a later one before the first chain is added.
  *
  * <p>When no task of an old version is left, not even among the dead letters, its step can go: a chain may begin at any
  * version. The versions after it keep their numbers.

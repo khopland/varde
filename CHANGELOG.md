@@ -29,7 +29,8 @@ schema; the release's section says what changed and what to do about it.
   doesn't make the call again. For handlers with two or three calls; workflows stay the tool for more. `varde-kotlin` has
   `onceOf` and `suspendOnce`. See [tasks](docs/tasks.md#steps-that-run-once).
 - `varde-core`: `PayloadUpcasters` turns payloads of older releases into the current type before a handler sees them. Topics that
-  have them store the version in the content type, as `json;v=2`; nothing changes for others. Spring takes them as beans. See
+  have them store the version in the content type, as `json;v=2`; nothing changes for others. Spring takes them as beans.
+  Have all nodes on this version before you add the first ones, since nodes on 0.3.0 don't check the version of a payload. See
   [tasks](docs/tasks.md#changing-a-payload-type).
 - `varde-core`, `varde-workflow`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
   those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up tasks, to

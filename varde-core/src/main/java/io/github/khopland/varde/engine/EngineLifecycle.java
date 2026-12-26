@@ -342,7 +342,14 @@ final class EngineLifecycle {
         if (idlePoll != null) {
             stopLoop(idlePoll);
         }
-        engine.lease.stop();
+        boolean interrupted = Thread.interrupted();
+        try {
+            engine.lease.stop();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /** Lets it finish what it does, since an interrupt breaks the connection that it uses. */

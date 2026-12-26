@@ -156,6 +156,11 @@ public final class VardeEngine implements Varde {
         return lifecycle.topicNames();
     }
 
+    @Override
+    public Set<String> registeredTopics() {
+        return Set.copyOf(lifecycle.topicNames());
+    }
+
     /** The topics that this node runs tasks of. */
     public Set<String> processingTopicNames() {
         return lifecycle.workerTopics.keySet();

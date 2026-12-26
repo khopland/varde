@@ -29,12 +29,15 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnNotWebAppli
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
@@ -68,6 +71,46 @@ public class VardeUiAutoConfiguration {
         return ClassUtils.isPresent(DEVTOOLS_CLASS, classLoader)
             ? VardeUiProperties.Mode.DEV
             : VardeUiProperties.Mode.PROTECTED;
+    }
+
+    static String normalizeHost(@Nullable String host) {
+        if (!StringUtils.hasText(host)) {
+            return "localhost";
+        }
+        String trimmed = host.strip();
+        if ("0.0.0.0".equals(trimmed) || "::".equals(trimmed) || "[::]".equals(trimmed)) {
+            return "localhost";
+        }
+        return trimmed.contains(":") && !trimmed.startsWith("[") ? "[" + trimmed + "]" : trimmed;
+    }
+
+    static String formatEmbeddedUrl(
+        boolean sslEnabled,
+        @Nullable String address,
+        int port,
+        @Nullable String contextPath,
+        String basePath
+    ) {
+        String scheme = sslEnabled ? "https" : "http";
+        String host = normalizeHost(address);
+        String ctx = normalizePath(contextPath);
+        String mount = normalizePath(basePath);
+        String fullPath = ctx + mount;
+        return scheme + "://" + host + ":" + port + (fullPath.isEmpty() ? "/" : fullPath);
+    }
+
+    private static String normalizePath(@Nullable String path) {
+        if (!StringUtils.hasText(path)) {
+            return "";
+        }
+        String trimmed = path.strip();
+        if ("/".equals(trimmed)) {
+            return "";
+        }
+        if (!trimmed.startsWith("/")) {
+            trimmed = "/" + trimmed;
+        }
+        return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
     }
 
     /** Matches when {@code varde.ui.enabled=true}, or unset while Spring Boot DevTools is on the classpath. */
@@ -148,6 +191,37 @@ public class VardeUiAutoConfiguration {
             VardeUiUserResolver resolver = resolveUserResolver(
                 ui, userResolverProvider.getIfAvailable(), properties, resourceLoader.getClassLoader());
             return new VardeUiController(ui, resolver);
+        }
+
+        @Bean
+        ApplicationListener<ApplicationReadyEvent> vardeEmbeddedUiUrlLogger(
+            VardeUi ui,
+            ObjectProvider<VardeUiUserResolver> userResolverProvider,
+            VardeUiProperties properties,
+            ResourceLoader resourceLoader
+        ) {
+            return event -> {
+                Environment env = event.getApplicationContext().getEnvironment();
+                Integer port = env.getProperty("local.server.port", Integer.class);
+                if (port == null) {
+                    port = env.getProperty("server.port", Integer.class, 8080);
+                }
+                if (port <= 0) {
+                    return;
+                }
+                boolean ssl = Boolean.parseBoolean(env.getProperty("server.ssl.enabled", "false"));
+                String url = formatEmbeddedUrl(
+                    ssl,
+                    env.getProperty("server.address"),
+                    port,
+                    env.getProperty("server.servlet.context-path"),
+                    ui.basePath()
+                );
+                String modeLabel = userResolverProvider.getIfAvailable() != null
+                    ? "custom"
+                    : resolveMode(properties, resourceLoader.getClassLoader()).name().toLowerCase(java.util.Locale.ROOT);
+                log.info("Varde UI available at {} (mode={})", url, modeLabel);
+            };
         }
 
         private static VardeUiUserResolver resolveUserResolver(
@@ -231,6 +305,23 @@ public class VardeUiAutoConfiguration {
         @ConditionalOnMissingBean(name = "vardeUiLifecycle")
         public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
             return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 80, server::start, server::close);
+        }
+
+        @Bean
+        ApplicationListener<ApplicationReadyEvent> vardeStandaloneUiUrlLogger(
+            VardeUiServer server,
+            VardeUiProperties ui,
+            ResourceLoader resourceLoader
+        ) {
+            return _ -> {
+                int port = server.port();
+                if (port <= 0) {
+                    return;
+                }
+                String host = normalizeHost(ui.getHost());
+                String modeLabel = resolveMode(ui, resourceLoader.getClassLoader()).name().toLowerCase(java.util.Locale.ROOT);
+                log.info("Varde UI (standalone) available at http://{}:{} (mode={})", host, port, modeLabel);
+            };
         }
     }
 

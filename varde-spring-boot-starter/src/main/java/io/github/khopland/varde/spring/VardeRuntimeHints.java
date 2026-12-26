@@ -152,6 +152,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
 
         // Optional WebMVC / Feed Admin DTOs (registered by name so Native Image builds without optional jars)
         registerOptionalDtoTypes(reflection,
+            "io.github.khopland.varde.spring.VardeActuatorEndpoint$QueueTotals",
             "io.github.khopland.varde.spring.VardeAdminController$PauseRequest",
             "io.github.khopland.varde.spring.VardeAdminController$DiscardDeadLettersRequest",
             "io.github.khopland.varde.spring.VardeAdminController$RevivePayloadRequest",

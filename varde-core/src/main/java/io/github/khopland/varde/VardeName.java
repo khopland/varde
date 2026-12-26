@@ -19,7 +19,7 @@ import java.lang.annotation.Target;
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
-@Target(ElementType.TYPE)
+@Target({ElementType.TYPE, ElementType.METHOD})
 public @interface VardeName {
 
     /** Explicit persisted name (for example {@code "order-fulfillment"} or {@code "orders.v1"}). */

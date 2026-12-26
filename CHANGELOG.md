@@ -7,6 +7,24 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-spring-boot-starter`: **Spring Boot DX Bundle**.
+  - **Zero-boilerplate `@VardeTask` & `TopicRef<T>`**: declare topics directly on `@VardeTask` methods without a
+    `TopicSpec` interface (`@VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)`
+    or `@VardeName("welcome-email")`), paired with native-image-safe `TopicRef<T>` tokens (`TopicRef.of(...)`,
+    `TopicRef.keyOnly(...)`) on `Varde`, `Task`, `TaskDraft`, and `Varde.Builder`. Payload types are inferred from
+    method parameters and automatically registered for GraalVM Native Image AOT binding, with fail-fast validation on
+    missing names or local payload-type mismatches.
+  - **Spring / jOOQ / JPA `onCommit` adapters**: `VardeCommitHooks.jdbcClient(...)` / `jdbcTemplate(...)`,
+    `VardeJooqCommitHooks.using(...)` / `dsl(...)`, auto-configured `VardeCommitTransaction.bind(...)` (binding Varde's
+    completion connection to `TransactionSynchronizationManager` for existing Spring JDBC / Spring Data JDBC beans), and
+    optional `VardeJpaCommitHooks.entityManager(...)` — all running strictly inside Varde's completion transaction
+    without holding a connection while handlers run.
+  - **DevTools & Actuator polish**: logs the clickable live `varde-ui` URL on `ApplicationReadyEvent` (embedded MVC and
+    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/feed/workflow/schedule
+    sections, per-topic `info` + HTTP 404 on unknown topics, adds a zero-DB-query `VardeInfoContributor` for
+    `/actuator/info`, applies fast local lifecycle defaults when Spring Boot DevTools is on the classpath
+    (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
+    node lease immediately.
 - `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **Time-Travel Production Replay
   & Workflow Forking**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
   `WorkflowAdmin.exportRepro`, and the dashboard's **Export repro** buttons (configurable via `ReproRedactor`,

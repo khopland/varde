@@ -222,6 +222,46 @@ public interface Task<T> {
         push(TaskDraft.of(topic, identifier()));
     }
 
+    /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND}. */
+    default <C> void push(TopicRef<C> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.of(topic, identifier, payload));
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
+    default void push(TopicRef<Void> topic, String identifier) {
+        push(TaskDraft.of(topic, identifier));
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#REPLACE}. */
+    default <C> void replace(TopicRef<C> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
+    default void replace(TopicRef<Void> topic, String identifier) {
+        push(TaskDraft.builder(topic, identifier).replace().build());
+    }
+
+    /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
+    default <C> void coalesce(TopicRef<C> topic, String identifier, @Nullable C payload) {
+        push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+    }
+
+    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
+    default void coalesce(TopicRef<Void> topic, String identifier) {
+        push(TaskDraft.builder(topic, identifier).coalesce().build());
+    }
+
+    /** Stages a downstream task on {@code topic} reusing this task's {@link #identifier()}. */
+    default <C> void sameKey(TopicRef<C> topic, @Nullable C payload) {
+        push(TaskDraft.of(topic, identifier(), payload));
+    }
+
+    /** Stages a downstream key-only task on {@code topic} reusing this task's {@link #identifier()}. */
+    default void sameKey(TopicRef<Void> topic) {
+        push(TaskDraft.of(topic, identifier()));
+    }
+
     /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND} (explicit escape hatch for {@link TopicScope}). */
     default <C> void push(Topic<C> topic, String identifier, @Nullable C payload) {
         java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier, payload);

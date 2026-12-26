@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: `Task.scheduledFor()` is the time in its schedule that a task of `varde-recurring` is for, also when it runs late,
+  is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
+  [tasks](docs/tasks.md#recurring-schedules-varde-recurring).
+- `varde-ui`: **Run now** on the Schedules page pushes a schedule's task at once, like `VardeScheduler.triggerNow`.
 - `varde-workflow`: a workflow can be a plain method, with `if`, loops and variables between its steps. Implement
   `FlowHandler<I, O>`, or give a lambda to `Workflow.forSpec(...).method(...)`, and do the work with the `Flow` that it gets:
   `step`, `transact`, `sleep`, `await`, `fork`, `child`, `compensate` and more. When a run goes on, the method runs again and

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Instant;
 import java.util.List;
 
 import io.github.khopland.varde.BatchSummary;
@@ -116,9 +117,10 @@ class TestTaskEncodedTest {
     void aTaskCanBeTheLastOfABatchOrARevivedOne() {
         BatchSummary summary = new BatchSummary(7, "import", 3, 2, 1, 0, 0, 0);
         TestTask<String> task = TestTask.of("done", "x").withLineage(1L, 2L)
-            .withBatchSummary(summary).withBatchId(8L).withRevivedFrom(9L).withFailures(1);
+            .withBatchSummary(summary).withScheduledFor(Instant.EPOCH).withBatchId(8L).withRevivedFrom(9L).withFailures(1);
 
         assertThat(task.batchSummary()).isEqualTo(summary);
+        assertThat(task.scheduledFor()).isEqualTo(Instant.EPOCH);
         assertThat(task.batchId()).isEqualTo(8);
         assertThat(task.revivedFrom()).isEqualTo(9);
         assertThat(task.parentId()).isEqualTo(1);

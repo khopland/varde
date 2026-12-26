@@ -116,7 +116,7 @@ the history has the name given with such a call, or none.
   revived or replayed task goes on under a new id, and both ids tell of it.
 
 A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as reviving dead letters
-automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing a schedule or changing a workflow run is only in the
+automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing or running a schedule or changing a workflow run is only in the
 [dashboard's log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
 30 days). With zero, none are written.
 
@@ -218,8 +218,8 @@ from packaged production JARs — and stays off otherwise unless you set `varde.
 [what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, workflows, feeds, schedules, nodes and
 indexes, and how far running tasks have come ([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard,
 cancel, run, suspend and resume tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether
-dead letters' payloads still decode, pause topics, feeds and schedules, cancel batches, set rate limits and delete retired
-topics.
+dead letters' payloads still decode, pause topics, feeds and schedules, run a schedule now, cancel batches, set rate limits
+and delete retired topics.
 
 In `dev` mode (local development, or test environments with `varde.ui.enabled=true` and `varde.ui.mode=dev`), anonymous
 operator access is enabled so you can inspect and act on tasks immediately. In production (`varde.ui.mode=protected`, the

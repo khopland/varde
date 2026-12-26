@@ -320,7 +320,9 @@ class DashboardBrowserTest {
 
             kari.open("Batches", "import-1").button("import-1", "Cancel").click();
             assertThat(kari.button("import-1", "Cancel")).hasCount(0);
-            kari.open("Schedules", "nightly-report").button("nightly-report", "Pause").click();
+            kari.open("Schedules", "nightly-report").button("nightly-report", "Run now").click();
+            assertThat(kari.page.getByText("Ran schedule nightly-report")).isVisible();
+            kari.button("nightly-report", "Pause").click();
             assertThat(kari.button("nightly-report", "Resume")).isVisible();
             kari.open("Feeds", "1 partition(s)").button("Pause").click();
             assertThat(kari.button("Resume")).isVisible();
@@ -334,7 +336,7 @@ class DashboardBrowserTest {
             changes = changes(kari);
             assertThat(kari.complaints).isEmpty();
         }
-        assertThat(changes).hasSize(8).allMatch(call -> call.status() == 200);
+        assertThat(changes).hasSize(9).allMatch(call -> call.status() == 200);
 
         String before = database();
         try (Visitor bob = bob()) {

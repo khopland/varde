@@ -54,9 +54,10 @@ public final class TestTask<T> implements Task<T> {
         @Nullable Long rootId,
         @Nullable Long revivedFrom,
         @Nullable Long batchId,
-        @Nullable BatchSummary batchSummary
+        @Nullable BatchSummary batchSummary,
+        @Nullable Instant scheduledFor
     ) {
-        static final Origin NONE = new Origin(null, null, null, null, null);
+        static final Origin NONE = new Origin(null, null, null, null, null, null);
     }
 
     private final long id;
@@ -196,22 +197,32 @@ public final class TestTask<T> implements Task<T> {
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
-        return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary));
+        return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor));
     }
 
     /** As if the task had been revived from the dead letter with this id. */
     public TestTask<T> withRevivedFrom(@Nullable Long revivedFrom) {
-        return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary));
+        return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor));
     }
 
     /** As if the task were a member of this batch. */
     public TestTask<T> withBatchId(@Nullable Long batchId) {
-        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary));
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary,
+            origin.scheduledFor));
     }
 
     /** As if the task were the {@code onComplete} task of a batch that ended like this. */
     public TestTask<T> withBatchSummary(@Nullable BatchSummary batchSummary) {
-        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary));
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary,
+            origin.scheduledFor));
+    }
+
+    /** As if a schedule had pushed the task for this time. */
+    public TestTask<T> withScheduledFor(@Nullable Instant scheduledFor) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            scheduledFor));
     }
 
     private TestTask<T> withOrigin(Origin origin) {
@@ -329,6 +340,11 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public @Nullable BatchSummary batchSummary() {
         return origin.batchSummary;
+    }
+
+    @Override
+    public @Nullable Instant scheduledFor() {
+        return origin.scheduledFor;
     }
 
     @Override

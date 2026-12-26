@@ -150,7 +150,9 @@ public final class VardeScheduler implements AutoCloseable {
                         ELSE EXCLUDED.next_fire_at
                     END,
                     phase_at     = CASE
-                        WHEN varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                        WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
+                         AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                         AND varde.schedule.zone_id = EXCLUDED.zone_id
                         THEN varde.schedule.phase_at
                     END,
                     updated_at   = EXCLUDED.updated_at
@@ -279,7 +281,8 @@ public final class VardeScheduler implements AutoCloseable {
                         }
                         String topicName = rs.getString(1);
                         topicHolder[0] = topicName;
-                        pusher.coalesce(conn, topicName, rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getString(5));
+                        pusher.coalesce(conn, topicName, rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getString(5),
+                            now);
                     }
                 }
                 try (PreparedStatement upd = conn.prepareStatement(
@@ -441,7 +444,7 @@ public final class VardeScheduler implements AutoCloseable {
                      "UPDATE varde.schedule SET next_fire_at = ?, updated_at = ? WHERE name = ?");
                  PreparedStatement backoffUpd = conn.prepareStatement("""
                 UPDATE varde.schedule
-                   SET phase_at = COALESCE(phase_at, NULLIF(next_fire_at, ?)), next_fire_at = ?, updated_at = ?
+                   SET phase_at = COALESCE(phase_at, ?), next_fire_at = ?, updated_at = ?
                  WHERE name = ?
                 """)) {
                 sel.setTimestamp(1, Timestamp.from(now));
@@ -452,6 +455,7 @@ public final class VardeScheduler implements AutoCloseable {
                         String name = rs.getString(1);
                         String topicName = rs.getString(2);
                         long rowStarted = System.nanoTime();
+                        Instant slot = null;
                         Savepoint sp = conn.setSavepoint();
                         try {
                             String cronExpr = rs.getString(4);
@@ -471,12 +475,12 @@ public final class VardeScheduler implements AutoCloseable {
                                     continue;
                                 }
                             }
-                            Instant nextFire = computeNextFire(cronExpr, interval, zone, now,
-                                phase != null ? phase.toInstant() : dueAt);
+                            slot = phase != null ? phase.toInstant() : dueAt;
+                            Instant nextFire = computeNextFire(cronExpr, interval, zone, now, slot);
 
                             // Enqueue pre-encoded bytes atomically via coalescing push
                             pusher.coalesce(
-                                conn, topicName, rs.getString(3), rs.getString(7), rs.getBytes(8), rs.getString(9));
+                                conn, topicName, rs.getString(3), rs.getString(7), rs.getBytes(8), rs.getString(9), slot);
 
                             firedUpd.setTimestamp(1, Timestamp.from(now));
                             firedUpd.setTimestamp(2, Timestamp.from(nextFire));
@@ -493,7 +497,7 @@ public final class VardeScheduler implements AutoCloseable {
                             conn.rollback(sp);
                             conn.releaseSavepoint(sp);
                             // The retry time is not on the schedule's grid, so remember the slot it was due in
-                            backoffUpd.setTimestamp(1, Timestamp.from(REALIGN));
+                            backoffUpd.setTimestamp(1, slot != null ? Timestamp.from(slot) : null);
                             backoffUpd.setTimestamp(2, Timestamp.from(now.plus(ERROR_BACKOFF)));
                             backoffUpd.setTimestamp(3, Timestamp.from(now));
                             backoffUpd.setString(4, name);

@@ -36,6 +36,7 @@ final class TaskStore {
     static final Sql CLAIM_FAIR_AFTER = Sql.load("claim/fair", "ordering", "2", "after", "{{> claim/after}}");
     private static final Sql OLDEST = Sql.load("claim/oldest");
     static final Sql LANE_CHECK = Sql.load("claim/lane_check");
+    static final Sql SAVE_CURSOR = Sql.load("task/save_cursor");
     static final Sql COMPLETE = Sql.load("task/complete");
     static final Sql SETTLE = Sql.load("task/settle", "pick", """
         picked AS (
@@ -480,6 +481,15 @@ final class TaskStore {
         }
         claimed.sort(Comparator.comparingInt((ClaimedRow r) -> -r.priority()).thenComparingLong(ClaimedRow::taskId));
         return new Committed(settled, claimed, cursor, wrapped, tookMicros * 1_000L, oldest);
+    }
+
+    /** Returns false if the claim is lost. */
+    boolean saveCursor(Connection conn, Held held, String cursor, boolean synchronousCommit) throws SQLException {
+        if (!synchronousCommit) {
+            db.asyncCommit().list(conn, _ -> true);
+        }
+        return !db.sql(SAVE_CURSOR).set("task", held.taskId).set("node", held.node).set("claims", held.claims)
+            .set("created", held.createdAt).set("cursor", cursor).list(conn, _ -> true).isEmpty();
     }
 
     private record Oldest(@Nullable Long taskId, long tookMicros) {}

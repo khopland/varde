@@ -7,6 +7,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskProgress;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
@@ -19,6 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
 
 /** A claimed task, from its claim until its decision has committed. This is the {@link Task} that handlers see. */
@@ -39,6 +41,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /** Set by the worker before the handler runs. */
     @Nullable T payload;
     volatile Map<Class<?>, Object> contexts = Map.of();
+    /** Set by the worker; saves the cursor. */
+    @Nullable Committer<T> committer;
+    private final ReentrantLock saving = new ReentrantLock();
     /** What the attempt came to; null while it runs. */
     volatile @Nullable Decision decision;
     volatile long durationNanos;
@@ -136,6 +141,36 @@ final class ActiveTaskHandle<T> implements Task<T> {
             tail.clear();
         }
         dropped.forEach(s -> engine.pushes.close(s.scope, new VardeException("Staged push rolled back")));
+    }
+
+    /** What a handler staged, which a saved cursor has written. */
+    record Written(List<CommitHook> hooks, List<Staged> staged) {}
+
+    /** After a cursor was saved: what was staged so far must not be written again. */
+    synchronized Written takeWritten() {
+        Written written = new Written(List.copyOf(hooks), List.copyOf(staged));
+        hooks.clear();
+        staged.clear();
+        stagedByHandler = -1;
+        return written;
+    }
+
+    /** After a cursor could not be saved: everything still waits, but for what the hooks staged. */
+    void notWritten() {
+        beginCommit();
+        synchronized (this) {
+            stagedByHandler = -1;
+        }
+    }
+
+    /** The transaction that the cursor was saved in rolled back. */
+    synchronized void putBack(Written written) {
+        hooks.addAll(0, written.hooks);
+        staged.addAll(0, written.staged);
+    }
+
+    void close(Written written) {
+        written.staged.forEach(s -> engine.pushes.close(s.scope, null));
     }
 
     /** Closes the scopes of the staged pushes, once. */
@@ -280,6 +315,34 @@ final class ActiveTaskHandle<T> implements Task<T> {
     @Override
     public boolean isCancelRequested() {
         return cancelRequested;
+    }
+
+    @Override
+    public boolean isShuttingDown() {
+        return engine.isStopping();
+    }
+
+    @Override
+    public @Nullable String cursor() {
+        return row.systemMeta().get("cursor");
+    }
+
+    @Override
+    public void saveCursor(String cursor) {
+        if (Objects.requireNonNull(cursor, "cursor").indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Postgres can't store the character 0 in a cursor");
+        }
+        // The transaction that runs the hook has locked the task, and would wait for this one
+        String refusal = TopicScope.stagingRefusal();
+        if (refusal != null || decision != null) {
+            throw new IllegalStateException("task.saveCursor can't be called " + (refusal != null ? refusal : "after the attempt has ended"));
+        }
+        saving.lock();
+        try {
+            Objects.requireNonNull(committer, "committer").saveCursor(this, cursor);
+        } finally {
+            saving.unlock();
+        }
     }
 
     @Override

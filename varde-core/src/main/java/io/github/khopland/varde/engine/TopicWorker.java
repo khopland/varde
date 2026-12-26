@@ -550,11 +550,16 @@ final class TopicWorker<T> {
             if (done.isEmpty()) {
                 return;
             }
+            boolean lost = false;
             for (ActiveTaskHandle<T> task : done) {
                 if (task.needsTransaction()) {
                     task.closeStaged(new VardeException("Staged push was not committed"));
                 }
                 engine.activeTasks.remove(task.id(), task); // not a later attempt, which this node may have claimed too
+                lost |= task.lost;
+            }
+            if (lost) { // only now, since a look does not see what is among the active tasks
+                engine.lease.suspectLost = true;
             }
             inFlight.addAndGet(-done.size());
             completions.addAndGet(done.size());

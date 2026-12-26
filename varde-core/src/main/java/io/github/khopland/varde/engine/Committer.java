@@ -483,7 +483,6 @@ final class Committer<T> {
     }
 
     private void lost(List<ActiveTaskHandle<T>> tasks, long start, Throwable cause) {
-        engine.lease.suspectLost = true;
         report(tasks, Map.of(), start, cause);
     }
 
@@ -510,8 +509,8 @@ final class Committer<T> {
                 if (queued && runAt != null && (due == null || runAt.isBefore(due))) {
                     due = runAt;
                 }
-            } else if (failure == null) {
-                engine.lease.suspectLost = true; // the queue may have an earlier claim of this node, after a failover
+            } else {
+                task.lost = true; // the queue may have an earlier claim of this node, after a failover
             }
             if (task.run != null) {
                 engine.emit(event(task, task.run, decision, result, commit, failure));

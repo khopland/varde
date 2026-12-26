@@ -483,6 +483,33 @@ class CommitterTest {
         }
     }
 
+    /** The node still counts the task among those that run here when it finds out, so that look does not see it. */
+    @Test
+    void aTaskThatLostItsClaimRunsAgainWhenAHeartbeatComesRightThen() throws Exception {
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        AtomicInteger runs = new AtomicInteger();
+        VardeObserver beats = new VardeObserver() {
+            @Override
+            public void onEvent(TaskEvent event) {
+                if (event instanceof TaskEvent.LostClaim) {
+                    ref.get().lease.heartbeat();
+                }
+            }
+        };
+        TestDb.seed(ds, "beat", options(o -> o), "k");
+        try (VardeEngine varde = (VardeEngine) node(ds, "beat", options(o -> o), task -> {
+            if (runs.incrementAndGet() == 1) {
+                TestDb.update(ds, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + task.id());
+            }
+            return Decision.success();
+        }).observer(beats).build()) {
+            ref.set(varde);
+            varde.start();
+            assertThat(next()).isInstanceOf(TaskEvent.LostClaim.class);
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+        }
+    }
+
     /** The hook of a context says what the whole batch did, so it must not write that when a task of it is no longer ours. */
     @Test
     void aBatchThatLostATaskIsCommittedOneByOne() throws Exception {

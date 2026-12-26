@@ -167,6 +167,8 @@ schema; the release's section says what changed and what to do about it.
   See [tasks](docs/tasks.md#handlers).
 - **Breaking:** the record `TopicOptions` has two new last components, `clusterConcurrency` and `aliases`. Code that uses its
   builder is not affected.
+- `varde-core`: a task whose commit did not take, for example after a failover, always runs again. Before, a heartbeat at the
+  moment the node found out could leave the task marked as running until the node stopped or lost its lease.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
   count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and

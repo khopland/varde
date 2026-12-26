@@ -60,6 +60,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private volatile boolean cancelRequested;
     /** This node has claimed another task with the same id, so a failover has lost this one or its claim. */
     volatile boolean replaced;
+    /** Its commit did not take, so the database may still have it running here. */
+    volatile boolean lost;
     /** What the handler last said with {@link #reportProgress}; the heartbeat sends it. */
     private volatile @Nullable TaskProgress progress;
 

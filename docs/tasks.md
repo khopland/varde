@@ -445,7 +445,7 @@ once, also while the schedule is paused. Its next time stays as it is, and the t
 
 ## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
 
-The first three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+All but the `DeadLetterGuard` work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
 `Varde.Builder.extension(...)`.
 
 ```java
@@ -483,6 +483,28 @@ A `CircuitBreaker` stops claiming after consecutive failures, then lets one task
 own, and `health().extensionDiagnostics()` shows the state. Tasks that were already running when it opened no longer count,
 so a slow call from before the outage doesn't close it again. `failureWhen` sees a handler that ran for too long as a
 `TaskTimeoutException`, and a task that was asked to stop is not a failure. `forceOpen` and `forceClose` do it by hand.
+
+An `AdaptiveConcurrency` is for a system that is up but can't keep up. It lowers how many tasks run at once until the system
+copes, so you don't have to find the right [`concurrency`](#options) by trial and error:
+
+```java
+AdaptiveConcurrency.builder().topics(PaymentsHandler.class)
+    .overloadWhen(e -> e instanceof TooManyRequestsException || e instanceof HttpTimeoutException)
+    .targetLatency(Duration.ofSeconds(2))   // optional: slow answers mean overload too
+    .min(2)                                 // never fewer than this (default 1)
+    .build();
+```
+
+Nothing is limited until the first overload. Each overload then halves the number of tasks that run at once. If instead most
+of the latest tasks took longer than `targetLatency`, a fifth fewer run. One more may run each time as many as the limit have
+succeeded, up to the topic's `concurrency`, so set that to the most you would ever want. To know:
+
+- You have to say what an overload is. Name only failures that come from load, or a bug in the handler slows the topic down.
+- A task that hits an overload is retried like any other, which uses up an attempt. `RetryPolicy.notCountingWhen(...)` with the
+  same test avoids that.
+- Each node finds its own limit and keeps it in memory. A limit that you know, such as 100 calls a second, is better set as a
+  `RateLimit`.
+- `health().extensionDiagnostics()` shows the limits, and the log says when one is cut, at most once a minute for a topic.
 
 A `DeadLetterGuard` pauses a topic when many of its tasks become dead letters in a short time, which usually means that
 something they all need is broken. The rest of the backlog then waits for an operator instead of dying too:

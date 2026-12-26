@@ -4,7 +4,11 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.junit.ExtensionHarness;
+import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.workflow.WorkflowObserver;
+import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
@@ -111,8 +115,17 @@ class ModuleObservabilityTest {
 
         CircuitBreaker cb = CircuitBreaker.builder().name("cb1").build();
         RateLimit rl = RateLimit.builder(10, Duration.ofSeconds(1)).name("rl1").build();
+        AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder().name("ac1").overloadWhen(_ -> true).build();
         PrioritizingTaskLimiter limiter = PrioritizingTaskLimiter.builder(8).name("lim1").build();
-        new VardeResilienceMetrics(List.of(cb), List.of(rl), List.of(limiter), List.of(DeadLetterGuard.builder().name("guard1").build())).bindTo(registry);
+        new VardeResilienceMetrics(List.of(cb), List.of(rl), List.of(limiter), List.of(DeadLetterGuard.builder().name("guard1").build()),
+            List.of(adaptive)).bindTo(registry);
+        try (ExtensionHarness harness = ExtensionHarness.of(adaptive).topic("mail").start()) {
+            harness.claim("mail", 10, 10);
+            harness.run("mail", TestTask.of("k", "v"), _ -> Decision.retry(new IllegalStateException("overloaded")));
+            assertThat(registry.get(VardeResilienceMetrics.ADAPTIVE_LIMIT).tag("limiter", "ac1").tag("topic", "mail").gauge().value())
+                .isEqualTo(5.0);
+            assertThat(registry.get(VardeResilienceMetrics.ADAPTIVE_CUTS).tag("limiter", "ac1").functionCounter().count()).isEqualTo(1.0);
+        }
 
         cb.forceOpen("payments");
         assertThat(registry.get(VardeResilienceMetrics.CB_OPEN).tag("breaker", "cb1").gauge().value()).isEqualTo(1.0);

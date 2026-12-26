@@ -13,12 +13,13 @@ final class CallSite {
     private static final String VARDE = "io.github.khopland.varde.";
 
     /** What stands between a caller and the driver. */
-    private static final List<String> WRAPPERS = List.of("java.", "javax.", "jdk.", "sun.", "com.sun.", "com.zaxxer.", "org.postgresql.",
+    private static final List<String> WRAPPERS = List.of("java.", "javax.", "jdk.", "sun.", "com.sun.", "com.zaxxer.", "io.agroal.", "org.postgresql.",
         VARDE + "junit.JdbcObserver", VARDE + "junit.CallSite", VARDE + "junit.CrashProbe", VARDE + "junit.ChaosProbe",
         VARDE + "junit.CrashPoints", VARDE + "engine.SchemaJdbc", VARDE + "engine.QueryTimeouts",
-        VARDE + "spring.CommitConnectionDataSource");
+        VARDE + "spring.CommitConnectionDataSource", VARDE + "quarkus.runtime.SuspendingDataSource",
+        VARDE + "quarkus.runtime.NonClosing");
     private static final List<String> FRAMEWORKS = List.of("org.springframework.", "org.hibernate.", "org.jooq.", "org.jdbi.",
-        "org.apache.ibatis.", "org.mybatis.", "jakarta.", "kotlin.", "kotlinx.", "io.micrometer.");
+        "org.apache.ibatis.", "org.mybatis.", "jakarta.", "kotlin.", "kotlinx.", "io.micrometer.", "io.quarkus.");
 
     private CallSite() {}
 

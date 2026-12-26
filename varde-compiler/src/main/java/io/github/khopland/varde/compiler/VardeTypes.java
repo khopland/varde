@@ -49,9 +49,10 @@ public final class VardeTypes {
     public static final String FLOW_HANDLER = "io.github.khopland.varde.workflow.FlowHandler";
     public static final String WORKFLOW_CONTEXT = "io.github.khopland.varde.workflow.Workflow.Context";
 
-    public static final String VARDE_WORKFLOW = "io.github.khopland.varde.spring.VardeWorkflow";
-    public static final String VARDE_TASK = "io.github.khopland.varde.spring.VardeTask";
-    public static final String VARDE_SCHEDULED = "io.github.khopland.varde.spring.VardeScheduled";
+    /** The annotations of the Spring Boot starter and of the Quarkus extension. */
+    public static final List<String> VARDE_WORKFLOW = List.of("io.github.khopland.varde.spring.VardeWorkflow", "io.github.khopland.varde.quarkus.VardeWorkflow");
+    public static final List<String> VARDE_TASK = List.of("io.github.khopland.varde.spring.VardeTask", "io.github.khopland.varde.quarkus.VardeTask");
+    public static final List<String> VARDE_SCHEDULED = List.of("io.github.khopland.varde.spring.VardeScheduled", "io.github.khopland.varde.quarkus.VardeScheduled");
     public static final String SPRING_TRANSACTIONAL = "org.springframework.transaction.annotation.Transactional";
     public static final String JAKARTA_TRANSACTIONAL = "jakarta.transaction.Transactional";
 
@@ -122,6 +123,17 @@ public final class VardeTypes {
             sb.append(part.toLowerCase(Locale.ROOT));
         }
         return sb.toString();
+    }
+
+    /** The first annotation found that has one of the names. */
+    public @Nullable AnnotationMirror findAnnotation(Element element, List<String> annotationFqns) {
+        for (String name : annotationFqns) {
+            AnnotationMirror found = findAnnotation(element, name);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     public @Nullable AnnotationMirror findAnnotation(Element element, String annotationFqn) {

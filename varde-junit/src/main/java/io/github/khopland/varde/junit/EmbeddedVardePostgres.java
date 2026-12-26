@@ -20,9 +20,18 @@ import org.jspecify.annotations.Nullable;
 /**
  * Shared embedded Postgres server (one per JVM) with a pre-migrated Varde template database.
  * Each test gets a fresh cloned database in milliseconds with zero Docker dependency.
+ *
+ * <p>The server is shared also with copies of this class in other class loaders, of which Quarkus has a new one for each
+ * application it starts in a test run. They find it through a system property.
  */
 public final class EmbeddedVardePostgres {
 
+    private static final String SHARED_PORT = "varde.junit.embedded-postgres.port";
+    private static final String SHARED_TEMPLATE = "varde.junit.embedded-postgres.template";
+
+    /** Names the databases of this copy of the class. */
+    private static final String PREFIX = "varde_t_" + ProcessHandle.current().pid() + "_"
+        + Long.toString(System.nanoTime(), Character.MAX_RADIX) + "_";
     private static final AtomicInteger DB_SEQ = new AtomicInteger();
     private static final Set<HikariDataSource> OPEN_POOLS = ConcurrentHashMap.newKeySet();
     private static volatile @Nullable Server server;
@@ -33,7 +42,7 @@ public final class EmbeddedVardePostgres {
     public static TestDatabase createDatabase() {
         Server s = ensureServer();
         String tpl = ensureTemplate(s);
-        String name = "varde_t_" + ProcessHandle.current().pid() + "_" + DB_SEQ.incrementAndGet();
+        String name = PREFIX + DB_SEQ.incrementAndGet();
         try (Connection conn = s.adminConnection(); Statement stmt = conn.createStatement()) {
             for (int attempt = 1; ; attempt++) {
                 stmt.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '" + tpl + "' AND pid <> pg_backend_pid()");
@@ -59,10 +68,12 @@ public final class EmbeddedVardePostgres {
     private static Server ensureServer() {
         Server s = server;
         if (s == null) {
-            synchronized (EmbeddedVardePostgres.class) {
+            synchronized (System.getProperties()) { // the only lock that all copies of this class have in common
                 s = server;
                 if (s == null) {
-                    s = startEmbedded();
+                    Integer port = Integer.getInteger(SHARED_PORT);
+                    s = port != null ? new Server("localhost", port) : startEmbedded();
+                    System.setProperty(SHARED_PORT, Integer.toString(s.port()));
                     server = s;
                 }
             }
@@ -73,8 +84,8 @@ public final class EmbeddedVardePostgres {
     private static String ensureTemplate(Server s) {
         String tpl = templateDb;
         if (tpl == null) {
-            synchronized (EmbeddedVardePostgres.class) {
-                tpl = templateDb;
+            synchronized (System.getProperties()) {
+                tpl = templateDb != null ? templateDb : System.getProperty(SHARED_TEMPLATE);
                 if (tpl == null) {
                     String name = "varde_tpl_" + ProcessHandle.current().pid();
                     try (Connection conn = s.adminConnection(); Statement stmt = conn.createStatement()) {
@@ -89,9 +100,10 @@ public final class EmbeddedVardePostgres {
                         OPEN_POOLS.remove(ds);
                         ds.close();
                     }
-                    templateDb = name;
+                    System.setProperty(SHARED_TEMPLATE, name);
                     tpl = name;
                 }
+                templateDb = tpl;
             }
         }
         return tpl;

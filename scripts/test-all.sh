@@ -33,7 +33,8 @@ if [ "$sql_only" = "true" ]; then
 else
   streams="varde-spring-boot-starter,varde-ui,varde-micrometer,varde-feed-kafka,varde-feed-rabbitmq,varde-feed-sqs
     varde-workflow,varde-resilience,varde-feed,varde-feed-web
-    varde-feed-test,varde-recurring,varde-opentelemetry,varde-kotlin,varde-compiler"
+    varde-feed-test,varde-recurring,varde-opentelemetry,varde-kotlin,varde-compiler
+    varde-quarkus,varde-quarkus-deployment,varde-quarkus-junit"
   more=""
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac

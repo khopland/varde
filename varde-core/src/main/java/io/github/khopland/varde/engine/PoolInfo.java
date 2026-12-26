@@ -1,10 +1,12 @@
 package io.github.khopland.varde.engine;
 
 import java.lang.reflect.Method;
+import java.security.Principal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
@@ -15,25 +17,27 @@ import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Reflection-based inspection of a {@link DataSource} without a compile-time dependency on HikariCP:
- * reads the maximum pool size and direct JDBC connection parameters so {@link WakeUpBus} can hold
+ * Reflection-based inspection of a {@link DataSource} without a compile-time dependency on HikariCP or Agroal, the pool of
+ * Quarkus: reads the maximum pool size and direct JDBC connection parameters so {@link WakeUpBus} can hold
  * its long-lived {@code LISTEN} session outside the application's pool.
  */
 final class PoolInfo {
 
     private static final String HIKARI = "com.zaxxer.hikari.HikariDataSource";
+    private static final String AGROAL = "io.agroal.api.AgroalDataSource";
+    private static final String AGROAL_CONFIGURATION = "io.agroal.api.configuration.Agroal";
 
     /** A new connection to Postgres takes some milliseconds. */
     private static final Duration ANSWER = Duration.ofSeconds(3);
 
     private PoolInfo() {}
 
-    /** Maximum pool size if the {@link DataSource} is a HikariCP pool that reports it. */
+    /** Maximum pool size if the {@link DataSource} is a HikariCP or Agroal pool that reports it. */
     static OptionalInt maximumSize(DataSource dataSource) {
-        return hikari(dataSource).map(pool -> {
-            Object size = call(pool, "getMaximumPoolSize");
-            return size instanceof Integer value && value > 0 ? OptionalInt.of(value) : OptionalInt.empty();
-        }).orElse(OptionalInt.empty());
+        Object size = hikari(dataSource).map(pool -> call(pool, "getMaximumPoolSize"))
+            .or(() -> agroal(dataSource).map(PoolInfo::agroalPool).map(pool -> agroalCall("ConnectionPoolConfiguration", pool, "maxSize")))
+            .orElse(null);
+        return size instanceof Integer value && value > 0 ? OptionalInt.of(value) : OptionalInt.empty();
     }
 
     /** Whether the {@link DataSource} may open one more connection, so that a call which waits for one waits for Postgres. */
@@ -42,41 +46,90 @@ final class PoolInfo {
             return true;
         }
         int most = maximumSize(dataSource).orElse(0);
-        return hikari(dataSource).map(pool -> call(pool, "getHikariPoolMXBean")).map(now -> call(now, "getTotalConnections"))
-            .map(open -> (Integer) open < most).orElse(false);
+        return use(dataSource).map(use -> use.open < most).orElse(false);
     }
 
-    /** How a HikariCP pool is used now, in words; empty for any other {@link DataSource}. */
+    /** How a HikariCP or Agroal pool is used now, in words; empty for any other {@link DataSource}. */
     static Optional<String> usage(DataSource dataSource) {
-        return hikari(dataSource).map(pool -> {
-            Object now = call(pool, "getHikariPoolMXBean");
-            Object active = now != null ? call(now, "getActiveConnections") : null;
-            Object waiting = now != null ? call(now, "getThreadsAwaitingConnection") : null;
-            return "The pool has at most " + call(pool, "getMaximumPoolSize") + " connections"
-                + (active != null && waiting != null ? ", of which " + active + " are in use now while " + waiting + " callers wait" : "");
-        });
+        OptionalInt most = maximumSize(dataSource);
+        return most.isEmpty() ? Optional.empty() : Optional.of("The pool has at most " + most.getAsInt() + " connections"
+            + use(dataSource).map(use -> ", of which " + use.active + " are in use now while " + use.waiting + " callers wait").orElse(""));
+    }
+
+    private record Use(long open, long active, long waiting) {
+        /** Empty unless all of them are numbers; Agroal's are zero while its metrics are off, which says nothing. */
+        static Optional<Use> of(@Nullable Object open, @Nullable Object active, @Nullable Object waiting) {
+            return open instanceof Number all && active instanceof Number busy && waiting instanceof Number queue
+                ? Optional.of(new Use(all.longValue(), busy.longValue(), queue.longValue())) : Optional.empty();
+        }
+    }
+
+    private static Optional<Use> use(DataSource dataSource) {
+        return hikari(dataSource).map(pool -> call(pool, "getHikariPoolMXBean")).flatMap(now -> Use.of(call(now, "getTotalConnections"),
+                call(now, "getActiveConnections"), call(now, "getThreadsAwaitingConnection")))
+            .or(() -> agroal(dataSource).filter(PoolInfo::agroalMeasures).map(pool -> call(AGROAL, pool, "getMetrics")).flatMap(now -> {
+                Object active = call(AGROAL + "Metrics", now, "activeCount");
+                Object idle = call(AGROAL + "Metrics", now, "availableCount");
+                Object open = active instanceof Long busy && idle instanceof Long rest ? (Object) (busy + rest) : null;
+                return Use.of(open, active, call(AGROAL + "Metrics", now, "awaitingCount"));
+            }));
     }
 
     /** Direct JDBC coordinates for opening a physical connection outside the pool. */
     record Direct(String url, Properties properties) {}
 
     static Optional<Direct> direct(DataSource dataSource) {
-        return hikari(dataSource).flatMap(pool -> {
-            if (!(call(pool, "getJdbcUrl") instanceof String url) || url.isBlank()) {
-                return Optional.empty();
+        return hikari(dataSource).flatMap(pool -> direct(call(pool, "getJdbcUrl"), call(pool, "getDataSourceProperties"),
+                call(pool, "getUsername"), call(pool, "getPassword")))
+            .or(() -> agroal(dataSource).flatMap(PoolInfo::agroalDirect));
+    }
+
+    private static Optional<Direct> direct(
+        @Nullable Object url, @Nullable Object extra, @Nullable Object user, @Nullable Object password
+    ) {
+        if (!(url instanceof String address) || address.isBlank()) {
+            return Optional.empty();
+        }
+        Properties properties = new Properties();
+        if (extra instanceof Properties more) {
+            properties.putAll(more);
+        }
+        if (user instanceof String name) {
+            properties.setProperty("user", name);
+        }
+        if (password instanceof String secret) {
+            properties.setProperty("password", secret);
+        }
+        return Optional.of(new Direct(address, properties));
+    }
+
+    /** Empty also if the credentials are of a kind that only Agroal can turn into a password, such as a token that expires. */
+    private static Optional<Direct> agroalDirect(Object pool) {
+        Object factory = agroalCall("ConnectionPoolConfiguration", agroalPool(pool), "connectionFactoryConfiguration");
+        Object password = null;
+        if (agroalCall("ConnectionFactoryConfiguration", factory, "credentials") instanceof Collection<?> credentials) {
+            for (Object credential : credentials) {
+                password = call(credential, "getWord");
+                if (password == null) {
+                    return Optional.empty();
+                }
             }
-            Properties properties = new Properties();
-            if (call(pool, "getDataSourceProperties") instanceof Properties extra) {
-                properties.putAll(extra);
-            }
-            if (call(pool, "getUsername") instanceof String user) {
-                properties.setProperty("user", user);
-            }
-            if (call(pool, "getPassword") instanceof String password) {
-                properties.setProperty("password", password);
-            }
-            return Optional.of(new Direct(url, properties));
-        });
+        }
+        Object user = agroalCall("ConnectionFactoryConfiguration", factory, "principal") instanceof Principal principal ? principal.getName() : null;
+        return direct(agroalCall("ConnectionFactoryConfiguration", factory, "jdbcUrl"),
+            agroalCall("ConnectionFactoryConfiguration", factory, "jdbcProperties"), user, password);
+    }
+
+    private static boolean agroalMeasures(Object pool) {
+        return Boolean.TRUE.equals(agroalCall("DataSourceConfiguration", call(AGROAL, pool, "getConfiguration"), "metricsEnabled"));
+    }
+
+    private static @Nullable Object agroalPool(Object pool) {
+        return agroalCall("DataSourceConfiguration", call(AGROAL, pool, "getConfiguration"), "connectionPoolConfiguration");
+    }
+
+    private static @Nullable Object agroalCall(String type, @Nullable Object target, String method) {
+        return target == null ? null : call(AGROAL_CONFIGURATION + type, target, method);
     }
 
     /**
@@ -114,9 +167,17 @@ final class PoolInfo {
     }
 
     private static Optional<Object> hikari(DataSource dataSource) {
+        return pool(dataSource, HIKARI);
+    }
+
+    private static Optional<Object> agroal(DataSource dataSource) {
+        return pool(dataSource, AGROAL);
+    }
+
+    private static Optional<Object> pool(DataSource dataSource, String name) {
         try {
             ClassLoader cl = dataSource.getClass().getClassLoader();
-            Class<?> type = Class.forName(HIKARI, false, cl);
+            Class<?> type = Class.forName(name, false, cl);
             return dataSource.isWrapperFor(type) ? Optional.of(dataSource.unwrap(type)) : Optional.empty();
         } catch (ClassNotFoundException | SQLException | LinkageError e) {
             return Optional.empty();
@@ -124,8 +185,21 @@ final class PoolInfo {
     }
 
     private static @Nullable Object call(Object target, String method) {
+        return call(target.getClass(), target, method);
+    }
+
+    /** Calls a method through the interface that declares it, since the class behind it may not be public. */
+    private static @Nullable Object call(String type, Object target, String method) {
         try {
-            Method getter = target.getClass().getMethod(method);
+            return call(Class.forName(type, false, target.getClass().getClassLoader()), target, method);
+        } catch (ClassNotFoundException | LinkageError e) {
+            return null;
+        }
+    }
+
+    private static @Nullable Object call(Class<?> type, Object target, String method) {
+        try {
+            Method getter = type.getMethod(method);
             return getter.invoke(target);
         } catch (ReflectiveOperationException | RuntimeException e) {
             return null;

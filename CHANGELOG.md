@@ -7,6 +7,16 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-quarkus`, `varde-quarkus-junit`: **a Quarkus 4 extension**, experimental. It finds handlers, feeds and workflows
+  among your CDI beans, has `@VardeTask`, `@VardeScheduled` and `@VardeWorkflow`, and lets pushes join `@Transactional`. The
+  configuration of the Spring starter is there as `quarkus.varde.*`, and so are the dashboard, the admin endpoints, health
+  checks, metrics and traces. Mistakes in the annotations fail the build. It works in dev mode and in native images, and
+  `@VardeTest` goes next to `@QuarkusTest`. See [Quarkus](docs/quarkus.md) and [`examples/quarkus`](examples/quarkus).
+- `varde-core`: Varde knows the connection pool Agroal as it knows HikariCP: its size limits `maxDbInFlight`, and the connection that
+  listens is opened outside of it.
+- `varde-compiler`: the rules for annotated methods apply to the annotations of the Quarkus extension too.
+- `varde-spring-boot-starter`: in a native image, the dashboard failed on workflow runs that had an error to show, and on dead-letter
+  groups, patch previews and downloaded repro bundles. The types they are written with were not registered.
 - `varde-workflow`, `varde-kotlin`: plain-method workflows can do what so far only the builder could. `Flow.race` gives the result
   of the first branch to end, `Flow.mapParallel` and `forEachParallel` run a branch for each item with a limit on how many at once,
   and `Flow.joinAll` waits for several forks. `Flow.stepList("lines", Line.class, ...)` and `transactList` need no `TypeRef`, and

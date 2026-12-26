@@ -4,11 +4,12 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 /**
  * The stack trace of a failure as it is kept with the task: where it was thrown and the application's own lines, without
- * those of Varde, Spring and the JDK in between, for the exception and each of its causes.
+ * those of Varde, Spring, Quarkus and the JDK in between, for the exception and each of its causes.
  */
 final class StoredTrace {
 
@@ -19,8 +20,11 @@ final class StoredTrace {
     private static final int ALWAYS = 2;
 
     private static final List<String> OTHERS = List.of("java.", "javax.", "jdk.", "sun.", "com.sun.", "org.springframework.",
-        "org.aopalliance.", "org.postgresql.", "com.zaxxer.hikari.", "org.hibernate.",
-        "io.github.khopland.varde.engine.", "io.github.khopland.varde.Pipeline", "io.github.khopland.varde.TopicScope");
+        "org.aopalliance.", "io.quarkus.", "io.agroal.", "org.postgresql.", "com.zaxxer.hikari.", "org.hibernate.",
+        "io.github.khopland.varde.engine.", "io.github.khopland.varde.quarkus.runtime.", "io.github.khopland.varde.Pipeline", "io.github.khopland.varde.TopicScope");
+
+    /** The classes that Quarkus makes around a bean, in the bean's own package; Spring's have {@code $$} in their name. */
+    private static final Pattern QUARKUS_WRAPPER = Pattern.compile("_(ClientProxy|Subclass)$|_Invoker(Wrapper)?_");
 
     private StoredTrace() {}
 
@@ -81,7 +85,7 @@ final class StoredTrace {
 
     private static boolean isApplication(StackTraceElement frame) {
         String type = frame.getClassName();
-        return !type.contains("$$") && OTHERS.stream().noneMatch(type::startsWith);
+        return !type.contains("$$") && !QUARKUS_WRAPPER.matcher(type).find() && OTHERS.stream().noneMatch(type::startsWith);
     }
 
     /** How many frames at the end are those of the exception that this one is the cause of. */

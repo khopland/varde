@@ -118,6 +118,21 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus-deployment</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus-junit</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-resilience</artifactId>
         <version>${project.version}</version>
       </dependency>

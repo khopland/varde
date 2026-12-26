@@ -4,6 +4,8 @@ Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `Va
 builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeWorkflowConfigurer` bean. They run after the
 properties are applied, in `@Order`.
 
+**Quarkus** has the same properties below `quarkus.varde`, other than those in its [guide](quarkus.md#configuration).
+
 ## Engine
 
 | Property | Default | Description |
@@ -127,7 +129,7 @@ class OrderFlowConfiguration { ... }
 These are the results of workflow steps, signals, handlers in a `TopicHandlers.of(...)`, and payloads of topics that this
 application only pushes to. A `FeedHandler` that is not a bean needs `@RegisterReflection`, or the application doesn't start.
 
-Without Spring, you have to write the [metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) yourself,
+The [Quarkus extension](quarkus.md#native-images) does this too. Without either, you have to write the [metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) yourself,
 also for Varde's SQL files.
 
 ## Schema migration

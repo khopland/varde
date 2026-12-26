@@ -79,6 +79,10 @@ class OrderFlowTest {
 
 [`QuickstartTest`](../examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java) shows the whole setup.
 
+## Quarkus
+
+`varde-quarkus-junit` has a `@VardeTest` to put next to `@QuarkusTest`; see [Quarkus](quarkus.md#testing).
+
 ## `VardeTester`
 
 | Method | What it does |

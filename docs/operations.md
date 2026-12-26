@@ -307,7 +307,9 @@ without Spring at all, `VardeUiServer` runs on its own JDK virtual-thread HTTP s
 `allowedHosts` (`varde.ui.allowed-hosts`) behind a proxy or on `0.0.0.0` / `::`. To also limit how long a client may take to
 send its request on the standalone server, start the JVM with `-Dsun.net.httpserver.maxReqTime=10` (seconds).
 
-**Any other HTTP framework (Ktor, Javalin, Jakarta Servlet, Helidon, Quarkus, etc.):** Build a transport-agnostic `VardeUi`
+**Quarkus** serves it from its own HTTP server, with its own security; see [Quarkus](quarkus.md#dashboard).
+
+**Any other HTTP framework (Ktor, Javalin, Jakarta Servlet, Helidon, etc.):** Build a transport-agnostic `VardeUi`
 with `VardeUi.builder(varde, dataSource).basePath("/varde").build()`, pass requests through your framework's own auth
 middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`. Workflow runs need
 `.workflows(workflows)` and live feed actions need `.feeds(feeds)`. The Spring starter passes both when those modules are
@@ -383,7 +385,7 @@ the [history](#who-did-what), in the database.
 
 ## HTTP endpoints
 
-With the Spring starter:
+With the Spring starter (for Quarkus, see its [guide](quarkus.md#admin-endpoints)):
 
 - `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
   `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui`, `feeds`, `workflows`, and `schedules`

@@ -120,10 +120,14 @@ jobs:
             ${{ runner.temp }}/lab/*-finished.txt
           retention-days: 14
 
-  # Makes an image of examples/shop, and uses it. A hint that is missing in the starter shows nowhere else
+  # Makes an image of an example, and uses it. A hint that is missing in the starter or the Quarkus extension shows nowhere else
   native-image:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [native-image, native-image-quarkus]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-maven
@@ -139,4 +143,4 @@ jobs:
           java-version: '25'
           distribution: 'graalvm-community'
       - name: Build the image and use it
-        run: scripts/native-image.sh
+        run: scripts/${{ matrix.script }}.sh

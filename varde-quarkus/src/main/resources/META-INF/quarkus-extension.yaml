@@ -1,0 +1,17 @@
+name: Varde
+description: A durable task queue in your Postgres, with workflows, feeds and schedules
+metadata:
+  keywords:
+    - varde
+    - queue
+    - jobs
+    - tasks
+    - workflow
+    - postgresql
+  guide: https://github.com/khopland/varde/blob/main/docs/quarkus.md
+  categories:
+    - messaging
+    - business-automation
+  status: experimental
+  config:
+    - quarkus.varde.

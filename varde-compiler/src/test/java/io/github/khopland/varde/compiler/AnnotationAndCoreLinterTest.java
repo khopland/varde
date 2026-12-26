@@ -90,6 +90,49 @@ class AnnotationAndCoreLinterTest {
         assertThat(result.errors()).noneMatch(m -> m.contains("placeholderIsAllowed"));
     }
 
+    /** The annotations are made here, as the Quarkus extension isn't on this module's class path. */
+    @Test
+    void checksTheQuarkusExtensionsAnnotationsToo() {
+        var result = compile(
+            quarkus("VardeTask", "Class<?> value() default Void.class; String name() default \"\";"),
+            quarkus("VardeScheduled", "String cron() default \"\"; String fixedRate() default \"\"; String zone() default \"UTC\";"),
+            quarkus("VardeWorkflow", "String value() default \"\"; Class<?>[] spec() default {};"),
+            new SourceFile("com.acme.BadBeans", """
+                package com.acme;
+
+                import io.github.khopland.varde.TopicSpec;
+                import io.github.khopland.varde.VardeName;
+                import io.github.khopland.varde.quarkus.VardeScheduled;
+                import io.github.khopland.varde.quarkus.VardeTask;
+                import io.github.khopland.varde.quarkus.VardeWorkflow;
+
+                public class BadBeans {
+
+                    @VardeName("emails")
+                    public interface SendEmail extends TopicSpec<String> {}
+
+                    @VardeTask(SendEmail.class)
+                    public void wrongPayload(Integer wrong) {}
+
+                    @VardeScheduled(cron = "0 7 * * *", fixedRate = "15m")
+                    public void bothCronAndRate() {}
+
+                    @VardeWorkflow("missing-flow")
+                    public void noFlow(String input) {}
+                }
+                """));
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errors()).anyMatch(m -> m.contains("[varde:task-signature]") && m.contains("wrongPayload"));
+        assertThat(result.errors()).anyMatch(m -> m.contains("[varde:scheduled-signature]") && m.contains("bothCronAndRate"));
+        assertThat(result.errors()).anyMatch(m -> m.contains("[varde:workflow-signature]") && m.contains("noFlow"));
+    }
+
+    private static SourceFile quarkus(String annotation, String members) {
+        return new SourceFile("io.github.khopland.varde.quarkus." + annotation, "package io.github.khopland.varde.quarkus;\n"
+            + "@java.lang.annotation.Target(java.lang.annotation.ElementType.METHOD) public @interface " + annotation + " { " + members + " }");
+    }
+
     @Test
     void detectsMissingDuplicateAndInvalidVardeNames() {
         var result = compile(

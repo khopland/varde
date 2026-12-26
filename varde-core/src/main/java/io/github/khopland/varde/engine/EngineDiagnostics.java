@@ -170,7 +170,8 @@ final class EngineDiagnostics {
             .note("Varde joins the caller's transaction so task pushes commit atomically with your database writes. "
                 + "This only works when both use the same DataSource.")
             .fix("Point Varde at the same DataSource as your @Transactional code",
-                "Spring: varde.data-source=<beanName>  (or annotate bean with @VardeDataSource)", "properties")
+                "Spring: varde.data-source=<beanName>  (or annotate bean with @VardeDataSource)\nQuarkus: quarkus.varde.data-source=<name>",
+                "properties")
             .fix("Or push explicitly on a JDBC connection",
                 "varde.on(connection).push(...)", "java")
             .doc("docs/configuration.md#several-data-sources")

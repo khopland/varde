@@ -53,6 +53,9 @@
     <module>varde-kotlin</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
+    <module>varde-quarkus</module>
+    <module>varde-quarkus-deployment</module>
+    <module>varde-quarkus-junit</module>
     <module>varde-bench</module>
   </modules>
 
@@ -93,6 +96,8 @@
     <flyway.version>13.15.0</flyway.version>
     <errorprone.version>2.54.0</errorprone.version>
     <nullaway.version>0.14.4</nullaway.version>
+    <quarkus.version>4.0.2</quarkus.version>
+    <agroal.version>3.2.1</agroal.version>
     <micrometer.version>1.18.1</micrometer.version>
     <kafka.version>4.4.0</kafka.version>
     <rabbitmq.version>5.39.0</rabbitmq.version>
@@ -254,6 +259,21 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-ui</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus-deployment</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-quarkus-junit</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

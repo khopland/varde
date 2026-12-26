@@ -5,7 +5,7 @@
 A durable task queue for Java that lives in your Postgres database. Push a task in the same transaction as your
 domain write, and a handler runs it on a virtual thread, with retries, ordering, dead letters and an admin UI.
 
-Requires **Java 25**, **Postgres 15+** and, for the optional modules that use them, **Spring Boot 4** and
+Requires **Java 25**, **Postgres 15+** and, for the optional modules that use them, **Spring Boot 4** or **Quarkus 4**, and
 **Jackson 3**.
 
 - **Transactional.** A push is a plain `INSERT` in your transaction. `task.onCommit(conn -> ...)` commits your writes
@@ -74,7 +74,26 @@ public void placeOrder(OrderPlaced order) {
 
 Varde creates its tables in the `varde` schema on startup.
 
-### Without Spring
+### Quarkus
+
+[`varde-quarkus`](docs/quarkus.md) is an extension that does the same with CDI beans, JTA transactions and `application.properties`:
+
+```java
+static final TopicRef<OrderPlaced> ORDERS = TopicRef.of("orders", OrderPlaced.class);
+
+@Transactional
+public void placeOrder(OrderPlaced order) {
+    store(order);
+    varde.push(ORDERS, order.orderId(), order);
+}
+
+@VardeTask(name = "orders", concurrency = 4)
+void fulfil(OrderPlaced order, Task<OrderPlaced> task) {
+    task.onCommit(conn -> markOrderFulfilled(conn, order.orderId()));
+}
+```
+
+### Without a framework
 
 ```java
 Varde varde = Varde.builder(dataSource)
@@ -97,6 +116,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [`shop`](examples/shop) | A larger one to run and break: orders as workflows, with the dashboard, Prometheus and Grafana |
 | [`fair-queue`](examples/fair-queue) | Many customers, of which one orders hundreds of reports and the others don't wait |
 | [`import`](examples/import) | A file with 100,000 lines as a batch, and one task when all of them have finished |
+| [`quarkus`](examples/quarkus) | A Quarkus application with a task, a workflow, a schedule and the dashboard, on the JVM or as a native image |
 | [`plain-java`](examples/plain-java) | A `main` method, JDBC transactions and a proper shutdown, without Spring |
 
 ## Documentation
@@ -112,6 +132,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Compile-time linter & schema lockfile](docs/compiler.md) | `javac` annotation processor catching workflow replay bugs, annotation mistakes, and breaking payload changes (`varde-compiler`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
+| [Quarkus](docs/quarkus.md) | The extension: beans, transactions, configuration, the dashboard, tests and native images (`varde-quarkus`) |
 | [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers, pipelines and workflows, and `suspend` handlers (`varde-kotlin`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
@@ -127,6 +148,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-bom` | Aligns the version of every module |
 | `varde-core` | The engine, public API and schema |
 | `varde-spring-boot-starter` | Auto-configuration, `@Transactional` pushes, health and `@VardeTest` |
+| `varde-quarkus`, `varde-quarkus-junit` | Quarkus extension, and `@VardeTest` for its tests ([experimental](#experimental-modules)) |
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
@@ -142,10 +164,11 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 ### Experimental modules
 
-`varde-workflow`, `varde-compiler`, the `varde-feed` modules, `varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like
-the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
-label. The [changelog](CHANGELOG.md) says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
-queue itself does not depend on them.
+`varde-workflow`, `varde-compiler`, the `varde-feed` modules, `varde-opentelemetry`, `varde-kotlin` and the
+`varde-quarkus` modules are experimental. They are tested like the rest and fine to try, but their API and behaviour may
+change in any release, also after 1.0, until they lose this label. The [changelog](CHANGELOG.md) says what changed.
+Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task queue itself
+does not depend on them.
 
 ## Contributing
 

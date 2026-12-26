@@ -187,7 +187,7 @@ public final class AnnotationValidator {
             diagnostics.report(
                 VardeRule.WORKFLOW_SIGNATURE,
                 method,
-                "@VardeWorkflow method '" + method.getSimpleName() + "' is static. VardeSpring invokes workflow methods on bean instances.",
+                "@VardeWorkflow method '" + method.getSimpleName() + "' is static. Varde invokes workflow methods on bean instances.",
                 "Remove the static modifier."
             );
         }
@@ -334,7 +334,7 @@ public final class AnnotationValidator {
                 VardeRule.TASK_SIGNATURE,
                 method,
                 "@VardeTask method '" + method.getSimpleName() + "' is static.",
-                "Remove the static modifier so Spring can invoke it on the bean."
+                "Remove the static modifier so that it can be called on the bean."
             );
         }
 

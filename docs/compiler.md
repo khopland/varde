@@ -1,7 +1,7 @@
 # Compile-time linter, schema lockfile & typed clients (`varde-compiler`)
 
 > **Experimental.** `varde-compiler` is a zero-dependency `javac` annotation processor (Java 25+)
-> that catches workflow replay bugs, Spring annotation mistakes, and rolling-deploy payload breaks
+> that catches workflow replay bugs, mistakes in the Spring and Quarkus annotations, and rolling-deploy payload breaks
 > at compile time—before a single test or pod starts.
 
 ## Setup

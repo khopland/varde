@@ -176,6 +176,21 @@ GRAALVM_HOME=<a GraalVM for Java 25> scripts/native-image.sh
 What Varde itself needs is in `VardeRuntimeHints`, and `HandlerHints` finds what the application's handlers need. A new resource,
 proxy or JSON type goes in the first. `VardeRuntimeHintsTest` finds most that are forgotten.
 
+`scripts/native-image-quarkus.sh` does the same with `examples/quarkus`. What the extension registers is in `NativeImageProcessor`,
+which finds the types inside the JSON types that it names.
+
+## The Quarkus extension
+
+It is three modules, as Quarkus wants it: `varde-quarkus` is what applications run with, `varde-quarkus-deployment` runs while they are
+built, and `varde-quarkus-junit` is for their tests. The tests of the extension are in the second one, each with a small
+application of its own. After a change in `varde-quarkus`, install it before you run them:
+
+```bash
+mvn -pl varde-quarkus install -DskipTests && mvn -pl varde-quarkus-deployment test -Dtest=TasksTest
+```
+
+A new property goes in `VardeConfig`, or in `VardeBuildTimeConfig` if the build has to know it. Give it the name that it has in Spring.
+
 ## The public API
 
 Everything public outside `io.github.khopland.varde.engine` is what applications build on. `PublicApiTest` fails if any of it
@@ -198,7 +213,7 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `build` | Every pull request and push to `main`: all tests, [the dashboard in a browser](#the-dashboard-in-a-browser), Javadoc, examples, [what changed in the API](#the-public-api), [coverage](#coverage), and stress repeats on pull requests |
 | `bench-cost` | Every pull request, but it measures the [database cost](benchmarks.md#comparing-two-versions) against the base only for those that touch `varde-core` or `varde-bench` |
 | `model` | Changes to `model/`, and weekly |
-| `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and a [native image](#native-images) |
+| `nightly` | Every night: the random test, the [failure lab](#the-failure-lab), and two [native images](#native-images) |
 | `mutation` | By hand: [would the tests notice?](#would-the-tests-notice) |
 | `bench`, `flake-hunt` | By hand |
 | `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |

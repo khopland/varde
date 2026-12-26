@@ -260,8 +260,9 @@ class TopicAliasesTest {
             node.start();
             node.housekeeper.sweep();
             assertThat(TestDb.query(ds, left)).isOne();
-            before.close();
+            // Paused first: the node sweeps by itself too, and may move the topic once nothing handles it
             TestDb.update(ds, "UPDATE varde.topic SET paused_at = now() WHERE name LIKE 'old~%'");
+            before.close();
             node.housekeeper.sweep();
             assertThat(TestDb.query(ds, left)).isOne();
             TestDb.update(ds, "UPDATE varde.topic SET paused_at = NULL");

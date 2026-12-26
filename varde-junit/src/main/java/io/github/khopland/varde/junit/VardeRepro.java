@@ -21,7 +21,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Replays a production task {@link ReproBundle} locally in a JUnit test—either directly against a
- * {@link SingleTaskHandler} with zero database (on the JUnit thread, ready for IntelliJ breakpoints) or inside
+ * {@link TaskHandler} with zero database (on the JUnit thread, ready for IntelliJ breakpoints) or inside
  * embedded Postgres via {@link VardeTester} with the database clock set to {@link ReproBundle#dbClock()}.
  *
  * <pre>{@code
@@ -45,7 +45,7 @@ public final class VardeRepro {
         return new TaskReplay(bundle, bundle.task());
     }
 
-    /** Result of executing a {@link SingleTaskHandler} directly against a replayed {@link TestTask}. */
+    /** Result of executing a {@link TaskHandler} directly against a replayed {@link TestTask}. */
     public record ReplayOutcome<T>(TestTask<T> task, @Nullable Decision decision, @Nullable Throwable thrown) {
         public boolean threw() {
             return thrown != null;

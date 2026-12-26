@@ -171,17 +171,16 @@ final class WorkflowDurablePipelineTest {
         // First drive: runs execute load-customers in batches (fewer calls than runs), charge, spawn fraud child, sleep
         tester.driveAll();
         assertThat(batchLookupCalls.get()).isGreaterThan(0).isLessThan(12);
-        assertThat(runs.getFirst().query(Stage.class)).contains(new Stage("CHARGING"));
+        WorkflowAssertions.assertThat(runs.getFirst()).publishedState(Stage.class, new Stage("CHARGING"));
 
         // Advance past 1h sleep and finish all runs
         tester.advance(Duration.ofHours(2));
         tester.driveAll();
 
         for (int i = 0; i < 12; i++) {
-            RunHandle<Receipt> r = runs.get(i);
-            assertThat(r.status()).isEqualTo(RunStatus.COMPLETED);
-            assertThat(r.outcome()).contains(new RunOutcome.Completed<>(new Receipt("ord-" + i, "chg-ord-" + i, "GOLD")));
-            assertThat(r.query(Stage.class)).contains(new Stage("DONE"));
+            WorkflowAssertions.assertThat(runs.get(i))
+                .completedWith(new Receipt("ord-" + i, "chg-ord-" + i, "GOLD"))
+                .publishedState(Stage.class, new Stage("DONE"));
         }
 
         // Verify follow-up task push committed for all orders
@@ -197,7 +196,7 @@ final class WorkflowDurablePipelineTest {
             slow.add(tester.start(BatchWaveFlow.class, "s" + i, "slow-" + i));
         }
         tester.driveAll();
-        assertThat(slow).allSatisfy(r -> assertThat(r.status()).isEqualTo(RunStatus.WAITING));
+        assertThat(slow).allSatisfy(r -> WorkflowAssertions.assertThat(r).isWaiting());
         assertThat(waveStep2Calls.get()).isZero();
 
         // Advance 10m so slow runs become due, AND start 6 fast runs at the same time
@@ -209,8 +208,8 @@ final class WorkflowDurablePipelineTest {
 
         // Waking slow runs coalesce with newly started fast runs in shared batches
         tester.driveAll();
-        assertThat(slow).allSatisfy(r -> assertThat(r.status()).isEqualTo(RunStatus.COMPLETED));
-        assertThat(fast).allSatisfy(r -> assertThat(r.status()).isEqualTo(RunStatus.COMPLETED));
+        assertThat(slow).allSatisfy(r -> WorkflowAssertions.assertThat(r).completed());
+        assertThat(fast).allSatisfy(r -> WorkflowAssertions.assertThat(r).completed());
         assertThat(waveStep2Calls.get()).isLessThan(12);
         assertThat(slow).anySatisfy(r -> {
             String out = ((RunOutcome.Completed<String>) r.outcome().orElseThrow()).output();
@@ -233,7 +232,11 @@ final class WorkflowDurablePipelineTest {
         WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
         RunHandle<String> run = tester.start(SagaFlow.class, "saga-1", "X");
         RunOutcome<String> outcome = tester.runToEnd(run);
-        assertThat(outcome).isInstanceOf(RunOutcome.Failed.class);
+        WorkflowAssertions.assertThat(outcome).failedWith(IllegalStateException.class, "carrier down");
+        WorkflowAssertions.assertThat(run)
+            .failedWith(IllegalStateException.class, "carrier down")
+            .executedSteps("reserve", "charge")
+            .compensated("undo-charge", "undo-reserve");
         assertThat(sagaLog).containsExactly("reserve:X", "charge:X", "ship:X", "undo-charge:X", "undo-reserve:X");
     }
 
@@ -241,27 +244,29 @@ final class WorkflowDurablePipelineTest {
     void signalFilterAndTimeoutWork() {
         WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
         RunHandle<String> approved = tester.start(SignalFlow.class, "sig-ok", "1");
-        assertThat(tester.drive(approved)).isEqualTo(RunStatus.WAITING);
+        tester.drive(approved);
+        WorkflowAssertions.assertThat(approved).isWaitingFor(Approval.class);
         // Non-matching signal stays ignored
         approved.signal(new Approval("bob", false));
-        assertThat(tester.drive(approved)).isEqualTo(RunStatus.WAITING);
+        tester.drive(approved);
+        WorkflowAssertions.assertThat(approved).isWaitingFor(Approval.class);
         // Matching signal completes
         approved.signal(new Approval("alice", true));
-        assertThat(tester.runToEnd(approved)).isEqualTo(new RunOutcome.Completed<>("APPROVED:alice"));
+        WorkflowAssertions.assertThat(tester.runToEnd(approved)).completedWith("APPROVED:alice");
 
         RunHandle<String> expired = tester.start(SignalFlow.class, "sig-timeout", "2");
-        assertThat(tester.runToEnd(expired)).isEqualTo(new RunOutcome.Completed<>("TIMED_OUT"));
+        WorkflowAssertions.assertThat(tester.runToEnd(expired)).completedWith("TIMED_OUT");
     }
 
     @Test
     void parallelAndForEachParallelAndContinueAsNewWork() {
         WorkflowTester tester = WorkflowTester.of(workflows, ext.tester());
         RunHandle<String> pRun = tester.start(ParallelFlow.class, "par-1", List.of("a", "b", "c"));
-        assertThat(tester.runToEnd(pRun)).isEqualTo(new RunOutcome.Completed<>("L+R"));
+        WorkflowAssertions.assertThat(tester.runToEnd(pRun)).completedWith("L+R");
         assertThat(sagaLog).containsExactlyInAnyOrder("item:a", "item:b", "item:c");
 
         RunHandle<Integer> cRun = tester.start(ContinueFlow.class, "cont-1", 0);
-        assertThat(tester.runToEnd(cRun)).isEqualTo(new RunOutcome.Completed<>(3));
+        WorkflowAssertions.assertThat(tester.runToEnd(cRun)).completedWith(3);
     }
 
     @Test
@@ -274,8 +279,8 @@ final class WorkflowDurablePipelineTest {
             .contains("load-customers", "charge", "fraud", "cooldown", "mark-paid", "notify");
 
         RunHandle<String> run = tester.start(SagaFlow.class, "reset-1", "R");
-        assertThat(tester.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
+        WorkflowAssertions.assertThat(tester.runToEnd(run)).failedWith(IllegalStateException.class, "carrier down");
         assertThat(admin.resetToStep(run.id(), "charge")).isTrue();
-        assertThat(run.status()).isEqualTo(RunStatus.RUNNING);
+        WorkflowAssertions.assertThat(run).isRunning();
     }
 }

@@ -11,6 +11,7 @@ import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
+import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.spring.test.VardeTest;
@@ -93,7 +94,7 @@ class VardeMethodHandlersTest {
         varde.push(SendWelcome.class, "user-1", new Signup("a@example.com"));
         tester.drain(SendWelcome.class);
 
-        tester.assertSucceeded(SendWelcome.class, "user-1");
+        VardeAssertions.assertThat(tester).task(SendWelcome.class, "user-1").succeeded();
         assertThat(emails.sent).containsExactly("a@example.com");
         assertThat(emails.inTransaction).containsExactly(true);
     }
@@ -103,7 +104,7 @@ class VardeMethodHandlersTest {
         varde.push(Audit.class, "a-1", "hello");
         tester.drain(Audit.class);
 
-        assertThat(tester.assertSucceeded(Audit.class, "a-1").detail()).isEqualTo("audited");
+        VardeAssertions.assertThat(tester).task(Audit.class, "a-1").succeededWithDetail("audited");
         assertThat(emails.audited).containsExactly("a-1=hello");
     }
 
@@ -112,7 +113,10 @@ class VardeMethodHandlersTest {
         varde.push(Fails.class, "f-1", "x");
         tester.drain(Fails.class);
 
-        tester.assertDeadLettered(Fails.class, "f-1", error -> error.contains("IOException: mail server down for x"));
+        VardeAssertions.assertThat(tester)
+            .task(Fails.class, "f-1")
+            .deadLettered()
+            .withError(java.io.IOException.class, "mail server down for x");
     }
 
     @Test

@@ -5,9 +5,10 @@ import io.github.khopland.varde.KeyTopicSpec
 import io.github.khopland.varde.Task
 import io.github.khopland.varde.TopicSpec
 import io.github.khopland.varde.VardeName
+import io.github.khopland.varde.junit.VardeAssertions
 import io.github.khopland.varde.junit.VardeExtension
-import io.github.khopland.varde.workflow.RunOutcome
 import io.github.khopland.varde.workflow.Workflow
+import io.github.khopland.varde.workflow.WorkflowAssertions
 import io.github.khopland.varde.workflow.WorkflowSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +114,10 @@ class VardeKotlinTest {
         ext.tester().drain(Receipts::class.java)
 
         assertThat(invoiced).containsExactly("i-1")
-        ext.tester().assertFiltered(Invoices::class.java, "i-2")
+        VardeAssertions.assertThat(ext)
+            .topic<Invoices>()
+                .task("i-1").succeeded().andPushed<Receipts>("i-1").andTopic()
+                .task("i-2").filtered()
         assertThat(receipts).containsExactly("receipt for open")
     }
 
@@ -134,7 +138,8 @@ class VardeKotlinTest {
             returns { run, ctx -> ctx.require(run, String::class.java).uppercase() }
         }
 
-        assertThat(Workflow.runner(greeting).run("k-1", "ada")).isEqualTo(RunOutcome.Completed("HELLO ADA"))
+        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-1", "ada"))
+            .completedWith("HELLO ADA")
     }
 
     @Test
@@ -145,5 +150,28 @@ class VardeKotlinTest {
                 doStep("lost") { _, _ -> }
             }
         }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("returns")
+    }
+
+    @Test
+    fun `reified AssertJ extensions assert on topics, tasks, and workflow outcomes`() {
+        ext.varde().push<Invoices>("i-10", "open")
+        ext.varde().push<Invoices>("i-11", "paid")
+        ext.tester().drain(Invoices::class.java)
+        ext.tester().drain(Receipts::class.java)
+
+        VardeAssertions.assertThat(ext)
+            .topic<Invoices>()
+                .wasPushed(2)
+                .task("i-10").succeeded().andPushed<Receipts>("i-10").andTopic()
+                .task("i-11").filtered()
+            .and()
+            .hasNoDeadLetters()
+
+        val greeting = workflow(Greeting::class) {
+            suspendStep<String>("greet") { run, _ -> "hello ${run.input()}" }
+            returns { run, ctx -> ctx.require(run, String::class.java).uppercase() }
+        }
+        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-2", "ada"))
+            .completedWith("HELLO ADA")
     }
 }

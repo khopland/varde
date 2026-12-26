@@ -44,19 +44,20 @@
       <artifactId>annotations</artifactId>
     </dependency>
 
+    <!-- Assertion extensions, for test code that has varde-junit and assertj-core -->
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-junit</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter</artifactId>
-      <scope>test</scope>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.assertj</groupId>
       <artifactId>assertj-core</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

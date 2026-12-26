@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
@@ -151,6 +152,7 @@ final class Activation<I, O> {
         final List<String> resumesAt = new ArrayList<>();
         final Map<String, Boolean> patches = new LinkedHashMap<>();
         final List<ReplayResult.Problem> problems = new ArrayList<>();
+        final Set<String> awaitedSignals = new java.util.LinkedHashSet<>();
 
         void read(String path, Supplier<@Nullable Object> value) {
             try {
@@ -282,6 +284,29 @@ final class Activation<I, O> {
         }
         return new ReplayResult(row.id, row.workflow, row.key, row.status, List.copyOf(replayed.resumesAt),
             Collections.unmodifiableMap(replayed.patches), replayed.problems.stream().distinct().toList());
+    }
+
+    Set<String> awaitedSignals() {
+        Replayed replayed = new Replayed();
+        replay = replayed;
+        try {
+            replayed.read("input", this::input);
+            if (definition.workflow().method() != null) {
+                if (replayed.problems.isEmpty()) {
+                    Strand.Outcome<@Nullable O> outcome = follow(root);
+                    if (outcome instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
+                        throw error;
+                    }
+                }
+            } else {
+                boolean _ = walk(definition.workflow().nodes(), "", root, () -> false);
+            }
+        } catch (CheckpointException _) {
+            // Best-effort inspection; return whatever signals were reached.
+        } finally {
+            replay = null;
+        }
+        return Set.copyOf(replayed.awaitedSignals);
     }
 
     private void receive(long messageId, Entry entry) {
@@ -1226,6 +1251,10 @@ final class Activation<I, O> {
         Entry entry = row.journal().get(path);
         if (entry == null || !entry.isDone()) {
             if (looking()) {
+                Replayed replayed = replay;
+                if (replayed != null) {
+                    await.signals().forEach(expected -> replayed.awaitedSignals.add(expected.signal()));
+                }
                 return false;
             }
             Visit<I> visit = new Visit<>(this, path, scope, true);

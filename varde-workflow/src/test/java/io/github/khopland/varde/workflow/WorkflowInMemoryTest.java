@@ -53,7 +53,7 @@ final class WorkflowInMemoryTest {
             .withSignal(new Approval("alice", true));
 
         RunOutcome<String> outcome = runner.run("ord-1", List.of("a", "b"));
-        assertThat(outcome).isEqualTo(new RunOutcome.Completed<>("OK(A,B):alice"));
+        WorkflowAssertions.assertThat(outcome).completedWith("OK(A,B):alice");
         assertThat(runner.publishedState(Stage.class)).contains(new Stage("DONE"));
         assertThat(runner.pushedTasks()).hasSize(1);
         assertThat(runner.pushedTasks().getFirst().identifier()).isEqualTo("ord-1");
@@ -67,7 +67,8 @@ final class WorkflowInMemoryTest {
             .doStep("boom", (_, _) -> { throw new IllegalStateException("fail"); })
             .build();
 
-        assertThat(Workflow.runner(failing).run("ord-2", List.of())).isInstanceOf(RunOutcome.Failed.class);
+        WorkflowAssertions.assertThat(Workflow.runner(failing).run("ord-2", List.of()))
+            .failedWith(IllegalStateException.class, "fail");
         assertThat(undoLog).containsExactly("do:s1", "do:s2", "undo:s2", "undo:s1");
     }
 
@@ -92,7 +93,7 @@ final class WorkflowInMemoryTest {
             "k3", "z"
         ));
         assertThat(batchCalls.get()).isEqualTo(1);
-        assertThat(res.get("k1")).isEqualTo(new RunOutcome.Completed<>("P:x(3)"));
-        assertThat(res.get("k3")).isEqualTo(new RunOutcome.Completed<>("P:z(3)"));
+        WorkflowAssertions.assertThat(res.get("k1")).completedWith("P:x(3)");
+        WorkflowAssertions.assertThat(res.get("k3")).completedWith("P:z(3)");
     }
 }

@@ -11,7 +11,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.BatchInfo;
-import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
@@ -109,19 +108,17 @@ class BatchesTest {
             pusher.afterCommit();
         }
         varde.push(member(batchId, "e", "ok"));
-        assertThat(info(batchId).total()).isEqualTo(5);
-        assertThat(info(batchId).pending()).isEqualTo(5);
+        VardeAssertions.assertThat(ext).batch(batchId).hasTotal(5).hasPending(5);
 
         // Members finishing before the seal do not complete the batch
         ext.tester().drain(MemberTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.OPEN);
-        assertThat(info(batchId).pending()).isZero();
+        VardeAssertions.assertThat(ext).batch(batchId).isOpen().hasPending(0);
         ext.tester().drain(DoneTopic.class);
         assertThat(completions).isEmpty();
 
         assertThat(batches().seal(batchId)).isTrue();
         assertThat(batches().seal(batchId)).isFalse();
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         ext.tester().drain(DoneTopic.class);
         assertThat(completions).hasSize(1);
@@ -129,8 +126,7 @@ class BatchesTest {
         assertThat(done.identifier()).isEqualTo("import-done");
         assertThat(done.payload()).isEqualTo("payload-import");
         assertThat(done.batchId()).isNull();
-        assertThat(done.batchSummary()).isEqualTo(new BatchSummary(batchId, "import", 5, 5, 0, 0, 0, 0));
-        assertThat(done.batchSummary().allSucceeded()).isTrue();
+        VardeAssertions.assertThat(done.batchSummary()).hasName("import").hasTotal(5).allSucceeded();
     }
 
     @Test
@@ -138,10 +134,10 @@ class BatchesTest {
         long batchId = openBatch("late");
         ext.varde().pushAll(List.of(member(batchId, "a", "ok"), member(batchId, "b", "ok")));
         assertThat(batches().seal(batchId)).isTrue();
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.SEALED);
+        VardeAssertions.assertThat(ext).batch(batchId).isSealed();
 
         ext.tester().drain(MemberTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
         assertThat(info(batchId).completedAt()).isNotNull();
         ext.tester().drain(DoneTopic.class);
         assertThat(completions).hasSize(1);
@@ -151,17 +147,17 @@ class BatchesTest {
     void anEmptyBatchCompletesWhenSealed() {
         long batchId = openBatch("empty");
         assertThat(batches().seal(batchId)).isTrue();
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         Batches.Pushed oneShot = batches().pushAll("empty-too", List.<TaskDraft<String>>of(),
             TaskDraft.of(DoneTopic.class, "empty-too-done", "x"));
         assertThat(oneShot.results()).isEmpty();
-        assertThat(info(oneShot.batchId()).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(oneShot.batchId()).isCompleted();
 
         ext.tester().drain(DoneTopic.class);
         assertThat(completions).extracting(Task::identifier)
             .containsExactlyInAnyOrder("empty-done", "empty-too-done");
-        assertThat(completions).allSatisfy(t -> assertThat(t.batchSummary().total()).isZero());
+        assertThat(completions).allSatisfy(t -> VardeAssertions.assertThat(t.batchSummary()).hasTotal(0));
     }
 
     @Test
@@ -181,17 +177,16 @@ class BatchesTest {
         assertThat(batches().seal(batchId)).isTrue();
 
         assertThat(varde.admin().tasks(adminCancelled).cancel()).isEqualTo(1);
-        assertThat(info(batchId).cancelled()).isEqualTo(1);
-        assertThat(info(batchId).pending()).isEqualTo(6);
+        VardeAssertions.assertThat(ext).batch(batchId).hasCancelled(1).hasPending(6);
 
         // Draining moves the clock past the delay; the TTL runs out first, so housekeeping expires that member
         ext.tester().drain(MemberTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         ext.tester().drain(DoneTopic.class);
         assertThat(completions).hasSize(1);
-        assertThat(completions.getFirst().batchSummary())
-            .isEqualTo(new BatchSummary(batchId, "mixed", 7, 2, 1, 2, 1, 1));
+        VardeAssertions.assertThat(completions.getFirst().batchSummary())
+            .hasName("mixed").hasTotal(7).hasCounts(2, 1, 2, 1, 1);
         assertThat(memberRuns).doesNotContain("admin-cancelled", "expires");
     }
 
@@ -203,17 +198,17 @@ class BatchesTest {
         assertThat(batches().seal(batchId)).isTrue();
 
         ext.tester().drainOnly(MemberTopic.class);
-        BatchInfo afterParent = info(batchId);
-        assertThat(afterParent.state()).isEqualTo(BatchInfo.State.SEALED);
-        assertThat(afterParent.total()).isEqualTo(3);
-        assertThat(afterParent.succeeded()).isEqualTo(2);
-        assertThat(afterParent.pending()).isEqualTo(1);
+        VardeAssertions.assertThat(ext).batch(batchId)
+            .isSealed()
+            .hasTotal(3)
+            .hasSucceeded(2)
+            .hasPending(1);
 
         ext.tester().drain(OtherTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
         ext.tester().drain(DoneTopic.class);
-        assertThat(completions.getFirst().batchSummary())
-            .isEqualTo(new BatchSummary(batchId, "fan-out", 3, 3, 0, 0, 0, 0));
+        VardeAssertions.assertThat(completions.getFirst().batchSummary())
+            .hasName("fan-out").hasTotal(3).allSucceeded();
     }
 
     @Test
@@ -226,20 +221,18 @@ class BatchesTest {
         assertThat(batches().seal(batchId)).isTrue();
 
         ext.tester().drainOnly(OtherTopic.class);
-        assertThat(info(batchId).deadLettered()).isEqualTo(1);
-        assertThat(info(batchId).pending()).isEqualTo(1);
+        VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(1).hasPending(1);
 
         assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
-        assertThat(info(batchId).deadLettered()).isZero();
-        assertThat(info(batchId).pending()).isEqualTo(2);
+        VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(0).hasPending(2);
 
         failOthers.set(false);
         ext.tester().drain(OtherTopic.class);
         ext.tester().drain(MemberTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
         ext.tester().drain(DoneTopic.class);
-        assertThat(completions.getFirst().batchSummary())
-            .isEqualTo(new BatchSummary(batchId, "revive", 2, 2, 0, 0, 0, 0));
+        VardeAssertions.assertThat(completions.getFirst().batchSummary())
+            .hasName("revive").hasTotal(2).allSucceeded();
     }
 
     @Test
@@ -250,15 +243,12 @@ class BatchesTest {
             .taskId();
         batches().seal(batchId);
         ext.tester().drain(OtherTopic.class);
-        assertThat(info(batchId).state()).isEqualTo(BatchInfo.State.COMPLETED);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
         failOthers.set(false);
         ext.tester().drain(OtherTopic.class);
-        BatchInfo after = info(batchId);
-        assertThat(after.deadLettered()).isEqualTo(1);
-        assertThat(after.succeeded()).isZero();
-        assertThat(after.pending()).isZero();
+        VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(1).hasSucceeded(0).hasPending(0);
     }
 
     @Test
@@ -268,10 +258,7 @@ class BatchesTest {
 
         assertThat(batches().cancel(batchId)).isTrue();
         assertThat(batches().cancel(batchId)).isFalse();
-        BatchInfo cancelled = info(batchId);
-        assertThat(cancelled.state()).isEqualTo(BatchInfo.State.CANCELLED);
-        assertThat(cancelled.cancelled()).isEqualTo(2);
-        assertThat(cancelled.pending()).isZero();
+        VardeAssertions.assertThat(ext).batch(batchId).isCancelled().hasCancelled(2).hasPending(0);
         assertThat(batches().seal(batchId)).isFalse();
 
         ext.tester().drain(MemberTopic.class);
@@ -342,8 +329,7 @@ class BatchesTest {
             TaskDraft.of(DoneTopic.class, "one-shot-done", "p"));
         assertThat(pushed.results()).hasSize(3).allSatisfy(r ->
             assertThat(r.status()).isEqualTo(PushResult.Status.ENQUEUED));
-        assertThat(info(pushed.batchId()).state()).isEqualTo(BatchInfo.State.SEALED);
-        assertThat(info(pushed.batchId()).total()).isEqualTo(3);
+        VardeAssertions.assertThat(ext).batch(pushed.batchId()).isSealed().hasTotal(3);
 
         ext.tester().drain(MemberTopic.class);
         ext.tester().drain(OtherTopic.class);
@@ -409,9 +395,8 @@ class BatchesTest {
         assertThat(batches().seal(batchId)).isTrue();
         ext.tester().drain(MemberTopic.class);
 
-        assertThat(batches().get(batchId).orElseThrow().state()).isEqualTo(BatchInfo.State.COMPLETED);
-        assertThat(count("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id"
-            + " WHERE t.name = 'batch-ephemeral' AND q.identifier = 'recreated-done'")).isEqualTo(1);
+        VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
+        VardeAssertions.assertThat(ext).task(EphemeralTopic.class, "recreated-done").isReady();
     }
 
     private List<String> identifiersOf(List<PushResult> results) {

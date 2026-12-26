@@ -47,6 +47,10 @@ final class Engine implements Backend {
         this.nextPrune = new AtomicReference<>(now().plus(FIRST_PRUNE));
     }
 
+    @Nullable WorkflowDefinition<?, ?> definition(String workflow) {
+        return definitions.get(workflow);
+    }
+
     /** The workflow that is registered with this name, if it returns {@code outputType}. */
     @SuppressWarnings("unchecked")
     <O> WorkflowDescriptor<Object, O> descriptor(String workflow, Class<O> outputType) {

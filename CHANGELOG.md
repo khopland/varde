@@ -7,6 +7,13 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-junit`, `varde-workflow`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)` and
+  `WorkflowAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
+  `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, `Decision`, and workflow runs/outcomes (`isWaitingFor`,
+  `executedSteps`, `compensated`, `completedWith`, `failedWith`), with automatic lazy DB state diagnostics on failure.
+  `varde-kotlin` adds reified inline extensions (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
+  `withError<E>()`, `isWaitingFor<Sig>()`). See [testing](docs/testing.md#fluent-assertj-assertions).
+
 - `varde-core`: a long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with
   the `task.onCommit` hooks and follow-up tasks staged so far, or in the Spring transaction that is open. The next attempt finds
   it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so

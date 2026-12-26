@@ -286,10 +286,11 @@ class PipelineEngineTest {
         assertThat(sent).hasSize(1);
         assertThat(sent.getFirst()).containsExactlyInAnyOrder("k-a:name-a", "k-b:name-b");
         assertThat(committed).containsExactlyInAnyOrder("name-a", "name-b");
-        assertThat(ext.tester().task(FollowUpHandler.class, "after-k-a").parentId())
-            .isEqualTo(ext.tester().task(OrdersHandler.class, "k-a").taskId());
-        ext.tester().assertFiltered(OrdersHandler.class, "k-", "blank");
-        ext.tester().assertFiltered(OrdersHandler.class, "k-unknown", "unknown name");
+        VardeAssertions.assertThat(ext)
+            .topic(OrdersHandler.class)
+                .task("k-a").succeeded().andPushed(FollowUpHandler.class, "after-k-a").andTopic()
+                .task("k-").filteredWithReason("blank").andTopic()
+                .task("k-unknown").filteredWithReason("unknown name");
     }
 
     @Test
@@ -302,7 +303,7 @@ class PipelineEngineTest {
         ext.tester().drainOnly(InvoicesTopic.class);
 
         assertThat(invoiceCommitted).containsExactlyInAnyOrder("inv:100", "inv:200");
-        ext.tester().assertFiltered(InvoicesTopic.class, "i-2", "skipped");
+        VardeAssertions.assertThat(ext).task(InvoicesTopic.class, "i-2").filteredWithReason("skipped");
     }
 
     @Test
@@ -313,7 +314,7 @@ class PipelineEngineTest {
         ext.tester().step(OrdersHandler.class);
         assertThat(sent).isEmpty();
         assertThat(committed).isEmpty();
-        assertThat(ext.tester().findTask(FollowUpHandler.class, "after-k-a")).isEmpty();
+        VardeAssertions.assertThat(ext).topic(FollowUpHandler.class).hasNoTask("after-k-a");
 
         ext.tester().drain(OrdersHandler.class);
         assertThat(sent).containsExactly(List.of("k-a:name-a"));
@@ -352,7 +353,7 @@ class PipelineEngineTest {
         ext.tester().drainOnly(SyncTopic.class);
 
         assertThat(syncCommitted).containsExactlyInAnyOrder("k-1=one", "k-3=three");
-        ext.tester().assertFiltered(SyncTopic.class, "k-2", "blank payload");
+        VardeAssertions.assertThat(ext).task(SyncTopic.class, "k-2").filteredWithReason("blank payload");
 
         ext.tester().drainOnly(NotifyKeyTopic.class);
         ext.tester().drainOnly(AuditPayloadTopic.class);
@@ -402,8 +403,10 @@ class PipelineEngineTest {
         // One batch commit call with only the two tasks that survived both early-skip and late-skip
         assertThat(batchCommitCalls).hasSize(1);
         assertThat(batchCommitCalls.getFirst()).containsExactlyInAnyOrder("bc-1=ALPHA", "bc-4=BETA");
-        ext.tester().assertFiltered(BatchCommitTopic.class, "bc-2", "early-skip");
-        ext.tester().assertFiltered(BatchCommitTopic.class, "bc-3", "late-skip");
+        VardeAssertions.assertThat(ext)
+            .topic(BatchCommitTopic.class)
+                .task("bc-2").filteredWithReason("early-skip").andTopic()
+                .task("bc-3").filteredWithReason("late-skip");
 
         List<String> rows = new java.util.ArrayList<>();
         try (var conn = ext.dataSource().getConnection();
@@ -426,7 +429,7 @@ class PipelineEngineTest {
         // First attempted as a 2-task batch, then fell back to 1-task commits
         assertThat(batchCommitCalls).hasSize(3);
         assertThat(batchCommitCalls.getFirst()).hasSize(2);
-        ext.tester().assertSucceeded(BatchCommitTopic.class, "bc-5");
+        VardeAssertions.assertThat(ext).task(BatchCommitTopic.class, "bc-5").succeeded();
         assertThat(ext.tester().task(BatchCommitTopic.class, "bc-6").completedAt()).isNull();
 
         List<String> afterFallback = new java.util.ArrayList<>();
@@ -482,9 +485,12 @@ class PipelineEngineTest {
             .findFirst().orElseThrow();
         assertThat(deadLettered.step()).isEqualTo("call-api");
 
-        assertThat(ext.tester().task(OutcomeAttributionTopic.class, "oa-fail").lastError())
-            .startsWith("[step:call-api] ")
-            .contains("upstream 503");
-        ext.tester().assertSucceeded(OutcomeAttributionTopic.class, "oa-ok");
+        VardeAssertions.assertThat(ext)
+            .topic(OutcomeAttributionTopic.class)
+                .task("oa-fail").deadLettered()
+                    .withErrorContaining("[step:call-api] ")
+                    .withErrorContaining("upstream 503")
+                    .andTopic()
+                .task("oa-ok").succeeded();
     }
 }

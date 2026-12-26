@@ -278,7 +278,7 @@ class LongTaskTest {
         push();
         ext.tester().drain(ImportTopic.class);
         ext.tester().drain(FollowUpTopic.class);
-        ext.tester().assertSucceeded(ImportTopic.class, "file");
+        VardeAssertions.assertThat(ext).task(ImportTopic.class, "file").succeeded();
         assertThat(imported()).containsExactly(0);
         assertThat(followUps.seen).containsExactlyInAnyOrder("row-0", "from-the-hook");
     }
@@ -306,7 +306,7 @@ class LongTaskTest {
         });
         push();
         ext.tester().drain(ImportTopic.class);
-        ext.tester().assertSucceeded(ImportTopic.class, "file");
+        VardeAssertions.assertThat(ext).task(ImportTopic.class, "file").succeeded();
         assertThat(thrown).hasSize(2).allSatisfy(e -> assertThat(e).hasMessageContaining("inside a task.onCommit hook"));
         assertThatThrownBy(() -> kept.get().saveCursor("late")).isInstanceOf(IllegalStateException.class);
     }
@@ -369,12 +369,12 @@ class LongTaskTest {
     void theTestTaskPlaysAlong() {
         TestTask<String> task = TestTask.of(ImportTopic.class, "file", "x").withCursor("3").withBatchId(7L);
         assertThat(task.cursor()).isEqualTo("3");
-        assertThat(task.savedCursor()).isNull();
+        VardeAssertions.assertThat(task).hasNoSavedCursor();
         assertThat(task.isShuttingDown()).isFalse();
         task.saveCursor("4");
         task.requestShutdown();
         assertThat(task.cursor()).isEqualTo("3");
-        assertThat(task.savedCursor()).isEqualTo("4");
+        VardeAssertions.assertThat(task).savedCursor("4");
         assertThat(task.isShuttingDown()).isTrue();
     }
 }

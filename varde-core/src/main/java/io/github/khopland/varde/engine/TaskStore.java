@@ -543,7 +543,7 @@ final class TaskStore {
     /** Puts back tasks of this node that it does not know of. */
     List<Settled> settleLost(Connection conn, List<Held> lost) throws SQLException {
         return claims(SETTLE, lost).column("kinds", lost, _ -> (short) -4).set("details", null).set("traces", null)
-            .column("delays", lost, _ -> 0L).list(conn, Settled::read);
+            .set("signatures", null).column("delays", lost, _ -> 0L).list(conn, Settled::read);
     }
 
     private Db.Call claims(Sql sql, List<Held> claims) {

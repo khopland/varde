@@ -372,7 +372,9 @@ class CoreRuntimePolishTest {
             .isEqualTo(PushResult.Status.ENQUEUED);
         assertThatThrownBy(() -> ext.varde().push(TaskDraft.of(Hop3Topic.class, "big", tooBig)))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("exceeding maxPayloadBytes=64");
+            .hasMessageContaining("VRD-E403")
+            .hasMessageContaining("maxPayloadBytes")
+            .hasMessageContaining("64 bytes");
     }
 
     @Test

@@ -120,7 +120,7 @@ jobs:
             ${{ runner.temp }}/lab/*-finished.txt
           retention-days: 14
 
-  # Makes an image of examples/shop, and uses it. A hint that is missing in the starter shows nowhere else
+  # Makes an image of examples/shop, and uses it. Metadata that is missing in a module or the starter shows nowhere else
   native-image:
     runs-on: ubuntu-latest
     timeout-minutes: 45

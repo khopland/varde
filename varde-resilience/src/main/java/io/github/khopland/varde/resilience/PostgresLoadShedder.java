@@ -1,6 +1,5 @@
 package io.github.khopland.varde.resilience;
 
-import java.lang.reflect.Method;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -361,7 +360,7 @@ public final class PostgresLoadShedder implements TopicExtension {
     }
 
     private PressureSnapshot samplePostgres(DataSource ds, Instant now) throws SQLException {
-        PoolMetrics pool = inspectHikariPool(ds);
+        PoolMetrics pool = PoolMetrics.of(ds);
         if (!useBasicProbe) {
             try {
                 return queryProbe(ds, FULL_PROBE_SQL, now, pool, true);
@@ -402,28 +401,11 @@ public final class PostgresLoadShedder implements TopicExtension {
         });
     }
 
-    private record PoolMetrics(double utilization, int awaiting) {}
-
-    /** Reflection-based HikariCP MXBean inspection so varde-resilience needs no compile-time Hikari dependency. */
-    private static PoolMetrics inspectHikariPool(DataSource ds) {
-        try {
-            Class<?> hikariClass = Class.forName("com.zaxxer.hikari.HikariDataSource", false, ds.getClass().getClassLoader());
-            if (!hikariClass.isInstance(ds)) {
-                return new PoolMetrics(0.0, 0);
-            }
-            Method getPoolMXBean = hikariClass.getMethod("getHikariPoolMXBean");
-            Object mxBean = getPoolMXBean.invoke(ds);
-            if (mxBean == null) {
-                return new PoolMetrics(0.0, 0);
-            }
-            Method getMaxPoolSize = hikariClass.getMethod("getMaximumPoolSize");
-            int max = (Integer) getMaxPoolSize.invoke(ds);
-            int active = (Integer) mxBean.getClass().getMethod("getActiveConnections").invoke(mxBean);
-            int awaiting = (Integer) mxBean.getClass().getMethod("getThreadsAwaitingConnection").invoke(mxBean);
-            double util = max > 0 ? (double) active / max : 0.0;
-            return new PoolMetrics(util, awaiting);
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return new PoolMetrics(0.0, 0);
+    private record PoolMetrics(double utilization, int awaiting) {
+        static PoolMetrics of(DataSource dataSource) {
+            return ExtensionJdbc.poolUse(dataSource)
+                .map(use -> new PoolMetrics((double) use.active() / use.most(), Math.toIntExact(use.waiting())))
+                .orElseGet(() -> new PoolMetrics(0.0, 0));
         }
     }
 

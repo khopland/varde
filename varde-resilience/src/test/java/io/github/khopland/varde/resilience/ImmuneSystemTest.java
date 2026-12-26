@@ -2,6 +2,8 @@ package io.github.khopland.varde.resilience;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -18,12 +20,14 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.ExtensionHarness;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.resilience.CanaryAutoRevive.Outcome;
 import io.github.khopland.varde.resilience.PostgresLoadShedder.PressureLevel;
 import io.github.khopland.varde.resilience.PostgresLoadShedder.PressureSnapshot;
 
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -48,6 +52,21 @@ class ImmuneSystemTest {
 
         Duration retryAfter() {
             return retryAfter;
+        }
+    }
+
+    /** In a schema of another name, Varde has the pool inside a wrapper. */
+    @Test
+    void loadShedderSeesThePoolInAnotherSchemaToo() throws SQLException {
+        PostgresLoadShedder shedder = PostgresLoadShedder.builder().pollInterval(Duration.ofHours(1)).build();
+        try (EmbeddedVardePostgres.TestDatabase database = EmbeddedVardePostgres.createDatabase();
+             Varde varde = Varde.builder(database.dataSource()).schema("elsewhere").extension(shedder).build();
+             Connection used = database.dataSource().getConnection()) {
+            varde.start();
+            shedder.probeOnce();
+            assertThat(used.isValid(1)).isTrue();
+            assertThat(shedder.lastSnapshot()).isNotNull().extracting(PressureSnapshot::poolUtilization, InstanceOfAssertFactories.DOUBLE)
+                .isPositive();
         }
     }
 

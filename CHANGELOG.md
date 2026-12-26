@@ -32,6 +32,15 @@ schema; the release's section says what changed and what to do about it.
   `workflows.start(name, key, input, Receipt.class)` and `workflows.run(name, key, Receipt.class)` start and find its runs.
 - **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step, if the
   workflow is a plain method. The dashboard shows it. `CheckpointException` is no longer final.
+- Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(perNode, cluster)`, the
+  dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
+  Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
+- `varde-core`: `TopicOptions.clusterConcurrency(n)`, or `varde.topics.<name>.cluster-concurrency`, limits a topic on all nodes
+  together. The nodes share it out evenly, so it is not exact while nodes come and go. See [options](docs/tasks.md#options).
+- `varde-core`: a new schema script, `V006__varde_topic_concurrency.sql`, adds a column to `varde.topic`. Nodes on 0.3.0 keep
+  working with it.
+- **Breaking:** the record `TopicOptions` has a new last component, `clusterConcurrency`. Code that uses its builder is not
+  affected.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
   count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and

@@ -3,6 +3,7 @@ package io.github.khopland.varde;
 import java.time.Instant;
 import java.util.List;
 
+import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.IndexStats;
 import io.github.khopland.varde.VardeAdmin.NodeInfo;
 import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
@@ -30,6 +31,9 @@ public interface ClusterAdmin {
 
     /** Every rate limit that is set in the database, by topic name. */
     List<RateLimitOverride> rateLimits();
+
+    /** Every concurrency that is set in the database, by topic name. */
+    List<ConcurrencyOverride> concurrencies();
 
     /**
      * Size, estimated bloat and validity of every {@code varde.run_queue} index, from catalog statistics

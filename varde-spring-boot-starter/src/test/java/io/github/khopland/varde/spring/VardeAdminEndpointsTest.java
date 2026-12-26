@@ -156,12 +156,28 @@ class VardeAdminEndpointsTest {
                 assertThat(actuator.topic("admin-demo")).containsKeys("stats", "deadLetters", "activeTasks");
 
                 Map<String, Object> updated = actuator.action(
-                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null, SecurityContext.NONE);
+                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null, null, null, SecurityContext.NONE);
                 VardeAdmin.RateLimitOverride rl = (VardeAdmin.RateLimitOverride) updated.get("rateLimit");
                 assertThat(rl.permits()).isEqualTo(50);
                 assertThat(rl.burst()).isEqualTo(20);
 
                 assertThat(actuator.clearRateLimit("admin-demo", SecurityContext.NONE)).containsEntry("cleared", true);
+
+                mvc.perform(get("/varde/admin/concurrency/admin-demo")).andExpect(status().isNotFound());
+                mvc.perform(put("/varde/admin/concurrency/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"cluster\": 6}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cluster").value(6));
+                mvc.perform(get("/varde/admin/concurrency/admin-demo")).andExpect(jsonPath("$.topic").value("admin-demo"));
+                mvc.perform(put("/varde/admin/concurrency/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isBadRequest());
+                assertThat(actuator.action("admin-demo", "concurrency", null, null, null, null, null, 3, null, SecurityContext.NONE))
+                    .extractingByKey("concurrency").extracting("perNode", "cluster").containsExactly(3, null);
+                mvc.perform(get("/varde/admin/concurrency")).andExpect(jsonPath("$[0].perNode").value(3));
+                mvc.perform(delete("/varde/admin/concurrency/admin-demo")).andExpect(jsonPath("$.cleared").value(true));
+                assertThat(actuator.action("admin-demo", "clear-concurrency", null, null, null, null, null, null, null,
+                    SecurityContext.NONE)).containsEntry("cleared", false);
 
                 mvc.perform(delete("/varde/admin/rate-limits/admin-demo"))
                     .andExpect(status().isOk())
@@ -305,7 +321,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.findings[?(@.problem == 'TOPIC_PAUSED' && @.topic == 'bean-backlog')].advice").isNotEmpty());
 
                 Map<String, Object> actDryRun = actuator.action(
-                    "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE, SecurityContext.NONE);
+                    "bean-backlog", "dry-run", null, null, null, 2, VardeAdmin.SelectorScope.QUEUE, null, null, SecurityContext.NONE);
                 assertThat(actDryRun.get("count")).isEqualTo(3L);
 
                 Health health = healthIndicator.health();
@@ -478,6 +494,9 @@ class VardeAdminEndpointsTest {
                 VardeAdmin admin = varde.admin();
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
 
+                try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+                    st.executeUpdate("DELETE FROM varde.task_outcome"); // of the other tests here, which run in any order
+                }
                 long id1 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-1", "p1")).taskId();
                 long id2 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-2", "p2")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();

@@ -463,6 +463,26 @@ public class VardeAdminController {
         }
     }
 
+    @GetMapping("/concurrency")
+    public List<VardeAdmin.ConcurrencyOverride> concurrencies() {
+        return admin.cluster().concurrencies();
+    }
+
+    @GetMapping("/concurrency/{topic}")
+    public ResponseEntity<VardeAdmin.ConcurrencyOverride> concurrency(@PathVariable String topic) {
+        return ResponseEntity.of(admin.topic(topic).concurrency());
+    }
+
+    @PutMapping("/concurrency/{topic}")
+    public VardeAdmin.ConcurrencyOverride setConcurrency(@PathVariable String topic, @RequestBody ConcurrencyRequest body) {
+        return caller().topic(topic).setConcurrency(body.perNode(), body.cluster());
+    }
+
+    @DeleteMapping("/concurrency/{topic}")
+    public Map<String, Boolean> clearConcurrency(@PathVariable String topic) {
+        return Map.of("cleared", caller().topic(topic).clearConcurrency());
+    }
+
     @ExceptionHandler(PreconditionFailedException.class)
     ResponseEntity<Map<String, String>> handlePreconditionFailed(PreconditionFailedException ex) {
         String message = ex.getMessage() != null ? ex.getMessage() : "Precondition failed";
@@ -706,6 +726,8 @@ public class VardeAdminController {
             this(permits, per, burst, null, null);
         }
     }
+
+    public record ConcurrencyRequest(@Nullable Integer perNode, @Nullable Integer cluster) {}
 
     public record QueryRequest(
         VardeAdmin.@Nullable SelectorScope scope,

@@ -234,8 +234,9 @@ final class EngineLifecycle {
         slots = executor;
         for (TopicWorker<?> worker : workers) {
             engine.workers.put(worker.topicId, worker);
-            worker.start(executor);
         }
+        engine.lease.followTopics();
+        workers.forEach(worker -> worker.start(executor));
         idlePoll = Thread.ofVirtual().name("varde-idle-poll-" + id).start(engine.idlePoll::loop);
     }
 

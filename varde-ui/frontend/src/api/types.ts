@@ -178,6 +178,15 @@ export interface RateLimitEntry {
   refilledAt: string;
 }
 
+/** The concurrency that is set for a topic, instead of the one in the code of the nodes. */
+export interface ConcurrencyEntry {
+  topic: string;
+  perNode: number | null;
+  cluster: number | null;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
 export interface IndexStats {
   indexName: string;
   indexBytes: number;

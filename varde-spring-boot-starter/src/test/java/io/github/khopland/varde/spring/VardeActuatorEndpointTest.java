@@ -69,7 +69,7 @@ class VardeActuatorEndpointTest {
                     assertThat(act(endpoint, "dry-run", null)).as("Dead letters, unless it says otherwise").containsEntry("count", 4L);
                     assertThat(act(endpoint, "revive", 1)).isEqualTo(Map.of("revived", 1));
                     assertThat(topic.stats().ready()).isEqualTo(1);
-                    assertThat(endpoint.action("doomed", "dry-run", null, null, null, null, SelectorScope.QUEUE, SecurityContext.NONE))
+                    assertThat(endpoint.action("doomed", "dry-run", null, null, null, null, SelectorScope.QUEUE, null, null, SecurityContext.NONE))
                         .containsEntry("count", 1L);
                     assertThat(act(endpoint, "discard", null)).isEqualTo(Map.of("discarded", 3));
                     assertThat(topic.stats().deadLetter()).isZero();
@@ -89,10 +89,10 @@ class VardeActuatorEndpointTest {
     }
 
     private static Map<String, Object> act(VardeActuatorEndpoint endpoint, String action, @Nullable Integer limit) {
-        return endpoint.action("doomed", action, null, null, null, limit, null, SecurityContext.NONE);
+        return endpoint.action("doomed", action, null, null, null, limit, null, null, null, SecurityContext.NONE);
     }
 
     private static Map<String, Object> limit(VardeActuatorEndpoint endpoint, @Nullable Integer permits, @Nullable Duration per) {
-        return endpoint.action("doomed", "rate-limit", permits, per, null, null, null, SecurityContext.NONE);
+        return endpoint.action("doomed", "rate-limit", permits, per, null, null, null, null, null, SecurityContext.NONE);
     }
 }

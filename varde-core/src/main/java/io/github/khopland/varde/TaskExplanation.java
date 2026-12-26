@@ -69,7 +69,7 @@ public record TaskExplanation(long taskId, String topic, List<Reason> reasons) {
         NOT_HANDLED_HERE,
         /** A claim gate, such as a rate limit or an open circuit breaker, holds back the topic on the node that was asked. */
         GATE,
-        /** The node that was asked runs as many tasks of the topic as its {@code concurrency} allows. */
+        /** The node that was asked runs as many tasks of the topic as its {@code concurrency} and the limit for the cluster allow. */
         NODE_BUSY,
         /** Nothing holds it back, so a node is about to take it. */
         NOTHING

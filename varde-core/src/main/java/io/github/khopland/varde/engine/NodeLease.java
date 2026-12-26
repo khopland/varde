@@ -2,6 +2,8 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.engine.TaskStore.Held;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,7 +23,7 @@ final class NodeLease {
     private static final Sql REGISTER = Sql.load("node/register");
     private static final Sql HEARTBEAT = Sql.load("node/heartbeat");
     private static final Sql CANCEL_REQUESTS = Sql.load("node/cancel_requests");
-    private static final Sql ORDERINGS = Sql.load("topic/orderings");
+    private static final Sql FOLLOWED = Sql.load("topic/followed");
     private static final Sql CLOCK = Sql.load("node/clock");
     private static final Sql HELD = Sql.load("node/held");
     private static final Sql STOP = Sql.load("node/stop");
@@ -140,7 +142,7 @@ final class NodeLease {
                         engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
                             .set("progress", progress(id)),
                         engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
-                        engine.db.sql(ORDERINGS).set("topics", List.copyOf(engine.workers.keySet()))))) {
+                        followed()))) {
                     List<Instant> renewed = results.list(rs -> {
                         engine.databaseClock.told(Db.time(rs, "server_time"), start);
                         return Db.time(rs, "server_started");
@@ -151,14 +153,7 @@ final class NodeLease {
                             task.requestCancel();
                         }
                     }
-                    results.list(rs -> {
-                        TopicWorker<?> worker = engine.workers.get(rs.getInt("id"));
-                        if (worker != null) {
-                            worker.ordering = rs.getInt("ordering");
-                            worker.laneBlocking = rs.getBoolean("lane_blocking");
-                        }
-                        return rs;
-                    });
+                    results.list(this::follow);
                     return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });
@@ -190,6 +185,31 @@ final class NodeLease {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Reads what the workers follow, before they start. */
+    void followTopics() {
+        engine.tx.heartbeat(conn -> followed().list(conn, this::follow));
+    }
+
+    /** What the database says about the topics that run here, which other nodes and operators may change. */
+    private Db.Call followed() {
+        List<TopicWorker<?>> workers = List.copyOf(engine.workers.values());
+        return engine.db.sql(FOLLOWED).set("node", id).set("topics", workers.stream().map(worker -> worker.topicId).toList())
+            .set("limited", workers.stream().filter(worker -> worker.options.clusterConcurrency() != null)
+                .map(worker -> worker.topicId).toList());
+    }
+
+    private int follow(ResultSet rs) throws SQLException {
+        int topic = rs.getInt("id");
+        TopicWorker<?> worker = engine.workers.get(topic);
+        if (worker != null) {
+            worker.ordering = rs.getInt("ordering");
+            worker.laneBlocking = rs.getBoolean("lane_blocking");
+            worker.limit(rs.getObject("per_node", Integer.class), rs.getObject("cluster", Integer.class),
+                rs.getInt("nodes"), rs.getInt("nodes_before"));
+        }
+        return topic;
     }
 
     /**

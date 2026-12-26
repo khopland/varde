@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
@@ -110,12 +111,10 @@ final class TopicStore {
         }
         Map<String, String> wanted = settings(options);
         if (topic.version != null && topic.version == version) {
-            List<String> differences = diff(wanted, topic.settings);
-            if (!differences.isEmpty()) {
-                throw new VardeSetupException("The options of the topic \"" + name + "\" are not the ones that are stored, though both "
-                    + "have settingsVersion " + version + ": " + String.join(", ", differences) + ".",
-                    "To store the ones of this application, set the topic's settingsVersion to " + (version + 1) + ", in configure(...) "
-                    + "or with Spring in varde.topics." + name + ".settings-version. Otherwise make them the same.");
+            List<Diagnostic.Comparison> comparisons = diffComparisons(wanted, topic.settings);
+            if (!comparisons.isEmpty()) {
+                throw new VardeSetupException(
+                    EngineDiagnostics.topicSettingsDriftStartup(name, version, comparisons));
             }
             return topic;
         }
@@ -212,34 +211,54 @@ final class TopicStore {
         return db.sql(FIND).set("names", List.copyOf(names));
     }
 
-    /** How the stored options differ from the ones that this node declares, by topic. */
-    static Map<String, List<String>> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
+    /** How the stored options differ from the ones that this node declares, by topic, as structured comparisons. */
+    static Map<String, List<Diagnostic.Comparison>> driftComparisons(Map<String, TopicOptions> declared, List<Stored> found) {
         Map<String, Stored> stored = new TreeMap<>();
         found.forEach(topic -> stored.put(topic.name, topic));
-        Map<String, List<String>> drifts = new TreeMap<>();
+        Map<String, List<Diagnostic.Comparison>> drifts = new TreeMap<>();
         declared.forEach((name, options) -> {
-            List<String> differences = new ArrayList<>();
+            List<Diagnostic.Comparison> differences = new ArrayList<>();
             Stored topic = stored.get(name);
             if (topic == null) {
-                differences.add("topic row missing in DB");
+                differences.add(new Diagnostic.Comparison("topic row", "Code (this node)", "declared", "Database (stored)", "missing"));
             } else {
                 if (topic.version != null && topic.version != options.settingsVersion()) {
-                    differences.add("settings_version differs (local=" + options.settingsVersion() + ", db=" + topic.version + ")");
+                    differences.add(new Diagnostic.Comparison("settings_version", "Code (this node)",
+                        Integer.toString(options.settingsVersion()), "Database (stored)", Integer.toString(topic.version)));
                 }
-                differences.addAll(diff(settings(options), topic.settings));
+                differences.addAll(diffComparisons(settings(options), topic.settings));
             }
             if (!differences.isEmpty()) {
-                drifts.put(name, differences);
+                drifts.put(name, List.copyOf(differences));
             }
         });
         return drifts;
     }
 
-    private static List<String> diff(Map<String, String> local, Map<String, String> stored) {
+    /** How the stored options differ from the ones that this node declares, by topic. */
+    static Map<String, List<String>> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
+        Map<String, List<String>> out = new TreeMap<>();
+        driftComparisons(declared, found).forEach((name, comparisons) ->
+            out.put(name, comparisons.stream().map(TopicStore::formatComparison).toList()));
+        return out;
+    }
+
+    static String formatComparison(Diagnostic.Comparison c) {
+        if ("topic row".equals(c.field())) {
+            return "topic row missing in DB";
+        }
+        if ("settings_version".equals(c.field())) {
+            return "settings_version differs (local=" + c.left() + ", db=" + c.right() + ")";
+        }
+        return c.field() + " (local=" + c.left() + ", db=" + c.right() + ")";
+    }
+
+    private static List<Diagnostic.Comparison> diffComparisons(Map<String, String> local, Map<String, String> stored) {
         TreeSet<String> keys = new TreeSet<>(local.keySet());
         keys.addAll(stored.keySet());
         return keys.stream().filter(k -> !Objects.equals(local.get(k), stored.get(k)))
-            .map(k -> k + " (local=" + local.get(k) + ", db=" + stored.get(k) + ")").toList();
+            .map(k -> new Diagnostic.Comparison(k, "Code (this node)", local.get(k), "Database (stored)", stored.get(k)))
+            .toList();
     }
 
     /** The options that the database needs, as they are stored. */

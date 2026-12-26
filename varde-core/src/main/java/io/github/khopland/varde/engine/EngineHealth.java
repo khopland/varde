@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
@@ -29,42 +31,56 @@ final class EngineHealth {
 
     VardeHealth health() {
         if (!engine.isHealthy()) {
-            return result(Status.DOWN, List.of(), List.of());
+            return result(Status.DOWN, List.of(), List.of(), List.of());
         }
         try {
             if (!engine.tx.slots.tryAcquire(2, TimeUnit.SECONDS)) {
-                return result(Status.DEGRADED, List.of("dbInFlight saturated"), List.of());
+                return result(Status.DEGRADED, List.of("dbInFlight saturated"), List.of(), List.of());
             }
             engine.tx.slots.release();
             Map<String, TopicOptions> declared = declared();
             List<TopicIssue> issues = new ArrayList<>();
+            List<Diagnostic> diagnostics = new ArrayList<>();
+            OptionalInt poolSize = PoolInfo.maximumSize(engine.config.dataSource());
+            if (poolSize.isPresent() && engine.config.databaseSlots() > poolSize.getAsInt()) {
+                diagnostics.add(EngineDiagnostics.poolSmallerThanDbSlots(engine.config.databaseSlots(), poolSize.getAsInt()));
+            }
             List<String> drifts = engine.tx.auto(conn -> {
                 try (Db.Results results = engine.db.run(conn, List.of(
                         engine.topicStore.find(declared.keySet()), engine.unhandled.find()))) {
                     List<TopicStore.Stored> stored = results.list(TopicStore.Stored::read);
                     results.list(UnhandledTopics.Unhandled::read).stream().filter(UnhandledTopics.Unhandled::isProblem)
-                        .forEach(t -> issues.add(new TopicIssue(t.topic(), IssueKind.NO_HANDLER, t.describe())));
-                    return TopicStore.drifts(declared, stored).entrySet().stream()
-                        .flatMap(topic -> topic.getValue().stream().map(d -> topic.getKey() + ": " + d)).toList();
+                        .forEach(t -> {
+                            issues.add(new TopicIssue(t.topic(), IssueKind.NO_HANDLER, t.describe()));
+                            diagnostics.add(EngineDiagnostics.noHandler(t.topic(), t.describe(),
+                                engine.lifecycle.workerTopics.keySet(), null));
+                        });
+                    Map<String, List<Diagnostic.Comparison>> byTopic = TopicStore.driftComparisons(declared, stored);
+                    byTopic.forEach((topic, comparisons) ->
+                        diagnostics.add(EngineDiagnostics.topicSettingsDriftRuntime(topic, comparisons)));
+                    return byTopic.entrySet().stream()
+                        .flatMap(topic -> topic.getValue().stream()
+                            .map(c -> topic.getKey() + ": " + TopicStore.formatComparison(c)))
+                        .toList();
                 }
             });
             addPolicyIssues(engine.admin().withQueryTimeout(QUERY_TIMEOUT), issues);
             boolean producerOnly = !engine.config.processingEnabled();
             boolean degraded = !drifts.isEmpty() || issues.stream().anyMatch(i -> !producerOnly || i.kind() != IssueKind.NO_HANDLER);
-            return result(degraded ? Status.DEGRADED : Status.UP, drifts, issues);
+            return result(degraded ? Status.DEGRADED : Status.UP, drifts, issues, diagnostics);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return result(Status.DOWN, List.of(), List.of());
+            return result(Status.DOWN, List.of(), List.of(), List.of());
         } catch (RuntimeException e) {
             VardeEngine.log.debug("Varde health probe failed for node {}: {}", engine.lease.id, e.getMessage(), e);
-            return result(Status.DOWN, List.of(), List.of());
+            return result(Status.DOWN, List.of(), List.of(), List.of());
         }
     }
 
-    private VardeHealth result(Status status, List<String> drifts, List<TopicIssue> issues) {
+    private VardeHealth result(Status status, List<String> drifts, List<TopicIssue> issues, List<Diagnostic> diagnostics) {
         boolean producerOnly = !engine.config.processingEnabled();
         return new VardeHealth(status, engine.lease.id, producerOnly, engine.isRunning(), engine.lease.isFenced(), engine.lease.healthy,
-            producerOnly ? null : engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues);
+            producerOnly ? null : engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues, diagnostics);
     }
 
     /** The topics whose options this node declares. */

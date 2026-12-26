@@ -46,7 +46,7 @@ final class TopicWorker<T> {
     private static final long GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     /** How long after its push a task that this node cannot read may still be from a deploy that rolls out. */
-    private static final Duration UNREADABLE_WAIT = Duration.ofHours(1);
+    static final Duration UNREADABLE_WAIT = Duration.ofHours(1);
 
     /** A slot that may not take more looks again after this long, unless something wakes it, as a new limit does. */
     private static final Duration UNTIL_CHANGED = Duration.ofHours(1);
@@ -705,9 +705,13 @@ final class TopicWorker<T> {
             if (EngineSupport.isFatalError(t)) {
                 return Decision.retryUncounted(t);
             }
-            Decision decision = classify(
-                new UnreadablePayloadException("Could not read the payload, stored as '" + row.contentType() + "': " + t, t));
             Duration age = Duration.between(row.createdAt(), engine.now());
+            var reg = engine.topics.get(topic);
+            String targetType = reg != null ? reg.payloadType().toString() : "(unknown)";
+            String storedContentType = row.contentType() != null ? row.contentType() : "(none)";
+            Decision decision = classify(new UnreadablePayloadException(
+                EngineDiagnostics.unreadablePayload(topic, row.taskId(), age, storedContentType,
+                    codec.contentType(), codec.getClass().getSimpleName(), targetType, t), t));
             if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {
                 // As long as it has waited, up to a minute
                 return Decision.retryUncounted(Duration.ofMillis(Math.clamp(age.toMillis(), 1_000L, 60_000L)), retry.cause());

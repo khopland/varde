@@ -14,6 +14,7 @@ public class VardeSetupException extends VardeException {
 
     private final String problem;
     private final String action;
+    private final @Nullable Diagnostic diagnostic;
 
     public VardeSetupException(String problem, String action) {
         this(problem, action, null);
@@ -23,6 +24,18 @@ public class VardeSetupException extends VardeException {
         super(problem + " " + action, cause);
         this.problem = Objects.requireNonNull(problem, "problem");
         this.action = Objects.requireNonNull(action, "action");
+        this.diagnostic = null;
+    }
+
+    public VardeSetupException(Diagnostic diagnostic) {
+        this(diagnostic, null);
+    }
+
+    public VardeSetupException(Diagnostic diagnostic, @Nullable Throwable cause) {
+        super(Objects.requireNonNull(diagnostic, "diagnostic").renderPlain(), cause);
+        this.diagnostic = diagnostic;
+        this.problem = diagnostic.renderDescription(false);
+        this.action = diagnostic.renderAction(false);
     }
 
     /** What is wrong. */
@@ -33,5 +46,10 @@ public class VardeSetupException extends VardeException {
     /** What to do about it. */
     public String action() {
         return action;
+    }
+
+    /** Structured diagnostic behind this setup failure, or {@code null} when constructed from plain text. */
+    public @Nullable Diagnostic diagnostic() {
+        return diagnostic;
     }
 }

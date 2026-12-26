@@ -246,8 +246,10 @@ class TopicSettingsVersionTest {
             try {
                 assertThatThrownBy(nodeB::start)
                     .isInstanceOfSatisfying(VardeSetupException.class, e -> {
-                        assertThat(e.problem()).contains(ORDERS_NAME, "settingsVersion 1", "ordering (local=FIFO, db=SINGULAR)",
-                            "succeeded_retention_days (local=7, db=14)");
+                        assertThat(e.diagnostic()).isNotNull();
+                        assertThat(e.diagnostic().code()).isEqualTo("VRD-E201");
+                        assertThat(e.problem()).contains(ORDERS_NAME, "settingsVersion 1", "ordering", "FIFO", "SINGULAR",
+                            "succeeded_retention_days", "7", "14");
                         assertThat(e.action()).contains("settingsVersion to 2", "varde.topics." + ORDERS_NAME + ".settings-version");
                     });
 

@@ -140,9 +140,8 @@ final class PushPath {
         TopicOptions options = engine.registeredTopicOptions(topic);
         if ((draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.REPLACE_WAITING)
                 && options != null && !options.replaceable()) {
-            throw new IllegalArgumentException("Topic '" + topic + "' takes " + draft.insertion()
-                + " pushes only when declared with TopicOptions.builder().replaceable(true) (varde.topics."
-                + topic + ".replaceable=true)");
+            throw new IllegalArgumentException(
+                EngineDiagnostics.nonReplaceableTopic(topic, draft.insertion().name(), options).renderPlain());
         }
         if (draft.dedupKey() != null) {
             EngineSupport.validateNoNul(draft.dedupKey(), "dedupKey");
@@ -167,8 +166,8 @@ final class PushPath {
     void checkSize(String topic, byte @Nullable [] payload) {
         int maxBytes = engine.config.maxPayloadBytes();
         if (maxBytes > 0 && payload != null && payload.length > maxBytes) {
-            throw new IllegalArgumentException("Encoded payload for topic '" + topic + "' is " + payload.length
-                + " bytes, exceeding maxPayloadBytes=" + maxBytes);
+            throw new IllegalArgumentException(
+                EngineDiagnostics.payloadTooLarge(topic, payload.length, maxBytes).renderPlain());
         }
     }
 
@@ -180,7 +179,7 @@ final class PushPath {
     <T> PayloadCodec<T> codec(String topic, TypeRef<T> type) {
         PayloadCodec<?> codec = engine.config.codecs().codecFor(topic, type);
         if (codec == null) {
-            throw new VardeException("No PayloadCodec registered for " + type + " on topic '" + topic + "'");
+            throw new VardeException(EngineDiagnostics.missingCodec(topic, type.toString()).renderPlain());
         }
         return (PayloadCodec<T>) codec;
     }

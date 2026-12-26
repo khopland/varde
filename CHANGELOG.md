@@ -7,6 +7,16 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **Time-Travel Production Replay
+  & Workflow Forking**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
+  `WorkflowAdmin.exportRepro`, and the dashboard's **Export repro** buttons (configurable via `ReproRedactor`,
+  `ReproOptions`, and `varde.ui.allow-unredacted-repro`). Replay production failures locally in JUnit with frozen clocks
+  and zero external calls via `VardeRepro.replay(...)` (plus `VardeTestClock.setTo` / `VardeTester.setClock`) and
+  `WorkflowRepro.of(...).replay(bundle)` (supporting `fromFailure()`, `fromStep(...)`, `overrideStep(...)`, and
+  `stopAfter(...)`). Recover production workflows with `WorkflowAdmin.previewFork`, `forkFromStep`, `previewPatch`, and
+  `patchAndResume` (plus `WorkflowAdmin.by(...)`, revision fencing, codec validation, compensation guards,
+  `AdminAction.Kind.FORK_WORKFLOW`/`PATCH_WORKFLOW` audit rows, and **Edit & fork** in the dashboard). See
+  [testing](docs/testing.md#production-repro-replay) and [workflows](docs/workflows.md#time-travel-forking--patching).
 - `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile 
   time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/
   `Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns

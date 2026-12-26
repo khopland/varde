@@ -112,6 +112,19 @@ public interface VardeAdmin {
     List<TaskSummary> lineage(long taskId, int limit);
 
     /**
+     * Exports a self-contained, redacted {@link ReproBundle} for this task (from {@code run_queue} or
+     * {@code task_outcome}), ready to replay locally in JUnit with {@code VardeRepro}.
+     */
+    default Optional<ReproBundle> exportRepro(long taskId) {
+        return exportRepro(taskId, ReproOptions.defaults());
+    }
+
+    /** Exports a {@link ReproBundle} for this task with the given redaction and inclusion options. */
+    default Optional<ReproBundle> exportRepro(long taskId, ReproOptions options) {
+        throw new UnsupportedOperationException("exportRepro is not supported by this VardeAdmin implementation");
+    }
+
+    /**
      * Revives a dead letter with another payload, which has to be one that the topic's {@link PayloadCodec} can read.
      *
      * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}

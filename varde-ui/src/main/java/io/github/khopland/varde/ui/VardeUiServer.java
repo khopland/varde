@@ -15,6 +15,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -288,6 +289,18 @@ public final class VardeUiServer implements AutoCloseable {
         /** Mounts {@code /api/feeds/*} live feed admin endpoints (seek, replay, peek, skip-failing, reset) backed by {@code feeds}. */
         public Builder feeds(io.github.khopland.varde.feed.VardeFeeds feeds) {
             ui.feeds(feeds);
+            return this;
+        }
+
+        /** Sets the PII/secret redactor used by {@code /repro} export endpoints (defaults to {@link ReproRedactor#defaults()}). */
+        public Builder reproRedactor(ReproRedactor redactor) {
+            ui.reproRedactor(redactor);
+            return this;
+        }
+
+        /** Allows callers with {@link UiUser#seesPayloads()} to request {@code ?redact=none} on {@code /repro} exports. */
+        public Builder allowUnredactedRepro(boolean allow) {
+            ui.allowUnredactedRepro(allow);
             return this;
         }
 

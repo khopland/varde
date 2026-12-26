@@ -147,6 +147,23 @@ export function FlowsPage() {
     }
   };
 
+  const downloadRepro = async (runId: string) => {
+    try {
+      const { fileName, redactionProfile, redactedPaths, bundleJson } = await api.flowRepro(runId);
+      const url = URL.createObjectURL(new Blob([bundleJson], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success(
+        `Exported ${fileName} (redaction: ${redactionProfile}, ${redactedPaths.length} path${redactedPaths.length === 1 ? '' : 's'} scrubbed)`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Repro export failed');
+    }
+  };
+
   const canRunFlowActions = Boolean(capabilities?.canMutate);
   const runActions = detail ? availableActions(detail.run.state) : [];
   const hasFilters = Boolean(workflowFilter || stateFilter || businessKeyInput.trim());
@@ -319,16 +336,28 @@ export function FlowsPage() {
                           </Button>
                         )}
                         {capabilities?.seesPayloads && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="Download the run's input and journal, to check new code against it in a test"
-                            onClick={() => void downloadSnapshot(detail.run.runId)}
-                            className="h-7 gap-1 px-2.5 text-xs"
-                          >
-                            <Download className="h-3 w-3" />
-                            Snapshot
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Download a redacted .varde-repro.json bundle for local JUnit replay"
+                              onClick={() => void downloadRepro(detail.run.runId)}
+                              className="h-7 gap-1 px-2.5 text-xs"
+                            >
+                              <Download className="h-3 w-3" />
+                              Export repro
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Download the run's input and journal, to check new code against it in a test"
+                              onClick={() => void downloadSnapshot(detail.run.runId)}
+                              className="h-7 gap-1 px-2.5 text-xs"
+                            >
+                              <Download className="h-3 w-3" />
+                              Snapshot
+                            </Button>
+                          </>
                         )}
                         {canRunFlowActions && runActions.map((action) => {
                           const meta = ACTION_META[action];
@@ -386,7 +415,13 @@ export function FlowsPage() {
                 setSelectedRunId={setSelectedRunId}
                 setSelectedTaskId={setSelectedTaskId}
                 canMutate={canRunFlowActions}
+                seesPayloads={capabilities?.seesPayloads}
                 onResetToStep={setResetStep}
+                onForked={(newRunId) => {
+                  refreshRun(detail.run.runId);
+                  setSelectedRunId(newRunId);
+                }}
+                onPatched={() => refreshRun(detail.run.runId)}
               />
             </div>
           )}

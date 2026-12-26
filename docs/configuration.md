@@ -73,6 +73,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
 | `varde.ui.allowed-hosts` | empty | Further hosts the standalone server is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
+| `varde.ui.allow-unredacted-repro` | `false` | Allow callers with payload access to export unredacted `.varde-repro.json` bundles via `?redact=none` (register a `ReproRedactor` bean to customize PII scrubbing) |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.feed.enabled` | `true` | Configure `VardeFeeds` |

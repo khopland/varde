@@ -246,6 +246,7 @@ export interface FlowRunSummary {
   runId: string;
   flowName: string;
   flowVersion: number;
+  revision?: number;
   businessKey?: string | null;
   generation?: number;
   failedActivations?: number;
@@ -339,6 +340,53 @@ export interface FlowSignalRequest {
 export interface FlowSnapshot {
   fileName: string;
   snapshot: string;
+}
+
+export interface ReproExport {
+  fileName: string;
+  redactionProfile: string;
+  redactedPaths: string[];
+  bundleJson: string;
+}
+
+export interface FlowTimeTravelRequest {
+  inPlace?: boolean;
+  newBusinessKey?: string;
+  rewindToStep?: string;
+  stepOverrides?: Record<string, { contentType: string; text?: string }>;
+  includeOpenSignals?: boolean;
+  expectedRevision?: number;
+  compensationPolicy?: 'REJECT' | 'REEXECUTE_UNDONE';
+  reason?: string;
+}
+
+export interface FlowForkPreview {
+  sourceRunId: string;
+  sourceRevision: number;
+  workflowName: string;
+  sourceBusinessKey: string;
+  keptSteps: string[];
+  droppedSteps: string[];
+  patchedSteps: string[];
+  warnings: string[];
+  replayProblems: { kind: string; stepPath: string; message: string }[];
+  valid: boolean;
+}
+
+export interface FlowForkResult {
+  runId: string;
+  businessKey: string;
+  sourceRunId: string;
+  sourceRevision: number;
+  keptSteps: string[];
+  patchedSteps: string[];
+}
+
+export interface FlowPatchResult {
+  runId: string;
+  newRevision: number;
+  keptSteps: string[];
+  patchedSteps: string[];
 }
 
 export interface FeedSummary {

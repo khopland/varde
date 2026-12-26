@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.ReproOptions;
+import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -37,6 +39,8 @@ final class TasksUiHandler implements UiEndpoint {
     private final UiFeeds feeds;
     private final boolean flows;
     private final boolean feedAdmin;
+    private final ReproRedactor reproRedactor;
+    private final boolean allowUnredactedRepro;
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
     private volatile @Nullable FoundTables foundTables;
 
@@ -45,12 +49,17 @@ final class TasksUiHandler implements UiEndpoint {
 
     private record FoundTables(Tables tables, long readAtNanos) {}
 
-    TasksUiHandler(Varde varde, DataSource dataSource, boolean flows, boolean feedAdmin) {
+    TasksUiHandler(
+        Varde varde, DataSource dataSource, boolean flows, boolean feedAdmin,
+        ReproRedactor reproRedactor, boolean allowUnredactedRepro
+    ) {
         this.varde = varde;
         this.dataSource = dataSource;
         this.feeds = new UiFeeds(dataSource, varde);
         this.flows = flows;
         this.feedAdmin = feedAdmin;
+        this.reproRedactor = reproRedactor;
+        this.allowUnredactedRepro = allowUnredactedRepro;
     }
 
     private VardeAdmin admin() {
@@ -98,6 +107,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "tasks/*/lineage" -> UiAnswer.ok(UiJson.taskSummaries(admin.lineage(call.id(), call.limit(500))));
             case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::explanation));
             case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id())));
+            case "tasks/*/repro" -> exportRepro(admin, call);
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =
                     VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
@@ -122,6 +132,29 @@ final class TasksUiHandler implements UiEndpoint {
     private static UiAnswer found(Optional<String> json) {
         return json.map(UiAnswer::ok).orElse(UiAnswer.NOT_FOUND);
     }
+
+    private UiAnswer exportRepro(VardeAdmin admin, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        boolean unredacted = "none".equalsIgnoreCase(call.param("redact"));
+        if (unredacted && !allowUnredactedRepro) {
+            return UiAnswer.error(403, "unredacted_repro_disabled");
+        }
+        ReproOptions options = unredacted
+            ? ReproOptions.unredacted()
+            : ReproOptions.defaults().withRedactor(reproRedactor);
+        return admin.exportRepro(call.id(), options)
+            .map(bundle -> UiAnswer.ok(UiJson.write(new ReproExportDto(
+                bundle.suggestedFileName(),
+                bundle.redaction().profile(),
+                bundle.redaction().redactedPaths(),
+                bundle.toJson()
+            ))))
+            .orElse(UiAnswer.NOT_FOUND);
+    }
+
+    record ReproExportDto(String fileName, String redactionProfile, List<String> redactedPaths, String bundleJson) {}
 
     /** What was done by hand to a {@code task}, to a {@code topic}, or to anything. */
     private static UiAnswer history(AdminHistory history, UiCall call) {

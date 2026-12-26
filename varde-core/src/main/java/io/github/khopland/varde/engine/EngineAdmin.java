@@ -12,6 +12,8 @@ import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.ReproBundle;
+import io.github.khopland.varde.ReproOptions;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.SpecResolver;
@@ -154,6 +156,7 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql TOPICS = Sql.load("admin/topics");
     private static final Sql NODES = Sql.load("node/list");
     private static final Sql ATTEMPT_ERRORS = Sql.load("admin/attempt_errors");
+    private static final Sql REPRO_TASK = Sql.load("admin/repro_task");
     private static final Sql TASK_BEFORE = Sql.load("admin/nearest_task", "side", "<=", "order", "DESC");
     private static final Sql TASK_AFTER = Sql.load("admin/nearest_task", "side", ">=", "order", "ASC");
     private static final Sql INDEX_STATS = Sql.load("admin/index_stats");
@@ -603,6 +606,7 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public Optional<TaskExplanation> explain(long taskId) {
+        @SuppressWarnings("ArrayRecordComponent")
         record Row(String topic, boolean ready, Reason reason) {}
         List<Row> rows = list(db.sql(EXPLAIN).set("task", taskId).set("most", MOST_AHEAD), rs ->
             new Row(rs.getString("topic"), rs.getBoolean("ready"), reason(rs))); // NOTHING is always there, as the last cause
@@ -719,6 +723,63 @@ final class EngineAdmin implements VardeAdmin {
         return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
             Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error"),
             rs.getString("trace")));
+    }
+
+    @Override
+    public Optional<ReproBundle> exportRepro(long taskId, ReproOptions options) {
+        Objects.requireNonNull(options, "options");
+        @SuppressWarnings("ArrayRecordComponent")
+        record Row(
+            long taskId, String topic, String identifier, String state, @Nullable Integer priority,
+            int claims, int failures, Instant createdAt, @Nullable Instant runAt, @Nullable Instant expiresAt,
+            @Nullable Instant completedAt, @Nullable Long parentId, @Nullable Long rootId, @Nullable Long batchId,
+            @Nullable String lastError, String contentType, byte @Nullable [] payload,
+            Map<String, String> headers, Map<String, String> systemMeta
+        ) {}
+        Optional<Row> found = first(list(db.sql(REPRO_TASK).set("task", taskId), rs -> {
+            int rawPrio = rs.getInt("priority");
+            Integer priority = rs.wasNull() ? null : rawPrio;
+            String ct = rs.getString("content_type");
+            return new Row(
+                rs.getLong("task_id"), rs.getString("topic"), rs.getString("identifier"), rs.getString("state"),
+                priority, rs.getInt("claims"), rs.getInt("failures"), Db.time(rs, "created_at"),
+                Db.instant(rs, "run_at"), Db.instant(rs, "expires_at"), Db.instant(rs, "completed_at"),
+                Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getString("last_error"),
+                ct == null ? "bin" : ct, rs.getBytes("payload"),
+                HeadersJson.decode(rs.getString("headers_json")), HeadersJson.decode(rs.getString("system_meta_json"))
+            );
+        }));
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        Row row = found.get();
+        Instant now = engine.now();
+        List<AttemptError> attempts = attemptErrors(taskId);
+        List<TaskSummary> lineage = options.includeLineage() && options.lineageLimit() > 0
+            ? lineageOf(row.rootId() != null ? row.rootId() : taskId, options.lineageLimit())
+            : List.of();
+        List<String> redactedPaths = new ArrayList<>();
+        Map<String, String> redactedHeaders = options.redactor().redactHeaders("$.task.headers", row.headers(), redactedPaths);
+        ReproBundle.StoredValue payload = row.payload() == null
+            ? null
+            : ReproBundle.StoredValue.fromBytes(null, row.contentType(), row.payload(), "$.task.payload", options, redactedPaths);
+        List<TaskSummary> scrubbedLineage = lineage.stream()
+            .map(s -> new TaskSummary(
+                s.taskId(), s.topic(), s.identifier(), s.state(), s.claims(), s.failures(),
+                s.parentId(), s.rootId(), s.createdAt(), s.completedAt(), s.lastError(),
+                options.redactor().redactHeaders("$.task.lineage[" + s.taskId() + "].headers", s.headers(), redactedPaths),
+                s.discardReason(), s.discardedBy()))
+            .toList();
+        ReproBundle.TaskData taskData = new ReproBundle.TaskData(
+            row.taskId(), row.topic(), row.identifier(), row.state(), row.priority(),
+            row.claims(), row.failures(), row.createdAt(), row.runAt(), row.expiresAt(), row.completedAt(),
+            row.parentId(), row.rootId(), row.batchId(), row.lastError(),
+            payload, redactedHeaders, row.systemMeta(), attempts, scrubbedLineage
+        );
+        return Optional.of(new ReproBundle(
+            ReproBundle.CURRENT_VERSION, ReproBundle.Kind.TASK, Instant.now(), now,
+            new ReproBundle.RedactionInfo(options.redactor().profile(), redactedPaths), taskData, null
+        ));
     }
 
     @Override

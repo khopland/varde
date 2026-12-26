@@ -2,20 +2,26 @@ package io.github.khopland.varde.workflow;
 
 import static java.util.stream.Collectors.toMap;
 
+import io.github.khopland.varde.ReproBundle;
+import io.github.khopland.varde.ReproOptions;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.workflow.Backend.Message;
 import io.github.khopland.varde.workflow.Backend.Save;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.RunStore.Found;
 import io.github.khopland.varde.workflow.Values.Stored;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -31,14 +37,25 @@ public final class WorkflowAdmin {
 
     private final VardeWorkflows workflows;
     private final @Nullable Duration queryTimeout;
+    private final @Nullable String who;
 
     WorkflowAdmin(VardeWorkflows workflows, @Nullable Duration queryTimeout) {
+        this(workflows, queryTimeout, null);
+    }
+
+    private WorkflowAdmin(VardeWorkflows workflows, @Nullable Duration queryTimeout, @Nullable String who) {
         this.workflows = workflows;
         this.queryTimeout = queryTimeout;
+        this.who = who;
     }
 
     public WorkflowAdmin withQueryTimeout(Duration timeout) {
-        return new WorkflowAdmin(workflows, Checks.positive(timeout, "timeout"));
+        return new WorkflowAdmin(workflows, Checks.positive(timeout, "timeout"), who);
+    }
+
+    /** Attributes subsequent operator actions (such as forks and patches) to {@code name} in audit history. */
+    public WorkflowAdmin by(String name) {
+        return new WorkflowAdmin(workflows, queryTimeout, Checks.notBlank(name, "name"));
     }
 
     private RunStore store() {
@@ -140,6 +157,74 @@ public final class WorkflowAdmin {
     public Optional<RunSnapshot> snapshot(UUID runId) {
         List<RunRow> runs = store().load(List.of(runId));
         return runs.isEmpty() ? Optional.empty() : Optional.of(RunSnapshot.of(runs.getFirst()));
+    }
+
+    /**
+     * Exports a self-contained, redacted {@link ReproBundle} for this workflow run (including input, output, journal
+     * entries, waiting messages, and DB clock snapshot), ready for local JUnit replay with {@link WorkflowRepro}.
+     */
+    public Optional<ReproBundle> exportRepro(UUID runId) {
+        return exportRepro(runId, ReproOptions.defaults());
+    }
+
+    /** Exports a {@link ReproBundle} for this workflow run with the given redaction and inclusion options. */
+    public Optional<ReproBundle> exportRepro(UUID runId, ReproOptions options) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(options, "options");
+        Found found = store().find(runId);
+        if (found == null) {
+            return Optional.empty();
+        }
+        List<RunRow> runs = store().load(found.info().workflowName(), List.of(runId));
+        if (runs.isEmpty()) {
+            return Optional.empty();
+        }
+        RunRow run = runs.getFirst();
+        Instant dbClock = workflows.engine().now();
+        List<String> redactedPaths = new ArrayList<>();
+        ReproBundle.StoredValue input = ReproBundle.StoredValue.fromBytes(
+            run.input.type(), run.input.contentType(), run.input.bytes(), "$.workflow.input", options, redactedPaths);
+        ReproBundle.StoredValue output = found.output() == null ? null : ReproBundle.StoredValue.fromBytes(
+            found.output().type(), found.output().contentType(), found.output().bytes(), "$.workflow.output", options, redactedPaths);
+        List<Entry> all = run.journal().entries();
+        List<ReproBundle.JournalEntryData> journal = new ArrayList<>(all.size());
+        for (int i = 0; i < all.size(); i++) {
+            journal.add(toEntryData(all.get(i), "$.workflow.journal[" + i + "].value", options, redactedPaths));
+        }
+        List<ReproBundle.WaitingMessageData> waiting = new ArrayList<>(run.waiting.size());
+        for (int i = 0; i < run.waiting.size(); i++) {
+            RunRow.Waiting msg = run.waiting.get(i);
+            List<Entry> decoded = msg.payload().length == 0 ? List.of() : Journal.decode(msg.payload());
+            List<ReproBundle.JournalEntryData> entries = new ArrayList<>(decoded.size());
+            for (int j = 0; j < decoded.size(); j++) {
+                entries.add(toEntryData(decoded.get(j),
+                    "$.workflow.waitingMessages[" + i + "].entries[" + j + "].value", options, redactedPaths));
+            }
+            waiting.add(new ReproBundle.WaitingMessageData(msg.task(), msg.createdAt(), entries));
+        }
+        ReproBundle.ErrorData error = run.error == null ? null
+            : new ReproBundle.ErrorData(run.error.type(), run.error.message(), run.error.stackTrace());
+        ReproBundle.WorkflowData workflowData = new ReproBundle.WorkflowData(
+            run.id, run.workflow, run.key, run.status.name(), run.revision, run.generation, run.version,
+            run.parent, run.parentWorkflow, run.startsAt, found.info().createdAt(), found.info().updatedAt(),
+            run.cancelRequested, run.cancelReason, error, input, output, journal, waiting
+        );
+        return Optional.of(new ReproBundle(
+            ReproBundle.CURRENT_VERSION, ReproBundle.Kind.WORKFLOW, Instant.now(), dbClock,
+            new ReproBundle.RedactionInfo(options.redactor().profile(), redactedPaths), null, workflowData
+        ));
+    }
+
+    private static ReproBundle.JournalEntryData toEntryData(
+        Entry entry, String valuePath, ReproOptions options, List<String> redactedPaths
+    ) {
+        Stored v = entry.value();
+        ReproBundle.StoredValue stored = v == null ? null
+            : ReproBundle.StoredValue.fromBytes(v.type(), v.contentType(), v.bytes(), valuePath, options, redactedPaths);
+        return new ReproBundle.JournalEntryData(
+            entry.path(), entry.kind().name(), entry.status().name(), entry.at(), entry.durationMs(),
+            entry.name(), entry.ref(), stored
+        );
     }
 
     /**
@@ -286,6 +371,40 @@ public final class WorkflowAdmin {
         });
     }
 
+    /**
+     * Dry-run of {@link #forkFromStep}: validates step overrides against codecs, checks for already-executed
+     * compensations and open children, and runs {@link Replay} against the candidate journal without writing anything.
+     */
+    public ForkPreview previewFork(UUID sourceRunId, ForkOptions options) {
+        return TimeTravelFork.previewFork(workflows, store(),
+            Objects.requireNonNull(sourceRunId, "sourceRunId"), Objects.requireNonNull(options, "options"));
+    }
+
+    /**
+     * Creates a new workflow run seeded with the sliced and optionally patched journal of {@code sourceRunId}.
+     * The original run is left untouched. Safe on runs in any status (including {@code COMPLETED}, {@code FAILED},
+     * {@code STUCK}, or {@code WAITING}).
+     */
+    public ForkResult forkFromStep(UUID sourceRunId, ForkOptions options) {
+        return TimeTravelFork.forkFromStep(workflows, store(),
+            Objects.requireNonNull(sourceRunId, "sourceRunId"), Objects.requireNonNull(options, "options"), who);
+    }
+
+    /** Dry-run of {@link #patchAndResume}, checking codecs, compensations, and replay compatibility. */
+    public ForkPreview previewPatch(UUID runId, PatchOptions options) {
+        return TimeTravelFork.previewPatch(workflows, store(),
+            Objects.requireNonNull(runId, "runId"), Objects.requireNonNull(options, "options"));
+    }
+
+    /**
+     * Rewinds a {@code STUCK} or terminal workflow run in place, optionally patching one or more step outputs or
+     * the input, and resumes execution under revision fencing.
+     */
+    public PatchResult patchAndResume(UUID runId, PatchOptions options) {
+        return TimeTravelFork.patchAndResume(workflows, store(),
+            Objects.requireNonNull(runId, "runId"), Objects.requireNonNull(options, "options"), who);
+    }
+
     /** Opens a run again with a part of its journal, or not at all if {@code selection} has none. */
     private boolean reopen(UUID runId, Function<RunRow, @Nullable List<Entry>> selection) {
         return change(runId, status -> status.isTerminal() || status == RunStatus.STUCK, (run, messages) -> {
@@ -380,6 +499,194 @@ public final class WorkflowAdmin {
     ) {}
 
     public record StateEntry(String stateKey, @Nullable String contentType, int payloadBytes, Instant updatedAt) {}
+
+    /** Thrown when an optimistic {@code expectedRevision} check or DB revision fence fails. */
+    public static final class RevisionConflictException extends VardeException {
+        private static final long serialVersionUID = 1L;
+
+        public RevisionConflictException(String message) {
+            super(message);
+        }
+
+        public RevisionConflictException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** How time-travel rewind handles steps whose saga compensations already ran. */
+    public enum RewindCompensationPolicy {
+        /** Reject rewinding past an already-compensated step (default, safest). */
+        REJECT,
+        /** Mark already-compensated steps as pending so they re-execute when the run resumes. */
+        REEXECUTE_UNDONE
+    }
+
+    /** Replacement value for a step output or workflow input during {@link #forkFromStep} or {@link #patchAndResume}. */
+    @SuppressWarnings("ArrayRecordComponent")
+    public record PatchedValue(String contentType, byte @Nullable [] bytes, @Nullable String valueType) {
+        public PatchedValue {
+            contentType = Checks.notBlank(contentType, "contentType");
+        }
+
+        public static PatchedValue json(String json) {
+            return new PatchedValue("json", Objects.requireNonNull(json, "json").getBytes(StandardCharsets.UTF_8), null);
+        }
+
+        public static PatchedValue text(String text) {
+            return new PatchedValue("text", Objects.requireNonNull(text, "text").getBytes(StandardCharsets.UTF_8), null);
+        }
+
+        public static PatchedValue ofNull() {
+            return new PatchedValue("null", new byte[0], null);
+        }
+    }
+
+    /** Options for {@link #forkFromStep} and {@link #previewFork}. */
+    public record ForkOptions(
+        @Nullable String newBusinessKey,
+        @Nullable String rewindToStep,
+        Map<String, PatchedValue> stepOverrides,
+        @Nullable PatchedValue inputOverride,
+        boolean includeOpenSignals,
+        @Nullable Long expectedRevision,
+        RewindCompensationPolicy compensationPolicy,
+        @Nullable String reason
+    ) {
+        public ForkOptions {
+            stepOverrides = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(stepOverrides, "stepOverrides")));
+            compensationPolicy = Objects.requireNonNullElse(compensationPolicy, RewindCompensationPolicy.REJECT);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private @Nullable String newBusinessKey;
+            private @Nullable String rewindToStep;
+            private final Map<String, PatchedValue> stepOverrides = new LinkedHashMap<>();
+            private @Nullable PatchedValue inputOverride;
+            private boolean includeOpenSignals = true;
+            private @Nullable Long expectedRevision;
+            private RewindCompensationPolicy compensationPolicy = RewindCompensationPolicy.REJECT;
+            private @Nullable String reason;
+
+            public Builder newBusinessKey(@Nullable String newBusinessKey) { this.newBusinessKey = newBusinessKey; return this; }
+            public Builder rewindToStep(@Nullable String rewindToStep) { this.rewindToStep = rewindToStep; return this; }
+            public Builder overrideStep(String stepPath, PatchedValue value) {
+                stepOverrides.put(Checks.notBlank(stepPath, "stepPath"), Objects.requireNonNull(value, "value"));
+                return this;
+            }
+            public Builder stepOverrides(Map<String, PatchedValue> overrides) { stepOverrides.putAll(overrides); return this; }
+            public Builder inputOverride(@Nullable PatchedValue inputOverride) { this.inputOverride = inputOverride; return this; }
+            public Builder includeOpenSignals(boolean include) { this.includeOpenSignals = include; return this; }
+            public Builder expectedRevision(@Nullable Long rev) { this.expectedRevision = rev; return this; }
+            public Builder compensationPolicy(RewindCompensationPolicy policy) { this.compensationPolicy = policy; return this; }
+            public Builder reason(@Nullable String reason) { this.reason = reason; return this; }
+
+            public ForkOptions build() {
+                return new ForkOptions(newBusinessKey, rewindToStep, stepOverrides, inputOverride,
+                    includeOpenSignals, expectedRevision, compensationPolicy, reason);
+            }
+        }
+    }
+
+    /** Options for {@link #patchAndResume} and {@link #previewPatch}. */
+    public record PatchOptions(
+        @Nullable String rewindToStep,
+        Map<String, PatchedValue> stepOverrides,
+        @Nullable PatchedValue inputOverride,
+        boolean includeOpenSignals,
+        @Nullable Long expectedRevision,
+        RewindCompensationPolicy compensationPolicy,
+        @Nullable String reason
+    ) {
+        public PatchOptions {
+            stepOverrides = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(stepOverrides, "stepOverrides")));
+            compensationPolicy = Objects.requireNonNullElse(compensationPolicy, RewindCompensationPolicy.REJECT);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private @Nullable String rewindToStep;
+            private final Map<String, PatchedValue> stepOverrides = new LinkedHashMap<>();
+            private @Nullable PatchedValue inputOverride;
+            private boolean includeOpenSignals = true;
+            private @Nullable Long expectedRevision;
+            private RewindCompensationPolicy compensationPolicy = RewindCompensationPolicy.REJECT;
+            private @Nullable String reason;
+
+            public Builder rewindToStep(@Nullable String rewindToStep) { this.rewindToStep = rewindToStep; return this; }
+            public Builder overrideStep(String stepPath, PatchedValue value) {
+                stepOverrides.put(Checks.notBlank(stepPath, "stepPath"), Objects.requireNonNull(value, "value"));
+                return this;
+            }
+            public Builder stepOverrides(Map<String, PatchedValue> overrides) { stepOverrides.putAll(overrides); return this; }
+            public Builder inputOverride(@Nullable PatchedValue inputOverride) { this.inputOverride = inputOverride; return this; }
+            public Builder includeOpenSignals(boolean include) { this.includeOpenSignals = include; return this; }
+            public Builder expectedRevision(@Nullable Long rev) { this.expectedRevision = rev; return this; }
+            public Builder compensationPolicy(RewindCompensationPolicy policy) { this.compensationPolicy = policy; return this; }
+            public Builder reason(@Nullable String reason) { this.reason = reason; return this; }
+
+            public PatchOptions build() {
+                return new PatchOptions(rewindToStep, stepOverrides, inputOverride,
+                    includeOpenSignals, expectedRevision, compensationPolicy, reason);
+            }
+        }
+    }
+
+    /** Dry-run summary returned by {@link #previewFork} and {@link #previewPatch}. */
+    public record ForkPreview(
+        UUID sourceRunId,
+        long sourceRevision,
+        String workflowName,
+        String sourceBusinessKey,
+        List<String> keptSteps,
+        List<String> droppedSteps,
+        List<String> patchedSteps,
+        List<String> warnings,
+        List<ReplayResult.Problem> replayProblems,
+        boolean valid
+    ) {
+        public ForkPreview {
+            keptSteps = List.copyOf(keptSteps);
+            droppedSteps = List.copyOf(droppedSteps);
+            patchedSteps = List.copyOf(patchedSteps);
+            warnings = List.copyOf(warnings);
+            replayProblems = List.copyOf(replayProblems);
+        }
+    }
+
+    /** Result of {@link #forkFromStep}. */
+    public record ForkResult(
+        UUID runId,
+        String businessKey,
+        UUID sourceRunId,
+        long sourceRevision,
+        List<String> keptSteps,
+        List<String> patchedSteps
+    ) {
+        public ForkResult {
+            keptSteps = List.copyOf(keptSteps);
+            patchedSteps = List.copyOf(patchedSteps);
+        }
+    }
+
+    /** Result of {@link #patchAndResume}. */
+    public record PatchResult(
+        UUID runId,
+        long newRevision,
+        List<String> keptSteps,
+        List<String> patchedSteps
+    ) {
+        public PatchResult {
+            keptSteps = List.copyOf(keptSteps);
+            patchedSteps = List.copyOf(patchedSteps);
+        }
+    }
 
     /** Which runs to find. What is null does not matter. */
     public record RunQuery(

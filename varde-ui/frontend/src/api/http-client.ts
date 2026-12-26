@@ -11,18 +11,23 @@ import type {
   FeedPeekPage,
   FeedSummary,
   FlowAction,
+  FlowForkPreview,
+  FlowForkResult,
+  FlowPatchResult,
   FlowReplay,
   FlowRunDetail,
   FlowSignalDelivery,
   FlowSignalRequest,
   FlowSnapshot,
   FlowRunSummary,
+  FlowTimeTravelRequest,
   FlowWorkflowCounts,
   IndexStats,
   NodeSummary,
   Overview,
   ConcurrencyEntry,
   RateLimitEntry,
+  ReproExport,
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
@@ -109,6 +114,7 @@ interface RawFlowRun {
   id: string;
   workflow: string;
   businessKey?: string | null;
+  revision?: number;
   version: number;
   generation?: number;
   failedActivations?: number;
@@ -130,6 +136,7 @@ function adaptFlowRun(
     runId: r.id,
     flowName: r.workflow,
     flowVersion: r.version,
+    revision: r.revision,
     businessKey: r.businessKey ?? null,
     generation: r.generation ?? 0,
     failedActivations: r.failedActivations ?? 0,
@@ -493,6 +500,10 @@ export const httpClient = {
   taskReasons: async (id: number): Promise<TaskReason[]> =>
     (await request<{ reasons: TaskReason[] }>(`/api/tasks/${id}/explain`)).reasons,
 
+  taskRepro: async (id: number): Promise<ReproExport> => {
+    return request<ReproExport>(`/api/tasks/${id}/repro`);
+  },
+
   taskAttempts: async (id: number): Promise<AttemptSummary[]> => {
     const raw = await request<
       Array<{
@@ -772,6 +783,34 @@ export const httpClient = {
 
   flowSnapshot: async (runId: string): Promise<FlowSnapshot> => {
     return request<FlowSnapshot>(`/api/flows/runs/${encodeURIComponent(runId)}/snapshot`);
+  },
+
+  flowRepro: async (runId: string): Promise<ReproExport> => {
+    return request<ReproExport>(`/api/flows/runs/${encodeURIComponent(runId)}/repro`);
+  },
+
+  flowForkPreview: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowForkPreview> => {
+    return request<FlowForkPreview>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/fork/preview`,
+      'POST',
+      JSON.stringify(body),
+    );
+  },
+
+  flowFork: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowForkResult> => {
+    return request<FlowForkResult>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/fork`,
+      'POST',
+      JSON.stringify(body),
+    );
+  },
+
+  flowPatchResume: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowPatchResult> => {
+    return request<FlowPatchResult>(
+      `/api/flows/runs/${encodeURIComponent(runId)}/patch-resume`,
+      'POST',
+      JSON.stringify(body),
+    );
   },
 
   flowAction: async (runId: string, action: FlowAction, reason?: string): Promise<{ updated: boolean }> => {

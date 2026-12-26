@@ -382,3 +382,36 @@ on (`resumesAt`) and what each patch chose. `codecs` are those of the applicatio
 have moved. `WorkflowTester.replay(snapshot)` does the same with the registered workflows and the engine's codecs.
 
 A snapshot holds the run's input and what its steps stored, so treat it like the data it came from.
+
+## Time-Travel Forking & Patching
+
+Beyond `resetToStep` (which rewinds an ended or stuck run in place without editing values), `WorkflowAdmin` supports
+production time-travel recovery with codec validation, `Replay` preflight checks, saga compensation guards, and
+`varde.admin_action` audit logging:
+
+- **`forkFromStep(sourceRunId, ForkOptions)`** (default & safest): creates a new run seeded with the sliced and
+  optionally patched journal of any run (even `COMPLETED` or `WAITING`), leaving the original run untouched.
+- **`patchAndResume(runId, PatchOptions)`**: rewinds a `STUCK` or terminal run in place with patched step outputs or
+  input under strict `revision` fencing (`expectedRevision`), preserving `runId` and `businessKey`.
+- **`previewFork` / `previewPatch`**: dry-run validation that decodes patched values against codecs, checks for
+  already-executed compensations (rejected by default unless `RewindCompensationPolicy.REEXECUTE_UNDONE` is set),
+  warns on dropped `TRANSACT`/`PUSH` steps and open child runs, and runs `Replay.of(...)` before committing.
+
+```java
+WorkflowAdmin admin = workflows.admin().by("kari");
+var opts = WorkflowAdmin.ForkOptions.builder()
+    .newBusinessKey("order-42-fork")
+    .overrideStep("load", WorkflowAdmin.PatchedValue.json("{\"id\":\"c-9\",\"approved\":true}"))
+    .expectedRevision(runInfo.revision())
+    .reason("manual credit override")
+    .build();
+
+WorkflowAdmin.ForkPreview preview = admin.previewFork(runId, opts);
+if (preview.valid()) {
+    WorkflowAdmin.ForkResult forked = admin.forkFromStep(runId, opts);
+}
+```
+
+In the dashboard (`varde-ui`), open any step in the flow inspector and click **Edit & fork** to preview and run a fork
+or in-place patch, or click **Export repro** to download a redacted `.varde-repro.json` bundle for local JUnit replay
+with `WorkflowRepro`.

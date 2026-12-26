@@ -1,6 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, PauseCircle, Pencil, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { Download, FastForward, GitBranch, PauseCircle, Pencil, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
@@ -111,6 +111,23 @@ export function TaskDetailDrawer() {
   const canRunNow = actions.runNow;
   const canCancel = actions.cancel;
   const isSuspended = task?.state === 'SUSPENDED';
+
+  const downloadTaskRepro = async (taskId: number) => {
+    try {
+      const { fileName, redactionProfile, redactedPaths, bundleJson } = await api.taskRepro(taskId);
+      const url = URL.createObjectURL(new Blob([bundleJson], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success(
+        `Exported ${fileName} (redaction: ${redactionProfile}, ${redactedPaths.length} path${redactedPaths.length === 1 ? '' : 's'} scrubbed)`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Repro export failed');
+    }
+  };
 
   return (
     <Sheet open={selectedTaskId != null} onOpenChange={(open) => !open && setSelectedTaskId(null)}>
@@ -234,6 +251,17 @@ export function TaskDetailDrawer() {
                   >
                     <XCircle className="h-3.5 w-3.5 text-red-500" />
                     Cancel
+                  </Button>
+                )}
+                {capabilities?.seesPayloads && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    title="Download a redacted .varde-repro.json bundle for local JUnit replay"
+                    onClick={() => void downloadTaskRepro(task.id)}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export repro
                   </Button>
                 )}
                 <Button

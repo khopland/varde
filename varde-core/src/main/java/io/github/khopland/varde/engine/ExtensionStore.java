@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -45,6 +46,8 @@ public final class ExtensionStore {
         }
     }
 
+    private static final Sql RECORD_ACTION = Sql.load("action/record");
+
     private final VardeEngine engine;
     private final EngineTx tx;
     private final @Nullable CallerTx caller;
@@ -88,6 +91,26 @@ public final class ExtensionStore {
 
     public Db.Call sql(Sql sql) {
         return engine.db.sql(sql);
+    }
+
+    /** Returns an {@code admin_action} insert call to include in {@link #write}, or null if admin history is disabled. */
+    public Db.@Nullable Call adminActionCall(
+        AdminAction.Kind kind, String topic, @Nullable String who, @Nullable String detail
+    ) {
+        if (engine.config.adminHistoryRetention().isZero()) {
+            return null;
+        }
+        return engine.db.sql(RECORD_ACTION)
+            .set("action", kind.name())
+            .set("who", who != null ? EngineSupport.formatText(who) : null)
+            .set("node", engine.config.nodeName())
+            .set("detail", detail)
+            .set("topic", topic)
+            .set("topic_id", null)
+            .set("batch", null)
+            .set("tasks", 0)
+            .set("task_ids", null)
+            .set("copy_ids", null);
     }
 
     /** Sets the parameters {@code held_ids}, {@code held_nodes}, {@code held_claims} and {@code held_created}, one claim per item. */

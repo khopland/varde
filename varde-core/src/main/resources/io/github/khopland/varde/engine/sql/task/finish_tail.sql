@@ -7,10 +7,11 @@ gone AS (
 kept AS (
     INSERT INTO varde.task_outcome (
         task_id, topic_id, created_at, completed_at, outcome, claims, failures, parent_id, root_id, batch_id, identifier,
-        content_type, last_error, payload, headers, system_meta, errors, dedup_key, dedup_until
+        content_type, last_error, error_signature, payload, headers, system_meta, errors, dedup_key, dedup_until
     )
     SELECT g.task_id, g.topic_id, g.created_at, CASE WHEN k.outcome > 0 THEN :now ELSE g.dedup_until END, k.outcome,
            g.claims, g.failures, g.parent_id, g.root_id, g.batch_id, g.identifier, g.content_type, g.detail,
+           CASE WHEN k.outcome = 6 THEN g.error_signature END,
            CASE WHEN k.outcome > 0 THEN g.payload END, CASE WHEN k.outcome > 0 THEN g.headers END,
            CASE WHEN k.outcome > 0 THEN g.system_meta END, CASE WHEN k.outcome > 0 THEN g.errors END,
            CASE WHEN g.dedup_until > :now THEN g.dedup_key END, CASE WHEN g.dedup_until > :now THEN g.dedup_until END

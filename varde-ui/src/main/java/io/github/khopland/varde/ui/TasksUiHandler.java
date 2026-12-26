@@ -14,11 +14,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.JsonPatch;
 import io.github.khopland.varde.ReproOptions;
 import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
+import tools.jackson.databind.JsonNode;
 
 import org.jspecify.annotations.Nullable;
 
@@ -116,8 +118,20 @@ final class TasksUiHandler implements UiEndpoint {
                 yield UiAnswer.ok(UiJson.preview(count, count > 0 ? admin.preview(scope, tasks) : List.of()));
             }
             case "topics/*/dead-letters/decode-check" -> decodeCheck(admin, call);
-            case "topics/*/dead-letters" -> UiAnswer.ok(UiJson.deadLetterRows(
-                UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50))));
+            case "topics/*/dead-letters/groups" -> UiAnswer.ok(UiJson.write(
+                admin.topic(call.name()).deadLetterGroups(call.limit(100))));
+            case "topics/*/dead-letters" -> {
+                if (call.param("errorSignature") != null) {
+                    List<UiJson.DeadLetterRow> rows = admin.query(VardeAdmin.SelectorScope.DEAD_LETTER, selector(call, 50), true)
+                        .stream()
+                        .map(t -> new UiJson.DeadLetterRow(t.taskId(), t.identifier(), t.failures(),
+                            Objects.requireNonNullElse(t.completedAt(), t.createdAt()), t.lastError()))
+                        .toList();
+                    yield UiAnswer.ok(UiJson.deadLetterRows(rows));
+                }
+                yield UiAnswer.ok(UiJson.deadLetterRows(
+                    UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50))));
+            }
             case "topics/*/outcomes" -> outcomes(call);
             case "topics/*/tasks" -> {
                 String state = call.param("state");
@@ -214,7 +228,9 @@ final class TasksUiHandler implements UiEndpoint {
             case "tasks/*/resume" -> UiAnswer.done("resumed", admin.tasks(call.id()).resume());
             case "tasks/*/run-now" -> UiAnswer.done("promoted", admin.tasks(call.id()).runNow());
             case "batches/*/cancel" -> UiAnswer.done("cancelled", admin.batches().cancel(call.id()));
-            case "topics/*/dead-letters/revive" -> UiAnswer.done("revived", admin.tasks(selector(call, 500)).revive());
+            case "topics/*/dead-letters/revive" -> reviveBulk(admin, call);
+            case "topics/*/dead-letters/patch-preview" -> patchPreview(admin, call);
+            case "topics/*/dead-letters/revive-with-patch" -> reviveWithPatch(admin, call);
             case "topics/*/dead-letters/discard" ->
                 UiAnswer.done("discarded", admin.tasks(selector(call, 500)).discard(call.reason(), by));
             case "topics/*/tasks/cancel" -> UiAnswer.done("cancelled", admin.tasks(selector(call, 500)).cancel());
@@ -257,6 +273,96 @@ final class TasksUiHandler implements UiEndpoint {
         } catch (IllegalStateException e) {
             return UiAnswer.error(409, "unknown_codec");
         }
+    }
+
+    private static UiAnswer reviveBulk(VardeAdmin admin, UiCall call) {
+        try {
+            VardeAdmin.ReviveOptions options = reviveOptions(call);
+            VardeAdmin.ReviveResult result = admin.tasks(selector(call, 500)).revive(options);
+            return UiAnswer.ok(UiJson.write(Map.of(
+                "revived", result.revived(),
+                "nextRunAt", result.nextRunAt(),
+                "skippedTaskIds", result.skippedTaskIds()
+            )));
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_request"));
+        }
+    }
+
+    private static UiAnswer patchPreview(VardeAdmin admin, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        try {
+            JsonPatch patch = parsePatch(call.body());
+            VardeAdmin.PatchPreview preview = admin.previewPatch(selector(call, 200), patch);
+            return UiAnswer.ok(UiJson.write(preview));
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_request"));
+        } catch (IllegalStateException e) {
+            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "unknown_codec"));
+        }
+    }
+
+    private static UiAnswer reviveWithPatch(VardeAdmin admin, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        try {
+            JsonPatch patch = parsePatch(call.body());
+            String modeParam = call.param("mode", "SKIP_INVALID");
+            VardeAdmin.PatchFailureMode mode = VardeAdmin.PatchFailureMode.valueOf(modeParam.toUpperCase(Locale.ROOT));
+            VardeAdmin.ReviveResult result = admin.reviveWithPatch(selector(call, 200), patch, mode, reviveOptions(call));
+            return UiAnswer.ok(UiJson.write(Map.of(
+                "revived", result.revived(),
+                "nextRunAt", result.nextRunAt(),
+                "skippedTaskIds", result.skippedTaskIds()
+            )));
+        } catch (IllegalArgumentException e) {
+            return UiAnswer.error(400, Objects.requireNonNullElse(e.getMessage(), "bad_request"));
+        } catch (IllegalStateException e) {
+            return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "unknown_codec"));
+        }
+    }
+
+    private static VardeAdmin.ReviveOptions reviveOptions(UiCall call) {
+        String rateParam = call.param("ratePerSecond");
+        if (rateParam == null || rateParam.isBlank()) {
+            return VardeAdmin.ReviveOptions.immediate();
+        }
+        double rate = Double.parseDouble(rateParam);
+        int burst = Integer.parseInt(call.param("burst", "1"));
+        Instant startAt = call.instant("startAt");
+        return new VardeAdmin.ReviveOptions(rate, burst, startAt);
+    }
+
+    private static JsonPatch parsePatch(@Nullable String body) {
+        if (body == null || body.isBlank()) {
+            throw new IllegalArgumentException("JSON patch body is required");
+        }
+        JsonNode root = UiJson.readTree(body);
+        JsonNode opsNode = root.isArray() ? root : root.get("operations");
+        if (opsNode == null || !opsNode.isArray() || opsNode.isEmpty()) {
+            throw new IllegalArgumentException("Patch must be a non-empty JSON array of operations");
+        }
+        List<JsonPatch.Op> ops = new java.util.ArrayList<>(opsNode.size());
+        for (JsonNode item : opsNode) {
+            String rawOp = item.has("op") ? item.get("op").asString() : item.has("kind") ? item.get("kind").asString() : null;
+            if (rawOp == null || rawOp.isBlank()) {
+                throw new IllegalArgumentException("Each patch operation requires 'op'");
+            }
+            JsonPatch.Kind kind = JsonPatch.Kind.valueOf(rawOp.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
+            String path = item.has("path") ? item.get("path").asString() : null;
+            if (path == null) {
+                throw new IllegalArgumentException("Each patch operation requires 'path'");
+            }
+            String from = item.has("from") && !item.get("from").isNull() ? item.get("from").asString() : null;
+            String valueJson = item.has("valueJson") && !item.get("valueJson").isNull()
+                ? item.get("valueJson").asString()
+                : item.has("value") ? UiJson.write(item.get("value")) : null;
+            ops.add(new JsonPatch.Op(kind, path, from, valueJson));
+        }
+        return new JsonPatch(ops);
     }
 
     private static UiAnswer deleteTopic(VardeAdmin admin, String topic) {
@@ -309,6 +415,10 @@ final class TasksUiHandler implements UiEndpoint {
         String error = call.param("errorContains");
         if (error != null) {
             b.errorContains(error);
+        }
+        String errorSignature = call.param("errorSignature");
+        if (errorSignature != null) {
+            b.errorSignature(errorSignature);
         }
         Instant from = call.instant("from");
         Instant to = call.instant("to");

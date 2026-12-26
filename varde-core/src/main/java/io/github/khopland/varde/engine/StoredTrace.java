@@ -104,4 +104,15 @@ final class StoredTrace {
         }
         return frames.length > 0 ? frames[0] : null;
     }
+
+    /**
+     * Stable, low-cardinality grouping key for a failure: root-cause exception class plus top application frame
+     * ({@code class.method}, without line numbers so rolling deploys do not split one outage into two groups).
+     */
+    static String signature(Throwable failure) {
+        Throwable root = rootCause(failure);
+        StackTraceElement origin = origin(root);
+        String type = root.getClass().getName();
+        return origin == null ? type : type + " @ " + origin.getClassName() + "." + origin.getMethodName();
+    }
 }

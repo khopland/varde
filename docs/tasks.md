@@ -713,5 +713,25 @@ usage and waiters.
 Each of them applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
 
+#### Immune system: load shedding, coordinated backoff & canary auto-revive
+
+Three additional extensions in `varde-resilience` provide closed-loop autonomous protection:
+
+- **`PostgresLoadShedder`**: polls Postgres dead tuples on `varde.run_queue`, connection utilization, WAL replay lag
+  (falling back gracefully without `pg_monitor`), and HikariCP pool pressure with hysteresis. Under `ELEVATED` or
+  `CRITICAL` pressure it throttles or defers `FIFO` topics while leaving `SINGULAR` (and `.protect(...)`) topics
+  untouched with zero claim-gate overhead.
+- **`CoordinatedBackoff`**: extracts downstream `429` / `Retry-After` durations from handler failures, optionally
+  rewrites them as uncounted retries, and publishes the pause window to `varde.claim_backoff` so all nodes in the cluster
+  pause claiming together and resume with jitter (zero SQL on the claim hot path).
+- **`CanaryAutoRevive`**: hooks `CircuitBreaker` (`HALF_OPEN -> CLOSED`) or a periodic interval, claims a cluster lease
+  in `varde.canary_revive`, and revives **1 dead letter** first as a probe. Only if that canary succeeds does it
+  ramp-revive the remaining dead letters in bounded rate-limited waves, aborting immediately if a circuit breaker,
+  `PostgresLoadShedder`, or `CoordinatedBackoff` trips.
+
+Recommended registration order when combining them:
+`PostgresLoadShedder` → `CoordinatedBackoff` → `CircuitBreaker` → `RateLimit` → `AdaptiveConcurrency` →
+`PrioritizingTaskLimiter` → `CanaryAutoRevive`.
+
 To write your own, implement `TopicExtension` (claim gates, interceptors, observers and batch contexts) and test it with
 `ExtensionHarness` from `varde-junit`. See [extensions](extensions.md).

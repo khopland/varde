@@ -7,6 +7,30 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-ui`, `varde-resilience`: **Ops & Resilience Superpowers (Dead-Letter Grouping, Bulk JSON Patch,
+  Rate-Limited Revive & Immune System)**.
+  - **Dead-letter grouping & signature filtering**: stores a normalized `error_signature` (`<rootCause> @ <class.method>`)
+    on dead letters (`V008__varde_dead_letter_signature.sql` with partial index `task_outcome_dead_sig_idx`), adds
+    `TopicAdmin.deadLetterGroups(int)` and `VardeAdmin.Selector.Builder.errorSignature(String)`, and adds a clickable
+    **Failure Groups** table in the `varde-ui` Tasks page.
+  - **Bulk JSON Patch with codec validation**: adds `JsonPatch` (RFC 6902 `ADD`, `REMOVE`, `REPLACE`, `MOVE`, `COPY` plus
+    `SET_IF_ABSENT`), `VardeAdmin.previewPatch(...)`, and `VardeAdmin.reviveWithPatch(...)` (`ABORT_BATCH` / `SKIP_INVALID`)
+    validating every patched payload against the topic's local `PayloadCodec`, plus a **Bulk JSON Patch & Revive** dialog
+    in `varde-ui`.
+  - **Rate-limited bulk revive**: adds `VardeAdmin.ReviveOptions` (`atRate(rate, burst)`, `withStartAt(...)`),
+    `VardeAdmin.ReviveResult`, and `TaskAdmin.revive(ReviveOptions)`, staggering revived copies into the future via
+    `run_at` (preserving `SINGULAR` lane order with `lane_slot = -copy_id`) with multi-page chaining and a revive-rate
+    selector in `varde-ui`.
+  - **Autonomous Immune System (`varde-resilience`, `V009__varde_resilience_autopilot.sql`)**:
+    - `PostgresLoadShedder`: polls Postgres dead tuples, active connections, WAL replay lag (with automatic fallback when
+      `pg_monitor` is absent), and HikariCP pool utilization with hysteresis, automatically throttling `FIFO` topics while
+      leaving `SINGULAR` lanes unprotected/zero-overhead.
+    - `CoordinatedBackoff`: broadcasts downstream `429 Retry-After` signals across cluster nodes via `varde.claim_backoff`
+      (1 s background sync, zero per-claim SQL, jittered resume, optional uncounted retry).
+    - `CanaryAutoRevive`: cluster-leased (`varde.canary_revive`) single-task canary probe on circuit close or periodic
+      schedule; enters exponential cooldown on failure and ramps remaining dead letters via rate-limited revive on success.
+    See [operations](docs/operations.md#dead-letter-grouping-bulk-json-patch--rate-limited-revive) and
+    [tasks](docs/tasks.md#immune-system-load-shedding-coordinated-backoff--canary-auto-revive).
 - `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a

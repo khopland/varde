@@ -43,17 +43,17 @@ final class TaskStore {
         picked AS (
             SELECT d.*, 'epoch'::timestamptz + interval '1 microsecond' * d.created_us AS created_at
             FROM unnest(:ids::bigint[], :nodes::bigint[], :claims::int[], :created::bigint[], :kinds::smallint[], :details::text[],
-                        :traces::text[], :delays::bigint[])
-                AS d(task_id, node_id, claims, created_us, kind, detail, trace, delay_us))""");
+                        :traces::text[], :signatures::text[], :delays::bigint[])
+                AS d(task_id, node_id, claims, created_us, kind, detail, trace, signature, delay_us))""");
     private static final Sql SETTLE_DEAD_NODES = Sql.load("task/settle", "pick", """
         dead AS (UPDATE varde.node n SET stopped_at = :clock WHERE n.stopped_at IS NULL AND n.expires_at < :clock RETURNING n.id),
         picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, -4 AS kind, NULL::text AS detail, NULL::text AS trace,
-            0::bigint AS delay_us FROM varde.run_queue q
+            NULL::text AS signature, 0::bigint AS delay_us FROM varde.run_queue q
             WHERE (SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d)))""");
     private static final Sql JIT_OFF = Sql.load("housekeeping/jit_off");
     private static final Sql SETTLE_NODELESS = Sql.load("task/settle", "pick", """
         picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
-            NULL::text AS detail, NULL::text AS trace, 0::bigint AS delay_us FROM varde.run_queue q
+            NULL::text AS detail, NULL::text AS trace, NULL::text AS signature, 0::bigint AS delay_us FROM varde.run_queue q
             WHERE q.node_id IS NOT NULL
               AND (:node::bigint >= 0 OR EXISTS (SELECT 1 FROM varde.node n WHERE n.stopped_at > :clock - interval '10 minutes'))
               AND NOT EXISTS (SELECT 1 FROM varde.node n WHERE n.id = q.node_id AND n.stopped_at IS NULL))""");
@@ -345,10 +345,17 @@ final class TaskStore {
 
     /** How an attempt ended. {@code kind} is one of the codes in {@code settle.sql}. */
     record Decided(
-        Held claim, short kind, @Nullable String detail, @Nullable String trace, @Nullable Long delayMicros, boolean lean
+        Held claim, short kind, @Nullable String detail, @Nullable String trace, @Nullable String signature,
+        @Nullable Long delayMicros, boolean lean
     ) {
         Decided(Held claim, int kind, @Nullable String detail, @Nullable Long delayMicros) {
-            this(claim, (short) kind, detail, null, delayMicros, false);
+            this(claim, (short) kind, detail, null, null, delayMicros, false);
+        }
+
+        Decided(
+            Held claim, short kind, @Nullable String detail, @Nullable String trace, @Nullable Long delayMicros, boolean lean
+        ) {
+            this(claim, kind, detail, trace, null, delayMicros, lean);
         }
     }
 
@@ -421,7 +428,8 @@ final class TaskStore {
         if (!others.isEmpty()) {
             calls.add(claims(SETTLE, others.stream().map(Decided::claim).toList())
                 .column("kinds", others, Decided::kind).column("details", others, Decided::detail)
-                .column("traces", others, Decided::trace).column("delays", others, Decided::delayMicros));
+                .column("traces", others, Decided::trace).column("signatures", others, Decided::signature)
+                .column("delays", others, Decided::delayMicros));
         }
         boolean laneCheck = false;
         if (claim != null) {

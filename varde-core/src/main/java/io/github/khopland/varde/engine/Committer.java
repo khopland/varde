@@ -328,6 +328,7 @@ final class Committer<T> {
         int kind;
         String detail = null;
         String trace = null;
+        String signature = null;
         Long delay = null;
         switch (Objects.requireNonNull(task.decision)) {
             case Decision.Success s -> {
@@ -343,11 +344,13 @@ final class Committer<T> {
                 kind = TaskStore.DEAD;
                 detail = EngineSupport.formatError(task.step(), d.cause());
                 trace = StoredTrace.of(d.cause());
+                signature = StoredTrace.signature(d.cause());
             }
             case Decision.Retry r -> {
                 kind = r.counted() ? 0 : -1;
                 detail = EngineSupport.formatError(task.step(), r.cause());
                 trace = StoredTrace.of(r.cause());
+                signature = StoredTrace.signature(r.cause());
                 delay = r.retryAfter() != null ? EngineSupport.micros(r.retryAfter()) : null;
             }
             case Decision.Later l -> {
@@ -361,7 +364,7 @@ final class Committer<T> {
             }
         }
         return new Decided(task.row.claim(), (short) kind, detail != null ? EngineSupport.formatText(detail) : null,
-            trace, delay, kind == 1 && task.row.lean());
+            trace, signature, delay, kind == 1 && task.row.lean());
     }
 
     /** Throws for a task that is no longer ours, so that the others commit one by one without this one's writes. */

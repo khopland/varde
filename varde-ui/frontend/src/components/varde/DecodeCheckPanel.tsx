@@ -8,8 +8,16 @@ import { Button } from '@/components/ui/button';
  * Tries whether the payloads of a topic's dead letters decode with their handler's codec, without changing anything, so
  * that an operator sees before a bulk revive which would only fail again.
  */
-export function DecodeCheckPanel({ topic, onSelectTask }: { topic: string; onSelectTask?: (id: number) => void }) {
-  const check = useMutation({ mutationFn: () => api.decodeCheck(topic) });
+export function DecodeCheckPanel({
+  topic,
+  errorSignature,
+  onSelectTask,
+}: {
+  topic: string;
+  errorSignature?: string;
+  onSelectTask?: (id: number) => void;
+}) {
+  const check = useMutation({ mutationFn: () => api.decodeCheck(topic, 500, errorSignature) });
   const summary = check.data ? summarizeDecodeChecks(check.data) : null;
 
   return (

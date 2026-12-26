@@ -1,10 +1,13 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
@@ -214,6 +217,14 @@ public interface Flow {
     UUID runId();
 
     String businessKey();
+
+    /** The headers that the run was started with, and those it got from what started it. They stay the same. */
+    Map<String, String> headers();
+
+    /** The header of a key, or empty if the run doesn't have it. */
+    default <V> Optional<V> header(HeaderKey<V> key) {
+        return Optional.ofNullable(headers().get(key.name())).map(key::decode);
+    }
 
     /** {@link WorkflowOptions#version} when the run started. */
     int workflowVersion();

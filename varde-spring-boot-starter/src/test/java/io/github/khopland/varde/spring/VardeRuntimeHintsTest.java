@@ -81,6 +81,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/feed/sql/advance.sql",
             "io/github/khopland/varde/db/V004__varde_workflow.sql",
             "io/github/khopland/varde/db/V005__varde_resilience.sql",
+            "io/github/khopland/varde/db/V007__varde_workflow_headers.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {

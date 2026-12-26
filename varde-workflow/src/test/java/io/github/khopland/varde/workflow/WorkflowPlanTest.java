@@ -143,7 +143,7 @@ final class WorkflowPlanTest {
     }
 
     private static NewRun newRun(Instant now, String key) {
-        return new NewRun(RunStore.newId(now), "flow", key, KeyUniqueness.FOREVER, null, null, false, 1, null, Stored.text("x"), now);
+        return new NewRun(RunStore.newId(now), "flow", key, KeyUniqueness.FOREVER, null, null, false, 1, null, Stored.text("x"), now, Map.of());
     }
 
     private static void save(RunStore store, List<UUID> ids, Instant now, boolean finish) throws Exception {

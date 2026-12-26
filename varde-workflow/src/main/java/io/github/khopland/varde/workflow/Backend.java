@@ -2,6 +2,7 @@ package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.engine.PropagatedHeaders;
 import io.github.khopland.varde.workflow.Journal.Chunk;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.RunRow.Waiting;
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -22,7 +24,7 @@ interface Backend {
     /** A run to insert. */
     record NewRun(UUID id, String workflow, String key, KeyUniqueness uniqueness, @Nullable UUID parent,
                   @Nullable String parentWorkflow, boolean cancelWithParent, int version, @Nullable Instant startsAt, Stored input,
-                  Instant createdAt) {
+                  Instant createdAt, Map<String, String> headers) {
 
         public NewRun {
             if (startsAt != null) {
@@ -38,7 +40,8 @@ interface Backend {
             return new NewRun(RunStore.newId(now), name, key, Objects.requireNonNullElse(start.keyUniqueness(), options.keyUniqueness()),
                 parent == null ? null : parent.id, parent == null ? null : parent.workflow, cancelWithParent, options.version(),
                 start.startsAt(now),
-                backend.values().encodeExactly("input of workflow '" + name + "'", input, workflow.inputType().type()), now);
+                backend.values().encodeExactly("input of workflow '" + name + "'", input, workflow.inputType().type()), now,
+                PropagatedHeaders.over(backend.inheritedHeaders(parent), start.headers()));
         }
 
         /** What starts the run: a signal that it gets at once, or else a wake-up. */
@@ -106,6 +109,18 @@ interface Backend {
     Values values();
 
     WorkflowObserver observer();
+
+    /** The headers that a new run gets from the run that starts it, or if {@code parent} is null, from this thread. */
+    default Map<String, String> inheritedHeaders(@Nullable RunRow parent) {
+        return Map.of();
+    }
+
+    /** Runs code that may push and start things for a run with these headers. */
+    default <R extends @Nullable Object, X extends Throwable> R withHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> code
+    ) throws X {
+        return code.call();
+    }
 
     /** The options of a workflow that this node knows. */
     WorkflowOptions options(String workflow);

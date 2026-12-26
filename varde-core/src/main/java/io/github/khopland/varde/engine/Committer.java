@@ -36,6 +36,8 @@ final class Committer<T> {
      */
     private static final int ROUND_TRIPS = 4;
 
+    private static final ScopedValue<Boolean> COMMITTING = ScopedValue.newInstance();
+
     private final VardeEngine engine;
     private final TopicWorker<T> worker;
     private final RoundTripGate<T> gate = new RoundTripGate<>(ROUND_TRIPS);
@@ -56,6 +58,16 @@ final class Committer<T> {
     /** {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some. */
     record Turn(List<ClaimedRow> claimed, boolean drained, boolean passed) {}
 
+    /** Whether this runs as part of a commit, where code of the application may still stage something. */
+    static boolean isCommitting() {
+        return COMMITTING.isBound() || TopicScope.stagingRefusal() != null;
+    }
+
+    /** Runs code that calls batch contexts for tasks that have ended. */
+    static <R extends @Nullable Object, X extends Throwable> R committing(ScopedValue.CallableOp<R, X> code) throws X {
+        return ScopedValue.where(COMMITTING, true).call(code);
+    }
+
     /** Whether any shared round trip is in flight or waiting. */
     boolean isBusy() {
         return gate.isBusy();
@@ -67,7 +79,7 @@ final class Committer<T> {
      */
     Turn turn(List<ActiveTaskHandle<T>> done, @Nullable TaskContexts<T> contexts, int limit) {
         if (contexts != null || isTransactional(done)) {
-            return turnAlone(done, contexts, limit);
+            return contexts != null ? committing(() -> turnAlone(done, contexts, limit)) : turnAlone(done, null, limit);
         }
         return gate.turn(done, limit, (allDone, allLimit) -> turnAlone(allDone, null, allLimit));
     }
@@ -426,6 +438,32 @@ final class Committer<T> {
         } catch (Throwable t) {
             task.notWritten();
             throw t;
+        }
+    }
+
+    /** Saves what a step gave, together with the results before it. */
+    void saveOnce(ActiveTaskHandle<T> task, OnceResults results, String step, String result) {
+        String all = results.with(step, result);
+        EngineTx.Work<Boolean> work = conn -> {
+            if (!engine.tasks.saveOnce(conn, task.row.claim(), all)) {
+                throw claimLost(task);
+            }
+            return true;
+        };
+        CallerTx caller = new CallerTx(engine, null);
+        Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
+        if (bound.isPresent()) {
+            caller.run(true, (conn, _) -> work.run(conn));
+            results.put(step, result);
+            bound.get().afterCompletion(committed -> {
+                if (!committed) {
+                    results.remove(step);
+                }
+            });
+        } else {
+            // The step has run, so wait for a database that is gone
+            engine.tx.retrying(true, () -> !engine.mayCommit(), engine.config.nodeLease(), work);
+            results.put(step, result);
         }
     }
 

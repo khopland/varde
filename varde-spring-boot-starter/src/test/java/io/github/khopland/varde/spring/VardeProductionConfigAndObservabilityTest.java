@@ -10,8 +10,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.HeaderKey;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -19,8 +22,10 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
@@ -314,6 +319,66 @@ class VardeProductionConfigAndObservabilityTest {
                 .withBean(TunedReportsFast.class, TunedReportsFast::new)
                 .withPropertyValues("varde.topics.[reports.fast].max-concurrency-per-key=3")
                 .run(ctx -> assertThat(ctx).hasFailed());
+        }
+    }
+
+    @Test
+    void propagatedHeadersReachTheNextTaskAndTheMdcAlsoOnOtherThreads() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            Map<String, String> seen = new java.util.concurrent.ConcurrentHashMap<>();
+            CountDownLatch done = new CountDownLatch(1);
+            ReportsFast hop1 = new ReportsFast(task -> {
+                Thread.ofVirtual().start(TopicScope.capture().wrap(() -> {
+                    seen.put("thread", String.valueOf(MDC.get("tenantId")));
+                    task.push(ReportsHeavy.class, task.identifier(), "hop2");
+                })).join();
+                return Decision.success();
+            });
+            ReportsHeavy hop2 = new ReportsHeavy(task -> {
+                seen.putAll(task.headers());
+                seen.put("mdc", MDC.get("tenantId") + "/" + MDC.get("orderRef") + "/" + MDC.get("plain"));
+                done.countDown();
+                return Decision.success();
+            });
+            baseRunner(db)
+                .withBean(ReportsFast.class, () -> hop1)
+                .withBean(ReportsHeavy.class, () -> hop2)
+                .withPropertyValues(
+                    "varde.headers.propagate=tenant-id,order-ref,plain",
+                    "varde.headers.mdc.order-ref=orderRef")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    ctx.getBean(Varde.class).push(TaskDraft.builder(ReportsFast.class, "r").payload("hop1")
+                        .header(HeaderKey.TENANT_ID, "acme").header("order-ref", "o-7").header("plain", "p").header("own", "x").build());
+                    assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+                    assertThat(seen).isEqualTo(Map.of("thread", "acme", "tenant-id", "acme", "order-ref", "o-7", "plain", "p",
+                        "mdc", "acme/o-7/null"));
+                });
+
+            baseRunner(db).withPropertyValues("varde.headers.mdc.order-ref=orderRef").run(ctx -> {
+                assertThat(ctx).hasFailed();
+                assertThat(ctx.getStartupFailure()).rootCause().hasMessageContaining("varde.headers.propagate");
+            });
+        }
+    }
+
+    @Test
+    void anUpcasterBeanReadsPayloadsOfTheRelease() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            java.util.concurrent.CompletableFuture<String> read = new java.util.concurrent.CompletableFuture<>();
+            baseRunner(db)
+                .withBean(ReportsFast.class, () -> new ReportsFast(task -> {
+                    read.complete(String.valueOf(task.payload()));
+                    return Decision.success();
+                }))
+                .withBean(PayloadUpcasters.class, () -> PayloadUpcasters.builder()
+                    .topic(ReportsFast.class, start -> start.from(1, String.class, old -> "v2:" + old)).build())
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    ctx.getBean(Varde.class).admin().topic(ReportsFast.class).pushRaw(new VardeAdmin.ManualTask("r", "json",
+                        "\"old\"".getBytes(java.nio.charset.StandardCharsets.UTF_8), Map.of(), Insertion.APPEND, null, false, null));
+                    assertThat(read.get(20, TimeUnit.SECONDS)).isEqualTo("v2:old");
+                });
         }
     }
 

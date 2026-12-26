@@ -1,8 +1,17 @@
 package io.github.khopland.varde;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ThreadFactory;
+
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.MDC;
 
 /**
  * Thread-scoped binding of the currently executing {@link Task} (and its owning {@link Varde}
@@ -19,12 +28,16 @@ import org.jspecify.annotations.Nullable;
  * this scope explicitly with {@link #run(Task, ScopedAction)} or {@link #call(Task, ScopedValue.CallableOp)}.
  * In thread-hopping contexts (such as Kotlin coroutines), callers can bypass thread-bound scoping
  * altogether using {@link Topic#from(Task)}.
+ *
+ * <p>A handler that does several things at once gives its threads the scope, the logging context and the trace with
+ * {@link #capture()}.
  */
 public final class TopicScope {
 
     private static final ScopedValue<Task<?>> CURRENT = ScopedValue.newInstance();
     private static final ScopedValue<Varde> CURRENT_OWNER = ScopedValue.newInstance();
     private static final ScopedValue<String> STAGING_REFUSAL = ScopedValue.newInstance();
+    private static final ScopedValue<Map<String, String>> HEADERS = ScopedValue.newInstance();
 
     private TopicScope() {}
 
@@ -141,5 +154,139 @@ public final class TopicScope {
     /** Why a commit hook can't be registered on the current task here, or null if it can. */
     public static @Nullable String stagingRefusal() {
         return STAGING_REFUSAL.isBound() ? STAGING_REFUSAL.get() : null;
+    }
+
+    /**
+     * Runs {@code op}, in which every push and every workflow that starts gets the header {@code key}, unless it sets that
+     * header itself. For where work comes in, such as a web request:
+     * {@code TopicScope.callWithHeader(HeaderKey.TENANT_ID, tenant, () -> service.placeOrder(order))}.
+     *
+     * <p>The tasks hand it on to the tasks they push only if it is one of {@link Varde.Builder#propagateHeaders}.
+     */
+    public static <V, R extends @Nullable Object, X extends Throwable> R callWithHeader(
+        HeaderKey<V> key, V value, ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        return callWithHeaders(Map.of(Objects.requireNonNull(key, "key").name(), key.encode(value)), op);
+    }
+
+    /** {@link #callWithHeader} for several headers. Those of a scope around this one stay, unless they are in {@code headers}. */
+    public static <R extends @Nullable Object, X extends Throwable> R callWithHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        Map<String, String> all = new LinkedHashMap<>(headers());
+        all.putAll(headers);
+        return callWithOnlyHeaders(all, op);
+    }
+
+    /** {@link #callWithHeader} for code that returns nothing. */
+    public static <V, X extends Throwable> void runWithHeader(HeaderKey<V> key, V value, ScopedAction<X> action) throws X {
+        callWithHeader(key, value, action);
+    }
+
+    /** For companion modules: like {@link #callWithHeaders}, but without the headers of a scope around this one. */
+    public static <R extends @Nullable Object, X extends Throwable> R callWithOnlyHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        return ScopedValue.where(HEADERS, Map.copyOf(headers)).call(op);
+    }
+
+    /** The headers that {@link #callWithHeader} has set around this. */
+    public static Map<String, String> headers() {
+        return HEADERS.isBound() ? HEADERS.get() : Map.of();
+    }
+
+    /**
+     * What this thread has that belongs to the task it runs, for threads that do a part of the task's work: this scope, the
+     * SLF4J MDC, and the trace or observation of the {@linkplain VardeObserver observers}. No new span begins.
+     *
+     * {@snippet :
+     * TopicScope.Context context = TopicScope.capture();
+     * try (var scope = StructuredTaskScope.open(Joiner.awaitAllSuccessfulOrThrow(),
+     *         config -> config.withThreadFactory(context.threadFactory(Thread.ofVirtual().factory())))) {
+     *     scope.fork(() -> stock.reserve(task.payload()));
+     *     scope.fork(() -> varde.push(ReceiptTopic.class, task.identifier(), receipt));
+     *     scope.join();
+     * }
+     * }
+     *
+     * <p>It works the same with an {@code ExecutorService}. Wait for the threads before the handler returns: from then on,
+     * they can't push or register hooks any more.
+     */
+    public static Context capture() {
+        return new Context();
+    }
+
+    /** What {@link #capture} found. It can be used on many threads, also at the same time. */
+    public static final class Context {
+
+        private final List<Binding<?>> bindings = new ArrayList<>();
+        private final @Nullable Map<String, String> mdc = MDC.getCopyOfContextMap();
+        private final VardeObserver.ContextSnapshot observers;
+
+        private record Binding<T>(ScopedValue<T> key, T value) {
+            ScopedValue.Carrier on(ScopedValue.@Nullable Carrier carrier) {
+                return carrier == null ? ScopedValue.where(key, value) : carrier.where(key, value);
+            }
+        }
+
+        private Context() {
+            bind(CURRENT);
+            bind(CURRENT_OWNER);
+            bind(STAGING_REFUSAL);
+            bind(HEADERS);
+            observers = currentOwner() instanceof VardeEngine engine ? engine.captureContext() : VardeObserver.ContextSnapshot.NOOP;
+        }
+
+        private <T> void bind(ScopedValue<T> key) {
+            if (key.isBound()) {
+                bindings.add(new Binding<>(key, key.get()));
+            }
+        }
+
+        /** Runs {@code op} with the captured context on this thread, which gets back what it had after it. */
+        public <R extends @Nullable Object, X extends Throwable> R call(ScopedValue.CallableOp<R, X> op) throws X {
+            Map<String, String> before = MDC.getCopyOfContextMap();
+            setMdc(mdc);
+            try (VardeObserver.Scope _ = observers.attach()) {
+                ScopedValue.Carrier carrier = null;
+                for (Binding<?> binding : bindings) {
+                    carrier = binding.on(carrier);
+                }
+                return carrier == null ? op.call() : carrier.call(op);
+            } finally {
+                setMdc(before);
+            }
+        }
+
+        /** {@code task}, with the captured context wherever it runs. */
+        @SuppressWarnings("FunctionalInterfaceClash") // as in ExecutorService.submit
+        public <R extends @Nullable Object> Callable<R> wrap(Callable<R> task) {
+            Objects.requireNonNull(task, "task");
+            return () -> this.<R, Exception>call(task::call);
+        }
+
+        /** {@code task}, with the captured context wherever it runs. */
+        @SuppressWarnings("FunctionalInterfaceClash")
+        public Runnable wrap(Runnable task) {
+            Objects.requireNonNull(task, "task");
+            return () -> this.<@Nullable Void, RuntimeException>call(() -> {
+                task.run();
+                return null;
+            });
+        }
+
+        /** Makes threads that have the captured context. For threads that belong to this task only, not for a pool. */
+        public ThreadFactory threadFactory(ThreadFactory factory) {
+            Objects.requireNonNull(factory, "factory");
+            return task -> factory.newThread(wrap(task));
+        }
+
+        private static void setMdc(@Nullable Map<String, String> context) {
+            if (context == null || context.isEmpty()) {
+                MDC.clear();
+            } else {
+                MDC.setContextMap(context);
+            }
+        }
     }
 }

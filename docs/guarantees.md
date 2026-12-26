@@ -26,14 +26,15 @@ A handler runs again after a failure that you let Varde retry. It can also run a
 
 None of these uses up an attempt of the retry policy. But a task that has lost its node 5 times, or as often as it has attempts
 if that is more, becomes a dead letter: it may be what brings the nodes down. The count starts over when a
-[long task](tasks.md#long-tasks) saves a new cursor.
+[long task](tasks.md#long-tasks) saves a new cursor or the result of a [step](tasks.md#steps-that-run-once).
 
 **In your database**, use `task.onCommit(conn -> ...)`. It commits together with the task's outcome, and an attempt that has
 lost its task can't commit. So these writes happen once. A [long task](tasks.md#long-tasks) can commit them in parts, each together
 with how far it has come.
 
 **In other systems**, send `task.idempotencyKey()`, and have them ignore what they have already done. It stays the same however
-often the task is retried or revived.
+often the task is retried or revived. To not even repeat a call whose answer was saved, use
+[`task.once(...)`](tasks.md#steps-that-run-once).
 
 **Two attempts can overlap.** A node that stood still doesn't know that another one has taken over its task. As soon as it finds
 out, it interrupts the handler, and the attempt can't commit. But a call that it has already sent to another system goes

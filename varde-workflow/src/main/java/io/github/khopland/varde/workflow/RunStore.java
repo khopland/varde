@@ -161,6 +161,7 @@ final class RunStore {
         RunRow run = new RunRow(uuid(rs, "id"), rs.getString("workflow_name"), rs.getString("business_key"),
             rs.getObject("parent_run_id", UUID.class), rs.getString("parent_workflow"), rs.getInt("version"),
             Db.instant(rs, "starts_at"), new Stored(null, rs.getString("input_type"), rs.getBytes("input")));
+        run.headers = ExtensionJdbc.headers(rs.getString("headers"));
         run.revision = rs.getLong("revision");
         run.generation = rs.getInt("generation");
         run.status = RunStatus.of(rs.getInt("status"));
@@ -174,6 +175,10 @@ final class RunStore {
         }
         run.parts.add(rs.getBytes("journal"));
         return run;
+    }
+
+    private static @Nullable String headersJson(Map<String, String> headers) {
+        return headers.isEmpty() ? null : ExtensionJdbc.headersJson(headers);
     }
 
     private static UUID uuid(ResultSet rs, String column) throws SQLException {
@@ -287,7 +292,8 @@ final class RunStore {
             .column("parents", runs, NewRun::parent).column("parent_workflows", runs, NewRun::parentWorkflow)
             .column("cancel_with_parent", runs, NewRun::cancelWithParent).column("versions", runs, NewRun::version)
             .column("starts_at", runs, NewRun::startsAt).column("input_types", runs, run -> run.input().contentType())
-            .column("inputs", runs, run -> run.input().bytes()).column("created_at", runs, NewRun::createdAt);
+            .column("inputs", runs, run -> run.input().bytes()).column("created_at", runs, NewRun::createdAt)
+            .column("headers", runs, run -> headersJson(run.headers()));
     }
 
     /** The run that has a business key. Takes the key from one that has finished and whose time with it is over. */
@@ -318,7 +324,8 @@ final class RunStore {
             .set("input_type", run.input().contentType())
             .set("input", run.input().bytes())
             .set("created_at", run.createdAt())
-            .set("chunk", part1));
+            .set("chunk", part1)
+            .set("headers", headersJson(run.headers())));
         Db.Call audit = store.adminActionCall(AdminAction.Kind.FORK_WORKFLOW,
             WorkflowDefinition.topic(run.workflow()), who, auditDetail);
         if (audit != null) {
@@ -353,8 +360,19 @@ final class RunStore {
     }
 
     Write prepare(Save save) {
-        return new Write(save, Stream.concat(save.messages().stream().map(Message::draft), save.pushes().stream())
-            .map(store::prepare).toList());
+        // Another run may have written this one, in a step for several runs, so its own headers go before those of this thread
+        return new Write(save, withHeaders(save.run().headers, () ->
+            Stream.concat(save.messages().stream().map(Message::draft), save.pushes().stream()).map(store::prepare).toList()));
+    }
+
+    Map<String, String> inheritedHeaders(@Nullable RunRow parent) {
+        return parent == null ? store.inheritedHeaders() : store.propagatedHeaders(parent.headers);
+    }
+
+    <R extends @Nullable Object, X extends Throwable> R withHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> code
+    ) throws X {
+        return store.callWithHeaders(headers, code);
     }
 
     List<Boolean> saveAll(List<Write> writes) {

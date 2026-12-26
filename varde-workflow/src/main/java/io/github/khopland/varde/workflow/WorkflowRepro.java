@@ -203,6 +203,7 @@ public final class WorkflowRepro<I, O> {
 
         RunRow run = new RunRow(wf.runId(), wf.workflowName(), wf.businessKey(), wf.parentRunId(), wf.parentWorkflow(),
             wf.workflowVersion(), wf.startsAt(), input);
+        run.headers = wf.headers();
         run.revision = wf.revision();
         run.generation = wf.generation();
         run.status = RunStatus.RUNNING;
@@ -211,6 +212,7 @@ public final class WorkflowRepro<I, O> {
         // Pre-flight check on the kept journal prefix (non-executing) to surface any schema/code drift
         RunRow preflightRow = new RunRow(wf.runId(), wf.workflowName(), wf.businessKey(), wf.parentRunId(), wf.parentWorkflow(),
             wf.workflowVersion(), wf.startsAt(), input);
+        preflightRow.headers = wf.headers();
         preflightRow.generation = wf.generation();
         preflightRow.status = RunStatus.RUNNING;
         preflightRow.replaceJournal(Journal.of(kept));

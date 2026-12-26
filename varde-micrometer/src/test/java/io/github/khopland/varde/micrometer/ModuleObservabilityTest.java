@@ -72,6 +72,27 @@ class ModuleObservabilityTest {
     }
 
     @Test
+    void aThreadOfTheHandlerHasTheObservationOfTheTask() throws Exception {
+        ObservationRegistry observations = ObservationRegistry.create();
+        observations.observationConfig().observationHandler(_ -> true);
+        ObservationVardeObserver observer = new ObservationVardeObserver(observations);
+        List<Boolean> same = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var _ = observer.openExecutionScope(TestTask.of("t-1", "x"), java.util.Map.of())) {
+            Observation task = observations.getCurrentObservation();
+            assertThat(task).isNotNull();
+            var context = observer.captureContext();
+            Thread.ofVirtual().start(() -> {
+                try (var _ = context.attach()) {
+                    same.add(task.equals(observations.getCurrentObservation()));
+                }
+                same.add(observations.getCurrentObservation() == null);
+            }).join();
+        }
+        assertThat(same).containsExactly(true, true);
+        assertThat(observer.captureContext()).isSameAs(io.github.khopland.varde.VardeObserver.ContextSnapshot.NOOP);
+    }
+
+    @Test
     void spansAreNamedAsOpenTelemetryNamesThoseOfAQueue() {
         ObservationRegistry registry = ObservationRegistry.create();
         List<Observation.Context> stopped = new java.util.ArrayList<>();

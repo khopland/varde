@@ -20,6 +20,9 @@ properties are applied, in `@Order`.
 | `varde.max-db-in-flight` | `16`, or the size of a smaller HikariCP pool | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
+| `varde.headers.propagate` | `[]` | Task headers that go along to follow-up tasks and workflows; see [tasks](tasks.md#headers-that-follow-the-work) |
+| `varde.headers.mdc.<header>` | unset | MDC key for one of those headers. `tenant-id`, `correlation-id` and `actor-id` have one already |
+| `varde.headers.baggage` | `[]` | Task headers to put in the [OpenTelemetry baggage](operations.md#tracing-with-opentelemetry-varde-opentelemetry), which is sent to the services a handler calls |
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |
 | `varde.heartbeat-interval` | `5s` | How often a node renews its lease |
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |

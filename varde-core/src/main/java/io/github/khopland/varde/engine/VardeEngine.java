@@ -4,6 +4,7 @@ import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.KeyTopicHandler;
+import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
@@ -445,7 +446,21 @@ public final class VardeEngine implements Varde {
         return housekeeper.purge();
     }
 
+    /** The versions of payloads, for Varde's own modules that encode some themselves. */
+    public PayloadUpcasters upcasters() {
+        return config.upcasters();
+    }
+
     // ---- observers ----
+
+    /** What the observers have put on this thread, for {@code TopicScope.capture()}. */
+    public VardeObserver.ContextSnapshot captureContext() {
+        VardeObserver.ContextSnapshot snapshot = observed(VardeObserver.ContextSnapshot.NOOP, config.observer()::captureContext);
+        return snapshot.equals(VardeObserver.ContextSnapshot.NOOP) ? snapshot : () -> {
+            VardeObserver.Scope scope = observed(VardeObserver.Scope.NOOP, snapshot::attach);
+            return () -> observe(scope::close);
+        };
+    }
 
     void emit(TaskEvent event) {
         observe(() -> config.observer().onEvent(event));

@@ -126,6 +126,13 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public <R extends @Nullable Object, X extends Throwable> R once(
+        String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
+    ) throws X {
+        return delegate().once(step, type, action);
+    }
+
+    @Override
     public Instant deadline() {
         return delegate().deadline();
     }

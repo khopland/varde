@@ -5,8 +5,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import io.github.khopland.varde.DeadLetterAutoRevive;
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
@@ -51,6 +53,7 @@ public class VardeProperties {
     private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
     private List<String> mdcHeaders = new ArrayList<>();
+    private final Headers headers = new Headers();
     /** Whether this node runs tasks (worker) or only pushes them (producer-only). */
     private Mode mode = Mode.WORKER;
     private final Worker worker = new Worker();
@@ -74,6 +77,10 @@ public class VardeProperties {
 
     public void setMdcHeaders(List<String> mdcHeaders) {
         this.mdcHeaders = mdcHeaders != null ? new ArrayList<>(mdcHeaders) : new ArrayList<>();
+    }
+
+    public Headers getHeaders() {
+        return headers;
     }
 
     public Mode getMode() {
@@ -109,6 +116,62 @@ public class VardeProperties {
         List<String> all = new ArrayList<>(worker.getExcludeTopics());
         all.addAll(processing.getExclude());
         return all;
+    }
+
+    /** Task headers that follow a chain of work. */
+    public static class Headers {
+        /** Names of the headers that tasks and workflow runs hand on to the work they start. */
+        private List<String> propagate = new ArrayList<>();
+        /** Where those headers are in the MDC, by the name of the header. */
+        private Map<String, String> mdc = new LinkedHashMap<>();
+        /** Names of the headers to have in the OpenTelemetry baggage, which is sent to the services that a handler calls. */
+        private List<String> baggage = new ArrayList<>();
+
+        public List<String> getPropagate() {
+            return propagate;
+        }
+
+        public void setPropagate(List<String> propagate) {
+            this.propagate = propagate != null ? new ArrayList<>(propagate) : new ArrayList<>();
+        }
+
+        public Map<String, String> getMdc() {
+            return mdc;
+        }
+
+        public void setMdc(Map<String, String> mdc) {
+            this.mdc = mdc != null ? new LinkedHashMap<>(mdc) : new LinkedHashMap<>();
+        }
+
+        public List<String> getBaggage() {
+            return baggage;
+        }
+
+        public void setBaggage(List<String> baggage) {
+            this.baggage = baggage != null ? new ArrayList<>(baggage) : new ArrayList<>();
+        }
+
+        List<HeaderKey<String>> propagatedKeys() {
+            for (String name : mdc.keySet()) {
+                if (!propagate.contains(name)) {
+                    throw new IllegalArgumentException(
+                        "varde.headers.mdc has '" + name + "', which is not one of varde.headers.propagate");
+                }
+            }
+            return propagate.stream().map(name -> {
+                String mdcKey = mdc.get(name);
+                return mdcKey != null ? key(name).withMdcKey(mdcKey) : key(name);
+            }).toList();
+        }
+
+        List<HeaderKey<String>> baggageKeys() {
+            return baggage.stream().map(Headers::key).toList();
+        }
+
+        private static HeaderKey<String> key(String name) {
+            return Stream.of(HeaderKey.CORRELATION_ID, HeaderKey.TENANT_ID, HeaderKey.ACTOR_ID)
+                .filter(known -> known.name().equals(name)).findFirst().orElseGet(() -> HeaderKey.ofString(name));
+        }
     }
 
     /** What a node does with tasks. */

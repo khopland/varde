@@ -682,7 +682,8 @@ final class TopicWorker<T> {
 
         private TaskEvent.@Nullable Run run(ClaimedRow row, Instant claimedAt) {
             return engine.eventsEnabled ? new TaskEvent.Run(topic, row.taskId(), row.identifier(), row.claimToken(),
-                row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), row.systemMeta()) : null;
+                row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), OnceResults.hide(row.systemMeta()))
+                : null;
         }
 
         private boolean decode(ActiveTaskHandle<T> task, ClaimedRow row) {
@@ -692,6 +693,7 @@ final class TopicWorker<T> {
                 return false;
             }
             try {
+                VersionedCodec.checkUnversioned(codec, row.contentType());
                 task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;
                 return true;
             } catch (Throwable t) {
@@ -747,7 +749,10 @@ final class TopicWorker<T> {
             Thread current = Thread.currentThread();
             done.forEach(task -> task.attach(current, false));
             try {
-                open.apply(override -> classify(returned(null, deadline, override)));
+                Committer.<@Nullable Void, Exception>committing(() -> {
+                    open.apply(override -> classify(returned(null, deadline, override)));
+                    return null;
+                });
             } catch (Throwable t) {
                 Decision failure = failure(null, deadline, t);
                 done.forEach(task -> task.decision = Decision.merge(Objects.requireNonNull(task.decision), failure));

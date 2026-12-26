@@ -4,6 +4,7 @@ import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
@@ -117,6 +118,31 @@ public final class ExtensionStore {
     public Db.Call heldBy(Db.Call call, List<Claim> claims) {
         return call.column("held_ids", claims, claim -> claim.held.taskId()).column("held_nodes", claims, claim -> claim.held.node())
             .column("held_claims", claims, claim -> claim.held.claims()).column("held_created", claims, claim -> claim.held.createdAt());
+    }
+
+    /** The headers that work which starts on this thread gets. */
+    public Map<String, String> inheritedHeaders() {
+        return engine.config.headers().here();
+    }
+
+    /** Those of {@code headers} that are handed on. */
+    public Map<String, String> propagatedHeaders(Map<String, String> headers) {
+        return engine.config.headers().of(headers);
+    }
+
+    /** Runs code for something other than a task that has {@code headers}: what it pushes inherits them, and none of others. */
+    public <R extends @Nullable Object, X extends Throwable> R callWithHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> code
+    ) throws X {
+        if (headers.isEmpty() && engine.config.headers().names().isEmpty()) {
+            return code.call();
+        }
+        VardeObserver.Scope scope = engine.observed(VardeObserver.Scope.NOOP, () -> engine.config.observer().openHeaderScope(headers));
+        try {
+            return TopicScope.callWithOnlyHeaders(propagatedHeaders(headers), code);
+        } finally {
+            engine.observe(scope::close);
+        }
     }
 
     public <T> List<T> list(Db.Call call, Db.Row<T> row) {

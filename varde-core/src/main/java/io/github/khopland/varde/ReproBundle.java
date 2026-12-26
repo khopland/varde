@@ -4,6 +4,7 @@ import io.github.khopland.varde.ReproJson.Arr;
 import io.github.khopland.varde.ReproJson.Obj;
 import io.github.khopland.varde.ReproJson.Str;
 import io.github.khopland.varde.ReproJson.Value;
+import io.github.khopland.varde.engine.VersionedCodec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -95,7 +96,8 @@ public record ReproBundle(
             if (bytes == null || "null".equals(contentType) || "empty".equals(contentType)) {
                 return new StoredValue(type, contentType, null, null, null, false);
             }
-            if ("json".equals(contentType)) {
+            String format = VersionedCodec.format(contentType);
+            if ("json".equals(format)) {
                 String raw = new String(bytes, StandardCharsets.UTF_8);
                 try {
                     Value parsed = ReproJson.parse(raw);
@@ -105,7 +107,7 @@ public record ReproBundle(
                     // Fall through to text if payload is not valid JSON
                 }
             }
-            if ("text".equals(contentType) || contentType.startsWith("text/")) {
+            if ("text".equals(format) || format.startsWith("text/")) {
                 String raw = new String(bytes, StandardCharsets.UTF_8);
                 Value scrubbed = options.redactor().redactValue(jsonPath, new Str(raw), redactedPaths);
                 return new StoredValue(type, contentType, null, scrubbed.asString(), null, false);
@@ -215,9 +217,11 @@ public record ReproBundle(
         StoredValue input,
         @Nullable StoredValue output,
         List<JournalEntryData> journal,
-        List<WaitingMessageData> waitingMessages
+        List<WaitingMessageData> waitingMessages,
+        Map<String, String> headers
     ) {
         public WorkflowData {
+            headers = copyMap(headers);
             journal = List.copyOf(journal);
             waitingMessages = List.copyOf(waitingMessages);
         }
@@ -492,6 +496,7 @@ public record ReproBundle(
                 .put("createdAt", m.createdAt().toString())
                 .put("entries", new Arr(m.entries().stream().<Value>map(ReproBundle::encodeJournalEntry).toList()))
                 .build()).toList()))
+            .put("headers", encodeStringMap(w.headers()))
             .build();
     }
 
@@ -550,7 +555,8 @@ public record ReproBundle(
             decodeStoredValue(inputObj),
             outputObj == null ? null : decodeStoredValue(outputObj),
             journal,
-            waiting
+            waiting,
+            decodeStringMap(o.objOrNull("headers"))
         );
     }
 

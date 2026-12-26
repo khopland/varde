@@ -1017,12 +1017,23 @@ final class Activation<I, O> {
     private void invoke(Node<I> node, Call<I> call, @Nullable Connection connection, List<Visit<I>> visits) throws Exception {
         long started = System.nanoTime();
         List<Run<I>> runs = List.copyOf(visits);
-        Object result = user(visits.getFirst(), !call.batch(), node.timeout, () -> call.code().run(connection, runs, batch.context));
+        CallableOp<@Nullable Object, Exception> code = () -> call.code().run(connection, runs, batch.context);
+        CallableOp<@Nullable Object, Exception> shared =
+            () -> backend.<@Nullable Object, Exception>withHeaders(sharedHeaders(visits), code);
+        Object result = this.<@Nullable Object>user(visits.getFirst(), !call.batch(), node.timeout, call.batch() ? shared : code);
         for (Visit<I> visit : visits) {
             visit.result = call.batch() ? result == null ? null : ((Map<?, ?>) result).get(visit.id()) : result;
             visit.executed = true;
             visit.durationMs = millisSince(started);
         }
+    }
+
+    /** The headers that have the same value for all runs. A step for several runs must not push with those of one of them. */
+    private Map<String, String> sharedHeaders(List<Visit<I>> visits) {
+        Map<String, String> shared = new HashMap<>(row.headers);
+        visits.forEach(visit -> shared.entrySet().removeIf(
+            header -> !header.getValue().equals(visit.activation.row.headers.get(header.getKey()))));
+        return shared;
     }
 
     /** Runs a step's SQL and records the step for its runs in one transaction. */

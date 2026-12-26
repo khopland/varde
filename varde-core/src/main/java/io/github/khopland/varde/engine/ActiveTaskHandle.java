@@ -3,11 +3,13 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
@@ -43,6 +45,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     volatile Map<Class<?>, Object> contexts = Map.of();
     /** Set by the worker; saves the cursor. */
     @Nullable Committer<T> committer;
+    /** Held while a cursor or the result of a step is saved. What other threads stage meanwhile has to wait. */
     private final ReentrantLock saving = new ReentrantLock();
     /** What the attempt came to; null while it runs. */
     volatile @Nullable Decision decision;
@@ -62,6 +65,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private final List<CommitHook> hooks = new ArrayList<>(0);
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
+    private @Nullable OnceResults once;
 
     /** Threads that have the execution scope open; it opens once per thread. */
     private final Set<Thread> scopeThreads;
@@ -188,7 +192,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     Map<String, String> systemMeta() {
-        return row.systemMeta();
+        return OnceResults.hide(row.systemMeta());
     }
 
     @Override
@@ -242,7 +246,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
             return VardeObserver.Scope.NOOP;
         }
         VardeObserver.Scope scope = engine.observed(VardeObserver.Scope.NOOP,
-            () -> engine.config.observer().openExecutionScope(this, row.systemMeta()));
+            () -> engine.config.observer().openExecutionScope(this, systemMeta()));
         return new VardeObserver.Scope() {
             @Override
             public void onError(Throwable error) {
@@ -335,16 +339,60 @@ final class ActiveTaskHandle<T> implements Task<T> {
         if (Objects.requireNonNull(cursor, "cursor").indexOf('\0') >= 0) {
             throw new IllegalArgumentException("Postgres can't store the character 0 in a cursor");
         }
-        // The transaction that runs the hook has locked the task, and would wait for this one
-        String refusal = TopicScope.stagingRefusal();
-        if (refusal != null || decision != null) {
-            throw new IllegalStateException("task.saveCursor can't be called " + (refusal != null ? refusal : "after the attempt has ended"));
-        }
+        checkMaySave("saveCursor");
         saving.lock();
         try {
             Objects.requireNonNull(committer, "committer").saveCursor(this, cursor);
         } finally {
             saving.unlock();
+        }
+    }
+
+    private void checkMaySave(String method) {
+        // The transaction that runs the hook has locked the task, and would wait for this one
+        String refusal = TopicScope.stagingRefusal();
+        if (refusal != null || decision != null) {
+            throw new IllegalStateException(
+                "task." + method + " can't be called " + (refusal != null ? refusal : "after the attempt has ended"));
+        }
+    }
+
+    private synchronized OnceResults onceResults() {
+        if (once == null) {
+            once = new OnceResults(row.systemMeta().get(OnceResults.KEY));
+        }
+        return once;
+    }
+
+    @Override
+    @SuppressWarnings("NullAway") // null is what the action gave, so R allows it
+    public <R extends @Nullable Object, X extends Throwable> R once(
+        String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
+    ) throws X {
+        Objects.requireNonNull(action, "action");
+        if (Objects.requireNonNull(step, "step").isBlank() || step.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("The name of a step must not be blank or have the character 0");
+        }
+        checkMaySave("once");
+        PayloadCodec<R> codec = engine.pushes.codec(topic, type);
+        OnceResults results = onceResults();
+        String earlier = results.begin(step);
+        if (earlier != null) {
+            return OnceResults.decode(step, codec, earlier);
+        }
+        try {
+            R result = action.call();
+            String encoded = OnceResults.encode(codec, result);
+            saving.lock();
+            try {
+                checkMaySave("once");
+                Objects.requireNonNull(committer, "committer").saveOnce(this, results, step, encoded);
+            } finally {
+                saving.unlock();
+            }
+            return result;
+        } finally {
+            results.end(step);
         }
     }
 
@@ -376,8 +424,34 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     @Override
-    public synchronized void onCommit(CommitHook hook) {
-        hooks.add(Objects.requireNonNull(hook, "hook"));
+    public void onCommit(CommitHook hook) {
+        Objects.requireNonNull(hook, "hook");
+        stage("onCommit", () -> hooks.add(hook));
+    }
+
+    /**
+     * Adds to what commits with the task. A thread that the handler has left behind can't: nobody may commit it any more. What
+     * runs on behalf of the commit itself can.
+     */
+    private void stage(String method, Runnable add) {
+        // A hook is part of the save that has the lock, and so are the threads that it waits for
+        boolean waits = TopicScope.stagingRefusal() == null;
+        if (waits) {
+            saving.lock();
+        }
+        try {
+            synchronized (this) {
+                if (decision != null && !Committer.isCommitting()) {
+                    throw new IllegalStateException("task." + method + " can't be called after the attempt has ended: wait for"
+                        + " the threads of a handler before it returns");
+                }
+                add.run();
+            }
+        } finally {
+            if (waits) {
+                saving.unlock();
+            }
+        }
     }
 
     @Override
@@ -391,14 +465,12 @@ final class ActiveTaskHandle<T> implements Task<T> {
             return;
         }
         PushContext origin = new PushContext(row.taskId(), row.rootId() != null ? row.rootId() : row.taskId());
-        List<TaskDraft<C>> intercepted = engine.pushes.intercept(List.copyOf(drafts), origin);
+        List<TaskDraft<C>> intercepted = engine.pushes.intercept(List.copyOf(drafts), origin, row.headers());
         VardeObserver.PushScope scope = engine.pushes.openScope(intercepted.getFirst().topicName());
         scope.detachScope();
         try {
             PushPath.Prepared push = engine.pushes.prepare(intercepted, origin, row.batchId(), scope.systemMeta());
-            synchronized (this) {
-                staged.add(new Staged(push, scope));
-            }
+            stage("push", () -> staged.add(new Staged(push, scope)));
         } catch (Throwable t) {
             engine.pushes.close(scope, t);
             throw t;

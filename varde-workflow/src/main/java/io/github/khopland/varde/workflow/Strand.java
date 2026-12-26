@@ -652,6 +652,11 @@ final class Strand<I> implements Flow {
     }
 
     @Override
+    public Map<String, String> headers() {
+        return activation.row.headers;
+    }
+
+    @Override
     public int workflowVersion() {
         return activation.row.version;
     }

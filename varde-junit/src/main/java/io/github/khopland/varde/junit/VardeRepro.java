@@ -71,7 +71,10 @@ public final class VardeRepro {
             this.task = task;
         }
 
-        /** Sets the {@link PayloadCodecs} used to decode the captured payload bytes. */
+        /**
+         * Sets the {@link PayloadCodecs} used to decode the captured payload bytes. If the topic has
+         * {@link io.github.khopland.varde.PayloadUpcasters}, give this {@code upcasters.applyTo(codecs)}.
+         */
         public TaskReplay codecs(PayloadCodecs codecs) {
             this.codecs = Objects.requireNonNull(codecs, "codecs");
             return this;
@@ -130,7 +133,7 @@ public final class VardeRepro {
         @SuppressWarnings("unchecked")
         public <T> TestTask<T> toTestTask(TypeRef<T> payloadType) {
             Objects.requireNonNull(payloadType, "payloadType");
-            PayloadCodec<?> codec = codecs.codecFor(payloadType);
+            PayloadCodec<?> codec = codecs.codecFor(task.topic(), payloadType);
             if (codec == null) {
                 codec = PayloadCodecs.builtIn().codecFor(payloadType);
             }
@@ -140,11 +143,18 @@ public final class VardeRepro {
             return toTestTask((PayloadCodec<T>) codec);
         }
 
+        private String payloadContentType(PayloadCodec<?> codec) {
+            if (payloadOverridden && payloadContentTypeOverride != null) {
+                return payloadContentTypeOverride;
+            }
+            return task.payload() == null ? codec.contentType() : task.payload().contentType();
+        }
+
         /** Builds a {@link TestTask} decoding the payload with the given {@link PayloadCodec}. */
         public <T> TestTask<T> toTestTask(PayloadCodec<T> codec) {
             Objects.requireNonNull(codec, "codec");
             byte[] rawBytes = resolvePayloadBytes();
-            T decoded = rawBytes == null ? null : codec.decode(rawBytes);
+            T decoded = rawBytes == null ? null : codec.decode(rawBytes, payloadContentType(codec));
             Map<String, String> mergedHeaders = mergedHeaders();
             InstantSource clock = clockOverride != null ? clockOverride : InstantSource.fixed(bundle.dbClock());
 

@@ -169,6 +169,13 @@ public final class ObservationVardeObserver implements VardeObserver {
         };
     }
 
+    /** The observation that is open on this thread, so that what other threads observe for the task belongs to it. */
+    @Override
+    public ContextSnapshot captureContext() {
+        Observation current = observations.getCurrentObservation();
+        return current == null ? ContextSnapshot.NOOP : () -> current.openScope()::close;
+    }
+
     private static Observation messaging(Observation observation, String topic, String operation, String operationType) {
         return observation.contextualName(operation + " " + topic)
             .lowCardinalityKeyValue("topic", topic)

@@ -172,6 +172,10 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 - `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. It records staged pushes and commit
   hooks. Use `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(Handler.class, codecs, identifier, payload)`)
   to round-trip the payload through its codec first and catch serialization bugs without a database.
+- `TestTask.upcasted(Handler.class, codecs, upcasters, 1, identifier, oldPayload)` is a task that an old release pushed, read
+  through your [upcasters](tasks.md#changing-a-payload-type). `TestTask.decoded(...)` takes stored bytes and their content type.
+- `TestTask` also has `withHeader(...)`, and `withOnce(step, result)` and `onceResults()` for
+  [steps that run once](tasks.md#steps-that-run-once).
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 
@@ -183,6 +187,9 @@ Export a redacted, human-diffable `.varde-repro.json` bundle from production usi
 `WorkflowAdmin.exportRepro(runId)`, or the **Export repro** button in the dashboard (`varde-ui`). By default,
 `ReproRedactor.defaults()` scrubs sensitive headers and JSON PII fields while preserving JSON types so records still
 deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when cross-step identifier equality matters).
+
+What [steps that run once](tasks.md#steps-that-run-once) gave is left out of a bundle, so a replayed task runs them again. If the
+topic has [upcasters](tasks.md#changing-a-payload-type), replay with `.codecs(upcasters.applyTo(codecs))`.
 
 Drop the exported file into `src/test/resources/repro/` and step directly into the production failure in your IDE with a
 frozen clock and zero external calls:

@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.net.URLDecoder;
@@ -34,10 +35,11 @@ public final class RunSnapshot {
     private final int generation;
     private final int workflowVersion;
     private final Stored input;
+    private final Map<String, String> headers;
     private final List<Entry> entries;
 
     private RunSnapshot(UUID runId, String workflowName, String businessKey, RunStatus status, int generation,
-                        int workflowVersion, Stored input, List<Entry> entries) {
+                        int workflowVersion, Stored input, Map<String, String> headers, List<Entry> entries) {
         this.runId = runId;
         this.workflowName = workflowName;
         this.businessKey = businessKey;
@@ -45,17 +47,19 @@ public final class RunSnapshot {
         this.generation = generation;
         this.workflowVersion = workflowVersion;
         this.input = input;
+        this.headers = Map.copyOf(headers);
         this.entries = List.copyOf(entries);
     }
 
     static RunSnapshot of(RunRow run) {
         return new RunSnapshot(run.id, run.workflow, run.key, run.status, run.generation, run.version, run.input,
-            run.journal().entries());
+            run.headers, run.journal().entries());
     }
 
     /** The run as it was, with a journal of its own. */
     RunRow row() {
         RunRow row = new RunRow(runId, workflowName, businessKey, null, null, workflowVersion, null, input);
+        row.headers = headers;
         row.generation = generation;
         row.status = status;
         row.replaceJournal(Journal.of(entries));
@@ -98,6 +102,7 @@ public final class RunSnapshot {
             + "status " + status.name() + "\n"
             + "generation " + generation + "\n"
             + "version " + workflowVersion + "\n"
+            + (headers.isEmpty() ? "" : "headers " + URLEncoder.encode(ExtensionJdbc.headersJson(headers), StandardCharsets.UTF_8) + "\n")
             + JOURNAL + "\n"
             + Base64.getMimeEncoder(76, new byte[] {'\n'}).encodeToString(Journal.encode(all)) + "\n";
     }
@@ -132,7 +137,8 @@ public final class RunSnapshot {
             return new RunSnapshot(UUID.fromString(field(fields, "run")),
                 URLDecoder.decode(field(fields, "workflow"), StandardCharsets.UTF_8),
                 URLDecoder.decode(field(fields, "key"), StandardCharsets.UTF_8), RunStatus.valueOf(field(fields, "status")),
-                Integer.parseInt(field(fields, "generation")), Integer.parseInt(field(fields, "version")), input.value(), all);
+                Integer.parseInt(field(fields, "generation")), Integer.parseInt(field(fields, "version")), input.value(),
+                ExtensionJdbc.headers(URLDecoder.decode(fields.getOrDefault("headers", ""), StandardCharsets.UTF_8)), all);
         } catch (CheckpointException | IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("The journal of the run snapshot is damaged", e);
         }

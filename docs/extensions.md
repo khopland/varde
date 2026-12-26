@@ -125,6 +125,9 @@ interceptors so users only register one extension:
 - **`observer()`** is queried when the engine is built and composed with explicitly registered observers. Use it when
   an extension needs post-commit `TaskEvent`s (such as `TaskEvent.Completed`, `TaskEvent.DeadLettered`, or
   `TaskEvent.LostClaim`) or `system_meta` propagation.
+  An observer that keeps something on the thread, such as a trace, should implement `captureContext()`, so that
+  [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads. `openHeaderScope(headers)` is
+  called around the code of a workflow run, with the headers of that run.
 - **`batchContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
   the factory can use resources initialized at startup. Handlers reach it through `task.context(MyContext.class)`. See
   [pipelines and batches](pipelines.md#batch-contexts) for `BatchContext` details.

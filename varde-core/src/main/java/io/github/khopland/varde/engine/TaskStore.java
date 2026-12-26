@@ -37,6 +37,7 @@ final class TaskStore {
     private static final Sql OLDEST = Sql.load("claim/oldest");
     static final Sql LANE_CHECK = Sql.load("claim/lane_check");
     static final Sql SAVE_CURSOR = Sql.load("task/save_cursor");
+    static final Sql SAVE_ONCE = Sql.load("task/save_once");
     static final Sql COMPLETE = Sql.load("task/complete");
     static final Sql SETTLE = Sql.load("task/settle", "pick", """
         picked AS (
@@ -490,6 +491,12 @@ final class TaskStore {
         }
         return !db.sql(SAVE_CURSOR).set("task", held.taskId).set("node", held.node).set("claims", held.claims)
             .set("created", held.createdAt).set("cursor", cursor).list(conn, _ -> true).isEmpty();
+    }
+
+    /** Returns false if the claim is lost. */
+    boolean saveOnce(Connection conn, Held held, String results) throws SQLException {
+        return !db.sql(SAVE_ONCE).set("task", held.taskId).set("node", held.node).set("claims", held.claims)
+            .set("created", held.createdAt).set("once", results).list(conn, _ -> true).isEmpty();
     }
 
     private record Oldest(@Nullable Long taskId, long tookMicros) {}

@@ -16,6 +16,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.EngineConfig;
+import io.github.khopland.varde.engine.PropagatedHeaders;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -379,6 +380,8 @@ public interface Varde extends AutoCloseable {
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
         private final List<Consumer<Varde>> topics = new ArrayList<>();
+        private final PayloadUpcasters.Builder upcasters = PayloadUpcasters.builder();
+        private final List<HeaderKey<?>> propagatedHeaders = new ArrayList<>();
 
         private Builder(DataSource dataSource) {
             this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
@@ -620,6 +623,27 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** Reads payloads that older versions of the application have pushed. Can be called several times. */
+        public Builder upcasters(PayloadUpcasters upcasters) {
+            this.upcasters.addAll(Objects.requireNonNull(upcasters, "upcasters"));
+            return this;
+        }
+
+        /**
+         * Hands these headers on: from a task to those it pushes, and from a workflow run to its children and tasks, unless a
+         * draft sets the header itself. Those with a {@linkplain HeaderKey#withMdcKey key for the MDC} are in the logging
+         * context while the task runs. Can be called several times.
+         */
+        public Builder propagateHeaders(HeaderKey<?>... keys) {
+            return propagateHeaders(List.of(keys));
+        }
+
+        /** {@link #propagateHeaders(HeaderKey[])} with a collection. */
+        public Builder propagateHeaders(Collection<? extends HeaderKey<?>> keys) {
+            this.propagatedHeaders.addAll(keys);
+            return this;
+        }
+
         public Builder observer(VardeObserver observer) {
             this.observers.add(Objects.requireNonNull(observer, "observer"));
             return this;
@@ -776,6 +800,10 @@ public interface Varde extends AutoCloseable {
             List<PayloadCodecs> allCodecs = new ArrayList<>(codecResolvers);
             allCodecs.add(PayloadCodecs.builtIn());
             List<VardeObserver> allObservers = new ArrayList<>(observers);
+            VardeObserver headerObserver = HeaderMdcObserver.of(propagatedHeaders);
+            if (headerObserver != null) {
+                allObservers.add(headerObserver);
+            }
             for (TopicExtension ext : extensions) {
                 VardeObserver extObserver = ext.observer();
                 if (extObserver != null) {
@@ -812,6 +840,8 @@ public interface Varde extends AutoCloseable {
                 List.copyOf(extensions),
                 List.copyOf(batchContexts),
                 PayloadCodecs.chain(allCodecs),
+                upcasters.build(),
+                PropagatedHeaders.of(propagatedHeaders),
                 defaultRetention,
                 startNewTopicsPaused,
                 schema

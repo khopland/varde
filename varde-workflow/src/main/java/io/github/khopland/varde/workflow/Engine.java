@@ -99,6 +99,18 @@ final class Engine implements Backend {
     }
 
     @Override
+    public Map<String, String> inheritedHeaders(@Nullable RunRow parent) {
+        return store.inheritedHeaders(parent);
+    }
+
+    @Override
+    public <R extends @Nullable Object, X extends Throwable> R withHeaders(
+        Map<String, String> headers, ScopedValue.CallableOp<R, X> code
+    ) throws X {
+        return store.withHeaders(headers, code);
+    }
+
+    @Override
     public WorkflowObserver observer() {
         return observer;
     }

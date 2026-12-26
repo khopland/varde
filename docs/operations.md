@@ -197,6 +197,9 @@ The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-pay
 "payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
 that its codec can read, or the call fails and changes nothing.
 
+If the topic has [upcasters](tasks.md#changing-a-payload-type), the content type says which version the payload is: `json;v=3`.
+Plain `json` is version 1. The dashboard keeps the one that the dead letter has.
+
 Before reviving many dead letters, for example after a deploy that changed a payload type, check which of them their handler can
 still read. `checkDecode(selector)` decodes their payloads with the codec of this node's handler and changes nothing.
 `POST /varde/admin/topics/{topic}/dead-letters/decode-check` does the same, and so does **Check payloads** in the dashboard's
@@ -562,6 +565,10 @@ also `messaging.message.id`, `varde.task.identifier` and `varde.task.failures`. 
 push stores the trace's context, as W3C `traceparent`, `tracestate` and `baggage` or what your propagators write, in the
 task's `system_meta`, so the handler continues the producer's trace on whichever node runs it. A task whose `system_meta`
 has none continues the `traceparent` in its headers, which a system outside Varde may set.
+
+To have [task headers](tasks.md#headers-that-follow-the-work) in the baggage while a handler runs, name them in
+`varde.headers.baggage`, or pass them to `OpenTelemetryVardeObserver.create(openTelemetry, List.of(HeaderKey.TENANT_ID))`.
+**OpenTelemetry sends baggage along with calls to other services**, also those of other companies, so name only what they may see.
 
 ## Indexes
 

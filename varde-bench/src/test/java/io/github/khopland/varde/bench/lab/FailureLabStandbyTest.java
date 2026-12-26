@@ -15,7 +15,7 @@ class FailureLabStandbyTest {
     @ParameterizedTest
     @ValueSource(strings = { "async", "sync" })
     void aStandbyTakesOver(String standby, @TempDir Path dir) throws Exception {
-        FailureLab.Result result = FailureLab.run("--duration=8s", "--nodes=2", "--dir=" + dir, "--standby=" + standby,
+        FailureLab.Result result = LabRun.in(dir, "--duration=8s", "--nodes=2", "--standby=" + standby,
             "--faults=postgres failed over");
 
         assertThat(result.problems()).as(result.report()).isEmpty();

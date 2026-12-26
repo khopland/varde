@@ -285,20 +285,8 @@ public final class CircuitBreaker implements TopicExtension {
     }
 
     private Outcome classify(Throwable failure, List<? extends Task<?>> batch, TopicOptions options) {
-        Throwable cause = failure;
-        if (failure instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
-            Task<?> task = batch.getFirst();
-            if (batch.size() == 1 && task.isCancelRequested()) {
-                return Outcome.NEUTRAL;
-            }
-            if (!Instant.now().isBefore(task.deadline())) { // the engine makes the same of it once this has returned
-                Duration timeout = options.executionTimeout();
-                boolean hard = timeout != null && timeout.compareTo(options.batchDeadline()) <= 0;
-                Duration limit = hard ? Objects.requireNonNull(timeout) : options.batchDeadline();
-                cause = new TaskTimeoutException("The handler ran for longer than " + limit, limit, hard, failure);
-            }
-        }
-        return failureWhen.test(cause) ? Outcome.FAILURE : Outcome.NEUTRAL;
+        Throwable cause = HandlerFailure.cause(failure, batch, options);
+        return cause != null && failureWhen.test(cause) ? Outcome.FAILURE : Outcome.NEUTRAL;
     }
 
     private enum Outcome { SUCCESS, FAILURE, NEUTRAL }

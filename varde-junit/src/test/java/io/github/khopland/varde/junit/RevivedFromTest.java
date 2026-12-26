@@ -60,7 +60,7 @@ class RevivedFromTest {
         assertThat(third).isPresent();
         ext.tester().step(RevivedFromTopic.class);
         assertThat(seen).last().isEqualTo(third.get() + "<-" + second);
-        ext.tester().assertSucceeded(RevivedFromTopic.class, "a");
+        VardeAssertions.assertThat(ext).task(RevivedFromTopic.class, "a").succeeded();
     }
 
     @Test

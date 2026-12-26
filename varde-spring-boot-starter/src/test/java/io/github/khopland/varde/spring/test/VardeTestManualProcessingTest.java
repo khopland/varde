@@ -10,8 +10,8 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTester;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -77,15 +77,18 @@ class VardeTestManualProcessingTest {
         // Workers are polling every 20 ms and were woken by the push, yet nothing is claimed
         Thread.sleep(300);
         assertThat(HANDLED).isEmpty();
-        assertThat(varde.admin().topic(FirstHandler.class).stats().ready()).isEqualTo(1);
+        VardeAssertions.assertThat(tester).topic(FirstHandler.class).hasReady(1);
 
         tester.drain(FirstHandler.class);
         assertThat(HANDLED).containsExactly("first:a");
 
         // The downstream push stays queued after drain returns: no race with the second worker
         Thread.sleep(300);
-        assertThat(varde.admin().topic(SecondHandler.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
-        tester.assertPushed(SecondHandler.class, 1);
+        VardeAssertions.assertThat(tester).topic(SecondHandler.class)
+            .hasReady(1)
+            .hasNoActive()
+            .hasNoDeadLetters()
+            .wasPushed(1);
 
         tester.drain(SecondHandler.class);
         assertThat(HANDLED).containsExactly("first:a", "second:a");
@@ -103,7 +106,7 @@ class VardeTestManualProcessingTest {
         // Closing the hold returns to "hold everything", not to free-running workers
         Thread.sleep(300);
         assertThat(HANDLED).containsExactly("first:b");
-        assertThat(varde.admin().topic(SecondHandler.class).stats().ready()).isEqualTo(1);
+        VardeAssertions.assertThat(tester).topic(SecondHandler.class).hasReady(1);
     }
 
     @SpringBootApplication

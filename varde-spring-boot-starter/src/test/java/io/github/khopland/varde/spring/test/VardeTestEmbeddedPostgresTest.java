@@ -21,6 +21,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTestClock;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.RecurringSchedule;
@@ -168,12 +169,13 @@ class VardeTestEmbeddedPostgresTest {
     void leavesEveryKindOfStateBehind() {
         // dead letter
         varde.push(TaskDraft.of(WorkHandler.class, "doomed", "dead"));
-        assertThat(tester.drain(WorkHandler.class).deadLetter()).isEqualTo(1);
+        tester.drain(WorkHandler.class);
+        VardeAssertions.assertThat(tester).topic(WorkHandler.class).hasDeadLetters(1);
         // completed outcome + captured downstream push left queued on a paused topic
         varde.admin().topic(NextHandler.class).pause();
         varde.push(TaskDraft.of(WorkHandler.class, "fan-out", "push-next"));
         tester.drain(WorkHandler.class);
-        assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(1);
+        VardeAssertions.assertThat(tester).topic(NextHandler.class).isPaused().hasReady(1);
         // scheduled far in the future
         varde.push(TaskDraft.builder(WorkHandler.class, "later").payload("ok").delay(Duration.ofDays(3)).build());
         // deliverTwice left switched on, clock moved, recurring schedule fired
@@ -211,17 +213,19 @@ class VardeTestEmbeddedPostgresTest {
             varde.push(TaskDraft.of(WorkHandler.class, "stage", "push-next"));
             tester.drainOnly(WorkHandler.class);
             assertThat(NEXT_HANDLED).isEmpty();
-            assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(1);
-            tester.assertPushed(NextHandler.class, 1);
-            assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage");
+            VardeAssertions.assertThat(tester).topic(NextHandler.class)
+                .hasReady(1)
+                .wasPushed(1)
+                .pushedPayloads().containsExactly("from:stage");
 
             try (VardeTester.Hold _ = tester.claimOnly(WorkHandler.class)) {
                 varde.push(TaskDraft.of(WorkHandler.class, "stage-2", "push-next"));
                 tester.drain(WorkHandler.class);
                 assertThat(NEXT_HANDLED).doesNotContain("from:stage-2");
-                assertThat(tester.pushedPayloads(NextHandler.class)).containsExactly("from:stage", "from:stage-2");
+                VardeAssertions.assertThat(tester).topic(NextHandler.class)
+                    .pushedPayloads().containsExactly("from:stage", "from:stage-2");
             }
-            assertThat(varde.admin().topic(NextHandler.class).stats().ready()).isEqualTo(2);
+            VardeAssertions.assertThat(tester).topic(NextHandler.class).hasReady(2);
             tester.drain(NextHandler.class);
             assertThat(NEXT_HANDLED).containsExactlyInAnyOrder("from:stage", "from:stage-2");
         } finally {
@@ -236,7 +240,7 @@ class VardeTestEmbeddedPostgresTest {
         varde.push(TaskDraft.of(WorkHandler.class, "twice", "push-next"));
         tester.drainOnly(WorkHandler.class);
         assertThat(WORK_CALLS.get("twice").get()).isEqualTo(2);
-        tester.assertPushed(NextHandler.class, 1);
+        VardeAssertions.assertThat(tester).topic(NextHandler.class).wasPushed(1);
         assertThat(varde.admin().topic(WorkHandler.class).recentOutcomes(10)).hasSize(1);
     }
 

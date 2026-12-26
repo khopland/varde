@@ -643,16 +643,10 @@ class TopicExtensionTest {
             );
 
             assertThat(batchOrder).containsExactly("outer:before:2", "inner:before", "inner:after", "outer:after");
-            List<VardeAdmin.CompletedTask> outcomes = h.varde().admin().topic(ExtIntBatchTopic.class).recentOutcomes(10);
-            assertThat(outcomes).anySatisfy(o -> {
-                assertThat(o.identifier()).isEqualTo("filter-me");
-                assertThat(o.outcome()).isEqualTo(VardeAdmin.Outcome.FILTERED);
-                assertThat(o.lastError()).contains("intercepted");
-            });
-            assertThat(outcomes).anySatisfy(o -> {
-                assertThat(o.identifier()).isEqualTo("keep-me");
-                assertThat(o.outcome()).isEqualTo(VardeAdmin.Outcome.SUCCEEDED);
-            });
+            VardeAssertions.assertThat(h.tester())
+                .topic(ExtIntBatchTopic.class)
+                    .task("filter-me").filteredWithReason("intercepted").andTopic()
+                    .task("keep-me").succeeded();
         }
     }
 
@@ -755,7 +749,7 @@ class TopicExtensionTest {
             assertThat(joinedPayloads).containsExactly("joined:flow-1");
             assertThat(joinParentId.get()).isNotNull();
             assertThat(joinRootId.get()).isEqualTo(joinParentId.get());
-            h.tester().assertPushed(ExtFaninJoinTopic.class, 1);
+            VardeAssertions.assertThat(h.tester()).topic(ExtFaninJoinTopic.class).wasPushed(1);
 
             try (var conn = h.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT remaining FROM public.fanin_barrier WHERE flow_id = 'flow-1'");

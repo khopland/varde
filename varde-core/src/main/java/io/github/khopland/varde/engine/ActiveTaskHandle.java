@@ -223,7 +223,10 @@ final class ActiveTaskHandle<T> implements Task<T> {
     @Override
     public String idempotencyKey() {
         String firstRun = row.systemMeta().get("first_run");
-        return firstRun != null ? topic() + ":" + firstRun : Task.super.idempotencyKey();
+        // The name that the topic had when the task was pushed, or for a renamed topic the first one it had
+        String name = Objects.requireNonNullElseGet(row.systemMeta().get("key_topic"),
+            () -> engine.firstNames.getOrDefault(topic, topic));
+        return name + (firstRun != null ? ":" + firstRun : Task.super.idempotencyKey().substring(topic.length()));
     }
 
     @Override

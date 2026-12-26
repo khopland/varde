@@ -28,7 +28,8 @@ public interface Task<T> {
      * stays the same when the task is retried and when it is revived from a dead letter. A replayed task gets a new one,
      * and so does one that is revived with another payload.
      *
-     * <p>It includes when the task was pushed, because ids start over in a new or restored database.
+     * <p>It includes when the task was pushed, because ids start over in a new or restored database. In a topic that was renamed
+     * with {@link TopicOptions.Builder#aliases}, it still starts with the name that the topic had first.
      */
     default String idempotencyKey() {
         return topic() + ":" + id() + ":" + ChronoUnit.MICROS.between(Instant.EPOCH, createdAt());

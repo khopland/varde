@@ -40,8 +40,8 @@ class BatchStatementPlanTest {
             st.execute("ALTER TABLE varde.task_outcome SET (autovacuum_enabled = false)");
             st.execute("ALTER TABLE varde.task_batch SET (autovacuum_enabled = false)");
             st.execute("ANALYZE");
-            int dead = engine.topicStore.ensure(conn, "dead", TopicOptions.builder().build());
-            int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build());
+            int dead = engine.topicStore.ensure(conn, "dead", TopicOptions.builder().build()).id();
+            int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build()).id();
             finish(st, dead, 0, 6, "now()");
             finish(st, kept, ROWS, 1, "now() - interval '30 days'");
             st.execute("INSERT INTO varde.task_batch (created_at, completed_at, state, name)"

@@ -67,6 +67,8 @@ public final class VardeEngine implements Varde {
     /** Topics that this node declares, by name. Fixed once it has started. */
     final Map<String, InternalTopic<?>> topics = new ConcurrentHashMap<>();
     final Map<String, Integer> topicIds = new ConcurrentHashMap<>();
+    /** The name that a topic had first, which stays in the idempotency keys of its tasks. */
+    final Map<String, String> firstNames = new ConcurrentHashMap<>();
     final Map<Integer, TopicWorker<?>> workers = new ConcurrentHashMap<>();
     /** Every task from its claim until its commit has returned. */
     final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();

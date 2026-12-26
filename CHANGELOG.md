@@ -44,10 +44,14 @@ schema; the release's section says what changed and what to do about it.
   Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
 - `varde-core`: `TopicOptions.clusterConcurrency(n)`, or `varde.topics.<name>.cluster-concurrency`, limits a topic on all nodes
   together. The nodes share it out evenly, so it is not exact while nodes come and go. See [options](docs/tasks.md#options).
-- `varde-core`: a new schema script, `V006__varde_topic_concurrency.sql`, adds a column to `varde.topic`. Nodes on 0.3.0 keep
-  working with it.
-- **Breaking:** the record `TopicOptions` has a new last component, `clusterConcurrency`. Code that uses its builder is not
-  affected.
+- `varde-core`: a new schema script, `V006__varde_topics.sql`, adds four columns to `varde.topic`. Nodes on 0.3.0 keep working
+  with it, but have all nodes on this version before you rename a topic.
+- `varde-core`: rename a topic and keep what is in it. `TopicOptions.aliases("old-name")`, or `varde.topics.<name>.aliases`, says
+  what the topic was called before. Its tasks, dead letters and history stay, pushes to the old name still reach it, and
+  `Task.idempotencyKey()` stays the same. If you renamed a topic earlier, adding the alias moves the tasks that were left behind.
+  See [tasks](docs/tasks.md#handlers).
+- **Breaking:** the record `TopicOptions` has two new last components, `clusterConcurrency` and `aliases`. Code that uses its
+  builder is not affected.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
   count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and

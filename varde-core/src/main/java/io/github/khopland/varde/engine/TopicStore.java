@@ -14,8 +14,10 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
 /** Topics and the options stored with them. */
@@ -23,8 +25,13 @@ final class TopicStore {
 
     private static final Sql CREATE = Sql.load("topic/create");
     private static final Sql FIND = Sql.load("topic/find", "lock", "");
-    private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE");
+    private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE OF t");
     private static final Sql UPDATE = Sql.load("topic/update");
+    private static final Sql LOCK_ALL = Sql.load("topic/lock_all");
+    private static final Sql NAMED = Sql.load("topic/named");
+    private static final Sql RENAME = Sql.load("topic/rename");
+    private static final Sql ADD_ALIASES = Sql.load("topic/add_aliases");
+    private static final Sql RETIRE = Sql.load("topic/retire");
     private static final Sql REALIGN = Sql.load("topic/realign");
 
     private final Db db;
@@ -35,16 +42,22 @@ final class TopicStore {
         this.startPaused = startPaused;
     }
 
-    /** A stored topic; {@code version} is null until someone declared its options. */
-    record Stored(int id, String name, @Nullable Integer version, boolean replaceable, Map<String, String> settings) {
+    /**
+     * A stored topic; {@code version} is null until someone declared its options. {@code name} is the one it was looked up by,
+     * which may be an alias of {@code storedName}.
+     */
+    record Stored(
+        int id, String name, String storedName, String firstName, @Nullable Integer version, boolean replaceable,
+        Map<String, String> settings
+    ) {
         static Stored read(ResultSet rs) throws SQLException {
             Map<String, String> settings = new TreeMap<>();
             String[] pairs = (String[]) rs.getArray("settings").getArray();
             for (int i = 0; i < pairs.length; i += 2) {
                 settings.put(pairs[i], pairs[i + 1]);
             }
-            return new Stored(rs.getInt("id"), rs.getString("name"), rs.getObject("settings_version", Integer.class),
-                rs.getBoolean("replaceable"), settings);
+            return new Stored(rs.getInt("id"), rs.getString("name"), rs.getString("stored_name"), rs.getString("first_name"),
+                rs.getObject("settings_version", Integer.class), rs.getBoolean("replaceable"), settings);
         }
     }
 
@@ -86,14 +99,14 @@ final class TopicStore {
      * Declares a topic. Its options replace the stored ones when their version is higher, and must equal them at the
      * same version.
      */
-    int ensure(Connection conn, String name, TopicOptions options) throws SQLException {
+    Stored ensure(Connection conn, String name, TopicOptions options) throws SQLException {
         Stored topic = lock(conn, name);
         while (topic == null) {
             topic = create(conn, name, options, LOCK);
         }
         int version = options.settingsVersion();
         if (topic.version != null && version < topic.version) {
-            return topic.id;
+            return topic;
         }
         Map<String, String> wanted = settings(options);
         if (topic.version != null && topic.version == version) {
@@ -104,12 +117,89 @@ final class TopicStore {
                     "To store the ones of this application, set the topic's settingsVersion to " + (version + 1) + ", in configure(...) "
                     + "or with Spring in varde.topics." + name + ".settings-version. Otherwise make them the same.");
             }
-            return topic.id;
+            return topic;
         }
         db.sql(UPDATE).set("topic", topic.id).set("version", version).set("paused", isPaused(options))
             .set("settings", HeadersJson.encode(wanted)).update(conn);
         realign(conn);
-        return topic.id;
+        return topic;
+    }
+
+    /** A topic with its other names. */
+    private record Named(int id, String name, Set<String> aliases) {
+        static Named read(ResultSet rs) throws SQLException {
+            return new Named(rs.getInt("id"), rs.getString("name"), Set.of((String[]) rs.getArray("aliases").getArray()));
+        }
+    }
+
+    private List<Named> named(Connection conn, String name, List<String> aliases) throws SQLException {
+        return db.sql(NAMED).set("names", Stream.concat(Stream.of(name), aliases.stream()).toList()).list(conn, Named::read);
+    }
+
+    private static @Nullable Named byName(List<Named> topics, String name) {
+        return topics.stream().filter(topic -> topic.name.equals(name)).findFirst().orElse(null);
+    }
+
+    /** Whether {@link #adopt} has nothing to do. */
+    boolean isAdopted(Connection conn, String name, TopicOptions options) throws SQLException {
+        List<String> aliases = options.aliases();
+        List<Named> found = named(conn, name, aliases);
+        if (found.size() != 1) {
+            return false;
+        }
+        Named topic = found.getFirst();
+        return (topic.name.equals(name) || topic.aliases.contains(name)) && !aliases.contains(topic.name)
+            && topic.aliases.containsAll(aliases);
+    }
+
+    /** Before {@link #adopt}, so that one node at a time does it. */
+    void lockAll(Connection conn) throws SQLException {
+        db.sql(LOCK_ALL).update(conn);
+    }
+
+    /**
+     * Makes the aliases that {@code options} declares lead to the topic: renames the one that has such a name, or if there is a
+     * topic with the new name already, has the old one merged into it.
+     */
+    void adopt(Connection conn, String name, TopicOptions options) throws SQLException {
+        List<String> aliases = options.aliases();
+        List<Named> found = named(conn, name, aliases);
+        // A newer version of the application may have renamed it further before this one was started again
+        Named renamed = found.stream().filter(other -> other.aliases.contains(name) && !aliases.contains(other.name))
+            .findFirst().orElse(null);
+        Named topic = renamed != null ? renamed : byName(found, name);
+        for (Named other : found) {
+            String taken = aliases.stream().filter(other.aliases::contains).findFirst().orElse(null);
+            if (taken != null && !other.equals(topic) && !other.name.equals(name) && !aliases.contains(other.name)) {
+                throw new VardeSetupException("The topic \"" + name + "\" has the alias \"" + taken + "\", but that is an old name of the "
+                    + "topic \"" + other.name + "\".", "If that topic is now \"" + name + "\", add \"" + other.name + "\" to its aliases "
+                    + "too. Otherwise remove the alias.");
+            }
+        }
+        Set<String> all = new TreeSet<>(aliases);
+        for (String alias : aliases) {
+            Named old = byName(found, alias);
+            if (old == null) {
+                continue;
+            }
+            if (topic == null) {
+                db.sql(RENAME).set("topic", old.id).set("name", name).update(conn);
+                VardeEngine.log.info("Renamed the topic \"{}\" to \"{}\", with everything in it", alias, name);
+                topic = old;
+            } else {
+                all.addAll(old.aliases);
+            }
+        }
+        int id = topic != null ? topic.id : idOf(conn, name, options);
+        db.sql(ADD_ALIASES).set("topic", id).set("aliases", List.copyOf(all)).update(conn);
+        retire(conn);
+    }
+
+    /** Has topics merged whose names are aliases of others, as when a producer made one just before the alias was there. */
+    void retire(Connection conn) throws SQLException {
+        for (Map.Entry<String, String> merged : db.sql(RETIRE).list(conn, rs -> Map.entry(rs.getString(1), rs.getString(2)))) {
+            VardeEngine.log.info("The tasks of the topic \"{}\" move to \"{}\"", merged.getKey(), merged.getValue());
+        }
     }
 
     /** Gives queued tasks the columns that their topic's options need, where those changed lately. */

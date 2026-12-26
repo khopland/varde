@@ -234,7 +234,7 @@ class KeyedCursorTest {
     private void useTopic(Ordering ordering) throws Exception {
         this.ordering = ordering.code();
         try (Connection conn = ds.getConnection()) {
-            topic = engine.topicStore.ensure(conn, ordering.name(), TopicOptions.builder().ordering(ordering).build());
+            topic = engine.topicStore.ensure(conn, ordering.name(), TopicOptions.builder().ordering(ordering).build()).id();
         }
     }
 

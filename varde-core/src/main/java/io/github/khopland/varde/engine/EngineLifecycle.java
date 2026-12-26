@@ -159,6 +159,7 @@ final class EngineLifecycle {
         engine.activeTasks.clear();
         engine.topics.clear();
         engine.topicIds.clear();
+        engine.firstNames.clear();
         workerTopics = Map.of();
         engine.lease.id = -1;
     }
@@ -189,16 +190,31 @@ final class EngineLifecycle {
             SchemaMigrator.migrate(config.dataSource(), config.schema().name());
         }
         SchemaMigrator.check(config.dataSource(), config.schema().name());
+        adoptAliases();
         engine.topicIds.putAll(engine.tx.<Map<String, Integer>>tx(conn -> {
             Map<String, Integer> ids = new HashMap<>();
             // In the same order on every node, as this locks them: nodes with other topics may start at the same time
             for (InternalTopic<?> topic : new TreeMap<>(engine.topics).values()) {
                 TopicOptions options = topic.options();
-                ids.put(topic.name(), options != null ? engine.topicStore.ensure(conn, topic.name(), options)
-                    : engine.topicStore.idOf(conn, topic.name(), null));
+                if (options != null) {
+                    TopicStore.Stored stored = engine.topicStore.ensure(conn, topic.name(), options);
+                    engine.firstNames.put(topic.name(), stored.firstName());
+                    ids.put(topic.name(), stored.id());
+                } else {
+                    ids.put(topic.name(), engine.topicStore.idOf(conn, topic.name(), null));
+                }
             }
             return ids;
         }));
+        Map<Integer, String> worked = new HashMap<>();
+        for (String topic : workerTopics.keySet()) {
+            String other = worked.put(Objects.requireNonNull(engine.topicIds.get(topic)), topic);
+            if (other != null) {
+                throw new VardeSetupException("This application has handlers for \"" + topic + "\" and \"" + other + "\", but these are "
+                    + "names of the same topic, which was renamed.", "Remove one of the handlers. A new topic needs a name that no other "
+                    + "had before.");
+            }
+        }
         engine.lease.register(config.processingEnabled());
 
         long id = engine.lease.id;
@@ -238,6 +254,36 @@ final class EngineLifecycle {
         engine.lease.followTopics();
         workers.forEach(worker -> worker.start(executor));
         idlePoll = Thread.ofVirtual().name("varde-idle-poll-" + id).start(engine.idlePoll::loop);
+    }
+
+    /** Renames topics that have an alias, in a transaction of its own, since it locks them all. */
+    private void adoptAliases() {
+        Map<String, TopicOptions> renamed = new TreeMap<>();
+        engine.topics.values().forEach(topic -> {
+            TopicOptions options = topic.options();
+            if (options == null || options.aliases().isEmpty()) {
+                return;
+            }
+            for (String alias : options.aliases()) {
+                InternalTopic<?> other = engine.topics.get(alias);
+                if (alias.equals(topic.name()) || (other != null && other.hasWorker())) {
+                    throw new VardeSetupException("The topic \"" + topic.name() + "\" has the alias \"" + alias + "\", but this "
+                        + "application has a topic with that name.", "Remove the alias, or the handler with the old name.");
+                }
+            }
+            renamed.put(topic.name(), options);
+        });
+        renamed.entrySet().removeIf(topic -> engine.tx.<Boolean>auto(
+            conn -> engine.topicStore.isAdopted(conn, topic.getKey(), topic.getValue())));
+        if (!renamed.isEmpty()) {
+            engine.tx.<@Nullable Void>tx(conn -> {
+                engine.topicStore.lockAll(conn);
+                for (Map.Entry<String, TopicOptions> topic : renamed.entrySet()) {
+                    engine.topicStore.adopt(conn, topic.getKey(), topic.getValue());
+                }
+                return null;
+            });
+        }
     }
 
     void close() {

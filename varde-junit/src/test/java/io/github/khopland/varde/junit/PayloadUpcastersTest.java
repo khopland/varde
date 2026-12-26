@@ -13,6 +13,7 @@ import io.github.khopland.varde.ReproBundle;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
@@ -175,6 +176,9 @@ class PayloadUpcastersTest {
         assertThatThrownBy(() -> later.decode("{}".getBytes(StandardCharsets.UTF_8), "json"))
             .hasMessageContaining("version 1").hasMessageContaining("4 to 5"); // the step from version 1 is gone
         assertThat(NONE.applyTo(CODECS)).isSameAs(CODECS);
+        PayloadCodecs byRef = PayloadUpcasters.builder().topic(TopicRef.of("by-ref", Order.class),
+            start -> start.from(1, OrderV1.class, old -> new Order(old.customer(), "NOK", 0))).build().applyTo(CODECS);
+        assertThat(contentType(byRef.codecFor("by-ref", type))).isEqualTo("json;v=2");
     }
 
     private static String contentType(@org.jspecify.annotations.Nullable PayloadCodec<?> codec) {

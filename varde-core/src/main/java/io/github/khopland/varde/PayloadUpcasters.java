@@ -110,6 +110,11 @@ public final class PayloadUpcasters {
             return add(new Target(resolved.name(), resolved.payloadType().type()), chain);
         }
 
+        /** The versions of a topic's payload, for a topic without a {@link TopicSpec}. */
+        public <T> Builder topic(TopicRef<T> topic, Function<Start, Chain<? extends T>> chain) {
+            return add(new Target(topic.name(), topic.payloadType().type()), chain);
+        }
+
         /** The versions of a payload type, on every topic that has it and no chain of its own. */
         public <T> Builder type(Class<T> type, Function<Start, Chain<? extends T>> chain) {
             return type(TypeRef.of(type), chain);

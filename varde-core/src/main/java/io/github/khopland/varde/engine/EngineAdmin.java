@@ -8,6 +8,7 @@ import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.JsonPatch;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
@@ -125,7 +126,11 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql REPLAY = target("task/copy", "task_outcome", "{{> admin/finished}}", "source", "{{> admin/replay_source}}");
     private static final Sql NEW_PAYLOAD = Sql.load("admin/new_payload");
     private static final Sql PROGRESS = Sql.load("node/progress");
-    private static final Sql DEAD_PAYLOADS = target("admin/dead_payloads", "task_outcome", "q.outcome = 6 AND {{> admin/finished}}");
+    private static final Sql DEAD_PAYLOADS = target("admin/dead_payloads", "task_outcome", "q.outcome = 6 AND {{> admin/finished}}",
+        "lock", "");
+    private static final Sql DEAD_PAYLOADS_LOCKED = target("admin/dead_payloads", "task_outcome", "q.outcome = 6 AND {{> admin/finished}}",
+        "lock", "FOR UPDATE SKIP LOCKED");
+    private static final Sql DEAD_LETTER_GROUPS = Sql.load("admin/dead_letter_groups");
 
     private static final Map<SelectorScope, Sql> COUNT = new EnumMap<>(SelectorScope.class);
     private static final Map<SelectorScope, Sql> LIST = new EnumMap<>(SelectorScope.class);
@@ -437,8 +442,48 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     private int revive(AdminTarget target) {
-        return change(Kind.REVIVE, null, target,
-            (conn, _) -> target.bind(db.sql(REVIVE.of(target))).list(conn, Changed::copied)).size();
+        return revive(target, ReviveOptions.immediate()).revived();
+    }
+
+    private static @Nullable Long stepMicros(ReviveOptions options) {
+        Double rate = options.ratePerSecond();
+        return rate == null ? null : Math.max(1L, Math.round(1_000_000.0 * options.burst() / rate));
+    }
+
+    private static Db.Call bindPacing(Db.Call call, ReviveOptions options) {
+        return call.set("start_at", options.startAt())
+            .set("step_us", stepMicros(options))
+            .set("burst", options.burst());
+    }
+
+    private static Instant computeNextRunAt(ReviveOptions options, @Nullable Instant firstRunAt, int count, Instant fallback) {
+        Long stepUs = stepMicros(options);
+        if (stepUs == null || count == 0 || firstRunAt == null) {
+            return options.startAt() != null ? options.startAt() : fallback;
+        }
+        long ticks = ((long) count + options.burst() - 1) / options.burst();
+        return firstRunAt.plus(Duration.ofNanos(ticks * stepUs * 1_000L));
+    }
+
+    private ReviveResult revive(AdminTarget target, ReviveOptions options) {
+        Objects.requireNonNull(options, "options");
+        String detail = options.ratePerSecond() != null
+            ? String.format(Locale.ROOT, "at %.2f/s (burst %d)", options.ratePerSecond(), options.burst())
+            : null;
+        Instant[] earliest = {null};
+        List<Changed> changed = change(Kind.REVIVE, detail, target, (conn, _) ->
+            bindPacing(target.bind(db.sql(REVIVE.of(target))), options).list(conn, rs -> {
+                Instant runAt = Db.time(rs, "run_at");
+                if (earliest[0] == null || runAt.isBefore(earliest[0])) {
+                    earliest[0] = runAt;
+                }
+                return Changed.copied(rs);
+            }));
+        if (!changed.isEmpty() && options.ratePerSecond() != null && earliest[0] != null) {
+            engine.housekeeper.dueAt(earliest[0]);
+        }
+        return new ReviveResult(changed.size(),
+            computeNextRunAt(options, earliest[0], changed.size(), engine.now()), List.of());
     }
 
     @Override
@@ -473,7 +518,8 @@ final class EngineAdmin implements VardeAdmin {
         engine.pushes.checkSize(topic, payload);
         AdminTarget target = AdminTarget.ids(SelectorScope.DEAD_LETTER, topic, taskId);
         return copy(change(Kind.REVIVE, "with a new payload", target, (conn, _) -> {
-            List<Changed> revived = target.bind(db.sql(REVIVE.of(target))).list(conn, Changed::copied);
+            List<Changed> revived = bindPacing(target.bind(db.sql(REVIVE.of(target))), ReviveOptions.immediate())
+                .list(conn, Changed::copied);
             for (Changed task : revived) {
                 db.sql(NEW_PAYLOAD).set("task", task.copyId()).set("content_type", contentType).set("payload", payload).update(conn);
             }
@@ -481,19 +527,160 @@ final class EngineAdmin implements VardeAdmin {
         }));
     }
 
-    @Override
-    public List<DecodeCheck> checkDecode(Selector selector) {
-        PayloadCodec<?> codec = localCodec(Objects.requireNonNull(selector, "selector").topic());
+    private PayloadCodec<?> requireLocalCodec(String topic) {
+        PayloadCodec<?> codec = localCodec(topic);
         if (codec == null) {
-            throw new IllegalStateException("This node does not run the handler of topic '" + selector.topic()
+            throw new IllegalStateException("This node does not run the handler of topic '" + topic
                 + "', so it does not know how to read its payloads");
         }
+        return codec;
+    }
+
+    @Override
+    public List<DecodeCheck> checkDecode(Selector selector) {
+        PayloadCodec<?> codec = requireLocalCodec(Objects.requireNonNull(selector, "selector").topic());
         AdminTarget target = AdminTarget.of(SelectorScope.DEAD_LETTER, selector);
         return list(target.bind(db.sql(DEAD_PAYLOADS)), rs -> {
             byte[] payload = rs.getBytes("payload");
             String contentType = rs.getString("content_type");
             return new DecodeCheck(rs.getLong("task_id"), contentType, payload == null ? null : decodeError(codec, payload, contentType));
         });
+    }
+
+    @Override
+    public PatchPreview previewPatch(Selector selector, JsonPatch patch) {
+        Objects.requireNonNull(selector, "selector");
+        Objects.requireNonNull(patch, "patch");
+        JsonPatchEngine.requireJackson();
+        PayloadCodec<?> codec = requireLocalCodec(selector.topic());
+        AdminTarget target = AdminTarget.of(SelectorScope.DEAD_LETTER, selector);
+        @SuppressWarnings("ArrayRecordComponent")
+        record Row(long taskId, String contentType, byte @Nullable [] payload) {}
+        List<Row> rows = list(target.bind(db.sql(DEAD_PAYLOADS)),
+            rs -> new Row(rs.getLong("task_id"), rs.getString("content_type"), rs.getBytes("payload")));
+        int valid = 0;
+        int invalid = 0;
+        int skippedNonJson = 0;
+        List<PatchSample> samples = new ArrayList<>();
+        int validSamples = 0;
+        int invalidSamples = 0;
+        for (Row row : rows) {
+            if (!"json".equals(row.contentType()) || row.payload() == null) {
+                skippedNonJson++;
+                if (invalidSamples < 50) {
+                    samples.add(new PatchSample(row.taskId(), row.contentType(), null, null,
+                        row.payload() == null ? "Empty payload" : "Non-JSON content type: " + row.contentType()));
+                    invalidSamples++;
+                }
+                continue;
+            }
+            String before = new String(row.payload(), java.nio.charset.StandardCharsets.UTF_8);
+            try {
+                byte[] patched = JsonPatchEngine.apply(row.payload(), patch);
+                engine.pushes.checkSize(selector.topic(), patched);
+                String after = new String(patched, java.nio.charset.StandardCharsets.UTF_8);
+                String error = decodeError(codec, patched, row.contentType());
+                if (error == null) {
+                    valid++;
+                    if (validSamples < 20) {
+                        samples.add(new PatchSample(row.taskId(), row.contentType(), before, after, null));
+                        validSamples++;
+                    }
+                } else {
+                    invalid++;
+                    if (invalidSamples < 50) {
+                        samples.add(new PatchSample(row.taskId(), row.contentType(), before, after, error));
+                        invalidSamples++;
+                    }
+                }
+            } catch (RuntimeException e) {
+                invalid++;
+                if (invalidSamples < 50) {
+                    samples.add(new PatchSample(row.taskId(), row.contentType(), before, null, e.getMessage() != null ? e.getMessage() : e.toString()));
+                    invalidSamples++;
+                }
+            }
+        }
+        return new PatchPreview(rows.size(), valid, invalid, skippedNonJson, samples);
+    }
+
+    @Override
+    public ReviveResult reviveWithPatch(
+        Selector selector, JsonPatch patch, PatchFailureMode mode, ReviveOptions options
+    ) {
+        Objects.requireNonNull(selector, "selector");
+        Objects.requireNonNull(patch, "patch");
+        Objects.requireNonNull(mode, "mode");
+        Objects.requireNonNull(options, "options");
+        JsonPatchEngine.requireJackson();
+        PayloadCodec<?> codec = requireLocalCodec(selector.topic());
+        AdminTarget target = AdminTarget.of(SelectorScope.DEAD_LETTER, selector);
+        @SuppressWarnings("ArrayRecordComponent")
+        record Row(long taskId, String contentType, byte @Nullable [] payload) {}
+        List<Long> skipped = new ArrayList<>();
+        Instant[] earliest = {null};
+        String detail = "with JSON patch (" + patch.operations().size() + " ops)"
+            + (options.ratePerSecond() != null
+                ? String.format(Locale.ROOT, " at %.2f/s", options.ratePerSecond()) : "");
+        Set<Integer> woken = new LinkedHashSet<>();
+        List<Changed> revived = tx.tx(conn -> {
+            List<Row> rows = target.bind(db.sql(DEAD_PAYLOADS_LOCKED)).list(conn,
+                rs -> new Row(rs.getLong("task_id"), rs.getString("content_type"), rs.getBytes("payload")));
+            if (rows.isEmpty()) {
+                return List.of();
+            }
+            Map<Long, byte[]> patchedPayloads = new LinkedHashMap<>();
+            List<Long> validIds = new ArrayList<>();
+            for (Row row : rows) {
+                if (!"json".equals(row.contentType()) || row.payload() == null) {
+                    skipped.add(row.taskId());
+                    continue;
+                }
+                try {
+                    byte[] patched = JsonPatchEngine.apply(row.payload(), patch);
+                    engine.pushes.checkSize(selector.topic(), patched);
+                    String error = decodeError(codec, patched, row.contentType());
+                    if (error != null) {
+                        skipped.add(row.taskId());
+                    } else {
+                        patchedPayloads.put(row.taskId(), patched);
+                        validIds.add(row.taskId());
+                    }
+                } catch (RuntimeException e) {
+                    skipped.add(row.taskId());
+                }
+            }
+            if (mode == PatchFailureMode.ABORT_BATCH && !skipped.isEmpty()) {
+                return List.of();
+            }
+            if (validIds.isEmpty()) {
+                return List.of();
+            }
+            AdminTarget validTarget = AdminTarget.ids(SelectorScope.DEAD_LETTER, selector.topic(),
+                validIds.stream().mapToLong(Long::longValue).toArray());
+            List<Changed> copied = bindPacing(validTarget.bind(db.sql(REVIVE.of(validTarget))), options).list(conn, rs -> {
+                Instant runAt = Db.time(rs, "run_at");
+                if (earliest[0] == null || runAt.isBefore(earliest[0])) {
+                    earliest[0] = runAt;
+                }
+                return Changed.copied(rs);
+            });
+            for (Changed task : copied) {
+                byte[] bytes = patchedPayloads.get(task.taskId());
+                if (bytes != null) {
+                    db.sql(NEW_PAYLOAD).set("task", task.copyId()).set("content_type", "json").set("payload", bytes).update(conn);
+                }
+            }
+            log.tasks(conn, Kind.REVIVE, detail, null, copied);
+            return copied;
+        });
+        revived.forEach(task -> woken.add(task.topicId()));
+        engine.announce(woken);
+        if (!revived.isEmpty() && options.ratePerSecond() != null && earliest[0] != null) {
+            engine.housekeeper.dueAt(earliest[0]);
+        }
+        return new ReviveResult(revived.size(),
+            computeNextRunAt(options, earliest[0], revived.size(), engine.now()), skipped);
     }
 
     /** The codec that this node's handler for the topic reads payloads with, or null if this node does not run it. */
@@ -531,7 +718,7 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     private List<Changed> replay(AdminTarget target, @Nullable Instant completedAt) {
-        Db.Call call = target.bind(db.sql(REPLAY));
+        Db.Call call = bindPacing(target.bind(db.sql(REPLAY)), ReviveOptions.immediate());
         if (completedAt != null) {
             call.set("finished_from", completedAt).set("finished_to", completedAt.plusNanos(1_000));
         }
@@ -1008,6 +1195,11 @@ final class EngineAdmin implements VardeAdmin {
         }
 
         @Override
+        public ReviveResult revive(ReviveOptions options) {
+            return EngineAdmin.this.revive(dead(), options);
+        }
+
+        @Override
         public int discard(@Nullable String reason, @Nullable String discardedBy) {
             return EngineAdmin.this.discard(dead(), reason, discardedBy);
         }
@@ -1104,6 +1296,14 @@ final class EngineAdmin implements VardeAdmin {
         public List<DeadLetterTask> deadLetters(long afterTaskId, int limit) {
             return list(db.sql(DEAD_LETTERS_AFTER).set("topic", topic).set("after", afterTaskId).set("limit", checkLimit(limit)),
                 rs -> deadLetter(topic, rs));
+        }
+
+        @Override
+        public List<DeadLetterGroup> deadLetterGroups(int limit) {
+            return list(db.sql(DEAD_LETTER_GROUPS).set("topic", topic).set("limit", checkLimit(limit)), rs ->
+                new DeadLetterGroup(rs.getString("signature"), rs.getLong("tasks"),
+                    Db.time(rs, "oldest_dead_at"), Db.time(rs, "newest_dead_at"),
+                    rs.getLong("sample_task_id"), rs.getString("sample_identifier"), rs.getString("sample_error")));
         }
 
         @Override

@@ -8,6 +8,7 @@ import java.util.Optional;
 import io.github.khopland.varde.VardeAdmin.ActiveTaskInfo;
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
+import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
 import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
 import io.github.khopland.varde.VardeAdmin.DeletedTopic;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
@@ -60,6 +61,16 @@ public interface TopicAdmin {
      * then the last returned {@link DeadLetterTask#taskId()} for the next.
      */
     List<DeadLetterTask> deadLetters(long afterTaskId, int limit);
+
+    /** Dead letters of this topic grouped by normalized error signature, largest groups first (top 100). */
+    default List<DeadLetterGroup> deadLetterGroups() {
+        return deadLetterGroups(100);
+    }
+
+    /** Dead letters of this topic grouped by normalized error signature, largest groups first. */
+    default List<DeadLetterGroup> deadLetterGroups(int limit) {
+        throw new UnsupportedOperationException("deadLetterGroups is not supported by this TopicAdmin implementation");
+    }
 
     /**
      * One page of the topic's queued tasks by ascending task id, in one state or, with {@code null}, in any. Pass {@code 0} as

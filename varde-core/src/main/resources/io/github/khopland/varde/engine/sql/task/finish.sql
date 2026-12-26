@@ -1,6 +1,6 @@
 -- Finishes tasks that do not run: cancelled, superseded and expired ones
 WITH done AS MATERIALIZED (
-    SELECT {{> task/finish_columns}}, {{outcome}}::smallint AS outcome, NULL::text AS detail, q.failures, q.errors
+    SELECT {{> task/finish_columns}}, {{outcome}}::smallint AS outcome, NULL::text AS detail, NULL::text AS error_signature, q.failures, q.errors
     FROM varde.run_queue q
     WHERE q.node_id IS NULL AND {{where}}
     ORDER BY {{order}}

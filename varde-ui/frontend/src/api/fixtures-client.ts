@@ -41,6 +41,9 @@ export const fixturesClient: ApiClient = {
     return { taskId: id };
   },
   decodeCheck: async (topic) => fixtures.getFixtureDecodeChecks(topic),
+  deadLetterGroups: async () => [],
+  previewDeadLetterPatch: async () => ({ inspected: 0, valid: 0, invalid: 0, skippedNonJson: 0, samples: [] }),
+  reviveDeadLettersWithPatch: async () => ({ revived: 0, nextRunAt: new Date().toISOString(), skippedTaskIds: [] }),
   cancelTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'CANCELED')),
   runNowTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),
   suspendTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'SUSPENDED')),

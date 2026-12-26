@@ -264,7 +264,8 @@ final class Housekeeper {
 
     int autoRevive() {
         List<Integer> topics = engine.tx.auto(conn ->
-            engine.db.sql(AUTO_REVIVE).set("limit", BATCH).list(conn, rs -> rs.getInt("topic_id")));
+            engine.db.sql(AUTO_REVIVE).set("limit", BATCH).set("start_at", null).set("step_us", null).set("burst", null)
+                .list(conn, rs -> rs.getInt("topic_id")));
         engine.announce(topics);
         return topics.size();
     }

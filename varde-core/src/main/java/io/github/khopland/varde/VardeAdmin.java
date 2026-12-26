@@ -165,6 +165,127 @@ public interface VardeAdmin {
     }
 
     /**
+     * Previews applying {@code patch} to the dead letters that {@code selector} picks and validates each patched
+     * payload against this node's handler codec without modifying any tasks.
+     *
+     * @throws IllegalStateException if this node does not run the topic's handler or Jackson is not on the classpath
+     */
+    default PatchPreview previewPatch(Selector selector, JsonPatch patch) {
+        throw new UnsupportedOperationException("previewPatch is not supported by this VardeAdmin implementation");
+    }
+
+    /**
+     * Applies {@code patch} to the dead letters that {@code selector} picks, validates each patched payload against
+     * this node's handler codec, and revives valid tasks using {@code options}.
+     *
+     * @throws IllegalStateException if this node does not run the topic's handler or Jackson is not on the classpath
+     */
+    default ReviveResult reviveWithPatch(
+        Selector selector, JsonPatch patch, PatchFailureMode mode, ReviveOptions options
+    ) {
+        throw new UnsupportedOperationException("reviveWithPatch is not supported by this VardeAdmin implementation");
+    }
+
+    /** How {@link #reviveWithPatch} handles dead letters whose payload cannot be patched or decoded. */
+    enum PatchFailureMode {
+        /** Abort the whole batch and revive nothing if any task fails patching or codec validation. */
+        ABORT_BATCH,
+        /** Revive every task that patches and decodes cleanly; leave invalid tasks as dead letters. */
+        SKIP_INVALID
+    }
+
+    /** One dead letter inspected by {@link #previewPatch}. */
+    record PatchSample(
+        long taskId,
+        String contentType,
+        @Nullable String beforeJson,
+        @Nullable String afterJson,
+        @Nullable String error
+    ) {
+        public boolean valid() {
+            return error == null;
+        }
+    }
+
+    /** Summary of {@link #previewPatch}. */
+    record PatchPreview(
+        int inspected,
+        int valid,
+        int invalid,
+        int skippedNonJson,
+        List<PatchSample> samples
+    ) {
+        public PatchPreview {
+            samples = List.copyOf(samples);
+        }
+    }
+
+    /** Dead letters of a topic grouped by normalized error signature ({@link TopicAdmin#deadLetterGroups(int)}). */
+    record DeadLetterGroup(
+        String signature,
+        long count,
+        Instant oldestDeadAt,
+        Instant newestDeadAt,
+        long sampleTaskId,
+        String sampleIdentifier,
+        @Nullable String sampleError
+    ) {}
+
+    /**
+     * Pacing options for {@link TaskAdmin#revive(ReviveOptions)} and {@link #reviveWithPatch}.
+     *
+     * @param ratePerSecond tasks revived per second, or {@code null} to revive immediately
+     * @param burst         tasks released per tick when {@code ratePerSecond} is set ({@code >= 1})
+     * @param startAt       earliest {@code run_at} for the first revived task, or {@code null} for now; pass
+     *                      {@link ReviveResult#nextRunAt()} from the previous page to chain multi-page revives
+     */
+    record ReviveOptions(@Nullable Double ratePerSecond, int burst, @Nullable Instant startAt) {
+
+        public ReviveOptions {
+            if (ratePerSecond != null && (!Double.isFinite(ratePerSecond) || ratePerSecond <= 0.0)) {
+                throw new IllegalArgumentException("ratePerSecond must be finite and > 0: " + ratePerSecond);
+            }
+            if (burst < 1) {
+                throw new IllegalArgumentException("burst must be >= 1: " + burst);
+            }
+        }
+
+        /** Revives all matching dead letters immediately. */
+        public static ReviveOptions immediate() {
+            return new ReviveOptions(null, 1, null);
+        }
+
+        /** Revives matching dead letters staggered at {@code tasksPerSecond} (1 task per tick). */
+        public static ReviveOptions atRate(double tasksPerSecond) {
+            return new ReviveOptions(tasksPerSecond, 1, null);
+        }
+
+        /** Revives matching dead letters staggered at {@code tasksPerSecond} in bursts of {@code burst}. */
+        public static ReviveOptions atRate(double tasksPerSecond, int burst) {
+            return new ReviveOptions(tasksPerSecond, burst, null);
+        }
+
+        /** Returns a copy starting at {@code startAt} (typically {@link ReviveResult#nextRunAt()} of the previous page). */
+        public ReviveOptions withStartAt(@Nullable Instant startAt) {
+            return new ReviveOptions(ratePerSecond, burst, startAt);
+        }
+    }
+
+    /**
+     * Result of {@link TaskAdmin#revive(ReviveOptions)} or {@link #reviveWithPatch}.
+     *
+     * @param revived        how many dead letters were revived
+     * @param nextRunAt      suggested {@link ReviveOptions#startAt()} for the next page so chunks form one continuous ramp
+     * @param skippedTaskIds dead-letter task ids that were skipped (for example invalid payloads in {@link PatchFailureMode#SKIP_INVALID})
+     */
+    record ReviveResult(int revived, Instant nextRunAt, List<Long> skippedTaskIds) {
+        public ReviveResult {
+            Objects.requireNonNull(nextRunAt, "nextRunAt");
+            skippedTaskIds = List.copyOf(skippedTaskIds);
+        }
+    }
+
+    /**
      * Pushes a finished task again: a new task with the same topic, identifier, payload and headers, whose parent is the
      * original.
      *
@@ -401,6 +522,7 @@ public interface VardeAdmin {
         @Nullable Instant completedAfter,
         @Nullable Instant completedBefore,
         @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Outcome outcome,
         long afterTaskId,
         long beforeTaskId,
@@ -410,6 +532,28 @@ public interface VardeAdmin {
         /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
         public static final int MAX_LIMIT = 10_000;
 
+        /** Backward-compatible constructor without {@link #errorSignature()}. */
+        public Selector(
+            String topic,
+            @Nullable String identifier,
+            @Nullable QueueState state,
+            @Nullable Instant createdAfter,
+            @Nullable Instant createdBefore,
+            @Nullable Instant deadAfter,
+            @Nullable Instant deadBefore,
+            @Nullable Instant completedAfter,
+            @Nullable Instant completedBefore,
+            @Nullable String errorContains,
+            @Nullable Outcome outcome,
+            long afterTaskId,
+            long beforeTaskId,
+            Map<String, String> headers,
+            int limit
+        ) {
+            this(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore, completedAfter,
+                completedBefore, errorContains, null, outcome, afterTaskId, beforeTaskId, headers, limit);
+        }
+
         public Selector {
             Checks.notBlank(topic, "topic");
             if (limit < 1 || limit > MAX_LIMIT) {
@@ -417,6 +561,9 @@ public interface VardeAdmin {
             }
             if (errorContains != null && errorContains.isEmpty()) {
                 throw new IllegalArgumentException("errorContains must not be empty");
+            }
+            if (errorSignature != null && errorSignature.isEmpty()) {
+                throw new IllegalArgumentException("errorSignature must not be empty");
             }
             Checks.atLeast(0, afterTaskId, "afterTaskId");
             Checks.atLeast(0, beforeTaskId, "beforeTaskId");
@@ -448,13 +595,13 @@ public interface VardeAdmin {
         /** This selector with a new {@link #afterTaskId()} cursor. */
         public Selector withAfterTaskId(long taskId) {
             return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, outcome, taskId, beforeTaskId, headers, limit);
+                completedAfter, completedBefore, errorContains, errorSignature, outcome, taskId, beforeTaskId, headers, limit);
         }
 
         /** This selector with a new {@link #beforeTaskId()} cursor. */
         public Selector withBeforeTaskId(long taskId) {
             return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, outcome, afterTaskId, taskId, headers, limit);
+                completedAfter, completedBefore, errorContains, errorSignature, outcome, afterTaskId, taskId, headers, limit);
         }
 
         /** Builder for {@link Selector}; {@link #limit(int)} is required. */
@@ -469,6 +616,7 @@ public interface VardeAdmin {
             private @Nullable Instant completedAfter;
             private @Nullable Instant completedBefore;
             private @Nullable String errorContains;
+            private @Nullable String errorSignature;
             private @Nullable Outcome outcome;
             private long afterTaskId;
             private long beforeTaskId;
@@ -533,6 +681,12 @@ public interface VardeAdmin {
                 return this;
             }
 
+            /** Exact match on the normalized dead-letter error signature (see {@link TopicAdmin#deadLetterGroups(int)}). */
+            public Builder errorSignature(@Nullable String errorSignature) {
+                this.errorSignature = errorSignature;
+                return this;
+            }
+
             public Builder outcome(@Nullable Outcome outcome) {
                 this.outcome = outcome;
                 return this;
@@ -569,7 +723,8 @@ public interface VardeAdmin {
 
             public Selector build() {
                 return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                    completedAfter, completedBefore, errorContains, outcome, afterTaskId, beforeTaskId, headers, limit);
+                    completedAfter, completedBefore, errorContains, errorSignature, outcome, afterTaskId, beforeTaskId,
+                    headers, limit);
             }
         }
     }

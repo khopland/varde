@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, Layers, PauseCircle, PlayCircle, RotateCcw, Search, Trash2, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, Layers, PauseCircle, PlayCircle, RotateCcw, Search, Trash2, Wrench, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, QUEUE_STATES, resolveBulkTarget } from '@/api/client';
 import type { BulkAction, TaskState } from '@/api/types';
@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dialog';
 import { StatusBadge } from '@/components/varde/StatusBadge';
 import { DecodeCheckPanel } from '@/components/varde/DecodeCheckPanel';
+import { BulkPatchDialog } from '@/components/varde/BulkPatchDialog';
 
 const STATES: Array<{ value: '' | TaskState; label: string }> = [
   { value: '', label: 'All' },
@@ -44,6 +45,9 @@ export function TasksPage() {
   const [topic, setTopic] = React.useState(search.topic ?? '');
   const [state, setState] = React.useState(search.state ?? '');
   const [identifier, setIdentifier] = React.useState(search.identifier ?? '');
+  const [errorSignature, setErrorSignature] = React.useState('');
+  const [reviveRate, setReviveRate] = React.useState('');
+  const [patchDialogOpen, setPatchDialogOpen] = React.useState(false);
   const [cursorStack, setCursorStack] = React.useState<number[]>([]);
   const limit = 50;
   const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
@@ -54,6 +58,7 @@ export function TasksPage() {
     setTopic(search.topic ?? '');
     setState(search.state ?? '');
     setIdentifier(search.identifier ?? '');
+    setErrorSignature('');
     setCursorStack([]);
   }, [search.topic, search.state, search.identifier]);
 
@@ -64,13 +69,20 @@ export function TasksPage() {
     queryFn: api.overview,
   });
 
+  const { data: deadLetterGroups = [] } = useQuery({
+    queryKey: ['dead-letter-groups', topic],
+    queryFn: () => api.deadLetterGroups(topic, 50),
+    enabled: Boolean(topic) && state === 'FAILED',
+  });
+
   const { data: tasks = [], isLoading } = useQuery({
-    queryKey: ['tasks', topic, state, identifier, after],
+    queryKey: ['tasks', topic, state, identifier, errorSignature, after],
     queryFn: () =>
       api.tasks({
         topic: topic || undefined,
         state: state || undefined,
         identifier: identifier.trim() || undefined,
+        errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
         limit,
         after,
       }),
@@ -78,11 +90,12 @@ export function TasksPage() {
   });
 
   const { data: preview, isFetching: previewLoading } = useQuery({
-    queryKey: ['bulk-preview', bulkAction, topic, state],
+    queryKey: ['bulk-preview', bulkAction, topic, state, errorSignature],
     queryFn: () =>
       api.bulkPreview(bulkAction!, {
         topic: topic || undefined,
         state: state || undefined,
+        errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
         limit: 500,
       }),
     enabled: bulkAction != null,
@@ -93,6 +106,8 @@ export function TasksPage() {
       api.bulkAction(action, {
         topic: topic || undefined,
         state: state || undefined,
+        errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
+        ratePerSecond: action === 'retry' && reviveRate ? Number(reviveRate) : undefined,
         limit: 500,
       }),
     onSuccess: (res, action) => {
@@ -103,6 +118,7 @@ export function TasksPage() {
       }
       setBulkAction(null);
       void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['dead-letter-groups'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
     },
     onError: (err: Error) => toast.error(err.message),
@@ -152,7 +168,9 @@ export function TasksPage() {
   });
 
   const canMutate = capabilities?.canMutate ?? false;
+  const seesPayloads = capabilities?.seesPayloads ?? false;
   const canBulkRetry = canMutate && Boolean(topic) && resolveBulkTarget('retry', state || undefined) != null;
+  const canBulkPatch = canBulkRetry && seesPayloads;
   const canBulkCancel = canMutate && Boolean(topic) && resolveBulkTarget('cancel', state || undefined) != null;
   const canBulkDelete = canMutate && Boolean(topic) && resolveBulkTarget('delete', state || undefined) != null;
   const canBulkSuspend = canMutate && Boolean(topic) && resolveBulkTarget('suspend', state || undefined) != null;
@@ -179,6 +197,18 @@ export function TasksPage() {
             <RotateCcw className="h-3.5 w-3.5" />
             Bulk retry
           </Button>
+          {seesPayloads && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canBulkPatch}
+              title={!topic ? 'Select a topic first' : !canBulkPatch ? 'Bulk patch applies to dead-letter (Failed) tasks' : undefined}
+              onClick={() => setPatchDialogOpen(true)}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              Bulk patch
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -273,7 +303,76 @@ export function TasksPage() {
             className="pl-8 font-mono text-xs"
           />
         </div>
+
+        {errorSignature && (
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-xs font-mono">
+            <span className="max-w-xs truncate" title={errorSignature}>
+              sig: {errorSignature}
+            </span>
+            <button
+              type="button"
+              aria-label="Clear error signature filter"
+              onClick={() => setErrorSignature('')}
+              className="text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
       </div>
+
+      {topic && state === 'FAILED' && deadLetterGroups.length > 0 && (
+        <Card>
+          <CardContent className="p-3">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-medium">
+                Failure Groups ({deadLetterGroups.length}) — click a signature to filter
+              </span>
+              {errorSignature && (
+                <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={() => setErrorSignature('')}>
+                  Show all
+                </Button>
+              )}
+            </div>
+            <div className="max-h-48 overflow-y-auto rounded border border-border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Error signature</TableHead>
+                    <TableHead className="w-24 text-right">Count</TableHead>
+                    <TableHead className="w-32 text-right">Newest</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {deadLetterGroups.map((g) => (
+                    <TableRow
+                      key={g.signature}
+                      onClick={() => setErrorSignature(errorSignature === g.signature ? '' : g.signature)}
+                      className={cn(
+                        'cursor-pointer text-xs',
+                        errorSignature === g.signature && 'bg-primary/10',
+                      )}
+                    >
+                      <TableCell className="font-mono">
+                        <div className="truncate max-w-xl" title={g.signature}>{g.signature}</div>
+                        {g.sampleError && (
+                          <div className="truncate max-w-xl text-[10px] text-muted-foreground">{g.sampleError}</div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right font-mono font-medium tabular-nums">
+                        {formatNumber(g.count)}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
+                        {formatRelativeTime(g.newestDeadAt)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardContent className="p-0">
@@ -471,13 +570,30 @@ export function TasksPage() {
           </DialogHeader>
 
           {bulkAction === 'retry' && topic && (
-            <DecodeCheckPanel
-              topic={topic}
-              onSelectTask={(id) => {
-                setBulkAction(null);
-                setSelectedTaskId(id);
-              }}
-            />
+            <>
+              <DecodeCheckPanel
+                topic={topic}
+                errorSignature={errorSignature || undefined}
+                onSelectTask={(id) => {
+                  setBulkAction(null);
+                  setSelectedTaskId(id);
+                }}
+              />
+              <div className="flex items-center justify-between rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">Revive pacing (avoid flooding downstream)</span>
+                <select
+                  aria-label="Revive rate"
+                  value={reviveRate}
+                  onChange={(e) => setReviveRate(e.target.value)}
+                  className="h-7 rounded border border-border bg-card px-2 text-xs"
+                >
+                  <option value="">Immediate</option>
+                  <option value="10">10 / sec</option>
+                  <option value="50">50 / sec</option>
+                  <option value="100">100 / sec</option>
+                </select>
+              </div>
+            </>
           )}
 
           <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
@@ -512,6 +628,14 @@ export function TasksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {topic && (
+        <BulkPatchDialog
+          open={patchDialogOpen}
+          onOpenChange={setPatchDialogOpen}
+          topic={topic}
+          errorSignature={errorSignature || undefined}
+        />
+      )}
     </div>
   );
 }

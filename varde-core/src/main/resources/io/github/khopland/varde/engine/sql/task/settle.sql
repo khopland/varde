@@ -9,6 +9,8 @@ done AS MATERIALIZED (
            x.outcome::smallint AS outcome,
            CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'Exceeded maximum claim limit (suspected crash loop)'
                 ELSE p.detail END AS detail,
+           CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'varde:crash_loop'
+                ELSE p.signature END AS error_signature,
            :now + interval '1 microsecond' * COALESCE(p.delay_us, 1000 * LEAST(r.max_ms,
                LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
                * (1 + r.jitter * (2 * random() - 1)))) AS run_at,

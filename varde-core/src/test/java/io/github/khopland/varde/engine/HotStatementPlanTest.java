@@ -203,7 +203,9 @@ class HotStatementPlanTest {
             hot.put("save the result of a step", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveOnce(
                 c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "{\"charge\":\"text cGF5LTE=\"}")).isTrue()));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, node, running, 0, false)));
-            hot.put("dead-letter", new Hot(Settings.BOTH, 380, c -> settle(engine, c, node, running, 6, false)));
+            hot.put("dead-letter", new Hot(Settings.BOTH, 410, c -> settle(engine, c, node, running, 6, false)));
+            hot.put("dead-letter groups", new Hot(Settings.DEFAULT, 20, c -> engine.db.sql(Sql.load("admin/dead_letter_groups"))
+                .set("topic", "singular").set("limit", 100).list(c, rs -> rs.getString("signature"))));
             // Postgres 15 and 16 go down the index once for each task
             hot.put("look for cancel requests", new Hot(Settings.DEFAULT, 50, c -> engine.db.sql(Sql.load("node/cancel_requests"))
                 .set("node", node).set("ids", running).list(c, rs -> 1)));

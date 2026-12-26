@@ -63,11 +63,13 @@ WorkflowHandler<OrderRequest, Receipt> orderFlow = Workflow.forSpec(OrderFlow.cl
 
 | Method of `Flow` | What it does |
 |---|---|
-| `step` | Runs code once and records what it returns. `StepOptions` has its retries and timeout |
-| `transact`, `transactVoid` | SQL in the transaction that records the step, so it takes effect exactly once |
+| `step`, `stepList` | Runs code once and records what it returns. `StepOptions` has its retries and timeout |
+| `transact`, `transactList`, `transactVoid` | SQL in the transaction that records the step, so it takes effect exactly once |
 | `sleep`, `sleepUntil` | Waits without holding a thread |
 | `await`, `awaitAny` | Waits for a [signal](#signals-and-waits), or for the first of several signals and timers. `await` throws `AwaitTimeoutException` when its time is up |
-| `fork` | Runs a branch at the same time, with a `Flow` of its own. `join()` gives its result |
+| `fork`, `joinAll` | Runs a branch at the same time, with a `Flow` of its own. `join()` gives its result, and `joinAll` those of several |
+| `race` | Runs branches at the same time, and gives the result of [the first one to end](#branches) |
+| `mapParallel`, `forEachParallel` | Runs a branch [for each item](#branches), with a limit on how many at once |
 | `child`, `startChild` | [Runs of other workflows](#children) |
 | `compensate` | Undoes the step or child before it if the run fails or is cancelled. The last one is undone first |
 | `push`, `publish` | Pushes a task together with the record of the step, and sets what `run.query(...)` answers |
@@ -102,23 +104,48 @@ either, such as a wait without a timeout.
 throws itself fails the run at once, and undoes what has a `compensate`. An `Error`, such as a class that is missing after a
 bad deploy, is retried and then leaves the run `STUCK`.
 
-**Results** are read back as the class they had. If the class has type parameters, say the type:
-`flow.step("lines", new TypeRef<List<Line>>() {}, () -> ...)`. Without it the run is `STUCK`, and a test with
+**Results** are read back as the class they had. A list needs the class of its elements:
+`flow.stepList("lines", Line.class, () -> ...)`. For other classes with type parameters, say the type:
+`flow.step("prices", new TypeRef<Map<String, Price>>() {}, () -> ...)`. Without it the run is `STUCK`, and a test with
 [`Workflow.runner`](#testing) shows that at once.
 
-**Names may repeat.** In a loop, the second `charge` is recorded as `charge#2`:
+**Names may repeat.** In a loop, the second `charge` is recorded as `charge#2`.
+
+### Branches
+
+A branch does its steps at the same time as others, and gets a `Flow` of its own to do them with. The method does not end before
+its branches have.
 
 ```java
-var forks = new ArrayList<Flow.Fork<Reservation>>();
-for (Line line : order.lines()) {
-    forks.add(flow.fork("line", branch -> branch.step("reserve", () -> stock.reserve(line))));  // line, line#2, ...
-}
-for (var fork : forks) {
-    fork.join();
-}
+var stock = flow.fork("stock", branch -> branch.step("reserve", () -> warehouse.reserve(order)));
+var fraud = flow.fork("fraud", branch -> branch.step("score", () -> fraud.score(order)));
+flow.joinAll(List.of(stock, fraud));  // or join() each, if they give different types
+
+// For each line, at most 4 at a time
+List<Label> labels = flow.mapParallel("line", order.lines(), 4, (branch, line) -> {
+    branch.step("pick", () -> warehouse.pick(line));
+    return branch.step("label", () -> printer.label(line));
+});
+
+// Whichever comes first
+String answer = flow.race("answer",
+    branch -> branch.await("reply", Reply.class).text(),
+    branch -> {
+        branch.sleep(Duration.ofDays(1));
+        return "no reply";
+    });
 ```
 
-The method does not end before its branches have. A race between branches, and one call for many runs, are only in the builder.
+- **A race ends with the first branch that returns or throws**, and gives or throws the same. The others are interrupted. The
+  steps they have completed stay, and are undone only if the run fails later. The run records the winner before it does anything
+  more, so it is the same after a crash. Catch an exception in the branch if another branch should still have its chance.
+- **A branch that sleeps does not cut a step short** that runs in another branch: the run hears of the time only when that step has
+  ended. Give the step a `timeout` in its `StepOptions` for that.
+- **The limit of `mapParallel` counts the items that have begun and not ended**, also those that wait for a signal. Without a
+  limit, items that wait hold no others back, and `stepConcurrency` steps run at the same time.
+- **When an item throws, no other begins.** The call throws what the first of them threw, with the others as suppressed
+  exceptions, when all that had begun have ended. `retryFromFailure` then tries all that failed again.
+- **The items must be the same each time the method runs**, in the same order. If their number has changed, the run is `STUCK`.
 
 ## The builder
 
@@ -237,6 +264,30 @@ static final Workflow.Key<List<Order>> ORDERS = Workflow.Key.of("orders", new Ty
 
 In a `race`, the other branches are interrupted when one completes. The steps they have completed are undone only if the
 run fails later.
+
+## The two styles side by side
+
+| Builder | Plain method |
+|---|---|
+| `step`, `doStep`, `transact`, `transactVoid` | `step`, `transact`, `transactVoid`; the result is a variable |
+| `stepBatch`, `doBatch`, `withBatch`, `transactBatch`, `transactBatchVoid`, `prefetch` | **None.** A step is one call for one run |
+| `with`, and `WorkflowDecision` | `return` completes the run, `throw` fails it, and `continueAsNew` starts it over. **None** for a retry after a time that the step chooses |
+| `when` | `if` |
+| `parallel` | `fork` and `joinAll` |
+| `race` | `race`. When a branch throws, so does `race`, and you can catch that; in the builder, a branch that fails fails the run |
+| `forEachParallel`, `mapParallel`, `concurrency` | `forEachParallel`, `mapParallel`. An item that fails lets those that have begun end; the builder interrupts them |
+| `sleep`, `sleepUntil`, `await`, `awaitAny`, `timeout` | The same |
+| `where` | **None** for `await`; `awaitAny` takes `Wait.signalWhere` |
+| `onTimeout` | Catch `AwaitTimeoutException` |
+| `retry`, `timeout` of a step | `StepOptions` |
+| `onError` | Catch `StepFailedException` |
+| `compensate` | The same |
+| `child`, `startChild`, `awaitChild` | `child`, `startChild` and `join` |
+| `sameKey`, `push` | `push` |
+| `publish`, `clearState` | `publish`. **None** for `clearState` |
+| `patched` | `if (flow.patched(...))` |
+| `apply` | A method that takes the `Flow` |
+| `workflows.admin().stepGraph(...)` | Empty, since the steps show only as a run does them |
 
 ## Signals and waits
 

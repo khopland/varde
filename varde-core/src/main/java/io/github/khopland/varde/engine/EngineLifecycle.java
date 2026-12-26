@@ -167,12 +167,6 @@ final class EngineLifecycle {
             if (VardeEngine.log.isInfoEnabled()) {
                 VardeEngine.log.info("{}", new StartSummary(engine).text());
             }
-            if (engine.config.debugging() && engine.config.processingEnabled()) {
-                VardeEngine.log.info("This JVM is being debugged, so handlers may wait at a breakpoint: this node keeps its tasks for {} "
-                    + "without a heartbeat, and handlers may run for {}. Limits that you set yourself still apply. "
-                    + "varde.debugging=false, or Varde.Builder.debugging(false), turns this off",
-                    FailureLog.format(engine.config.nodeLease()), FailureLog.format(Debugger.DEADLINE));
-            }
             if (engine.config.processingEnabled()) { // the nodes that run tasks say so, and may just be on their way up
                 engine.unhandled.warn(false);
             }
@@ -238,6 +232,12 @@ final class EngineLifecycle {
         if (!config.processingEnabled()) {
             var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
             return;
+        }
+        if (config.debugging()) { // before any handler runs: a breakpoint can stop the whole JVM before the next line of it
+            VardeEngine.log.info("This JVM is being debugged, so handlers may wait at a breakpoint: this node keeps its tasks for {} "
+                + "without a heartbeat, and handlers may run for {}. Limits that you set yourself still apply. "
+                + "varde.debugging=false, or Varde.Builder.debugging(false), turns this off",
+                FailureLog.format(config.nodeLease()), FailureLog.format(Debugger.DEADLINE));
         }
         var _ = timers.scheduleAtFixedRate(engine.lease::heartbeat, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
         long deadlineMs = deadlineSweepMs(workerTopics.values());

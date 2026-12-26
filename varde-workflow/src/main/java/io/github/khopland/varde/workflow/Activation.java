@@ -55,6 +55,7 @@ import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -467,8 +468,7 @@ final class Activation<I, O> {
                 if (t instanceof Error) {
                     yield broken(t).end;
                 }
-                StepFailedException step = failedStep(t);
-                if (step != null) {
+                for (StepFailedException step : failedSteps(t)) {
                     Entry entry = row.journal().get(step.entry());
                     if (entry != null) {
                         stage(entry.with(entry.status(), entry.value(), UNCAUGHT));
@@ -485,16 +485,18 @@ final class Activation<I, O> {
         return again != null ? again : halt(root, new Stuck(error));
     }
 
-    /** The failure of a step that made the method fail. */
-    private static @Nullable StepFailedException failedStep(Throwable error) {
+    /** The failures of steps that made the method fail: several, if branches failed at the same time. */
+    private static List<StepFailedException> failedSteps(Throwable error) {
         Throwable t = error;
         for (int i = 0; t != null && i < 100; i++) {
-            if (t instanceof StepFailedException step) {
-                return step;
+            List<StepFailedException> steps = Stream.concat(Stream.of(t), Stream.of(t.getSuppressed()))
+                .filter(StepFailedException.class::isInstance).map(StepFailedException.class::cast).toList();
+            if (!steps.isEmpty()) {
+                return steps;
             }
             t = t.getCause();
         }
-        return null;
+        return List.of();
     }
 
     List<Entry> recordedIn(String prefix) {
@@ -855,6 +857,15 @@ final class Activation<I, O> {
     /** Whether the activation only looks at what the journal has, and executes nothing. */
     boolean looking() {
         return undoables != null || replay != null;
+    }
+
+    /** Whether the activation looks for what can be undone. */
+    boolean undoing() {
+        return undoables != null;
+    }
+
+    int stepConcurrency() {
+        return definition.options().stepConcurrency();
     }
 
     /** Says whether the run has done anything that comes after the node at {@code i}. */

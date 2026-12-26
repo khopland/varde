@@ -125,6 +125,39 @@ final class WorkflowScenarioTest {
         assertThat(report.skipped()).isEmpty();
     }
 
+    private static String withBranches(String input, Flow flow, WorkflowScenarioTest test) {
+        String first = flow.race("first",
+            branch -> {
+                branch.step("hold", () -> test.take("hold", input));
+                branch.compensate("undo-hold", () -> test.giveBack("hold", input));
+                return branch.await("never", Approval.class).toString();
+            },
+            branch -> {
+                branch.sleep(Duration.ofHours(1));
+                branch.step("late", () -> test.take("late", input));
+                branch.compensate("undo-late", () -> test.giveBack("late", input));
+                return "late";
+            });
+        flow.forEachParallel("item", List.of("a", "b", "c"), 2, (branch, item) -> {
+            branch.step("work", () -> test.take(item, input));
+            branch.compensate("undo-" + item, () -> test.giveBack(item, input));
+        });
+        flow.step("notify", () -> {});
+        return first;
+    }
+
+    @Test
+    void aWorkflowWithARaceAndALoopSurvivesEveryCrashAndIsUndone() {
+        method.set((input, flow) -> withBranches(input, flow, this));
+
+        CrashReport crashes = tester.assertSurvivesEveryCrash(Plain.class, run -> "in-" + run, run ->
+            assertThat(left(run)).containsExactly("a in-" + run, "b in-" + run, "c in-" + run, "hold in-" + run, "late in-" + run));
+        assertThat(crashes.points()).hasSize(14);
+
+        CompensationReport undone = tester.assertCompensates(Plain.class, run -> "in-" + run, run -> assertThat(left(run)).isEmpty());
+        assertThat(undone.failures()).extracting(CompensationReport.Failure::step).hasSize(6);
+    }
+
     @Test
     void aPlainWorkflowSurvivesEveryCrash() {
         method.set((input, flow) -> ofBoth(input, flow, this));

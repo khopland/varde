@@ -176,6 +176,20 @@ final class Journal {
         return state.path().substring(STATES.length());
     }
 
+    /**
+     * What is left of {@code all}, where branches of a {@link Flow} that end together have not ended if they lost some of what
+     * they had done. A race can then have another winner, and a loop goes on with its other items.
+     */
+    static List<Entry> reopened(List<Entry> all, List<Entry> left) {
+        Set<String> paths = new HashSet<>();
+        left.forEach(entry -> paths.add(entry.path()));
+        List<String> gone = all.stream().filter(entry -> !entry.isLoose() && entry.kind() != EventKind.COMPENSATION)
+            .map(Entry::path).filter(path -> !paths.contains(path)).toList();
+        return left.stream().map(entry -> entry.kind() == EventKind.PARALLEL && entry.source() != null && entry.ref() != null
+            && gone.stream().anyMatch(path -> path.startsWith(entry.path() + "/") || path.startsWith(entry.path() + "["))
+                ? entry.with(StepStatus.PENDING, null, entry.ref()) : entry).toList();
+    }
+
     /** The path of the step that an entry belongs to, where that is another one than its own. */
     static String stepOf(Entry entry) {
         int end = entry.path().indexOf(VALUE);

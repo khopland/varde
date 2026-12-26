@@ -52,18 +52,27 @@ import org.jspecify.annotations.Nullable;
 public final class FlowMethodAnalyzer {
 
     private static final Set<String> FLOW_RECORDING_METHODS = Set.of(
-        "step", "transact", "transactVoid", "compensate", "push", "publish",
-        "sleep", "sleepUntil", "await", "awaitAny", "fork", "child", "startChild",
-        "patched", "continueAsNew"
+        "step", "stepList", "transact", "transactList", "transactVoid", "compensate", "push", "publish",
+        "sleep", "sleepUntil", "await", "awaitAny", "fork", "joinAll", "race", "mapParallel", "forEachParallel",
+        "child", "startChild", "patched", "continueAsNew"
     );
 
     private static final Set<String> COMPENSATABLE_METHODS = Set.of(
-        "step", "transact", "transactVoid", "child", "startChild"
+        "step", "stepList", "transact", "transactList", "transactVoid", "child", "startChild"
     );
 
+    /** Those whose last argument is the code of a step. */
+    private static final Set<String> STEP_METHODS = Set.of(
+        "step", "stepList", "transact", "transactList", "transactVoid", "compensate"
+    );
+
+    /** Those that take lambdas which get a flow of their own as the first parameter. */
+    private static final Set<String> BRANCH_METHODS = Set.of("fork", "race", "mapParallel", "forEachParallel");
+
     private static final Set<String> NAMED_FLOW_METHODS = Set.of(
-        "step", "transact", "transactVoid", "compensate", "push",
-        "sleep", "sleepUntil", "await", "awaitAny", "fork", "child", "startChild", "patched"
+        "step", "stepList", "transact", "transactList", "transactVoid", "compensate", "push",
+        "sleep", "sleepUntil", "await", "awaitAny", "fork", "race", "mapParallel", "forEachParallel",
+        "child", "startChild", "patched"
     );
 
     private static final Set<String> ASYNC_ESCAPE_METHODS = Set.of(
@@ -315,8 +324,8 @@ public final class FlowMethodAnalyzer {
                 diagnostics.report(
                     VardeRule.FLOW_ESCAPE,
                     getCurrentPath(),
-                    "Outer Flow '" + node.getName() + "' used inside flow.fork(...). Using the parent Flow inside a fork fails at runtime with CheckpointException.",
-                    "Use the branch Flow parameter passed to the fork lambda instead."
+                    "Outer Flow '" + node.getName() + "' used inside a branch. Using the parent Flow inside a branch fails at runtime with CheckpointException.",
+                    "Use the Flow parameter passed to the lambda of the branch instead."
                 );
             }
             return super.visitIdentifier(node, null);
@@ -441,7 +450,7 @@ public final class FlowMethodAnalyzer {
                         path,
                         "flow." + methodName + "(...) returns parameterized type " + returnType + " without a TypeRef. "
                             + "At runtime Strand rejects generic returns with CheckpointException because type arguments are erased.",
-                        "Pass an explicit TypeRef: flow." + methodName + "(\"name\", new TypeRef<" + returnType + ">() {}, ...)"
+                        (isList(dt) ? "Use flow." + methodName + "List(\"name\", " + elementOf(dt) + ".class, ...), or pass" : "Pass") + " an explicit TypeRef: flow." + methodName + "(\"name\", new TypeRef<" + returnType + ">() {}, ...)"
                     );
                 }
             }
@@ -455,8 +464,7 @@ public final class FlowMethodAnalyzer {
             }
 
             // Handle step/transact/transactVoid/compensate lambda bodies (insideStep = true)
-            if (methodName.equals("step") || methodName.equals("transact")
-                || methodName.equals("transactVoid") || methodName.equals("compensate")) {
+            if (STEP_METHODS.contains(methodName)) {
                 List<? extends ExpressionTree> args = node.getArguments();
                 int lastIdx = args.size() - 1;
                 for (int i = 0; i < args.size(); i++) {
@@ -474,29 +482,12 @@ public final class FlowMethodAnalyzer {
                 return null;
             }
 
-            // Handle fork(name, branch -> ...)
-            if (methodName.equals("fork") && node.getArguments().size() == 2) {
-                scan(node.getArguments().get(0), null);
-                ExpressionTree branchArg = node.getArguments().get(1);
-                if (branchArg instanceof LambdaExpressionTree lambda && lambda.getParameters().size() == 1) {
-                    TreePath lambdaPath = new TreePath(path, lambda);
-                    Element branchFlow = trees.getElement(new TreePath(lambdaPath, lambda.getParameters().getFirst()));
-                    Set<Element> savedOuter = new HashSet<>(outerFlowsInFork);
-                    outerFlowsInFork.addAll(activeFlows);
-                    if (branchFlow != null) {
-                        activeFlows.push(branchFlow);
-                    }
-                    try {
-                        scan(branchArg, null);
-                    } finally {
-                        if (branchFlow != null) {
-                            activeFlows.pop();
-                        }
-                        outerFlowsInFork.clear();
-                        outerFlowsInFork.addAll(savedOuter);
-                    }
-                    return null;
+            if (BRANCH_METHODS.contains(methodName)) {
+                checkItems(node, path, methodName);
+                for (ExpressionTree arg : node.getArguments()) {
+                    scanBranches(new TreePath(path, arg));
                 }
+                return null;
             }
 
             // Scan remaining arguments normally
@@ -506,11 +497,57 @@ public final class FlowMethodAnalyzer {
             return null;
         }
 
+        /** Scans an argument in which lambdas with a Flow as their first parameter run on that and not on the outer one. */
+        private void scanBranches(TreePath arg) {
+            if (arg.getLeaf() instanceof LambdaExpressionTree lambda) {
+                Element branchFlow = lambda.getParameters().isEmpty() ? null
+                    : trees.getElement(new TreePath(arg, lambda.getParameters().getFirst()));
+                Set<Element> savedOuter = new HashSet<>(outerFlowsInFork);
+                outerFlowsInFork.addAll(activeFlows);
+                if (branchFlow != null) {
+                    activeFlows.push(branchFlow);
+                }
+                try {
+                    scan(arg, null);
+                } finally {
+                    if (branchFlow != null) {
+                        activeFlows.pop();
+                    }
+                    outerFlowsInFork.clear();
+                    outerFlowsInFork.addAll(savedOuter);
+                }
+            } else if (arg.getLeaf() instanceof MethodInvocationTree call
+                && trees.getElement(arg) instanceof ExecutableElement exec && exec.getSimpleName().contentEquals("of")) { // List.of(...)
+                for (ExpressionTree element : call.getArguments()) {
+                    scanBranches(new TreePath(arg, element));
+                }
+            } else {
+                scan(arg, null);
+            }
+        }
+
+        /** Items must come in the same order each time the method runs. */
+        private void checkItems(MethodInvocationTree node, TreePath path, String methodName) {
+            if (stepDepth > 0 || !methodName.endsWith("Parallel") || node.getArguments().size() < 2) {
+                return;
+            }
+            TreePath items = new TreePath(path, node.getArguments().get(1));
+            String reason = DeterminismRules.unorderedCollectionReason(trees, items);
+            if (reason != null) {
+                diagnostics.report(
+                    VardeRule.NON_DETERMINISM,
+                    path,
+                    "flow." + methodName + "(...) over an unordered collection (" + reason + ") gives the items other places on replay.",
+                    "Use a List, LinkedHashSet or TreeSet, or sort the items first."
+                );
+            }
+        }
+
         private void recordWorkflowMetadata(MethodInvocationTree node, TreePath path, String methodName) {
             if (target.entry() == null) {
                 return;
             }
-            if (methodName.equals("step") || methodName.equals("transact")) {
+            if (STEP_METHODS.contains(methodName)) {
                 TypeMirror ret = trees.getTypeMirror(path);
                 if (ret != null && ret.getKind() != TypeKind.VOID && !vardeTypes.isSameType(ret, "java.lang.Void")) {
                     target.entry().addStepResultType(ret);
@@ -559,6 +596,16 @@ public final class FlowMethodAnalyzer {
                     }
                 }
             }
+        }
+
+        /** Whether the type is a list of a class, for which {@code stepList} is the shorter way. */
+        private boolean isList(DeclaredType type) {
+            return type.asElement() instanceof TypeElement te && te.getQualifiedName().contentEquals("java.util.List")
+                && type.getTypeArguments().getFirst() instanceof DeclaredType element && element.getTypeArguments().isEmpty();
+        }
+
+        private String elementOf(DeclaredType list) {
+            return simpleNameOf(list.getTypeArguments().getFirst());
         }
 
         private boolean hasTypeRefParameter(ExecutableElement exec) {

@@ -106,6 +106,14 @@ val greeting = workflow(Greeting::class) {
 returns nothing.
 `java { ... }` gives the Java `Workflow.Builder`. See [workflows](workflows.md).
 
+A [plain method](workflows.md#workflows-as-plain-methods) uses `Flow` as in Java. `stepOf` and `transactOf` take the type of the
+result from the type argument, so a list or a map needs no `TypeRef`:
+
+```kotlin
+val lines = flow.stepOf<List<Line>>("lines") { orders.lines(order.id) }
+val labels = flow.mapParallel("line", lines, 4) { branch, line -> branch.stepOf<Label>("label") { printer.label(line) } }
+```
+
 ## Testing
 
 `VardeExtension` and `VardeTester` work as in Java. A JUnit extension in Kotlin is a `@JvmField`:

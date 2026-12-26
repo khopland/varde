@@ -7,6 +7,12 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-workflow`, `varde-kotlin`: plain-method workflows can do what so far only the builder could. `Flow.race` gives the result
+  of the first branch to end, `Flow.mapParallel` and `forEachParallel` run a branch for each item with a limit on how many at once,
+  and `Flow.joinAll` waits for several forks. `Flow.stepList("lines", Line.class, ...)` and `transactList` need no `TypeRef`, and
+  Kotlin has `flow.stepOf<List<Line>>("lines") { ... }`. The guide [compares the two styles](docs/workflows.md#the-two-styles-side-by-side).
+- `varde-workflow`: `WorkflowAdmin.retryFromFailure` tries all the steps again that made a plain method fail together, not only the
+  first, when their exceptions are suppressed ones of what the method threw.
 - `varde-junit`, `varde-workflow`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes) and
   [workflows](docs/workflows.md#crashes-and-failing-steps).
   - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and

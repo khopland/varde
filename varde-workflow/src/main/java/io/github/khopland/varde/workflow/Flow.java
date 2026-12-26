@@ -6,6 +6,10 @@ import io.github.khopland.varde.TypeRef;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,6 +62,18 @@ public interface Flow {
         T run(Flow flow) throws Exception;
     }
 
+    /** What to do for one of several items, on a flow of its own. */
+    @FunctionalInterface
+    interface ItemBranch<E extends @Nullable Object, T extends @Nullable Object> {
+        T run(Flow flow, E item) throws Exception;
+    }
+
+    /** {@link ItemBranch} that gives nothing. */
+    @FunctionalInterface
+    interface ItemAction<E extends @Nullable Object> {
+        void run(Flow flow, E item) throws Exception;
+    }
+
     /** Something that goes on beside the method: a branch or a child. */
     interface Fork<T extends @Nullable Object> {
 
@@ -74,8 +90,8 @@ public interface Flow {
      * Runs code and records what it returns. If a node dies meanwhile the code runs again, so it runs at least once: give
      * {@link #idempotencyKey()} to what must not repeat.
      *
-     * <p>The class of the result is recorded with it. For a result with type parameters, such as a list, say the type with
-     * {@link #step(String, TypeRef, Code)}.
+     * <p>The class of the result is recorded with it. Use {@link #stepList} for a list, and
+     * {@link #step(String, TypeRef, Code)} for another result with type parameters.
      *
      * @throws StepFailedException if the code has failed and is not to be tried again. Catch it to go on in another way
      */
@@ -102,6 +118,19 @@ public interface Flow {
 
     <T> T step(String name, StepOptions options, TypeRef<T> type, Code<T> code);
 
+    /**
+     * A step that gives a list: {@code flow.stepList("lines", Line.class, () -> ...)}. It records the same as
+     * {@code flow.step("lines", new TypeRef<List<Line>>() {}, () -> ...)}, so one can take the place of the other.
+     */
+    default <E> List<E> stepList(String name, Class<E> elementType, Code<List<E>> code) {
+        return stepList(name, StepOptions.defaults(), elementType, code);
+    }
+
+    @SuppressWarnings("unchecked") // the type is that of a List<E>
+    default <E> List<E> stepList(String name, StepOptions options, Class<E> elementType, Code<List<E>> code) {
+        return step(name, options, (TypeRef<List<E>>) TypeRef.listOf(elementType), code);
+    }
+
     /** Runs SQL in the transaction that records the step, so that it takes effect exactly once. */
     default <T extends @Nullable Object> T transact(String name, TxCode<T> code) {
         return transact(name, StepOptions.defaults(), code);
@@ -121,6 +150,16 @@ public interface Flow {
     void transactVoid(String name, StepOptions options, TxAction code);
 
     <T> T transact(String name, StepOptions options, TypeRef<T> type, TxCode<T> code);
+
+    /** {@link #stepList} for SQL. */
+    default <E> List<E> transactList(String name, Class<E> elementType, TxCode<List<E>> code) {
+        return transactList(name, StepOptions.defaults(), elementType, code);
+    }
+
+    @SuppressWarnings("unchecked") // the type is that of a List<E>
+    default <E> List<E> transactList(String name, StepOptions options, Class<E> elementType, TxCode<List<E>> code) {
+        return transact(name, options, (TypeRef<List<E>>) TypeRef.listOf(elementType), code);
+    }
 
     /**
      * Says how to undo the step or child just before this. If the run fails or is cancelled, what it has done is undone, the
@@ -172,6 +211,97 @@ public interface Flow {
      * it gets. The method does not end before its branches have, and fails if one that it did not join has failed.
      */
     <T extends @Nullable Object> Fork<T> fork(String name, Branch<T> branch);
+
+    /**
+     * Joins all of these and returns what they give, in the same order. If some have failed, it throws what the first of them
+     * threw, with those of the others as suppressed exceptions, when all have ended.
+     */
+    default <T extends @Nullable Object> List<T> joinAll(Collection<? extends Fork<? extends T>> forks) {
+        List<T> results = new ArrayList<>();
+        RuntimeException failure = null;
+        for (Fork<? extends T> fork : forks) {
+            try {
+                results.add(fork.join());
+            } catch (RuntimeException e) {
+                failure = Strand.together(failure, e);
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return Collections.unmodifiableList(results);
+    }
+
+    /**
+     * Runs branches at the same time, and returns what the first one gives that ends. If it throws, this throws the same. The
+     * others are interrupted; what they have done stays, and is undone only if the run fails later.
+     *
+     * <pre>{@code
+     * String answer = flow.race("answer",
+     *     branch -> branch.await("reply", Reply.class).text(),
+     *     branch -> {
+     *         branch.sleep(Duration.ofHours(1));
+     *         return "none";
+     *     });
+     * }</pre>
+     *
+     * <p>The run records which branch it was before it does anything more, and keeps to that. A branch that sleeps can't cut
+     * a step short that runs in another: give that step a {@link StepOptions#timeout}.
+     */
+    <T extends @Nullable Object> T race(String name, List<? extends Branch<? extends T>> branches);
+
+    default <T extends @Nullable Object> T race(String name, Branch<? extends T> one, Branch<? extends T> two) {
+        return race(name, List.<Branch<? extends T>>of(one, two));
+    }
+
+    default <T extends @Nullable Object> T race(
+        String name, Branch<? extends T> one, Branch<? extends T> two, Branch<? extends T> three
+    ) {
+        return race(name, List.<Branch<? extends T>>of(one, two, three));
+    }
+
+    /**
+     * Runs a branch for each item, and returns what they give in the order of the items. No more than {@code atOnce} have
+     * begun and not ended at any time, and one that waits for a signal counts too. Each time the method runs it must have the
+     * same items in the same order, so take them from the input or a step.
+     *
+     * <pre>{@code
+     * List<Label> labels = flow.mapParallel("line", order.lines(), 4, (branch, line) -> {
+     *     branch.step("reserve", () -> stock.reserve(line));
+     *     return branch.step("label", () -> printer.label(line));
+     * });
+     * }</pre>
+     *
+     * <p>When a branch throws, no other begins. This then throws the same when those that had begun have ended.
+     */
+    <E extends @Nullable Object, T extends @Nullable Object> List<T> mapParallel(
+        String name, Collection<? extends E> items, int atOnce, ItemBranch<? super E, ? extends T> code
+    );
+
+    /** {@link #mapParallel(String, Collection, int, ItemBranch)} where branches that only wait hold no others back. */
+    <E extends @Nullable Object, T extends @Nullable Object> List<T> mapParallel(
+        String name, Collection<? extends E> items, ItemBranch<? super E, ? extends T> code
+    );
+
+    /** {@link #mapParallel(String, Collection, int, ItemBranch)} for branches that give nothing. */
+    default <E extends @Nullable Object> void forEachParallel(
+        String name, Collection<? extends E> items, int atOnce, ItemAction<? super E> code
+    ) {
+        List<?> _ = this.<E, @Nullable Object>mapParallel(name, items, atOnce, (flow, item) -> {
+            code.run(flow, item);
+            return null;
+        });
+    }
+
+    /** {@link #mapParallel(String, Collection, ItemBranch)} for branches that give nothing. */
+    default <E extends @Nullable Object> void forEachParallel(
+        String name, Collection<? extends E> items, ItemAction<? super E> code
+    ) {
+        List<?> _ = this.<E, @Nullable Object>mapParallel(name, items, (flow, item) -> {
+            code.run(flow, item);
+            return null;
+        });
+    }
 
     /**
      * Starts a run of another workflow and waits for its result.

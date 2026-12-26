@@ -235,6 +235,8 @@ final class TimeTravelFork {
             }
         }
 
+        selected = new ArrayList<>(Journal.reopened(all, selected));
+
         // Check compensated steps that fall inside the kept prefix
         List<String> keptCompensated = keptStepPaths.stream().filter(compensatedSteps::contains).toList();
         if (!keptCompensated.isEmpty()) {
@@ -306,7 +308,7 @@ final class TimeTravelFork {
                 }
                 Stored patched = toValidatedStored("step '" + stepPath + "'", pv, orig.value(), null, values);
                 Entry replacement = new Entry(orig.path(), orig.kind(), StepStatus.OK, orig.at(),
-                    orig.durationMs(), orig.name(), patched, null);
+                    orig.durationMs(), orig.name(), patched, orig.kind() == EventKind.PARALLEL ? orig.ref() : null);
                 int existingIdx = indexOfPath(selected, stepPath);
                 if (existingIdx >= 0) {
                     selected.set(existingIdx, replacement);

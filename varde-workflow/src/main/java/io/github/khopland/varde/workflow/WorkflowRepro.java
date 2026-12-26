@@ -198,7 +198,7 @@ public final class WorkflowRepro<I, O> {
 
         List<Entry> allEntries = wf.journal().stream().map(WorkflowRepro::toEntry).toList();
         Instant initialClock = resolveInitialClock(bundle, allEntries);
-        List<Entry> kept = selectEntries(allEntries);
+        List<Entry> kept = new ArrayList<>(Journal.reopened(allEntries, selectEntries(allEntries)));
         kept = applyStepOverrides(kept, values);
 
         RunRow run = new RunRow(wf.runId(), wf.workflowName(), wf.businessKey(), wf.parentRunId(), wf.parentWorkflow(),

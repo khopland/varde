@@ -172,6 +172,8 @@ class BreakpointTest {
                         breakpoint.setSuspendPolicy(EventRequest.SUSPEND_ALL);
                         breakpoint.enable();
                     } else if (event instanceof BreakpointEvent) {
+                        // The thread that copies the output can be behind
+                        await(() -> output.stream().anyMatch(l -> l.contains("is being debugged")));
                         assertThat(output).as("one line says so").filteredOn(l -> l.contains("is being debugged")).hasSize(1);
                         stopped = events;
                         return task;

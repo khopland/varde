@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,8 +29,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
@@ -54,6 +58,10 @@ final class Strand<I> implements Flow {
         R run(String path, String source);
     }
 
+    /** What the entry of a race refers to, so that it is not taken for that of a {@link #fork}. */
+    static final String RACE = "race";
+    /** The same for branches that each have an item. The number of items follows. */
+    static final String ITEMS = "items:";
     private static final TypeRef<Object> UNTYPED = TypeRef.of(Object.class);
     private static final StackWalker STACK = StackWalker.getInstance();
 
@@ -170,16 +178,24 @@ final class Strand<I> implements Flow {
         }
     }
 
-    /** Makes the next call of the method, which must be the next one that the run has recorded if there is one. */
     private <R extends @Nullable Object> R call(String name, EventKind what, Op<R> op) {
+        return call(name, what, null, op);
+    }
+
+    /**
+     * Makes the next call of the method, which must be the next one that the run has recorded if there is one. {@code branches}
+     * is {@link #RACE} or {@link #ITEMS} for those.
+     */
+    private <R extends @Nullable Object> R call(String name, EventKind what, @Nullable String branches, Op<R> op) {
         enter();
         String called = numbered(name);
         String line = line();
         return inside(() -> {
             if (!skipPatches()) {
                 Entry expected = recorded.get(next);
-                if (!expected.path().equals(called) || !same(expected.kind(), what)) {
-                    throw changed(expected, "now does " + describe(called, what), line);
+                if (!expected.path().equals(called) || !same(expected.kind(), what)
+                        || (what == EventKind.PARALLEL && !Objects.equals(expected.ref(), branches))) {
+                    throw changed(expected, "now does " + describe(called, what, branches), line);
                 }
                 next++;
             }
@@ -235,7 +251,7 @@ final class Strand<I> implements Flow {
             b.comparison("previous step", "Recorded in journal", prevDesc, "Executed by current code", prevDesc);
         }
         b.comparison("next call",
-            "Recorded in journal", describe(expected.path(), expected.kind()) + " at " + was,
+            "Recorded in journal", describe(expected.path(), expected.kind(), expected.ref()) + " at " + was,
             "Executed by current code", instead + (line == null ? "" : " at " + line));
         return new CodeChangedException(expected.path(), b
             .note("Code between steps re-executes on every replay and must make the same calls. "
@@ -252,13 +268,14 @@ final class Strand<I> implements Flow {
             + ", key \"" + activation.row.key + "\"";
     }
 
-    private static String describe(String path, EventKind kind) {
+    private static String describe(String path, EventKind kind, @Nullable String branches) {
         return switch (kind) {
             case STEP, TRANSACT -> "step";
             case TIMER -> "sleep";
             case SIGNAL, WAIT_ANY -> "await";
             case CHILD_START -> "child";
-            case PARALLEL -> "fork";
+            case PARALLEL -> branches == null ? "fork" : branches.equals(RACE) ? "race"
+                : "loop over " + branches.substring(ITEMS.length()) + " items";
             case PUSH -> "push";
             case STATE -> "publish";
             default -> kind.name();
@@ -368,7 +385,7 @@ final class Strand<I> implements Flow {
                 .comparison("return type", "returned", value.getClass().getName(), "declared", "(erased — no TypeRef)")
                 .note("Java erases generic type parameters at runtime, so Varde cannot deserialize the journaled result "
                     + "back into the right element types without a TypeRef.")
-                .fix("Pass a TypeRef to flow.step(...) or flow.transact(...)",
+                .fix("Use flow.stepList(...) or flow.transactList(...) for a list, or pass a TypeRef",
                     "flow.step(\"" + step + "\", new TypeRef<" + simple + ">() {}, () -> ...)", "java")
                 .doc("docs/workflows.md#workflows-as-plain-methods")
                 .build());
@@ -542,17 +559,39 @@ final class Strand<I> implements Flow {
             Outcome<T> how = inside(outcome::join);
             joined = true;
             passed(strand.now);
-            return switch (how) {
-                case Done<T>(T value) -> value;
-                case Halted<T>(Halt other) -> {
-                    halt = other;
-                    throw other;
-                }
-                case Thrown<T>(RuntimeException e) -> throw e;
-                case Thrown<T>(Error e) -> throw e;
-                case Thrown<T>(Throwable e) -> throw new CompletionException(e);
-            };
+            return result(how);
         }
+    }
+
+    /** What a branch gives to the method that waits for it. */
+    private <T extends @Nullable Object> T result(Outcome<? extends T> how) {
+        return switch (how) {
+            case Done<? extends T> done -> done.value();
+            case Halted<? extends T> halted -> {
+                halt = halted.halt();
+                throw halted.halt();
+            }
+            case Thrown<? extends T> thrown -> throw unchecked(thrown.cause());
+        };
+    }
+
+    private static RuntimeException unchecked(Throwable cause) {
+        return switch (cause) {
+            case RuntimeException e -> e;
+            case Error e -> throw e;
+            default -> new CompletionException(cause);
+        };
+    }
+
+    /** The first failure of several, which has the others as suppressed. */
+    static RuntimeException together(@Nullable RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        if (!first.equals(next)) { // a fork that is joined again throws the same
+            first.addSuppressed(next);
+        }
+        return first;
     }
 
     private record ChildFork<T extends @Nullable Object>(Supplier<T> result) implements Fork<T> {
@@ -580,6 +619,242 @@ final class Strand<I> implements Flow {
             fork.start(branch);
             return fork;
         });
+    }
+
+    /**
+     * The entry of branches that end together. It is pending until they have, and then has the number of the branch that won,
+     * or of the items that had begun. It keeps its place and its time, which is when the branches began.
+     */
+    private Entry opened(String at, String line, String branches) {
+        Entry entry = activation.row.journal().get(at);
+        if (entry == null) {
+            if (activation.looking()) {
+                throw activation.waiting(at);
+            }
+            entry = new Entry(at, EventKind.PARALLEL, StepStatus.PENDING, activation.now(), 0, line, null, branches);
+            activation.stage(entry);
+        }
+        return entry;
+    }
+
+    private void ended(Entry entry, int number) {
+        activation.stage(entry.with(StepStatus.OK, Stored.text(String.valueOf(number)), entry.ref()));
+    }
+
+    private Strand<I> branch(Entry entry, String prefix) {
+        return new Strand<>(activation, prefix, new Scope(scope), entry.at().truncatedTo(ChronoUnit.MILLIS));
+    }
+
+    @Override
+    public <T extends @Nullable Object> T race(String name, List<? extends Branch<? extends T>> branches) {
+        List<Branch<? extends T>> all = List.copyOf(branches);
+        Checks.that(all.size() > 1, "A race needs at least two branches");
+        return this.<T>call(name, EventKind.PARALLEL, RACE, (at, line) -> {
+            Entry entry = opened(at, line, RACE);
+            List<Strand<I>> strands = new ArrayList<>();
+            for (int i = 0; i < all.size(); i++) {
+                strands.add(branch(entry, at + "/" + i + "/"));
+            }
+            if (!entry.isDone()) {
+                return first(at, entry, all, strands);
+            }
+            int won = Integer.parseInt(entry.text());
+            if (won >= all.size()) {
+                throw changed(entry, "now has only " + all.size() + " branches, and branch " + won + " had won", line);
+            }
+            if (activation.undoing()) { // the others have nothing to give, but steps to undo
+                for (int i = 0; i < all.size(); i++) {
+                    if (i != won && strands.get(i).follow(all.get(i)) instanceof Thrown<?>(Error e)) {
+                        throw e;
+                    }
+                }
+            }
+            Outcome<? extends T> outcome = strands.get(won).follow(all.get(won));
+            passed(strands.get(won).now);
+            return this.<T>result(outcome);
+        });
+    }
+
+    /** Runs the branches of a race to where one of them has ended, and records which. */
+    private <T extends @Nullable Object> T first(
+        String at, Entry entry, List<Branch<? extends T>> branches, List<Strand<I>> strands
+    ) {
+        AtomicInteger first = new AtomicInteger(-1);
+        List<CompletableFuture<Outcome<? extends T>>> running = new ArrayList<>();
+        for (int i = 0; i < branches.size(); i++) {
+            int number = i;
+            Strand<I> strand = strands.get(i);
+            CompletableFuture<Outcome<? extends T>> outcome = new CompletableFuture<>();
+            running.add(outcome);
+            activation.beside(() -> {
+                Outcome<? extends T> how = strand.follow(branches.get(number));
+                if (hasEnded(how) && !activation.looking() && first.compareAndSet(-1, number)) {
+                    strands.stream().filter(other -> !other.equals(strand)).forEach(other -> other.scope.stop());
+                }
+                outcome.complete(how);
+            }, t -> outcome.complete(new Halted<>(activation.lost(strand.scope, t))));
+        }
+        List<Outcome<? extends T>> outcomes = new ArrayList<>();
+        running.forEach(outcome -> outcomes.add(outcome.join()));
+        stopIfOver();
+        int won = first.get();
+        if (won < 0) {
+            goOnLater(outcomes);
+            throw activation.waiting(at); // only looking, and the run had not recorded who won
+        }
+        ended(entry, won);
+        passed(strands.get(won).now);
+        return this.<T>result(outcomes.get(won));
+    }
+
+    /** Whether a branch has said what it gives. An {@link Error} doesn't count: the code or the node is broken. */
+    private static boolean hasEnded(Outcome<?> outcome) {
+        return outcome instanceof Done<?> || (outcome instanceof Thrown<?>(Throwable t) && !(t instanceof Error));
+    }
+
+    private void stopIfOver() {
+        Halt end = activation.ended(scope);
+        if (end != null) {
+            throw end;
+        }
+    }
+
+    /** Leaves the method if one of these is broken, or else if one must wait. */
+    private static void goOnLater(List<? extends Outcome<?>> outcomes) {
+        for (Outcome<?> outcome : outcomes) {
+            if (outcome instanceof Thrown<?>(Error e)) {
+                throw e;
+            }
+        }
+        for (Outcome<?> outcome : outcomes) {
+            if (outcome instanceof Halted<?>(Halt other)) {
+                throw other;
+            }
+        }
+    }
+
+    @Override
+    public <E extends @Nullable Object, T extends @Nullable Object> List<T> mapParallel(
+        String name, Collection<? extends E> items, int atOnce, ItemBranch<? super E, ? extends T> code
+    ) {
+        Checks.atLeast(1, atOnce, "atOnce");
+        return each(name, items, atOnce, code);
+    }
+
+    @Override
+    public <E extends @Nullable Object, T extends @Nullable Object> List<T> mapParallel(
+        String name, Collection<? extends E> items, ItemBranch<? super E, ? extends T> code
+    ) {
+        return each(name, items, 0, code);
+    }
+
+    /** {@code atOnce} is 0 if there is no limit. */
+    private <E extends @Nullable Object, T extends @Nullable Object> List<T> each(
+        String name, Collection<? extends E> items, int atOnce, ItemBranch<? super E, ? extends T> code
+    ) {
+        Objects.requireNonNull(code, "code");
+        List<E> all = new ArrayList<>(items);
+        String branches = ITEMS + all.size();
+        return this.<List<T>>call(name, EventKind.PARALLEL, branches, (at, line) -> {
+            Entry entry = opened(at, line, branches);
+            boolean done = entry.isDone();
+            Loop<T> loop = new Loop<>(done ? Integer.parseInt(entry.text()) : all.size(), atOnce, !done, i -> {
+                Strand<I> strand = branch(entry, at + "[" + i + "]/");
+                Outcome<? extends T> outcome = strand.follow(flow -> code.run(flow, all.get(i)));
+                return new Ended<>(strand, outcome);
+            });
+            loop.run();
+            stopIfOver();
+            List<Outcome<? extends T>> outcomes = loop.ended.stream().<Outcome<? extends T>>map(Ended::outcome).toList();
+            goOnLater(outcomes);
+            if (!done) {
+                if (activation.looking()) {
+                    throw activation.waiting(at);
+                }
+                ended(entry, outcomes.size());
+            }
+            loop.ended.forEach(ended -> passed(ended.strand().now()));
+            RuntimeException failure = null;
+            List<T> results = new ArrayList<>();
+            for (Outcome<? extends T> outcome : outcomes) {
+                if (outcome instanceof Thrown<? extends T> thrown) {
+                    failure = together(failure, unchecked(thrown.cause()));
+                } else {
+                    results.add(this.<T>result(outcome));
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+            return Collections.unmodifiableList(results);
+        });
+    }
+
+    private record Ended<T extends @Nullable Object>(Flow strand, Outcome<? extends T> outcome) {}
+
+    /** Runs the branches of the first {@code count} items, in their order, on threads that take the next when one has ended. */
+    private final class Loop<T extends @Nullable Object> {
+        private final int count;
+        private final int atOnce;
+        /** Whether no other begins when one has failed. */
+        private final boolean stops;
+        private final IntFunction<Ended<T>> branch;
+        /** One for each item that has begun, when {@link #run} has returned. */
+        final List<Ended<T>> ended = new ArrayList<>();
+        private final Map<Integer, Ended<T>> results = new ConcurrentHashMap<>();
+        private int next;
+        private boolean failed;
+
+        Loop(int count, int atOnce, boolean stops, IntFunction<Ended<T>> branch) {
+            this.count = count;
+            this.atOnce = atOnce;
+            this.stops = stops;
+            this.branch = branch;
+        }
+
+        /** The item that begins now, or -1. */
+        private synchronized int begin() {
+            return next < count && !(stops && failed) ? next++ : -1;
+        }
+
+        private synchronized void fail() {
+            failed = true;
+        }
+
+        void run() {
+            int threads = Math.min(count, atOnce > 0 ? atOnce : activation.stepConcurrency());
+            List<CompletableFuture<@Nullable Halt>> running = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                CompletableFuture<@Nullable Halt> thread = new CompletableFuture<>();
+                running.add(thread);
+                activation.beside(() -> {
+                    work();
+                    thread.complete(null);
+                }, t -> thread.complete(activation.lost(scope, t)));
+            }
+            for (CompletableFuture<@Nullable Halt> thread : running) {
+                Halt lost = thread.join();
+                if (lost != null) {
+                    throw lost;
+                }
+            }
+            for (int i = 0; i < next; i++) {
+                ended.add(Objects.requireNonNull(results.get(i)));
+            }
+        }
+
+        private void work() {
+            for (int i = begin(); i >= 0; i = begin()) {
+                Ended<T> how = branch.apply(i);
+                results.put(i, how);
+                if (how.outcome() instanceof Thrown<?>) {
+                    fail();
+                }
+                if (activation.ended(scope) != null || (atOnce > 0 && how.outcome() instanceof Halted<?>)) {
+                    return; // one that waits has begun and not ended
+                }
+            }
+        }
     }
 
     @Override

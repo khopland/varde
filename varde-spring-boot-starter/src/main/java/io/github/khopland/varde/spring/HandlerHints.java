@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.workflow.Flow;
 
 import org.jspecify.annotations.Nullable;
@@ -64,11 +65,26 @@ final class HandlerHints implements BeanRegistrationAotProcessor {
         if (!AnnotationUtils.isCandidateClass(type, VardeTask.class)) {
             return new Class<?>[0];
         }
-        return MethodIntrospector.selectMethods(type,
+        Set<Class<?>> payloads = new LinkedHashSet<>();
+        MethodIntrospector.selectMethods(type,
                 (MethodIntrospector.MetadataLookup<VardeTask>) m -> AnnotatedElementUtils.findMergedAnnotation(m, VardeTask.class))
-            .values().stream()
-            .flatMap(task -> Stream.of(payloadsOf(ResolvableType.forClass(task.value()))))
-            .distinct().toArray(Class<?>[]::new);
+            .forEach((method, task) -> {
+                if (task.value() != VardeTask.NoSpec.class) {
+                    for (Class<?> payload : payloadsOf(ResolvableType.forClass(task.value()))) {
+                        payloads.add(payload);
+                    }
+                    return;
+                }
+                for (int i = 0; i < method.getParameterCount(); i++) {
+                    ResolvableType param = ResolvableType.forMethodParameter(method, i);
+                    if (Task.class.isAssignableFrom(method.getParameterTypes()[i])) {
+                        collect(param.as(Task.class).getGeneric(0), payloads);
+                    } else {
+                        collect(param, payloads);
+                    }
+                }
+            });
+        return payloads.toArray(Class<?>[]::new);
     }
 
     /** What the {@link VardeTask} and {@link VardeWorkflow} methods of a bean take and return. */

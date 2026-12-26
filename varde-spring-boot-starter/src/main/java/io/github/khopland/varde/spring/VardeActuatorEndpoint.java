@@ -3,11 +3,14 @@ package io.github.khopland.varde.spring;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeHealth;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.actuate.endpoint.SecurityContext;
@@ -24,33 +27,73 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
 @Endpoint(id = "varde")
 public class VardeActuatorEndpoint {
 
+    /** Optional section contributed to {@link #overview()} by companion modules (UI, feeds, workflows, schedules). */
+    interface ActuatorSection {
+        String key();
+
+        @Nullable Object read();
+    }
+
+    /** Aggregated queue counts summed across all topic snapshots (computed in memory, no extra SQL). */
+    public record QueueTotals(long ready, long active, long scheduled, long suspended, long deadLetters) {}
+
     private final Varde varde;
     private final VardeAdmin admin;
+    private final List<ActuatorSection> sections;
 
     public VardeActuatorEndpoint(Varde varde) {
+        this(varde, VardeAdminProperties.DEFAULT_QUERY_TIMEOUT, List.of());
+    }
+
+    VardeActuatorEndpoint(Varde varde, Duration queryTimeout, List<ActuatorSection> sections) {
         this.varde = Objects.requireNonNull(varde, "varde");
-        this.admin = varde.admin();
+        this.admin = Objects.requireNonNull(queryTimeout, "queryTimeout").isZero()
+            ? varde.admin()
+            : varde.admin().withQueryTimeout(queryTimeout);
+        this.sections = List.copyOf(sections);
     }
 
     @ReadOperation
     public Map<String, Object> overview() {
+        VardeHealth health = varde.health();
+        List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("health", varde.health());
+        out.put("schema", varde.schema());
+        out.put("mode", health.producerOnly() ? "producer-only" : "worker");
+        out.put("health", health);
+        out.put("totals", sumTotals(snapshots));
         out.put("topics", admin.cluster().topics());
         out.put("nodes", admin.cluster().nodes());
-        out.put("snapshots", admin.cluster().queueSnapshots());
+        out.put("snapshots", snapshots);
         out.put("rateLimits", admin.cluster().rateLimits());
         out.put("concurrencies", admin.cluster().concurrencies());
+        for (ActuatorSection section : sections) {
+            Object value = section.read();
+            if (value != null) {
+                out.put(section.key(), value);
+            }
+        }
         return out;
     }
 
     @ReadOperation
-    public Map<String, Object> topic(@Selector String topic) {
+    public @Nullable Map<String, Object> topic(@Selector String topic) {
+        VardeAdmin.TopicInfo info = admin.cluster().topics().stream()
+            .filter(t -> t.name().equals(topic))
+            .findFirst()
+            .orElse(null);
+        if (info == null) {
+            return null;
+        }
+        TopicAdmin topicAdmin = admin.topic(topic);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("topic", topic);
-        out.put("stats", admin.topic(topic).stats());
-        out.put("deadLetters", admin.topic(topic).deadLetters(50));
-        out.put("activeTasks", admin.topic(topic).activeTasks(50));
+        out.put("info", info);
+        out.put("stats", topicAdmin.stats());
+        out.put("deadLetters", topicAdmin.deadLetters(50));
+        out.put("activeTasks", topicAdmin.activeTasks(50));
+        topicAdmin.rateLimit().ifPresent(limit -> out.put("rateLimit", limit));
+        topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
         return out;
     }
 
@@ -101,6 +144,22 @@ public class VardeActuatorEndpoint {
     @DeleteOperation
     public Map<String, Boolean> clearRateLimit(@Selector String topic, SecurityContext security) {
         return Map.of("cleared", caller(security).topic(topic).clearRateLimit());
+    }
+
+    private static QueueTotals sumTotals(List<VardeAdmin.TopicQueueSnapshot> snapshots) {
+        long ready = 0;
+        long active = 0;
+        long scheduled = 0;
+        long suspended = 0;
+        long deadLetters = 0;
+        for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
+            ready += s.ready();
+            active += s.active();
+            scheduled += s.scheduled();
+            suspended += s.suspended();
+            deadLetters += s.deadLetter();
+        }
+        return new QueueTotals(ready, active, scheduled, suspended, deadLetters);
     }
 
     /** The admin API for whoever sent the request, whose name goes into its history if they are signed in. */

@@ -79,6 +79,19 @@ public record TaskDraft<T>(
         return new Builder<>(desc.name(), desc.payloadType(), identifier);
     }
 
+    public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return builder(topic, identifier).payload(payload).build();
+    }
+
+    public static TaskDraft<Void> of(TopicRef<Void> topic, String identifier) {
+        return builder(topic, identifier).build();
+    }
+
+    public static <T> Builder<T> builder(TopicRef<T> topic, String identifier) {
+        Objects.requireNonNull(topic, "topic");
+        return new Builder<>(topic.name(), topic.payloadType(), identifier);
+    }
+
     /** Internal/SPI factory for companion modules ({@code varde-feed}, {@code varde-workflow}). */
     public static <T> TaskDraft<T> ofInternal(
         String topicName,

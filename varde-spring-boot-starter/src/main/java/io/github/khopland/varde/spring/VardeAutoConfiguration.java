@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.time.Duration;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchContextRegistration;
@@ -17,6 +18,8 @@ import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -32,8 +35,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
+import org.springframework.core.io.ResourceLoader;
 import org.springframework.transaction.ConfigurableTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.ClassUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -49,6 +55,12 @@ import tools.jackson.databind.json.JsonMapper;
 @EnableConfigurationProperties(VardeProperties.class)
 @ImportRuntimeHints(VardeRuntimeHints.class)
 public class VardeAutoConfiguration {
+
+    private static final Logger log = LoggerFactory.getLogger(VardeAutoConfiguration.class);
+
+    static final Duration DEVTOOLS_DRAIN_TIMEOUT = Duration.ofSeconds(2);
+    static final Duration DEVTOOLS_HEARTBEAT_INTERVAL = Duration.ofSeconds(2);
+    static final Duration DEVTOOLS_NODE_LEASE = Duration.ofSeconds(6);
 
     /** Lets a push from an after-commit callback commit by itself, whichever transaction manager the callback is from. */
     @Bean
@@ -72,13 +84,15 @@ public class VardeAutoConfiguration {
         return new VardeMethodHandlers();
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean
     public Varde varde(
         BeanFactory beanFactory,
         @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
         ObjectProvider<DataSource> defaultDataSource,
         VardeProperties properties,
+        Environment environment,
+        ResourceLoader resourceLoader,
         @Nullable VardeHeartbeatPool heartbeatPool,
         ObjectProvider<PayloadCodecs> codecProviders,
         ObjectProvider<VardeObserver> observerProviders,
@@ -88,6 +102,14 @@ public class VardeAutoConfiguration {
         ObjectProvider<VardeConfigurer> configurers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
+        boolean devToolsFast = properties.getDevtools().isFastLifecycle()
+            && ClassUtils.isPresent(VardeUiAutoConfiguration.DEVTOOLS_CLASS, resourceLoader.getClassLoader());
+        LifecycleTimings timings = resolveTimings(properties, environment, devToolsFast);
+        if (timings.devToolsApplied()) {
+            log.info("Spring Boot DevTools detected: using fast local lifecycle defaults "
+                    + "(shutdown-drain-timeout={}, node-lease={}, heartbeat-interval={})",
+                timings.shutdownDrainTimeout(), timings.nodeLease(), timings.heartbeatInterval());
+        }
         Varde.Builder builder = Varde.builder(dataSource)
             .migrateSchema(properties.isMigrateSchema())
             .schema(properties.getSchema())
@@ -96,12 +118,12 @@ public class VardeAutoConfiguration {
             .listenUrl(properties.getListenUrl())
             .processingEnabled(!properties.producerOnly())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())
-            .heartbeatInterval(properties.getHeartbeatInterval())
-            .nodeLease(properties.getNodeLease())
+            .heartbeatInterval(timings.heartbeatInterval())
+            .nodeLease(timings.nodeLease())
             .nodeRetention(properties.getNodeRetention())
             .batchRetention(properties.getBatchRetention())
             .adminHistoryRetention(properties.getAdminHistoryRetention())
-            .shutdownDrainTimeout(properties.getShutdownDrainTimeout())
+            .shutdownDrainTimeout(timings.shutdownDrainTimeout())
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
 
@@ -180,6 +202,54 @@ public class VardeAutoConfiguration {
     @ConditionalOnMissingBean
     public VardeLifecycle vardeLifecycle(Varde varde, VardeProperties properties) {
         return new VardeLifecycle(varde, properties.isAutoStart());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public VardeCommitTransaction vardeCommitTransaction(
+        BeanFactory beanFactory,
+        @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
+        ObjectProvider<DataSource> defaultDataSource,
+        VardeProperties properties
+    ) {
+        DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
+        return new VardeCommitTransaction(dataSource);
+    }
+
+    record LifecycleTimings(
+        Duration shutdownDrainTimeout,
+        Duration heartbeatInterval,
+        Duration nodeLease,
+        boolean devToolsApplied
+    ) {}
+
+    static LifecycleTimings resolveTimings(VardeProperties properties, Environment environment, boolean devToolsFast) {
+        if (!devToolsFast) {
+            return new LifecycleTimings(
+                properties.getShutdownDrainTimeout(),
+                properties.getHeartbeatInterval(),
+                properties.getNodeLease(),
+                false
+            );
+        }
+        boolean applied = false;
+        Duration drain = properties.getShutdownDrainTimeout();
+        if (!environment.containsProperty("varde.shutdown-drain-timeout")) {
+            drain = DEVTOOLS_DRAIN_TIMEOUT;
+            applied = true;
+        }
+        Duration heartbeat = properties.getHeartbeatInterval();
+        if (!environment.containsProperty("varde.heartbeat-interval")) {
+            heartbeat = DEVTOOLS_HEARTBEAT_INTERVAL;
+            applied = true;
+        }
+        Duration lease = properties.getNodeLease();
+        if (!environment.containsProperty("varde.node-lease")
+                && DEVTOOLS_NODE_LEASE.compareTo(heartbeat.multipliedBy(2)) >= 0) {
+            lease = DEVTOOLS_NODE_LEASE;
+            applied = true;
+        }
+        return new LifecycleTimings(drain, heartbeat, lease, applied);
     }
 
     @Configuration(proxyBeanMethods = false)

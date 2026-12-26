@@ -358,7 +358,14 @@ the [history](#who-did-what), in the database.
 
 With the Spring starter:
 
-- `/actuator/varde` is an Actuator endpoint with an overview and simple topic actions. Expose it like any other.
+- `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
+  `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui`, `feeds`, `workflows`, and `schedules`
+  sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics), and simple topic actions. Expose
+  it like any other.
+- `/actuator/info` includes a zero-DB-query `varde` section (`version`, `schema`, `mode`, `running`, `healthy`,
+  registered `topics`, and active `modules`), controlled by `management.info.varde.enabled`.
+- When `varde-ui` is enabled, Varde logs a single clickable `Varde UI available at http://...` line on
+  `ApplicationReadyEvent` with the actual bound port.
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
   `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
   reset, complete) and `/varde/admin/flows` when `varde-workflow` runs. It has no security of its own, so cover the path

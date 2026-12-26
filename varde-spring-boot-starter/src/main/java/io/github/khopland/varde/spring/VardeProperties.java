@@ -56,6 +56,7 @@ public class VardeProperties {
     private final Worker worker = new Worker();
     private final Processing processing = new Processing();
     private final Health health = new Health();
+    private final DevTools devtools = new DevTools();
     private final TopicOverride defaults = new TopicOverride();
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
 
@@ -144,6 +145,28 @@ public class VardeProperties {
 
     public Health getHealth() {
         return health;
+    }
+
+    public DevTools getDevtools() {
+        return devtools;
+    }
+
+    /** Local development defaults applied when Spring Boot DevTools is on the classpath. */
+    public static final class DevTools {
+        /**
+         * Whether to use shorter local lifecycle timings ({@code shutdown-drain-timeout=2s},
+         * {@code heartbeat-interval=2s}, {@code node-lease=6s}) when Spring Boot DevTools is on the
+         * classpath and those properties are not explicitly configured.
+         */
+        private boolean fastLifecycle = true;
+
+        public boolean isFastLifecycle() {
+            return fastLifecycle;
+        }
+
+        public void setFastLifecycle(boolean fastLifecycle) {
+            this.fastLifecycle = fastLifecycle;
+        }
     }
 
     public TopicOverride getDefaults() {

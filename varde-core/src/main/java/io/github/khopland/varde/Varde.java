@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -122,6 +123,51 @@ public interface Varde extends AutoCloseable {
         return topic(topic).coalesce(identifier);
     }
 
+    // -----------------------------------------------------------------------
+    // Typed TopicRef push & cancel shortcuts (TopicScope-aware)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Enqueues a task on {@code topic} with {@link Insertion#APPEND}. Automatically stages onto
+     * the active {@link TopicScope} task when called inside a handler (returning {@code null}).
+     */
+    default <T> @Nullable PushResult push(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return topic(topic).push(identifier, payload);
+    }
+
+    /** Enqueues a payload-less key-only task on {@code topic} with {@link Insertion#APPEND}. */
+    default @Nullable PushResult push(TopicRef<Void> topic, String identifier) {
+        return topic(topic).push(identifier);
+    }
+
+    /** Enqueues a task on {@code topic} with {@link Insertion#REPLACE}. */
+    default <T> @Nullable PushResult replace(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return topic(topic).replace(identifier, payload);
+    }
+
+    /** Enqueues a key-only task on {@code topic} with {@link Insertion#REPLACE}. */
+    default @Nullable PushResult replace(TopicRef<Void> topic, String identifier) {
+        return topic(topic).replace(identifier);
+    }
+
+    /** Enqueues a task on {@code topic} with {@link Insertion#COALESCE}. */
+    default <T> @Nullable PushResult coalesce(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return topic(topic).coalesce(identifier, payload);
+    }
+
+    /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}. */
+    default @Nullable PushResult coalesce(TopicRef<Void> topic, String identifier) {
+        return topic(topic).coalesce(identifier);
+    }
+
+    /**
+     * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
+     * active {@link TransactionBinding} if one exists.
+     */
+    default int cancelPending(TopicRef<?> topic, String identifier) {
+        return cancelPending(Objects.requireNonNull(topic, "topic").name(), identifier);
+    }
+
     /**
      * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
      * active {@link TransactionBinding} if one exists.
@@ -148,6 +194,22 @@ public interface Varde extends AutoCloseable {
         return new Topic<>(this, desc.name(), desc.payloadType());
     }
 
+    /** Returns a lightweight executable producer handle for {@code topic}. */
+    default <T> Topic<T> topic(TopicRef<T> topic) {
+        Objects.requireNonNull(topic, "topic");
+        return new Topic<>(this, topic.name(), topic.payloadType());
+    }
+
+    /** Returns a lightweight executable producer handle for {@code topicName} with {@code payloadType}. */
+    default <T> Topic<T> topic(String topicName, Class<T> payloadType) {
+        return topic(TopicRef.of(topicName, payloadType));
+    }
+
+    /** Returns a lightweight executable producer handle for {@code topicName} with {@code payloadType}. */
+    default <T> Topic<T> topic(String topicName, TypeRef<T> payloadType) {
+        return topic(TopicRef.of(topicName, payloadType));
+    }
+
     /**
      * Returns a pusher bound explicitly to the given JDBC connection (caller commits).
      *
@@ -170,6 +232,11 @@ public interface Varde extends AutoCloseable {
 
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
+
+    /** Names of topics registered on this node (read-only snapshot, no database query). */
+    default Set<String> registeredTopics() {
+        return Set.of();
+    }
 
     // -----------------------------------------------------------------------
     // Pre-start handler registration (frozen on start())
@@ -200,6 +267,25 @@ public interface Varde extends AutoCloseable {
     void registerProducer(Class<? extends TopicSpec<?>> topic, Consumer<TopicOptions.Builder> options);
 
     /**
+     * Registers a non-owning producer-only topic before {@link #start()} (no local worker threads,
+     * skips config drift checks).
+     */
+    default void registerProducer(TopicRef<?> topic) {
+        Objects.requireNonNull(topic, "topic");
+        registerInternal(InternalTopic.producerOnly(topic.name(), topic.payloadType(), null));
+    }
+
+    /**
+     * Registers an owning producer-only topic before {@link #start()} (no local worker threads,
+     * declares and enforces persisted {@link TopicOptions}).
+     */
+    default void registerProducer(TopicRef<?> topic, Consumer<TopicOptions.Builder> options) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(options, "options");
+        registerInternal(new InternalTopic<>(topic.name(), topic.payloadType(), null, options, null, null));
+    }
+
+    /**
      * Internal/SPI hook for companion modules ({@code varde-feed}, {@code varde-workflow}) to register
      * framework-managed topics before {@link #start()}.
      */
@@ -219,6 +305,11 @@ public interface Varde extends AutoCloseable {
         /** Same as {@link Varde#cancelPending(Class, String)}, on this pusher's connection. */
         default int cancelPending(Class<? extends TopicSpec<?>> topic, String identifier) {
             return cancelPending(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), identifier);
+        }
+
+        /** Same as {@link Varde#cancelPending(TopicRef, String)}, on this pusher's connection. */
+        default int cancelPending(TopicRef<?> topic, String identifier) {
+            return cancelPending(Objects.requireNonNull(topic, "topic").name(), identifier);
         }
 
         /** Same as {@link Varde#cancelPending(String, String)}, on this pusher's connection. */
@@ -425,6 +516,23 @@ public interface Varde extends AutoCloseable {
          * in {@link Varde#start()} if {@code topic} was not registered.
          */
         public Builder overrideTopicOptions(
+            TopicRef<?> topic,
+            Consumer<TopicOptions.Builder> override
+        ) {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(override, "override");
+            return overrideTopicOptions(topic.name(), current -> {
+                TopicOptions.Builder b = current.toBuilder();
+                override.accept(b);
+                return b.build();
+            });
+        }
+
+        /**
+         * Applies a post-registration override to {@code topic}'s {@link TopicOptions}. Fails fast
+         * in {@link Varde#start()} if {@code topic} was not registered.
+         */
+        public Builder overrideTopicOptions(
             Class<? extends TopicSpec<?>> topic,
             Consumer<TopicOptions.Builder> override
         ) {
@@ -581,6 +689,21 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** Registers a non-owning producer-only topic using a {@link TopicRef}. */
+        public Builder producerTopic(TopicRef<?> topic) {
+            Objects.requireNonNull(topic, "topic");
+            topics.add(varde -> varde.registerProducer(topic));
+            return this;
+        }
+
+        /** Registers an owning producer-only topic using a {@link TopicRef}. */
+        public Builder producerTopic(TopicRef<?> topic, Consumer<TopicOptions.Builder> options) {
+            Objects.requireNonNull(topic, "topic");
+            Objects.requireNonNull(options, "options");
+            topics.add(varde -> varde.registerProducer(topic, options));
+            return this;
+        }
+
         /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-workflow}). */
         public Builder internalTopic(InternalTopic<?> topic) {
             Objects.requireNonNull(topic, "topic");
@@ -609,6 +732,17 @@ public interface Varde extends AutoCloseable {
                 SpecResolver.topicName(Objects.requireNonNull(topic, "topic")),
                 callback
             );
+        }
+
+        /**
+         * Registers a topic-scoped transactional callback invoked inside Varde's retention purge
+         * transaction when outcomes or expired dead letters of {@code topic} are purged.
+         */
+        public Builder retentionPurgeCallback(
+            TopicRef<?> topic,
+            RetentionPurgeCallback callback
+        ) {
+            return retentionPurgeCallback(Objects.requireNonNull(topic, "topic").name(), callback);
         }
 
         /**

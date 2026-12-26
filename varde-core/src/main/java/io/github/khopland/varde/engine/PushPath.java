@@ -120,7 +120,9 @@ final class PushPath {
         List<TaskDraft<T>> drafts, PushContext origin, @Nullable Long parentBatch, Map<String, String> systemMeta
     ) {
         String topic = drafts.getFirst().topicName();
-        PayloadCodec<T> codec = codec(topic, drafts.getFirst().payloadType());
+        TypeRef<T> payloadType = drafts.getFirst().payloadType();
+        PayloadCodec<T> codec = codec(topic, payloadType);
+        validatePayloadType(topic, payloadType, drafts);
         String metaJson = HeadersJson.encodeNullable(systemMeta);
         List<EncodedPush> items = new ArrayList<>(drafts.size());
         for (TaskDraft<T> draft : drafts) {
@@ -130,6 +132,24 @@ final class PushPath {
             items.add(encode(topic, codec, draft, origin, parentBatch, metaJson));
         }
         return new Prepared(topic, List.copyOf(drafts), items);
+    }
+
+    private <T> void validatePayloadType(String topic, TypeRef<T> draftType, List<TaskDraft<T>> drafts) {
+        var registered = engine.topics.get(topic);
+        if (registered == null || registered.payloadType().equals(draftType)) {
+            return;
+        }
+        if (registered.payloadType().type() instanceof Class<?> regClass
+                && draftType.type() instanceof Class<?> draftClass
+                && regClass.isAssignableFrom(draftClass)) {
+            return;
+        }
+        if (draftType.type().equals(Void.class) && drafts.stream().allMatch(d -> d.payload() == null)) {
+            return;
+        }
+        throw new IllegalArgumentException(
+            "Payload type mismatch for topic '" + topic + "': registered handler expects "
+                + registered.payloadType() + " but push used " + draftType);
     }
 
     private <T> EncodedPush encode(

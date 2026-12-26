@@ -33,26 +33,32 @@ TopicHandlers orderHandlers(OrderService orders) {
 
 ### Methods as handlers
 
-With Spring, a method of a bean can be the handler of a topic. The topic is still a `TopicSpec` interface, which names
-it and gives the type of its payload, so producers push to it as to any other:
+With Spring, a method of a bean can be the handler of a topic — either directly by name (paired with a lightweight
+`TopicRef<T>` constant for type-safe pushing) or via a `TopicSpec` interface:
 
 ```java
-interface SendWelcomeEmail extends TopicSpec<Signup> {}
-
 @Service
 class Emails {
-    @VardeTask(SendWelcomeEmail.class)
+    static final TopicRef<Signup> WELCOME = TopicRef.of("welcome-email", Signup.class);
+
+    @VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)
     @Transactional
     void sendWelcome(Signup signup) { ... }
 }
 
-varde.push(SendWelcomeEmail.class, signup.userId(), signup);
+varde.push(Emails.WELCOME, signup.userId(), signup);
 ```
 
+`@VardeTask(SendWelcomeEmail.class)` with a `TopicSpec` interface works too, and `@VardeName("welcome-email")` can be
+placed on the method instead of `name = "..."`. Varde never derives a topic name silently from a Java method name, so
+renaming a method cannot orphan queued tasks in production.
+
 The method takes the payload, the `Task`, both or neither, and returns nothing, which succeeds, or a `Decision`. What it
-throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. The topic's
-options come from `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than
-the payload's, fails the start. For options in code, batches and pipelines, write a handler class.
+throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. Inline options
+on `@VardeTask` (`ordering`, `laneBlocking`, `concurrency`, `clusterConcurrency`, `batchSize`, `maxConcurrencyPerKey`,
+`maxAttempts`, `replaceable`, `executionTimeout`, `settingsVersion`) override `varde.defaults.*` and are themselves
+overridden by `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than the
+payload's, fails the start. For full options in code, batches and pipelines, write a handler class.
 [`@VardeWorkflow`](workflows.md#workflows-as-plain-methods) does the same for a method with several steps.
 
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
@@ -164,6 +170,19 @@ identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdm
 
 If a commit hook throws, or a follow-up can't be inserted, nothing of the transaction is kept and the attempt has failed,
 just as if the handler had thrown: the topic's `retryPolicy` decides whether and when it runs again.
+
+**Spring JDBC, jOOQ, and JPA commit hooks.** With `varde-spring-boot-starter`, you don't need raw JDBC inside
+`onCommit` — and no database connection is held while the handler itself runs:
+
+- `VardeCommitHooks.jdbcClient(jdbc -> ...)` and `VardeCommitHooks.jdbcTemplate(jdbc -> ...)` adapt Varde's completion
+  connection directly.
+- `VardeJooqCommitHooks.using(dsl, ctx -> ...)` and `VardeJooqCommitHooks.dsl(ctx -> ...)` run jOOQ on the same
+  completion connection (when `org.jooq:jooq` is on the classpath).
+- Inject the auto-configured `VardeCommitTransaction` bean and pass `commitTx.bind(() -> orderRepository.markPaid(...))`
+  so existing Spring JDBC / Spring Data JDBC beans join Varde's completion transaction without acquiring a second pool
+  connection.
+- `VardeJpaCommitHooks.entityManager(emf, em -> ...)` opens a short-lived flush-only Hibernate `EntityManager` on
+  Varde's completion connection (prefer `jdbcClient` or jOOQ on hot paths).
 
 ## Batches
 

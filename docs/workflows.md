@@ -362,6 +362,37 @@ assertThat(run)
     .publishedState(Stage.class, new Stage("VALIDATED"));
 ```
 
+### Crashes and failing steps
+
+Both of these work for plain methods and for the builder. They start one run for each case, and `run` is another number each time:
+
+```java
+workflows.assertSurvivesEveryCrash(OrderFlow.class, run -> new Order("order-" + run),
+    run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
+
+workflows.assertCompensates(OrderFlow.class, run -> new Order("order-" + run),
+    run -> assertThat(payments.chargesFor("order-" + run)).isEmpty());
+```
+
+`assertSurvivesEveryCrash` lets the node die before and after each step and compensation, and at
+[each place that a task has](testing.md#crashes). The run must end with the same status as without a crash.
+
+`assertCompensates` lets step 1 fail for good, then step 2, and so on, those of child workflows too. Each time, what had completed
+must be undone in reverse order, and no compensation may throw. The step fails before its code runs. The `CompensationReport` that
+it returns lists what was undone, and in `kept` the steps that had completed but have no compensation. If your workflow handles a
+failure and completes, that run is only listed.
+
+`WorkflowTester.scenario(...)` has more settings: send the signals that a run waits for in `whenStarted`, set the business key,
+or repeat one case with `only(3)`:
+
+```java
+workflows.scenario(OrderFlow.class, run -> new Order("order-" + run))
+    .whenStarted((handle, run) -> handle.signal(new Approval(true)))
+    .assertCompensates(run -> assertThat(payments.chargesFor("order-" + run)).isEmpty());
+```
+
+`tester.withChaos(...)` works with workflows too; see [chaos](testing.md#chaos).
+
 ### Testing new code against runs in production
 
 Before you deploy a change, check that the runs under way still fit it. Take a snapshot of some of them with

@@ -3,11 +3,13 @@ package io.github.khopland.varde.junit;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
@@ -15,12 +17,14 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.postgresql.ds.PGSimpleDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -454,6 +458,32 @@ class VardeTesterTest {
 
             // Caller-managed pool must still be open after afterEach!
             assertThat(externalPool.isClosed()).isFalse();
+        }
+    }
+    @Test
+    void drainEndsWhereEachLookAtTheDatabaseTakesLong() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase database = EmbeddedVardePostgres.createDatabase()) {
+            PGSimpleDataSource slow = new PGSimpleDataSource() {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    LockSupport.parkNanos(20_000_000); // longer than drain waits between two looks at the workers
+                    return super.getConnection();
+                }
+            };
+            slow.setUrl(database.dataSource().getJdbcUrl());
+            slow.setUser("postgres");
+            List<String> handled = new CopyOnWriteArrayList<>();
+            try (Varde varde = Varde.builder(slow).handler((ExtDsTopic) task -> {
+                handled.add(task.payload());
+                return Decision.success();
+            }).build()) {
+                varde.start();
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    varde.push(ExtDsTopic.class, "k", "slow");
+                    tester.drain(ExtDsTopic.class);
+                    assertThat(handled).containsExactly("slow");
+                }
+            }
         }
     }
 }

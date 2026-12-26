@@ -692,6 +692,11 @@ final class TopicWorker<T> {
                 finish(List.of(task), Decision.retry(injected));
                 return false;
             }
+            Duration later = engine.testHooks.postponed(task);
+            if (later != null) {
+                finish(List.of(task), Decision.later(later));
+                return false;
+            }
             try {
                 VersionedCodec.checkUnversioned(codec, row.contentType());
                 task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;

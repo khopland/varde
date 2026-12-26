@@ -100,6 +100,10 @@ final class ActiveTaskHandle<T> implements Task<T> {
         thread = null;
     }
 
+    synchronized boolean runsHere() {
+        return Thread.currentThread().equals(thread);
+    }
+
     synchronized void interrupt() {
         interrupted = true;
         if (thread != null) {
@@ -342,7 +346,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
         checkMaySave("saveCursor");
         saving.lock();
         try {
+            EngineTestHooks.reached("before saveCursor(\"%s\")", cursor);
             Objects.requireNonNull(committer, "committer").saveCursor(this, cursor);
+            EngineTestHooks.reached("after saveCursor(\"%s\")", cursor);
         } finally {
             saving.unlock();
         }
@@ -381,12 +387,15 @@ final class ActiveTaskHandle<T> implements Task<T> {
             return OnceResults.decode(step, codec, earlier);
         }
         try {
+            EngineTestHooks.reached("before the action of once(\"%s\")", step);
             R result = action.call();
             String encoded = OnceResults.encode(codec, result);
             saving.lock();
             try {
                 checkMaySave("once");
+                EngineTestHooks.reached("after the action of once(\"%s\"), before its result was saved", step);
                 Objects.requireNonNull(committer, "committer").saveOnce(this, results, step, encoded);
+                EngineTestHooks.reached("after the result of once(\"%s\") was saved", step);
             } finally {
                 saving.unlock();
             }

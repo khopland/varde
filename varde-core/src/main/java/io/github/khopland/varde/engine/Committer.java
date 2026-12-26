@@ -308,8 +308,11 @@ final class Committer<T> {
             // What the hooks wrote may break a constraint that Postgres only checks at the end
             throw written[0] && TransientSql.isRefused(e.getCause()) ? OwnFailure.of(Objects.requireNonNull(e.getCause())) : e;
         } catch (EngineTestHooks.LostCommit e) {
-            committed = engine.tx.auto(conn -> engine.tasks.commit(conn, done.stream().map(t -> new Decided(t.row.claim(), -1,
-                "Simulated pre-commit crash for deliverTwice", 0L)).toList(), null, true));
+            if (e.kind == 0) {
+                throw e;
+            }
+            committed = engine.tx.auto(conn -> engine.tasks.commit(conn, done.stream().map(t -> new Decided(t.row.claim(), e.kind,
+                "The test kit simulated a crash before the commit", 0L)).toList(), null, true));
             report(done, Map.of(), start, new VardeException("Completion transaction rolled back"));
             return committed;
         }

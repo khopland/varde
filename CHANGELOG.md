@@ -7,6 +7,20 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-junit`, `varde-workflow`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes) and
+  [workflows](docs/workflows.md#crashes-and-failing-steps).
+  - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
+    commit of the handler, `saveCursor`, `once`, and the calls that you mark with `CrashPoints`. A failure names the place.
+    `WorkflowTester` has the same for workflows, and `VardeTester.crashTest()` has settings.
+  - `WorkflowTester.assertCompensates` lets each step fail in turn, and checks that what had completed is undone in reverse order.
+  - `VardeTester.withChaos` runs a test with duplicate deliveries, lost leases, late starts and JDBC errors. A failure prints the
+    seed that repeats those decisions.
+  - `@VardeTest` puts a proxy around the application's `DataSource` beans to see their statements;
+    `varde.test.observe-data-source=false` turns it off.
+- `varde-workflow`: `WorkflowTester.runToEnd` moves the clock at once when a message that is due waits for a delayed one before it.
+  It used to wait for that in real time.
+- `varde-junit`: `VardeTester.drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
+  without a connection pool.
 - `varde-core`, `varde-ui`, `varde-resilience`: **Ops & Resilience Superpowers (Dead-Letter Grouping, Bulk JSON Patch,
   Rate-Limited Revive & Immune System)**.
   - **Dead-letter grouping & signature filtering**: stores a normalized `error_signature` (`<rootCause> @ <class.method>`)
@@ -183,7 +197,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - `VardeTester.assertIdempotent(topic, identifier, payload, check)` pushes a task, crashes it just before its first commit,
   delivers it again with the same `idempotencyKey`, and then runs your check of its effects, which fails if the handler or
   its `onCommit` hooks did something twice. `runWithSimulatedCrashBeforeCommit(...)` does the same without the check. See
-  [testing](docs/testing.md#idempotency).
+  [testing](docs/testing.md#crashes).
 - `@VardeTask(Topic.class)` makes a method of a Spring bean the handler of a topic, taking the payload, the `Task`, both or
   neither, and `@VardeScheduled(cron = ..., fixedRate = ...)` runs a method on a `varde-recurring` schedule, on a topic
   `scheduled.<name>` of its own. Both go through the bean's proxy and work in a native image. See

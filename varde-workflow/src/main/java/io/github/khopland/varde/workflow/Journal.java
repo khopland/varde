@@ -142,6 +142,9 @@ final class Journal {
         return journal;
     }
 
+    /** Before the path of a step that was undone. */
+    static final String UNDONE = "/comp/";
+
     static String signalPath(long taskId) {
         return SIGNALS + taskId;
     }

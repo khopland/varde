@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
@@ -134,7 +133,7 @@ final class WakeUpTest {
         run.signal(new Go("last"));
         assertThat(tester.drive(run)).isEqualTo(RunStatus.COMPLETED);
         assertThat(run.outcome()).contains(new RunOutcome.Completed<>(100));
-        assertThat(workflows.engine().store.nextActivation(run.id())).isEqualTo(Instant.MAX);
+        assertThat(workflows.engine().store.nextActivation(run.id()).due()).isNull();
     }
 
     @Test

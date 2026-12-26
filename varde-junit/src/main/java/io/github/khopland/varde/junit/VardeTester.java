@@ -14,9 +14,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.PushResult;
@@ -27,10 +29,13 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.EngineTestHooks;
+import io.github.khopland.varde.engine.TaskProbe;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.function.Executable;
+import org.opentest4j.TestAbortedException;
 
 /**
  * Deterministic test helpers for one or more {@link Varde} engines sharing a Postgres database:
@@ -44,6 +49,8 @@ import org.junit.jupiter.api.function.Executable;
  *   <li>{@link #deliverTwice(Class)} simulates a pre-commit crash (rolling back completion,
  *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery;
  *       {@link #assertIdempotent(Class, String, Object, Executable)} does it for one task and checks its effects.</li>
+ *   <li>{@link #assertSurvivesEveryCrash} crashes a task at every place where its node could die, and
+ *       {@link #withChaos} runs a test with random duplicates, delays, lost leases and JDBC errors.</li>
  *   <li>{@link #pushed(Class)}, {@link #assertPushed(Class, int)}, and
  *       {@link #assertNothingPushed(Class)} assert on committed pushes (direct and staged).</li>
  *   <li>{@link #step(Class)} runs exactly one claimed batch; {@link #failNext} fails the next
@@ -82,6 +89,8 @@ public final class VardeTester implements AutoCloseable {
     private final VardeEngine.PushCaptureListener captureListener = this::capture;
     private final Function<String, @Nullable Throwable> failureInjector = this::nextInjectedFailure;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean probing = new AtomicBoolean();
+    private final AtomicInteger runs = new AtomicInteger();
 
     private VardeTester(
         List<VardeEngine> engines,
@@ -533,6 +542,76 @@ public final class VardeTester implements AutoCloseable {
             throw error;
         }
         return task;
+    }
+
+    /**
+     * Runs a task once for each place where its node could die, lets the node die there, and runs {@code check} after Varde
+     * has run the task again. {@link CrashTest} says which places those are. Each run gets a number, to make a task and data
+     * of its own from:
+     *
+     * {@snippet :
+     * tester.assertSurvivesEveryCrash(
+     *     run -> TaskDraft.of(ChargeHandler.class, "order-" + run, new Charge("order-" + run, 100)),
+     *     run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
+     * }
+     *
+     * @throws AssertionError if the task does not survive a crash. It names the places
+     */
+    public <T> CrashReport assertSurvivesEveryCrash(IntFunction<TaskDraft<T>> draft, CrashTest.Step check) {
+        return crashTest().assertTask(draft, check);
+    }
+
+    /** {@link #assertSurvivesEveryCrash} with settings, or for work that takes more than one task. */
+    public CrashTest crashTest() {
+        return new CrashTest(this);
+    }
+
+    /** Another number each time, for tests that do the same several times with data of their own. */
+    public int nextRun() {
+        return runs.incrementAndGet();
+    }
+
+    /**
+     * Runs a part of a test while tasks are delivered twice, start late, lose their node and get errors from the database.
+     * The test must pass all the same:
+     *
+     * {@snippet :
+     * tester.withChaos(Chaos.seeded(42), () -> {
+     *     orders.place("order-1");
+     *     tester.drain(ChargeHandler.class);
+     *     assertThat(payments.chargesFor("order-1")).hasSize(1);
+     * });
+     * }
+     *
+     * @return what was done to which tasks
+     * @throws AssertionError if {@code test} throws anything. It has the seed and what was done to which tasks
+     */
+    public ChaosReport withChaos(Chaos chaos, Executable test) {
+        ChaosProbe.State state = new ChaosProbe.State(Objects.requireNonNull(chaos, "chaos"));
+        try {
+            probed(node -> new ChaosProbe(state, node), Objects.requireNonNull(test, "test"));
+        } catch (TestAbortedException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new AssertionError(t.getMessage() + "\n\n" + state.report() + "\nTo repeat it, use Chaos.seeded(" + chaos.seed
+                + "L) or -D" + Chaos.SEED_PROPERTY + "=" + chaos.seed, t);
+        }
+        return state.report();
+    }
+
+    void probed(Function<EngineTestHooks, TaskProbe> probe, Executable work) throws Throwable {
+        if (!probing.compareAndSet(false, true)) {
+            throw new IllegalStateException("A crash test or withChaos(...) is at work already, and one can't run in another");
+        }
+        JdbcObserver.begin();
+        try {
+            engines.forEach(engine -> engine.testHooks().setProbe(probe.apply(engine.testHooks())));
+            work.execute();
+        } finally {
+            engines.forEach(engine -> engine.testHooks().setProbe(null));
+            JdbcObserver.end();
+            probing.set(false);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1214,13 +1293,26 @@ public final class VardeTester implements AutoCloseable {
             long activityBefore = totalActivity();
             runHousekeepingAll();
             wakeAll();
+            // A worker that is woken before it is done looking for tasks starts over. Where that takes longer than the time
+            // between two wake-ups it would never be idle, so that time doubles as long as nothing happens
+            long activity = activityBefore;
+            long pauseMs = 10;
+            long nextWake = System.nanoTime();
 
             while (anyBusyUnheld(focusedTopic) || hasRunnableWork(admin, focusedTopic)) {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out waiting for Varde to become idle"
                         + (focusedTopic != null ? " on topic " + focusedTopic : "") + " after " + timeout);
                 }
-                wakeAll();
+                if (totalActivity() != activity) {
+                    activity = totalActivity();
+                    pauseMs = 10;
+                }
+                if (System.nanoTime() - nextWake >= 0) {
+                    wakeAll();
+                    nextWake = System.nanoTime() + pauseMs * 1_000_000;
+                    pauseMs = Math.min(2 * pauseMs, 1_000);
+                }
                 sleepQuietly(10);
             }
 

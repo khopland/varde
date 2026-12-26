@@ -1,10 +1,14 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.junit.CrashReport;
+import io.github.khopland.varde.junit.CrashTest;
 import io.github.khopland.varde.junit.VardeTester;
+import io.github.khopland.varde.workflow.RunStore.NextActivation;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
@@ -55,6 +59,7 @@ public final class WorkflowTester {
 
     /** Executes a run until it has finished, and moves the clock forward when the run waits for a time. */
     public <O> RunOutcome<O> runToEnd(RunHandle<O> run) {
+        Instant before = null;
         for (int i = 0; i < MOST; i++) {
             RunStatus status = drive(run);
             if (status.isTerminal()) {
@@ -64,14 +69,20 @@ public final class WorkflowTester {
                 throw new AssertionError(run + " is " + status + ": "
                     + workflows.admin().run(run.id()).map(WorkflowAdmin.RunInfo::error).orElse(null));
             }
-            Instant due = workflows.engine().store.nextActivation(run.id());
-            if (due == null || due.equals(Instant.MAX)) {
+            NextActivation next = workflows.engine().store.nextActivation(run.id());
+            Instant due = next.due();
+            if (due == null) {
                 if (run.status() != status) {
                     continue; // a worker has just handled the last message
                 }
                 throw new AssertionError(run + " is " + status + " with nothing scheduled"
                     + (status == RunStatus.WAITING ? " (it waits for a signal; send it first)" : ""));
             }
+            Instant later = next.later();
+            if (due.equals(before) && later != null) {
+                due = later; // nothing takes the message that is due, so it waits for one before it
+            }
+            before = next.due();
             Duration wait = Duration.between(workflows.engine().now(), due);
             if (!wait.isNegative()) {
                 tester.advanceClock(wait.plusMillis(1));
@@ -99,6 +110,43 @@ public final class WorkflowTester {
         } finally {
             workflows.engine().crashing.remove(run);
         }
+    }
+
+    /**
+     * Runs a workflow once for each place where its node could die, lets the node die there, and runs {@code check} when the
+     * run has ended. Each run gets a number, to make an input and data of its own from. {@link #scenario} has settings.
+     *
+     * {@snippet :
+     * workflows.assertSurvivesEveryCrash(OrderFlow.class, run -> new Order("order-" + run),
+     *     run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
+     * }
+     */
+    public <I, O> CrashReport assertSurvivesEveryCrash(
+        Class<? extends WorkflowSpec<I, O>> workflow, IntFunction<? extends @Nullable I> input, CrashTest.Step check
+    ) {
+        return scenario(workflow, input).assertSurvivesEveryCrash(check);
+    }
+
+    /**
+     * Runs a workflow once for each of its steps, lets that step fail, and runs {@code check} when what had completed has been
+     * undone. It fails if that was not in reverse order, or if a compensation throws. {@link #scenario} has settings.
+     *
+     * {@snippet :
+     * workflows.assertCompensates(OrderFlow.class, run -> new Order("order-" + run),
+     *     run -> assertThat(stock.reservedFor("order-" + run)).isZero());
+     * }
+     */
+    public <I, O> CompensationReport assertCompensates(
+        Class<? extends WorkflowSpec<I, O>> workflow, IntFunction<? extends @Nullable I> input, CrashTest.Step check
+    ) {
+        return scenario(workflow, input).assertCompensates(check);
+    }
+
+    /** Runs of a workflow in which something goes wrong, each with an {@code input} made from its number. */
+    public <I, O> WorkflowScenario<I, O> scenario(
+        Class<? extends WorkflowSpec<I, O>> workflow, IntFunction<? extends @Nullable I> input
+    ) {
+        return new WorkflowScenario<>(this, workflows.engine(), tester, workflow, input);
     }
 
     /**

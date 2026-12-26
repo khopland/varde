@@ -19,6 +19,8 @@ schema; the release's section says what changed and what to do about it.
     `varde.test.observe-data-source=false` turns it off.
 - `varde-workflow`: `WorkflowTester.runToEnd` moves the clock at once when a message that is due waits for a delayed one before it.
   It used to wait for that in real time.
+- `varde-junit`: `VardeTester.drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
+  without a connection pool.
 - `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
@@ -171,7 +173,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - `VardeTester.assertIdempotent(topic, identifier, payload, check)` pushes a task, crashes it just before its first commit,
   delivers it again with the same `idempotencyKey`, and then runs your check of its effects, which fails if the handler or
   its `onCommit` hooks did something twice. `runWithSimulatedCrashBeforeCommit(...)` does the same without the check. See
-  [testing](docs/testing.md#idempotency).
+  [testing](docs/testing.md#crashes).
 - `@VardeTask(Topic.class)` makes a method of a Spring bean the handler of a topic, taking the payload, the `Task`, both or
   neither, and `@VardeScheduled(cron = ..., fixedRate = ...)` runs a method on a `varde-recurring` schedule, on a topic
   `scheduled.<name>` of its own. Both go through the bean's proxy and work in a native image. See

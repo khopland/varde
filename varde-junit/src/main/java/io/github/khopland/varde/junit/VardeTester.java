@@ -1293,13 +1293,26 @@ public final class VardeTester implements AutoCloseable {
             long activityBefore = totalActivity();
             runHousekeepingAll();
             wakeAll();
+            // A worker that is woken before it is done looking for tasks starts over. Where that takes longer than the time
+            // between two wake-ups it would never be idle, so that time doubles as long as nothing happens
+            long activity = activityBefore;
+            long pauseMs = 10;
+            long nextWake = System.nanoTime();
 
             while (anyBusyUnheld(focusedTopic) || hasRunnableWork(admin, focusedTopic)) {
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("Timed out waiting for Varde to become idle"
                         + (focusedTopic != null ? " on topic " + focusedTopic : "") + " after " + timeout);
                 }
-                wakeAll();
+                if (totalActivity() != activity) {
+                    activity = totalActivity();
+                    pauseMs = 10;
+                }
+                if (System.nanoTime() - nextWake >= 0) {
+                    wakeAll();
+                    nextWake = System.nanoTime() + pauseMs * 1_000_000;
+                    pauseMs = Math.min(2 * pauseMs, 1_000);
+                }
                 sleepQuietly(10);
             }
 

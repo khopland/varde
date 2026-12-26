@@ -14,9 +14,12 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
@@ -138,6 +141,52 @@ class ConcurrencyTest {
             await("the concurrency in the code", () -> concurrency(varde) == 8 && running.get() == 4);
             ends.release(4);
             await("all tasks", () -> finished.get() == 30);
+        }
+    }
+
+    /** Whichever slots get done first, those that go on must not add to the old tasks that still run in the others. */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void oldTasksCountUntilTheyAreDone(boolean batches) {
+        Set<String> free = ConcurrentHashMap.newKeySet();
+        Set<String> runs = ConcurrentHashMap.newKeySet();
+        Runnable work = () -> {
+            String slot = Thread.currentThread().getName();
+            runs.add(slot);
+            while (!free.remove(slot) && !Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(100_000);
+            }
+            runs.remove(slot);
+            finished.incrementAndGet();
+        };
+        TopicOptions options = options(8, 1, null);
+        try (VardeEngine varde = start(batches
+                ? InternalTopic.batch("mail", TestDb.STRING, options, _ -> {
+                    work.run();
+                    return Map.of();
+                })
+                : InternalTopic.of("mail", TestDb.STRING, options, _ -> {
+                    work.run();
+                    return Decision.success();
+                }))) {
+            push(varde, 12);
+            await("the first tasks", () -> runs.size() == 8);
+            varde.admin().topic("mail").setConcurrency(2, null);
+            await("the new limit", () -> concurrency(varde) == 2);
+
+            IntStream.range(0, 6).forEach(slot -> free.add("varde-mail-" + slot));
+            // A slot commits what it finished in the same transaction as its next claim
+            await("six commits", () -> varde.admin().topic("mail").queuedTasks(null, 0, 20).size() == 6);
+            assertThat(varde.admin().topic("mail").stats().active()).isEqualTo(2);
+            free.add("varde-mail-6");
+            await("a new task instead of the seventh", () -> finished.get() == 7 && runs.size() == 2);
+            assertThat(runs).contains("varde-mail-7");
+            free.add("varde-mail-7");
+            await("both slots", () -> runs.equals(Set.of("varde-mail-0", "varde-mail-1")));
+            await("the rest", () -> {
+                free.addAll(runs);
+                return finished.get() == 12;
+            });
         }
     }
 

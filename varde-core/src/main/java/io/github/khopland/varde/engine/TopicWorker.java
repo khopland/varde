@@ -86,6 +86,8 @@ final class TopicWorker<T> {
     private long gateWakeUps;
     private long nextPollAt;
     private @Nullable Executor executor;
+    /** The limit was lowered, and slots may still run more than it gives them. Until they don't, the others have less room. */
+    private boolean lowered;
 
     TopicWorker(
         VardeEngine engine, int topicId, String topic, TopicOptions options, @Nullable TaskHandler<T> handler,
@@ -135,6 +137,33 @@ final class TopicWorker<T> {
         return batchHandler != null ? slot < concurrency ? each : 0 : (int) Math.clamp(concurrency - (long) slot * each, 0L, each);
     }
 
+    /** What the slot may run at once now: less than its allowance as long as others run more than theirs. */
+    private int roomFor(Slot slot) {
+        int allowance = allowance(slot.index);
+        if (!lowered) {
+            return allowance;
+        }
+        boolean over = false;
+        int left = concurrency;
+        for (Slot each : slots) {
+            int uses = each.uses();
+            over |= uses > allowance(each.index);
+            if (each != slot) {
+                left -= batchHandler != null ? Math.min(uses, 1) : uses;
+            }
+        }
+        lowered = over;
+        return batchHandler != null ? left > 0 ? allowance : 0 : Math.clamp(left, 0, allowance);
+    }
+
+    /** Lets the slots look again that had less room than their allowance. */
+    private void roomLeft() {
+        if (lowered) {
+            gateWakeUps++;
+            slots.stream().filter(slot -> slot.wantsRoom).forEach(Slot::signal);
+        }
+    }
+
     int concurrency() {
         return concurrency;
     }
@@ -156,6 +185,7 @@ final class TopicWorker<T> {
         VardeEngine.log.info("Topic {} runs up to {} at once on this node from now on, instead of {}", topic, limit, concurrency);
         lock.lock();
         try {
+            lowered |= limit < concurrency;
             concurrency = limit;
             addSlots();
             wakeAll();
@@ -344,9 +374,24 @@ final class TopicWorker<T> {
         private boolean parked;
         private boolean exited;
         private @Nullable Instant gatedUntil;
+        /** So many tasks may run here once the claim that is under way is done. */
+        private int claimingUpTo;
+        private boolean wantsRoom;
 
         Slot(int index) {
             this.index = index;
+        }
+
+        private int uses() {
+            return Math.max(running.size(), claimingUpTo);
+        }
+
+        private void claimingUpTo(int tasks) {
+            int before = uses();
+            claimingUpTo = tasks;
+            if (uses() < before) {
+                roomLeft();
+            }
         }
 
         private void signal() {
@@ -392,9 +437,11 @@ final class TopicWorker<T> {
                 boolean takes = contexts.isEmpty() || running.isEmpty(); // contexts see their whole batch at once
                 done = takes ? List.copyOf(finished) : List.of();
                 finished.removeAll(done);
-                allowed = allowance(index);
+                allowed = roomFor(this);
+                wantsRoom = allowed < allowance(index);
                 free = Math.max(0, allowed - running.size()); // more than allowed run on if the limit was lowered
                 empty = running.isEmpty();
+                claimingUpTo(free > 0 ? allowed : 0);
                 wakeUpsSeen = wakeUps;
                 gateWakeUpsSeen = gateWakeUps;
                 gatedUntil = null;
@@ -521,6 +568,7 @@ final class TopicWorker<T> {
         private void await(Wait wait, long wakeUpsSeen, Duration timeout, boolean passed) {
             lock.lock();
             try {
+                claimingUpTo(0);
                 long start = System.nanoTime();
                 long limit = EngineSupport.micros(timeout) * 1_000L;
                 long patience = passed ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
@@ -777,6 +825,7 @@ final class TopicWorker<T> {
                 if (running.isEmpty() || finished.size() == tasks.size()) {
                     changed.signal();
                 }
+                roomLeft();
             } finally {
                 lock.unlock();
             }

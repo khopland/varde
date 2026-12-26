@@ -94,8 +94,8 @@ their next heartbeat, within `heartbeatInterval` (5 seconds), and log it. Nodes 
 it, so put a value that should last in the code as well.
 
 - Each call replaces both values. One that is `null` is the one in the code again.
-- When you lower it, tasks that run are left to finish. When you raise it, new ones start at once, also next to a handler that
-  takes long.
+- When you lower it, tasks that run are left to finish, and new ones start once fewer run than the new limit.
+- When you raise it, new ones start at once, also next to a handler that takes long.
 - For batch handlers and pipelines it counts batches.
 - To run nothing at all, `pause` the topic. The lowest value here is 1.
 - A higher value can run out of database connections if the handlers use them; see

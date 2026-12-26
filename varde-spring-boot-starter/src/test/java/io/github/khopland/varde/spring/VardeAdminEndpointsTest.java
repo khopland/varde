@@ -494,6 +494,9 @@ class VardeAdminEndpointsTest {
                 VardeAdmin admin = varde.admin();
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
 
+                try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+                    st.executeUpdate("DELETE FROM varde.task_outcome"); // of the other tests here, which run in any order
+                }
                 long id1 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-1", "p1")).taskId();
                 long id2 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-2", "p2")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();

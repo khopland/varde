@@ -45,12 +45,13 @@ class VardeSchemaMigrationTest {
             "V003__varde_feed.sql",
             "V004__varde_workflow.sql",
             "V005__varde_resilience.sql",
-            "V006__varde_topic_concurrency.sql");
+            "V006__varde_topic_concurrency.sql",
+            "V007__varde_topic_aliases.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "5", "6");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7");
             assertThat(rows(db.dataSource(), """
                 SELECT table_name FROM information_schema.tables
                  WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
@@ -106,7 +107,7 @@ class VardeSchemaMigrationTest {
             SchemaMigrator.migrate(db.dataSource(), "varde_alt");
             SchemaMigrator.migrate(db.dataSource(), "varde_alt"); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde_alt.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "5", "6");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7");
             assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
         }
     }
@@ -123,7 +124,7 @@ class VardeSchemaMigrationTest {
             assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "5", "6");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7");
             // Varde's own migrator then has nothing left to do
             SchemaMigrator.migrate(db.dataSource());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
@@ -144,7 +145,7 @@ class VardeSchemaMigrationTest {
                     .execute());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "3", "4", "5", "6");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7");
         }
     }
 

@@ -392,7 +392,8 @@ These lines contain the task's identifier and the exception's message. They have
 
 **Tasks that nothing handles.** Tasks can wait on a topic that no running node has a handler for, usually because the
 handler was renamed. A node warns about that when it starts and while it runs, and `health()` reports it once the first of
-the tasks has waited for a minute. Give the handler its old name with `@VardeName`, start a node that has the handler, or
+the tasks has waited for a minute. If it was renamed, give it the old
+name as an [alias](tasks.md#handlers). Otherwise start a node that has the handler, or
 delete the topic. A paused topic is left out.
 
 ## Health

@@ -54,8 +54,8 @@ class RetentionPerOutcomeTest {
             VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
             Retention days2 = Retention.allOutcomes(Duration.ofDays(2));
             try (Connection conn = ds.getConnection()) {
-                int first = engine.topicStore.ensure(conn, "first", options(days2.withFiltered(Duration.ofDays(10)).withDeadLetters(Duration.ofDays(3))));
-                int second = engine.topicStore.ensure(conn, "second", options(Retention.allOutcomes(Duration.ofDays(15))));
+                int first = engine.topicStore.ensure(conn, "first", options(days2.withFiltered(Duration.ofDays(10)).withDeadLetters(Duration.ofDays(3)))).id();
+                int second = engine.topicStore.ensure(conn, "second", options(Retention.allOutcomes(Duration.ofDays(15)))).id();
                 finished(ds, 1, first, Outcome.SUCCEEDED.code(), 5);
                 finished(ds, 2, first, Outcome.SUCCEEDED.code(), 1);
                 finished(ds, 3, first, Outcome.FILTERED.code(), 5);
@@ -80,13 +80,13 @@ class RetentionPerOutcomeTest {
             Duration.ofDays(5), Duration.ofDays(6));
         try (HikariDataSource ds = TestDb.create(2); Connection conn = ds.getConnection()) {
             VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
-            int topic = engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(2).build());
+            int topic = engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(2).build()).id();
             assertThat(TestDb.query(ds, "SELECT (settings->>'succeeded_retention_days' || (settings->>'filtered_retention_days')"
                 + " || (settings->>'cancelled_retention_days') || (settings->>'expired_retention_days')"
                 + " || (settings->>'discarded_retention_days') || (settings->>'dead_letter_retention_days'))::int"
                 + " FROM varde.topic WHERE id = " + topic)).isEqualTo(123_456);
             for (int version : new int[] {1, 2, 3}) {
-                assertThat(engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(version).build()))
+                assertThat(engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(version).build()).id())
                     .as("settings version %d", version).isEqualTo(topic);
             }
         }

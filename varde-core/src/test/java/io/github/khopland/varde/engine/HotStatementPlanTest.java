@@ -118,16 +118,16 @@ class HotStatementPlanTest {
     }
 
     private static Map<String, Hot> seed(VardeEngine engine, Connection conn) throws SQLException {
-        int fifo = engine.topicStore.ensure(conn, "fifo", TopicOptions.builder().replaceable(true).build());
-        int singular = engine.topicStore.ensure(conn, "singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
+        int fifo = engine.topicStore.ensure(conn, "fifo", TopicOptions.builder().replaceable(true).build()).id();
+        int singular = engine.topicStore.ensure(conn, "singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build()).id();
         int blocked = engine.topicStore.ensure(conn, "blocked",
-            TopicOptions.builder().ordering(Ordering.SINGULAR).laneBlocking(LaneBlocking.ON_DEAD_LETTER).build());
-        int fair = engine.topicStore.ensure(conn, "fair", TopicOptions.builder().ordering(Ordering.FAIR).build());
+            TopicOptions.builder().ordering(Ordering.SINGULAR).laneBlocking(LaneBlocking.ON_DEAD_LETTER).build()).id();
+        int fair = engine.topicStore.ensure(conn, "fair", TopicOptions.builder().ordering(Ordering.FAIR).build()).id();
         int capped = engine.topicStore.ensure(conn, "capped",
-            TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(2).build());
-        int piledSingular = engine.topicStore.ensure(conn, "piled-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build());
-        int piledFair = engine.topicStore.ensure(conn, "piled-fair", TopicOptions.builder().ordering(Ordering.FAIR).build());
-        int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build());
+            TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(2).build()).id();
+        int piledSingular = engine.topicStore.ensure(conn, "piled-singular", TopicOptions.builder().ordering(Ordering.SINGULAR).build()).id();
+        int piledFair = engine.topicStore.ensure(conn, "piled-fair", TopicOptions.builder().ordering(Ordering.FAIR).build()).id();
+        int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build()).id();
         long node = engine.db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 600_000L)
             .list(conn, rs -> rs.getLong(1)).getFirst();
         try (Statement st = conn.createStatement()) {

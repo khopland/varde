@@ -204,6 +204,7 @@ public class VardeProperties {
         private @Nullable LaneBlocking laneBlocking;
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Integer clusterConcurrency;
+        private @Nullable List<String> aliases;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
@@ -324,6 +325,15 @@ public class VardeProperties {
             this.clusterConcurrency = clusterConcurrency;
         }
 
+        public @Nullable List<String> getAliases() {
+            return aliases;
+        }
+
+        /** Names that the topic had before; what is in it stays when it is renamed. */
+        public void setAliases(@Nullable List<String> aliases) {
+            this.aliases = aliases;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -408,6 +418,9 @@ public class VardeProperties {
             }
             if (clusterConcurrency != null) {
                 b.clusterConcurrency(clusterConcurrency);
+            }
+            if (aliases != null) {
+                b.aliases(aliases);
             }
         }
     }

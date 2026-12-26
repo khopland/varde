@@ -333,7 +333,7 @@ class SqlStateMachineRandomTest {
             op(c -> {
                 for (int i = 0; i < TOPICS.size(); i++) {
                     TopicConf t = TOPICS.get(i);
-                    topicIds[i] = engine.topicStore.ensure(c, t.name(), t.toOptions());
+                    topicIds[i] = engine.topicStore.ensure(c, t.name(), t.toOptions()).id();
                 }
                 return null;
             });

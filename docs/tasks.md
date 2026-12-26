@@ -59,6 +59,34 @@ the payload's, fails the start. For options in code, batches and pipelines, writ
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
 and leaves queued tasks on the old one. Put `@VardeName("...")` on anything you run in production.
 
+**Renaming a topic.** Tell the topic its old names, and everything in it stays:
+
+```java
+@VardeName("order-fulfillment")
+class OrderFulfillmentHandler implements TopicHandler<Order> {
+    public void configure(TopicOptions.Builder options) {
+        options.aliases("orders", "ship-orders");
+    }
+}
+```
+
+or `varde.topics.order-fulfillment.aliases=orders,ship-orders`. The first node that starts with it renames the topic in the
+database, with its waiting and running tasks, dead letters, history and overrides. Pushes to an old name still reach it, also
+from applications that don't know the new one, and older nodes go on running its tasks while you deploy.
+`Task.idempotencyKey()` keeps the name that the topic had first, so the key of a task does not change.
+
+- Have all nodes on Varde 0.4 or later before you rename a topic. Older ones don't know aliases, and one that starts makes a
+  topic with the old name again.
+- The database remembers aliases, also when you remove one from the code, which is why you can go back to the version before.
+  Give an old name to no other topic.
+- If you have already renamed the topic without an alias, there are two. Add the alias, and the tasks, dead letters and history
+  of the old one move over within a minute after its last node has stopped. Until they have, newer tasks may run before them,
+  also those of the same key. A task whose deduplication key is taken in the new topic comes along without the key. A paused
+  topic moves once you resume it. Its empty row stays as `orders~12`, and you can delete it.
+- The admin API, the dashboard and metrics only know the new name. Until older nodes have stopped, they don't follow a
+  [rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) that you set while running, but the one in their code.
+- Feeds and workflows have no aliases.
+
 **Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
 TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers
 it with `builder.producerTopic(OrdersTopic.class)`, which never overwrites the consumer's settings.

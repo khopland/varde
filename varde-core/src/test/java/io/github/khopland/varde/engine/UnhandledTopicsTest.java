@@ -57,7 +57,7 @@ class UnhandledTopicsTest {
         List<Long> tasks = TestDb.seed(ds, "old-name", options, "a", "b");
         try (CapturedLog log = new CapturedLog(); VardeEngine varde = node(options, "new-name")) {
             varde.start();
-            assertThat(log.lines(WARNING)).singleElement().asString().contains("WARN", "\"old-name\" (2). ", "@VardeName");
+            assertThat(log.lines(WARNING)).singleElement().asString().contains("WARN", "\"old-name\" (2). ", "aliases(");
             assertThat(varde.health().status()).as("its node may be on its way up").isEqualTo(VardeHealth.Status.UP);
 
             age("61 seconds");

@@ -344,6 +344,20 @@ steps. New steps at the end, and other code in a step, need no patch.
 - **With Postgres:** `WorkflowTester.of(workflows, ext.tester())` drives runs on the [test clock](testing.md):
   `drive`, `driveAll`, `runToEnd` and `crashAfterEachStep`. With `@VardeTest` in Spring, `WorkflowTester` is a bean and
   runs are deleted between tests.
+- **Fluent AssertJ assertions:** when `assertj-core` is on the test classpath, `WorkflowAssertions.assertThat(run)`
+  (and `assertThat(outcome)` / `assertThat(workflows)`) asserts on status, output, error types, awaited signals
+  (`isWaitingFor(Approval.class)`), published state, executed steps, and compensations, dumping a snapshot of the run's
+  journal, signals, and status on failure:
+
+```java
+import static io.github.khopland.varde.workflow.WorkflowAssertions.assertThat;
+
+tester().drive(run);
+assertThat(run)
+    .isWaitingFor(Approval.class)
+    .executedSteps("validate")
+    .publishedState(Stage.class, new Stage("VALIDATED"));
+```
 
 ### Testing new code against runs in production
 

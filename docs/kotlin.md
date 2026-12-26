@@ -108,4 +108,18 @@ returns nothing.
 val ext: VardeExtension = VardeExtension.create().configure { it.handler(orders) }
 ```
 
+With `varde-junit` and `assertj-core` on the test classpath, `varde-kotlin` adds reified extensions on
+`VardeAssertions` and `WorkflowAssertions` (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
+`withError<IllegalStateException>()`, `isWaitingFor<Approval>()`):
+
+```kotlin
+VardeAssertions.assertThat(ext)
+    .topic<Invoices>()
+        .wasPushed(2)
+        .task("i-1").succeeded().andPushed<Receipts>("i-1").andTopic()
+        .task("i-2").filtered()
+    .and()
+    .hasNoDeadLetters()
+```
+
 See [testing](testing.md).

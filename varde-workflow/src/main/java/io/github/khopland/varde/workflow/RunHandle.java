@@ -55,6 +55,10 @@ public final class RunHandle<O> {
         return created;
     }
 
+    WorkflowOperations operations() {
+        return operations;
+    }
+
     public RunStatus status() {
         return find().info().status();
     }

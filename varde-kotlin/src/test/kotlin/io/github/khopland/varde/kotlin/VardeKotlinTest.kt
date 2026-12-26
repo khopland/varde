@@ -146,4 +146,27 @@ class VardeKotlinTest {
             }
         }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("returns")
     }
+
+    @Test
+    fun `reified AssertJ extensions assert on topics, tasks, and workflow outcomes`() {
+        ext.varde().push<Invoices>("i-10", "open")
+        ext.varde().push<Invoices>("i-11", "paid")
+        ext.tester().drain(Invoices::class.java)
+        ext.tester().drain(Receipts::class.java)
+
+        io.github.khopland.varde.junit.VardeAssertions.assertThat(ext)
+            .topic<Invoices>()
+                .wasPushed(2)
+                .task("i-10").succeeded().andPushed<Receipts>("i-10").andTopic()
+                .task("i-11").filtered()
+            .and()
+            .hasNoDeadLetters()
+
+        val greeting = workflow(Greeting::class) {
+            suspendStep<String>("greet") { run, _ -> "hello ${run.input()}" }
+            returns { run, ctx -> ctx.require(run, String::class.java).uppercase() }
+        }
+        io.github.khopland.varde.workflow.WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-2", "ada"))
+            .completedWith("HELLO ADA")
+    }
 }

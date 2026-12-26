@@ -82,7 +82,10 @@ public final class WorkflowAdmin {
 
     /** What a run has done, received and published in its current generation. */
     public Optional<RunDetails> details(UUID runId) {
-        RunStore store = store();
+        return details(store(), runId);
+    }
+
+    static Optional<RunDetails> details(RunStore store, UUID runId) {
         Found found = store.find(runId);
         List<RunRow> runs = store.load(List.of(runId));
         if (found == null || runs.isEmpty()) {

@@ -95,6 +95,40 @@ class OrderFlowTest {
 A tester you make yourself with `VardeTester.of(varde)` hooks into the engine until you close it, so close it (or use
 try-with-resources) when you make several on one long-lived engine.
 
+## Fluent AssertJ assertions
+
+When `org.assertj:assertj-core` is on the test classpath (included by `spring-boot-starter-test`),
+`VardeAssertions.assertThat(...)` provides fluent assertions over `Varde`, `VardeTester`, `VardeExtension`, `Topic`,
+`VardeAdmin.TaskSummary`, `BatchInfo`, `BatchSummary`, `TestTask`, and `Decision`:
+
+```java
+import static io.github.khopland.varde.junit.VardeAssertions.assertThat;
+
+assertThat(ext)
+    .topic(OrdersHandler.class)
+        .wasPushed(2)
+        .task("order-42")
+            .succeeded()
+            .andPushed(ShipmentsHandler.class, "order-42")
+            .lineage().allSucceeded()
+        .and()
+    .hasNoDeadLetters();
+```
+
+On failure, assertions automatically append a concise snapshot of queue depths, attempt errors, task explanations,
+lineage, and captured pushes so you don't have to inspect the database manually.
+
+For pure unit tests without Postgres, `assertThat(testTask)` and `assertThat(decision)` assert on staged pushes,
+commit hooks, cursors, progress, and all `Decision` variants:
+
+```java
+var task = TestTask.of(OrdersHandler.class, "order-42", order);
+assertThat(handler.handle(task)).isSuccess();
+assertThat(task)
+    .stagedPush(ShipmentsHandler.class, "order-42", expectedShipment)
+    .registeredCommitHooks(1);
+```
+
 ## Idempotency
 
 Varde runs a task at least once: a node that dies after the handler and before the commit leaves the task to run again.

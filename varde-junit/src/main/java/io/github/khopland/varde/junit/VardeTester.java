@@ -147,6 +147,14 @@ public final class VardeTester implements AutoCloseable {
         return SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
     }
 
+    VardeEngine primaryEngine() {
+        return engines.getFirst();
+    }
+
+    VardeAdmin admin() {
+        return engines.getFirst().admin();
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void capture(String topicName, List<? extends TaskDraft<?>> drafts, List<PushResult> results) {
         for (int i = 0; i < drafts.size(); i++) {

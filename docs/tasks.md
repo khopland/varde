@@ -148,7 +148,7 @@ backlog.
 ## Follow-up tasks
 
 Pushing from inside a handler stages the task and inserts it in the transaction that completes the current one, only if
-that one succeeds. A retry, dead letter or lost claim leaves no orphans.
+that one succeeds. A retry, dead letter or lost claim leaves no orphans. ([`saveCursor`](#long-tasks) inserts them earlier.)
 
 ```java
 @Override
@@ -260,11 +260,53 @@ heartbeat, in one row of `varde.node`. So it is cheap enough to call in a loop, 
 per task. `VardeAdmin` (`activeTasks`, `queuedTasks`), `/varde/admin/topics/{topic}/active` and the dashboard's running
 tasks show it: at once on the node that runs the task, a heartbeat later on the others. It is gone when the attempt ends.
 
+### Long tasks
+
+A task that runs for minutes or hours should not have to start over after a failure, a deploy or a crash. Work in chunks, and
+save how far it has come after each one:
+
+```java
+@Override
+public Decision handle(Task<ImportFile> task) {
+    long last = task.cursor() != null ? Long.parseLong(task.cursor()) : 0; // null in the first attempt
+    while (true) {
+        List<Row> rows = readRowsAfter(last, 500);
+        if (rows.isEmpty()) {
+            return Decision.success();
+        }
+        task.onCommit(conn -> insertAll(conn, rows));
+        last = rows.getLast().id();
+        task.saveCursor(Long.toString(last));         // commits the rows and the cursor together
+        task.extendDeadline(Duration.ofMinutes(5));   // or batchDeadline interrupts it after 30 minutes
+        if (task.isShuttingDown()) {
+            return Decision.later(Duration.ZERO);     // another node goes on from the cursor
+        }
+    }
+}
+```
+
+- **`saveCursor` commits everything the task has staged so far** in one transaction with the cursor: the `task.onCommit` hooks
+  and the follow-up tasks. So each chunk is written once, however the attempt ends. What is staged later waits for the next
+  call, or for the task's success. An attempt that has lost its task gets an exception and writes nothing.
+- **With Spring**, or another `TransactionBinding`, call it inside your transaction instead: the cursor is then saved with
+  whatever your repositories write there.
+- **`task.isShuttingDown()`** is true from when the node begins to shut down, so the handler can stop between two chunks. It has
+  `shutdownDrainTimeout` for that. `later(Duration.ZERO)` uses up no attempt.
+- The cursor is any short text. Each call is a transaction that updates the task's row, so save every second or so, not for every row.
+- A revived dead letter goes on from its cursor, unless you revive it with another payload. A replayed task starts over.
+- For calls to other systems, add the cursor to `task.idempotencyKey()`, since that is the same for all chunks.
+- Failures still add up over the whole task. If it may meet many outages on its way, leave those out with
+  `RetryPolicy.notCounting(...)`.
+
+In a unit test, `TestTask` has `withCursor(...)`, `savedCursor()` and `requestShutdown()`. For work that is made of different
+steps rather than many rows, use a [workflow](workflows.md).
+
 ### Shutdowns and outages
 
 A node that shuts down claims nothing more and gives its handlers `shutdownDrainTimeout` (30 seconds) to finish. Then it
 interrupts those that still run. If such a handler fails, by an exception or by returning a counted `retry`, the attempt doesn't
 count and the task is ready for another node at once. A handler that finishes in the next 2 seconds is committed as usual.
+A long handler can see the shutdown coming with `task.isShuttingDown()` and [go on elsewhere](#long-tasks).
 
 If the database is out of reach when a handler finishes, the node keeps the result and commits it when the database is back.
 It gives up when it loses its lease, or after `nodeLease` (30 seconds), and then the task runs again. `task.onCommit` hooks may

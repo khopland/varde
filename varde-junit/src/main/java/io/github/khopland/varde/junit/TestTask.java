@@ -48,16 +48,17 @@ public final class TestTask<T> implements Task<T> {
 
     private static final AtomicLong IDS = new AtomicLong();
 
-    /** What the task comes from. */
+    /** What the task comes from, and how far it has come. */
     private record Origin(
         @Nullable Long parentId,
         @Nullable Long rootId,
         @Nullable Long revivedFrom,
         @Nullable Long batchId,
         @Nullable BatchSummary batchSummary,
-        @Nullable Instant scheduledFor
+        @Nullable Instant scheduledFor,
+        @Nullable String cursor
     ) {
-        static final Origin NONE = new Origin(null, null, null, null, null, null);
+        static final Origin NONE = new Origin(null, null, null, null, null, null, null);
     }
 
     private final long id;
@@ -77,6 +78,8 @@ public final class TestTask<T> implements Task<T> {
     private final AtomicReference<Instant> deadline;
     private final AtomicReference<@Nullable TaskProgress> progress = new AtomicReference<>();
     private volatile boolean cancelRequested;
+    private volatile boolean shuttingDown;
+    private volatile @Nullable String savedCursor;
     private volatile @Nullable String outcomeStep;
 
     private TestTask(
@@ -198,31 +201,37 @@ public final class TestTask<T> implements Task<T> {
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
         return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor));
+            origin.scheduledFor, origin.cursor));
     }
 
     /** As if the task had been revived from the dead letter with this id. */
     public TestTask<T> withRevivedFrom(@Nullable Long revivedFrom) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor));
+            origin.scheduledFor, origin.cursor));
     }
 
     /** As if the task were a member of this batch. */
     public TestTask<T> withBatchId(@Nullable Long batchId) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary,
-            origin.scheduledFor));
+            origin.scheduledFor, origin.cursor));
     }
 
     /** As if the task were the {@code onComplete} task of a batch that ended like this. */
     public TestTask<T> withBatchSummary(@Nullable BatchSummary batchSummary) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary,
-            origin.scheduledFor));
+            origin.scheduledFor, origin.cursor));
     }
 
     /** As if a schedule had pushed the task for this time. */
     public TestTask<T> withScheduledFor(@Nullable Instant scheduledFor) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            scheduledFor));
+            scheduledFor, origin.cursor));
+    }
+
+    /** As if an earlier attempt had saved this cursor. */
+    public TestTask<T> withCursor(@Nullable String cursor) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, cursor));
     }
 
     private TestTask<T> withOrigin(Origin origin) {
@@ -257,6 +266,16 @@ public final class TestTask<T> implements Task<T> {
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
     public void requestCancel() {
         cancelRequested = true;
+    }
+
+    /** Makes {@link #isShuttingDown()} true, as if the node had begun to shut down. */
+    public void requestShutdown() {
+        shuttingDown = true;
+    }
+
+    /** What the handler last gave to {@link #saveCursor}, or null. */
+    public @Nullable String savedCursor() {
+        return savedCursor;
     }
 
     /** The hooks registered with {@link #onCommit}, in order. */
@@ -375,6 +394,22 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public boolean isCancelRequested() {
         return cancelRequested;
+    }
+
+    @Override
+    public boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    @Override
+    public @Nullable String cursor() {
+        return origin.cursor;
+    }
+
+    /** Keeps the cursor for {@link #savedCursor()}. Hooks and staged pushes stay, for the test to look at. */
+    @Override
+    public void saveCursor(String cursor) {
+        savedCursor = Objects.requireNonNull(cursor, "cursor");
     }
 
     @Override

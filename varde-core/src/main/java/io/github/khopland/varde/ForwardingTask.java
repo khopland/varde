@@ -111,6 +111,21 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public boolean isShuttingDown() {
+        return delegate().isShuttingDown();
+    }
+
+    @Override
+    public @Nullable String cursor() {
+        return delegate().cursor();
+    }
+
+    @Override
+    public void saveCursor(String cursor) {
+        delegate().saveCursor(cursor);
+    }
+
+    @Override
     public Instant deadline() {
         return delegate().deadline();
     }

@@ -93,6 +93,44 @@ public interface Task<T> {
     boolean isCancelRequested();
 
     /**
+     * True once this node is shutting down. The handler then has {@link Varde.Builder#shutdownDrainTimeout} to finish before it is
+     * interrupted. One that takes longer can stop between two pieces of work and return {@code Decision.later(Duration.ZERO)}:
+     * another node goes on at once, from the {@link #cursor()} if one was saved, and no attempt is used up.
+     */
+    default boolean isShuttingDown() {
+        return false;
+    }
+
+    /**
+     * How far an earlier attempt came: what it last gave to {@link #saveCursor}, or null if there is none. It is the same
+     * during the whole attempt. A revived task has the cursor of its dead letter, unless it got another payload. A replayed one
+     * starts from the beginning.
+     */
+    default @Nullable String cursor() {
+        return null;
+    }
+
+    /**
+     * Saves how far this task has come, so that the next attempt can go on from there: after a failure, a shutdown or a crash.
+     *
+     * <p>In the same transaction, it runs the hooks given to {@link #onCommit} and pushes the tasks staged with {@link #push} so
+     * far. So they are done exactly if the cursor is saved, and stay done however the attempt ends. Those that come later wait
+     * for the next call, or for the task's success. If a transaction is open on this thread that {@link TransactionBinding} knows
+     * of, it all becomes part of that one, and is only saved when that commits.
+     *
+     * <p>Each call is a transaction, so save after a chunk of work and not after every row. Don't stage anything from another
+     * thread meanwhile.
+     *
+     * @param cursor what the handler needs to go on, such as the last id it is done with; best kept short
+     * @throws VardeException if nothing was saved, for example because this attempt no longer has the task. The handler should let
+     *     it through. What a hook throws comes through as it is
+     * @throws IllegalStateException inside a commit hook, or after the attempt has ended
+     */
+    default void saveCursor(String cursor) {
+        throw new UnsupportedOperationException("This task can't save a cursor: " + getClass().getName());
+    }
+
+    /**
      * When the current handler execution will be interrupted unless it finishes first
      * (initially claim start + {@link TopicOptions#batchDeadline()}, moved later by {@link #extendDeadline}).
      */
@@ -126,7 +164,7 @@ public interface Task<T> {
 
     /**
      * Registers a JDBC callback executed inside the task's completion transaction (only on
-     * {@link Decision#success()}). Follow-up work may also be staged via {@link #push} /
+     * {@link Decision#success()}), or in that of the next {@link #saveCursor}. Follow-up work may also be staged via {@link #push} /
      * {@link #pushAll} / {@link #coalesce} from inside the hook (e.g. conditional fan-in triggers);
      * hooks must be idempotent if the completion transaction is retried on a transient SQL error.
      * A hook that throws makes this a failed attempt, as if the handler had thrown.

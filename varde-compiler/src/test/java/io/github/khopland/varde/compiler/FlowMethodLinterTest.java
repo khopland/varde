@@ -171,6 +171,71 @@ class FlowMethodLinterTest {
     }
 
     @Test
+    void knowsTheBranchesOfRacesAndLoops() {
+        var result = compile(new SourceFile("com.acme.BranchWorkflow", """
+            package com.acme;
+
+            import io.github.khopland.varde.VardeName;
+            import io.github.khopland.varde.workflow.Flow;
+            import io.github.khopland.varde.workflow.FlowHandler;
+            import java.time.Duration;
+            import java.util.List;
+
+            @VardeName("branch-workflow")
+            public final class BranchWorkflow implements FlowHandler<String, String> {
+                @Override
+                public String run(String input, Flow flow) {
+                    List<String> lines = flow.stepList("lines", String.class, () -> List.of(input));
+                    flow.compensate("forget", () -> {});
+                    List<String> done = flow.mapParallel("line", lines, 4, (branch, line) -> branch.step("work", () -> line));
+                    flow.forEachParallel("each", done, (branch, line) -> branch.sleep(Duration.ofSeconds(1)));
+                    flow.joinAll(List.of(flow.fork("a", f -> "a"), flow.fork("b", f -> "b")));
+                    flow.race("listed", List.of(f -> f.step("x", () -> "x"), f -> "b"));
+                    return flow.race("first", f -> f.step("fast", () -> "a"), f -> {
+                        f.sleep(Duration.ofHours(1));
+                        return "late";
+                    });
+                }
+            }
+            """));
+
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.warnings()).isEmpty();
+        assertThat(result.success()).isTrue();
+    }
+
+    @Test
+    void detectsTheOuterFlowAndUnorderedItemsInRacesAndLoops() {
+        var result = compile(new SourceFile("com.acme.WrongBranches", """
+            package com.acme;
+
+            import io.github.khopland.varde.VardeName;
+            import io.github.khopland.varde.workflow.Flow;
+            import io.github.khopland.varde.workflow.FlowHandler;
+            import java.util.HashSet;
+            import java.util.List;
+
+            @VardeName("wrong-branches")
+            public final class WrongBranches implements FlowHandler<String, String> {
+                @Override
+                public String run(String input, Flow flow) {
+                    HashSet<String> items = new HashSet<>(List.of(input));
+                    flow.forEachParallel("each", items, (branch, item) -> flow.step("wrong", () -> item));
+                    flow.race("listed", List.of(f -> flow.step("wrong", () -> "x"), f -> "b"));
+                    flow.step("outer", () -> flow.race("inner", f -> "a", f -> "b"));
+                    return flow.race("a/b", f -> flow.step("wrong", () -> "a"), f -> "b");
+                }
+            }
+            """));
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errors()).filteredOn(m -> m.contains("[varde:flow-escape]")).hasSize(3);
+        assertThat(result.errors()).filteredOn(m -> m.contains("[varde:non-determinism]")).hasSize(1);
+        assertThat(result.errors()).filteredOn(m -> m.contains("[varde:flow-in-step]")).hasSize(1);
+        assertThat(result.errors()).filteredOn(m -> m.contains("[varde:invalid-name]")).hasSize(1);
+    }
+
+    @Test
     void detectsUntypedGenericStepReturn() {
         var result = compile(new SourceFile("com.acme.GenericStepWorkflow", """
             package com.acme;

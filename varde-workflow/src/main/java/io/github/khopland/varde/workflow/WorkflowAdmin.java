@@ -413,7 +413,7 @@ public final class WorkflowAdmin {
             if (selected == null) {
                 return;
             }
-            List<Entry> kept = new ArrayList<>(selected);
+            List<Entry> kept = new ArrayList<>(Journal.reopened(run.journal().entries(), selected));
             // The result of a child that failed may have changed since, so the run must ask for it
             Set<String> failed = new HashSet<>();
             Set<String> caught = new HashSet<>(); // by a method, which must get the same again

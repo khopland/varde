@@ -199,6 +199,9 @@ export function FlowRunTabs({
                                 {item.kind === 'NEXT' ? 'resumes here' : item.kind}
                                 {item.branchPath ? ` · ${item.branchPath}` : ''}
                               </span>
+                              {item.note && (
+                                <span className="font-mono text-[10px] text-muted-foreground">{item.note}</span>
+                              )}
                               {Boolean(item.durationMs) && (
                                 <span className="font-mono text-[10px] text-muted-foreground">
                                   {formatDurationMs(item.durationMs)}

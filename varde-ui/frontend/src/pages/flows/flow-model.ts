@@ -97,6 +97,8 @@ export interface TimelineItem {
   source: string | null;
   /** A step the run goes on at, which it has not done. */
   frontier: boolean;
+  /** What a race of a plain method came to. */
+  note?: string;
   /** The run's error, on the step that it ended at. */
   error: string | null;
   isCompensation: boolean;
@@ -125,6 +127,14 @@ export function buildTimeline(detail: FlowRunDetail): TimelineItem[] {
     error: null,
     isCompensation: ev.kind === 'COMPENSATION',
   }));
+  // Only the branches of a race have a number between slashes in a plain method, and its entry has that of the winner
+  for (const item of items) {
+    const winner = `${item.stepPath}/${item.payloadJson}`;
+    if (item.kind === 'PARALLEL' && item.source && /^\d+$/.test(item.payloadJson ?? '')
+      && items.some((other) => other.branchPath === winner || other.branchPath.startsWith(`${winner}/`))) {
+      item.note = `branch ${winner} won`;
+    }
+  }
   for (const path of detail.replay?.resumesAt ?? []) {
     const pending = items.find((item) => !item.isCompensation && item.stepPath === path);
     if (pending) {
@@ -204,9 +214,7 @@ export function buildFlowGraph(detail: FlowRunDetail): { nodes: Node<DagNodeData
         state: item.state,
         meta: item.durationMs
           ? formatDurationMs(item.durationMs)
-          : item.createdAt
-            ? formatRelativeTime(item.createdAt)
-            : 'not done yet',
+          : (item.note ?? (item.createdAt ? formatRelativeTime(item.createdAt) : 'not done yet')),
         error: item.error,
         kind: item.state === 'WAITING' || item.state === 'PENDING' ? 'wait' : 'step',
         stepKey: item.key,

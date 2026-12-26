@@ -62,11 +62,20 @@ final class WorkflowStressTest {
                             fail();
                             return 0;
                         }));
+                    int won = flow.race("race", racer(1), racer(2), racer(3));
+                    int parts = flow.mapParallel("part", List.of(1, 2, 3, 4, 5), 2, (branch, item) -> branch.step("half", () -> {
+                        fail();
+                        return item;
+                    }) + branch.step("other", () -> -item)).stream().mapToInt(Integer::intValue).sum();
+                    int recorded = flow.step("won", () -> {
+                        fail();
+                        return won;
+                    });
                     int go = flow.await("go", Go.class, Duration.ofMinutes(5)).value();
                     int called = call.join();
                     return flow.step("sum", () -> {
                         fail();
-                        return called + go;
+                        return called + go + parts + (won == recorded ? 0 : 1_000_000);
                     });
                 }),
                 Workflow.forSpec(Child.class)
@@ -76,6 +85,16 @@ final class WorkflowStressTest {
                     })
                     .returns(Integer.class))
             .build();
+    }
+
+    private static Flow.Branch<Integer> racer(int number) {
+        return branch -> branch.step("begin", () -> {
+            fail();
+            return number;
+        }) + branch.step("end", () -> {
+            fail();
+            return 0;
+        });
     }
 
     private static void fail() {

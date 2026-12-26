@@ -155,6 +155,17 @@ class VardeKotlinTest {
     }
 
     @Test
+    fun `a plain method takes the types of its steps from the type arguments`() {
+        val greeting = Workflow.forSpec(Greeting::class.java).method { input, flow ->
+            val names = flow.stepOf<Map<String, List<String>>>("names") { mapOf("all" to listOf(input, "bo")) }
+            val greetings = flow.mapParallel("name", names.getValue("all"), 1) { branch, name -> branch.stepOf<String>("greet") { "hi $name" } }
+            flow.race("first", { greetings.joinToString() }, { branch -> branch.await("never", Greeting::class.java).toString() })
+        }
+
+        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-3", "ada")).completedWith("hi ada, hi bo")
+    }
+
+    @Test
     fun `a step after returns fails instead of being left out`() {
         assertThatThrownBy {
             workflow(Greeting::class) {

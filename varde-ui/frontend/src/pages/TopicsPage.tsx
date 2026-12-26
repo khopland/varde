@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gauge, History, Pause, Play, Search, Trash2 } from 'lucide-react';
+import { Gauge, History, Layers, Pause, Play, Search, Trash2, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
-import type { RateLimitEntry } from '@/api/types';
+import type { ConcurrencyEntry, RateLimitEntry } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
 import { formatNumber } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,7 +22,40 @@ import {
 } from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { ActionHistory } from '@/components/varde/ActionHistory';
+import { ConcurrencyDialog, concurrencyText } from '@/components/varde/ConcurrencyDialog';
 import { StatusBadge } from '@/components/varde/StatusBadge';
+
+/** A limit of a topic, which opens the dialog that changes it. */
+function LimitButton({
+  name,
+  value,
+  unset,
+  icon: Icon,
+  disabled,
+  onClick,
+}: {
+  name: string;
+  value: string | null;
+  unset: string;
+  icon: LucideIcon;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      title={`Change the ${name.toLowerCase()}`}
+      aria-label={`${name}: ${value ?? unset}`}
+      disabled={disabled}
+      onClick={onClick}
+      className={`-ml-2 whitespace-nowrap font-mono text-[11px] ${value ? '' : 'text-muted-foreground'}`}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      {value ?? unset}
+    </Button>
+  );
+}
 
 export function TopicsPage() {
   const { refreshMs, setSelectedTaskId } = useAppContext();
@@ -31,6 +64,7 @@ export function TopicsPage() {
 
   const [filter, setFilter] = React.useState('');
   const [editingTopic, setEditingTopic] = React.useState<string | null>(null);
+  const [concurrencyOf, setConcurrencyOf] = React.useState<string | null>(null);
   /** Whose history is shown: a topic's, or with '' that of all of them. */
   const [historyOf, setHistoryOf] = React.useState<string | null>(null);
   const [ratePerSec, setRatePerSec] = React.useState('25');
@@ -50,6 +84,12 @@ export function TopicsPage() {
     refetchInterval: refreshMs > 0 ? Math.max(refreshMs * 2, 5000) : false,
   });
 
+  const { data: concurrencies = [] } = useQuery({
+    queryKey: ['concurrencies'],
+    queryFn: api.concurrencies,
+    refetchInterval: refreshMs > 0 ? Math.max(refreshMs * 2, 5000) : false,
+  });
+
   const deleteTopic = useMutation({
     mutationFn: (topic: string) => api.deleteTopic(topic),
     onSuccess: (res, topic) => {
@@ -65,6 +105,11 @@ export function TopicsPage() {
     for (const rl of rateLimits) map.set(rl.topic, rl);
     return map;
   }, [rateLimits]);
+
+  const concurrencyByTopic = React.useMemo(
+    () => new Map<string, ConcurrencyEntry>(concurrencies.map((c) => [c.topic, c])),
+    [concurrencies],
+  );
 
   const togglePause = useMutation({
     mutationFn: ({ topic, paused }: { topic: string; paused: boolean }) =>
@@ -117,8 +162,8 @@ export function TopicsPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Topics &amp; rate limits</h1>
-          <p className="text-xs text-muted-foreground">Pause/resume queues and tune Postgres token-bucket limits.</p>
+          <h1 className="text-lg font-semibold tracking-tight">Topics &amp; limits</h1>
+          <p className="text-xs text-muted-foreground">Pause and resume queues, and change how many tasks run at once and how often.</p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setHistoryOf('')}>
@@ -152,6 +197,7 @@ export function TopicsPage() {
                 <TableHead className="text-right">Retry</TableHead>
                 <TableHead className="text-right">Suspended</TableHead>
                 <TableHead className="text-right">Failed</TableHead>
+                <TableHead>Concurrency</TableHead>
                 <TableHead>Rate limit</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
@@ -159,13 +205,13 @@ export function TopicsPage() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
                     Loading topics...
                   </TableCell>
                 </TableRow>
               ) : topics.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
                     No matching topics.
                   </TableCell>
                 </TableRow>
@@ -208,23 +254,31 @@ export function TopicsPage() {
                       <TableCell className="text-right font-mono tabular-nums text-red-500">
                         {formatNumber(t.failed)}
                       </TableCell>
-                      <TableCell className="font-mono text-[11px]">
-                        {rl ? `${rl.ratePerSec}/s (burst ${rl.burst})` : <span className="text-muted-foreground">Unlimited</span>}
+                      <TableCell>
+                        <LimitButton
+                          name="Concurrency"
+                          value={concurrencyText(concurrencyByTopic.get(t.topic))}
+                          unset="From code"
+                          icon={Layers}
+                          disabled={!canMutate}
+                          onClick={() => setConcurrencyOf(t.topic)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <LimitButton
+                          name="Rate limit"
+                          value={rl ? `${rl.ratePerSec}/s (burst ${rl.burst})` : null}
+                          unset="Unlimited"
+                          icon={Gauge}
+                          disabled={!canMutate}
+                          onClick={() => openRateLimitDialog(t.topic)}
+                        />
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="inline-flex items-center gap-1">
                           <Button variant="ghost" size="sm" onClick={() => setHistoryOf(t.topic)}>
                             <History className="h-3.5 w-3.5" />
                             History
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={!canMutate}
-                            onClick={() => openRateLimitDialog(t.topic)}
-                          >
-                            <Gauge className="h-3.5 w-3.5" />
-                            Limit
                           </Button>
                           <Button
                             variant="ghost"
@@ -275,6 +329,15 @@ export function TopicsPage() {
           </div>
         </SheetContent>
       </Sheet>
+
+      {concurrencyOf != null && (
+        <ConcurrencyDialog
+          key={concurrencyOf}
+          topic={concurrencyOf}
+          current={concurrencyByTopic.get(concurrencyOf)}
+          onClose={() => setConcurrencyOf(null)}
+        />
+      )}
 
       <Dialog open={editingTopic != null} onOpenChange={(open) => !open && setEditingTopic(null)}>
         <DialogContent>

@@ -268,6 +268,24 @@ public interface VardeAdmin {
         public static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
     }
 
+    /**
+     * The concurrency that {@link TopicAdmin#setConcurrency} has set for a topic.
+     *
+     * @param perNode the most tasks, or batches of a batch handler, that each node runs at once, or {@code null} for what its
+     *                code says
+     * @param cluster about how many all nodes run at once together, or {@code null} for what their code says
+     */
+    record ConcurrencyOverride(
+        String topic,
+        @Nullable Integer perNode,
+        @Nullable Integer cluster,
+        Instant updatedAt,
+        @Nullable String updatedBy
+    ) {
+        /** The highest {@link #perNode()}, so that a slip of the finger does not take every node down. */
+        public static final int MAX_PER_NODE = 10_000;
+    }
+
     /** Thrown when a rate-limit update or delete fails an optimistic-concurrency revision check. */
     final class RateLimitConflictException extends VardeException {
 

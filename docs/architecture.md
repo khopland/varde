@@ -13,7 +13,7 @@ the class path. A new script takes the next free number across all modules.
 | `run_queue` | Every waiting, running and suspended task, with its payload and latest 20 errors |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic` | Each topic's settings (`settings`, JSONB) and live rate limit (`rate_limit`, JSONB) |
+| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB) |
 | `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
 | `node` | One row per worker node, with its lease, the topics it runs, and what its running tasks last said about their progress |
 | `schema_version` | Which schema scripts have run, the modules' included |
@@ -92,6 +92,11 @@ its writes no longer match and change nothing. A standby that takes over without
 tasks again, and lets another node repeat a lost claim; `created_at` and `node_id` tell those apart. A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps
 trying with every heartbeat. If its lease still holds when the database answers again, it goes on where it was. If not, it
 gets a new lease under a new id, interrupts what it was still running, and works on as a new node.
+
+**How many at once.** A worker has a few slots, each of which claims for up to `batchSize` tasks. The heartbeat reads what is set
+for a topic, and for a topic with a limit for the cluster how many live nodes run it and how many of them have a lower id. From
+that each node works out its own share, so nodes agree without talking to each other. A higher limit adds slots, and a slot
+that a lower one leaves without room claims nothing.
 
 **Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. If a hook or a push fails, the
 task is committed as failed in another. Everything else that

@@ -68,6 +68,7 @@ final class StartSummary {
 
     private List<String> row(String topic, TopicOptions options, @Nullable Stored stored) {
         TopicWorker<?> worker = engine.workers.get(engine.topicIds.get(topic));
+        int concurrency = worker != null ? worker.concurrency() : options.concurrency();
         RetryPolicy retry = options.retryPolicy();
         List<String> notes = new ArrayList<>();
         if (stored != null && stored.paused) {
@@ -77,7 +78,7 @@ final class StartSummary {
             notes.add(UnhandledTopics.count(stored.deadLetters) + (stored.deadLetters == 1 ? " dead letter" : " dead letters"));
         }
         return List.of(topic, options.ordering().name(),
-            worker != null && worker.takesBatches() ? options.concurrency() + " batches of " + options.batchSize() : options.concurrency() + " at once",
+            worker != null && worker.takesBatches() ? concurrency + " batches of " + options.batchSize() : concurrency + " at once",
             retry.budget() != null ? "retries for " + FailureLog.format(retry.budget())
                 : retry.maxAttempts() == RetryPolicy.FOREVER ? "retries for ever"
                 : retry.maxAttempts() == 1 ? "1 attempt" : retry.maxAttempts() + " attempts",

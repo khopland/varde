@@ -301,9 +301,14 @@ class DashboardBrowserTest {
         try (Visitor kari = kari()) {
             kari.open("Topics", "charge").button("charge", "Pause").click();
             assertThat(kari.button("charge", "Resume")).isVisible();
-            kari.button("charge", "Limit").click();
+            kari.button("charge", "Rate limit: Unlimited").click();
             kari.button("Save limit").click();
             assertThat(kari.main()).containsText("25/s (burst 50)");
+            kari.button("charge", "Concurrency: From code").click();
+            kari.page.getByLabel("On all nodes together, about").fill("12");
+            kari.button("Save concurrency").click();
+            assertThat(kari.main()).containsText("12 in all");
+            kari.screenshot("topics-with-limits");
 
             kari.open("Tasks", "order-1").main().getByText("order-1").click();
             kari.button("Suspend").click();
@@ -336,7 +341,7 @@ class DashboardBrowserTest {
             changes = changes(kari);
             assertThat(kari.complaints).isEmpty();
         }
-        assertThat(changes).hasSize(9).allMatch(call -> call.status() == 200);
+        assertThat(changes).hasSize(10).allMatch(call -> call.status() == 200);
 
         String before = database();
         try (Visitor bob = bob()) {

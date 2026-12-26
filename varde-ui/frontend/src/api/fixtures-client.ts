@@ -52,6 +52,15 @@ export const fixturesClient: ApiClient = {
   rateLimits: async () => fixtures.getFixtureRateLimits(),
   setRateLimit: async () => ({ ok: true }),
   clearRateLimit: async () => ({ ok: true }),
+  concurrencies: async () => fixtures.getFixtureConcurrencies(),
+  setConcurrency: async (topic, perNode, cluster) => {
+    fixtures.setFixtureConcurrency(topic, perNode ?? null, cluster ?? null);
+    return { ok: true };
+  },
+  clearConcurrency: async (topic) => {
+    fixtures.setFixtureConcurrency(topic, null, null);
+    return { ok: true };
+  },
 
   bulkPreview: async (action, params) => {
     if (!resolveBulkTarget(action, params.state) || !params.topic) return { count: 0, ids: [] };

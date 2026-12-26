@@ -62,9 +62,10 @@ admin.tasks(4711, 4712).cancel();
 | **A topic:** `admin.topic(OrdersHandler.class)`, `admin.topic("orders")` | |
 | Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, `recentOutcomes`, `outcomes`, `outcomeCounts` |
 | Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
+| Run more or fewer at once | [`setConcurrency`, `clearConcurrency`, `concurrency`](#change-the-concurrency) |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Batches:** `admin.batches()` | `list`, `get`, `cancel` |
-| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `indexStats` |
+| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `concurrencies`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
@@ -79,6 +80,29 @@ that outcome finished at that time.
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
 `setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
+
+### Change the concurrency
+
+```java
+admin.topic("orders").setConcurrency(40, null); // up to 40 at once on each node
+admin.topic("orders").setConcurrency(null, 60); // about 60 on all nodes together
+admin.topic("orders").clearConcurrency();       // back to what the code says
+```
+
+This changes a topic's [`concurrency` and `clusterConcurrency`](tasks.md#options) without a deploy. Running nodes follow with
+their next heartbeat, within `heartbeatInterval` (5 seconds), and log it. Nodes that start later follow it too, until you clear
+it, so put a value that should last in the code as well.
+
+- Each call replaces both values. One that is `null` is the one in the code again.
+- When you lower it, tasks that run are left to finish, and new ones start once fewer run than the new limit.
+- When you raise it, new ones start at once, also next to a handler that takes long.
+- For batch handlers and pipelines it counts batches.
+- To run nothing at all, `pause` the topic. The lowest value here is 1.
+- A higher value can run out of database connections if the handlers use them; see
+  [choosing `concurrency`](tasks.md#options).
+
+The same is on the dashboard's Topics page, in `/varde/admin/concurrency/{topic}` (`GET`, `PUT` with `perNode` and `cluster`,
+`DELETE`), and in `/actuator/varde/{topic}` as the actions `concurrency` and `clear-concurrency`.
 
 ### Why doesn't this task run?
 
@@ -218,8 +242,8 @@ from packaged production JARs — and stays off otherwise unless you set `varde.
 [what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, workflows, feeds, schedules, nodes and
 indexes, and how far running tasks have come ([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard,
 cancel, run, suspend and resume tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether
-dead letters' payloads still decode, pause topics, feeds and schedules, run a schedule now, cancel batches, set rate limits
-and delete retired topics.
+dead letters' payloads still decode, pause topics, feeds and schedules, run a schedule now, cancel batches, set rate limits,
+change the concurrency and delete retired topics.
 
 In `dev` mode (local development, or test environments with `varde.ui.enabled=true` and `varde.ui.mode=dev`), anonymous
 operator access is enabled so you can inspect and act on tasks immediately. In production (`varde.ui.mode=protected`, the

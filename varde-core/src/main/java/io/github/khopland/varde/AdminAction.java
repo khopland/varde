@@ -73,6 +73,10 @@ public record AdminAction(
         SET_RATE_LIMIT,
         /** {@link TopicAdmin#clearRateLimit()}. */
         CLEAR_RATE_LIMIT,
+        /** {@link TopicAdmin#setConcurrency(Integer, Integer)}. */
+        SET_CONCURRENCY,
+        /** {@link TopicAdmin#clearConcurrency()}. */
+        CLEAR_CONCURRENCY,
         /** Something that only a newer version of Varde does. */
         OTHER
     }

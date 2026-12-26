@@ -71,7 +71,8 @@ public record TopicOptions(
     @Nullable TopicHealthPolicy healthPolicy,
     LaneBlocking laneBlocking,
     @Nullable Integer maxConcurrencyPerKey,
-    @Nullable Duration executionTimeout
+    @Nullable Duration executionTimeout,
+    @Nullable Integer clusterConcurrency
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -95,6 +96,9 @@ public record TopicOptions(
         }
         Checks.atLeast(1, concurrency, "concurrency");
         Checks.atLeast(1, batchSize, "batchSize");
+        if (clusterConcurrency != null) {
+            Checks.atLeast(1, clusterConcurrency, "clusterConcurrency");
+        }
         Checks.atLeast(0, settingsVersion, "settingsVersion");
         Checks.positive(pollInterval, "pollInterval");
         Checks.positive(batchDeadline, "batchDeadline");
@@ -136,7 +140,8 @@ public record TopicOptions(
             .healthPolicy(healthPolicy)
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
-            .executionTimeout(executionTimeout);
+            .executionTimeout(executionTimeout)
+            .clusterConcurrency(clusterConcurrency);
     }
 
     public static final class Builder {
@@ -157,6 +162,7 @@ public record TopicOptions(
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
+        private @Nullable Integer clusterConcurrency;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -168,8 +174,24 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * The most tasks of the topic that run at once on each node (default 16), or with a {@link BatchHandler} the most
+         * batches. An operator can change it while nodes run, with {@link TopicAdmin#setConcurrency(Integer, Integer)}.
+         */
         public Builder concurrency(int concurrency) {
             this.concurrency = concurrency;
+            return this;
+        }
+
+        /**
+         * About how many tasks of the topic run at once on all nodes together, or with a {@link BatchHandler} how many
+         * batches; {@code null} for no such limit (default). The nodes that run the topic share it out evenly, and
+         * {@link #concurrency} still limits each of them. When a node starts or stops, the others get to know with their next
+         * heartbeat, so for some seconds, and until handlers that already run are done, it can be more. For a limit that is
+         * never exceeded, see {@link #maxConcurrencyPerKey}. Not stored, so every node has to have it.
+         */
+        public Builder clusterConcurrency(@Nullable Integer clusterConcurrency) {
+            this.clusterConcurrency = clusterConcurrency;
             return this;
         }
 
@@ -300,7 +322,7 @@ public record TopicOptions(
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
-                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout);
+                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout, clusterConcurrency);
         }
     }
 }

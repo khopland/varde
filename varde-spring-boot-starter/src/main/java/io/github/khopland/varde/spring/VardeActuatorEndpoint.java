@@ -19,7 +19,7 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
 
 /**
  * Spring Boot Actuator endpoint ({@code /actuator/varde}) for inspecting and managing Varde topics and
- * cluster-wide live rate-limit overrides.
+ * the rate limits and concurrency that are set for them while nodes run.
  */
 @Endpoint(id = "varde")
 public class VardeActuatorEndpoint {
@@ -40,6 +40,7 @@ public class VardeActuatorEndpoint {
         out.put("nodes", admin.cluster().nodes());
         out.put("snapshots", admin.cluster().queueSnapshots());
         out.put("rateLimits", admin.cluster().rateLimits());
+        out.put("concurrencies", admin.cluster().concurrencies());
         return out;
     }
 
@@ -62,6 +63,8 @@ public class VardeActuatorEndpoint {
         @Nullable Integer burst,
         @Nullable Integer limit,
         VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable Integer perNode,
+        @Nullable Integer cluster,
         SecurityContext security
     ) {
         Objects.requireNonNull(action, "action");
@@ -88,8 +91,10 @@ public class VardeActuatorEndpoint {
                 int effectiveBurst = burst != null ? burst : permits;
                 yield Map.of("rateLimit", admin.topic(topic).setRateLimit(permits, per, effectiveBurst));
             }
+            case "concurrency" -> Map.of("concurrency", admin.topic(topic).setConcurrency(perNode, cluster));
+            case "clear-concurrency" -> Map.of("cleared", admin.topic(topic).clearConcurrency());
             default -> throw new IllegalArgumentException(
-                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit)");
+                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit, concurrency, clear-concurrency)");
         };
     }
 

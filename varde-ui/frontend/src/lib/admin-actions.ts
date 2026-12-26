@@ -82,6 +82,10 @@ export function describeAction({ action, tasks }: ActionGroup, forTask = false):
       return 'Set the rate limit';
     case 'CLEAR_RATE_LIMIT':
       return 'Removed the rate limit';
+    case 'SET_CONCURRENCY':
+      return 'Set the concurrency';
+    case 'CLEAR_CONCURRENCY':
+      return 'Removed the concurrency';
     default:
       return 'Did something that this version of Varde does not know';
   }

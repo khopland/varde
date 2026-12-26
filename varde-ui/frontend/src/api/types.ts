@@ -237,6 +237,17 @@ export interface AttemptSummary {
   error: string | null;
   /** The stack trace, of the latest failed attempt only. */
   trace: string | null;
+  /** The last lines that it logged, under the same conditions, if the application keeps them. */
+  logs: LogLine[];
+  /** There are lines, but this user may not see them. */
+  logsHidden: boolean;
+}
+
+export interface LogLine {
+  at: string;
+  level: string;
+  logger: string;
+  message: string;
 }
 
 export interface RateLimitEntry {

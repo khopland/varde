@@ -29,6 +29,10 @@ final class Checks {
         check(value, value >= min, name, ">= " + min);
     }
 
+    static void between(long min, long max, long value, String name) {
+        check(value, value >= min && value <= max, name, "from " + min + " to " + max);
+    }
+
     /** The value of an enum that is stored as {@code code}. */
     static <E extends Enum<E>> E ofCode(E[] values, ToIntFunction<E> codeOf, int code) {
         for (E value : values) {

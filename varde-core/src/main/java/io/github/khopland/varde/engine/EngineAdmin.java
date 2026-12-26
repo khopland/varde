@@ -909,7 +909,7 @@ final class EngineAdmin implements VardeAdmin {
     public List<AttemptError> attemptErrors(long taskId) {
         return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
             Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error"),
-            rs.getString("trace")));
+            rs.getString("trace"), AttemptLog.decode(rs.getString("logs"))));
     }
 
     @Override
@@ -941,11 +941,22 @@ final class EngineAdmin implements VardeAdmin {
         }
         Row row = found.get();
         Instant now = engine.now();
-        List<AttemptError> attempts = attemptErrors(taskId);
+        List<AttemptError> stored = attemptErrors(taskId);
         List<TaskSummary> lineage = options.includeLineage() && options.lineageLimit() > 0
             ? lineageOf(row.rootId() != null ? row.rootId() : taskId, options.lineageLimit())
             : List.of();
         List<String> redactedPaths = new ArrayList<>();
+        List<AttemptError> attempts = new ArrayList<>();
+        for (AttemptError attempt : stored) {
+            String path = "$.task.attemptErrors[" + attempts.size() + "].logs";
+            List<LogLine> logs = new ArrayList<>();
+            for (LogLine line : attempt.logs()) {
+                logs.add(new LogLine(line.at(), line.level(), line.logger(), options.redactor().redactLogMessage(
+                    path + "[" + logs.size() + "].message", line.message(), redactedPaths)));
+            }
+            attempts.add(new AttemptError(attempt.attempt(), attempt.failedAt(), attempt.node(), attempt.kind(), attempt.error(),
+                attempt.trace(), logs));
+        }
         Map<String, String> redactedHeaders = options.redactor().redactHeaders("$.task.headers", row.headers(), redactedPaths);
         ReproBundle.StoredValue payload = row.payload() == null
             ? null

@@ -24,6 +24,7 @@ import type {
   FlowTimeTravelRequest,
   FlowWorkflowCounts,
   IndexStats,
+  LogLine,
   NodeSummary,
   Overview,
   PatchPreview,
@@ -517,6 +518,8 @@ export const httpClient = {
         kind: string;
         error: string | null;
         trace: string | null;
+        logs: LogLine[];
+        logsHidden: boolean;
       }>
     >(`/api/tasks/${id}/attempts`);
     return raw.map((a) => ({
@@ -526,6 +529,8 @@ export const httpClient = {
       outcome: a.kind,
       error: a.error,
       trace: a.trace,
+      logs: a.logs,
+      logsHidden: a.logsHidden,
     }));
   },
 

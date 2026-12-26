@@ -272,7 +272,8 @@ Workflows have [`WorkflowTester`](workflows.md#testing), and custom feed sources
 Export a redacted, human-diffable `.varde-repro.json` bundle from production using `VardeAdmin.exportRepro(taskId)`,
 `WorkflowAdmin.exportRepro(runId)`, or the **Export repro** button in the dashboard (`varde-ui`). By default,
 `ReproRedactor.defaults()` scrubs sensitive headers and JSON PII fields while preserving JSON types so records still
-deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when cross-step identifier equality matters).
+deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when cross-step identifier equality matters). [Log lines](operations.md#log-lines-of-a-failed-attempt) keep
+their time, level and logger, but not their message, unless you add `logMessages(FailureLogs::maskSecrets)` or a redactor of your own.
 
 What [steps that run once](tasks.md#steps-that-run-once) gave is left out of a bundle, so a replayed task runs them again. If the
 topic has [upcasters](tasks.md#changing-a-payload-type), replay with `.codecs(upcasters.applyTo(codecs))`.

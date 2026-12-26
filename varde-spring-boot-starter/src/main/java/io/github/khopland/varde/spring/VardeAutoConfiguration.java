@@ -136,6 +136,9 @@ public class VardeAutoConfiguration {
         if (timings.nodeLease() != null) {
             builder.nodeLease(timings.nodeLease());
         }
+        if (properties.getFailureLogs().isWanted(devTools)) {
+            builder.failureLogs(properties.getFailureLogs().settings());
+        }
         if (properties.getMaxDbInFlight() != null) {
             builder.maxDbInFlight(properties.getMaxDbInFlight());
         }
@@ -207,6 +210,11 @@ public class VardeAutoConfiguration {
             || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
             varde.register(spec);
         }
+    }
+
+    @Bean
+    FailureLogConnection vardeFailureLogConnection(Varde varde) {
+        return new FailureLogConnection(varde);
     }
 
     @Bean

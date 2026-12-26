@@ -52,7 +52,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `Debugger`, `KilledNodes` | [Longer timings](tasks.md#breakpoints) while somebody debugs the node, and an end to its lease when that somebody kills it |
 | `DatabaseClock` | What time it is by the database's clock, which each heartbeat tells |
 | `WakeUpBus` | Wakes workers across nodes |
-| `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
+| `FailureLog`, `StoredTrace`, `AttemptLog` | Log failures, shorten the stack traces that are stored, and hold what a task logs until it is known whether it fails |
 | `UnhandledTopics` | Finds tasks on topics that no node handles |
 | `TopicStore`, `BatchStore`, `EngineAdmin`, `ActionLog` | Topic settings, batches, `VardeAdmin` and its history |
 | `Db`, `Sql` | Load, bind and run statements |

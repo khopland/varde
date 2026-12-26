@@ -389,6 +389,10 @@ public final class VardeEngine implements Varde {
         idlePoll.dueAt(System.nanoTime());
     }
 
+    public boolean keepsFailureLogs() {
+        return config.failureLogs() != null;
+    }
+
     public boolean isListening() {
         WakeUpBus bus = lifecycle.bus;
         return bus != null && bus.isListening();

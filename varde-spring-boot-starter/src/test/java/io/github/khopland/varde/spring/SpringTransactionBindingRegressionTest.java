@@ -2,9 +2,13 @@ package io.github.khopland.varde.spring;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,6 +29,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,6 +40,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerA
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -94,6 +100,53 @@ class SpringTransactionBindingRegressionTest {
                     assertThat(holder.isOpen()).isFalse();
                 });
             }
+        }
+    }
+
+    @VardeName("tx.long")
+    interface LongTopic extends TopicHandler<String> {}
+
+    @Test
+    void aSavedCursorIsPartOfTheHandlersTransaction() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            DataSource ds = db.dataSource();
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            jdbc.execute("CREATE TABLE chunk (n int NOT NULL, how text NOT NULL)");
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            CompletableFuture<List<@Nullable String>> saved = new CompletableFuture<>();
+            try (Varde varde = Varde.builder(ds).migrateSchema(false).transactionBinding(new SpringTransactionBinding(ds))
+                .handler((LongTopic) task -> {
+                    List<@Nullable String> cursors = new ArrayList<>();
+                    String select = "SELECT system_meta ->> 'cursor' FROM varde.run_queue WHERE task_id = " + task.id();
+                    try {
+                        task.onCommit(conn -> {
+                            try (Statement st = conn.createStatement()) {
+                                st.execute("INSERT INTO chunk VALUES (1, 'hook')");
+                            }
+                        });
+                        tx.executeWithoutResult(status -> {
+                            jdbc.update("INSERT INTO chunk VALUES (1, 'handler')");
+                            task.saveCursor("1");
+                            status.setRollbackOnly();
+                        });
+                        cursors.add(jdbc.queryForObject(select, String.class));
+                        tx.executeWithoutResult(_ -> {
+                            jdbc.update("INSERT INTO chunk VALUES (2, 'handler')");
+                            task.saveCursor("2");
+                        });
+                        cursors.add(jdbc.queryForObject(select, String.class));
+                        saved.complete(cursors);
+                    } catch (Throwable t) {
+                        saved.completeExceptionally(t);
+                    }
+                    return Decision.success();
+                }).build()) {
+                varde.start();
+                varde.push(TaskDraft.of(LongTopic.class, "k", "v"));
+                assertThat(saved.get(20, TimeUnit.SECONDS)).containsExactly(null, "2");
+            }
+            // The hook waited for the transaction that committed, and did not run again when the task succeeded
+            assertThat(jdbc.queryForList("SELECT n || how FROM chunk ORDER BY 1", String.class)).containsExactly("1hook", "2handler");
         }
     }
 

@@ -4,6 +4,7 @@ import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicScope;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.engine.TaskStore.Claim;
 import io.github.khopland.varde.engine.TaskStore.Committed;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
 
@@ -387,6 +389,44 @@ final class Committer<T> {
             pushed.add(engine.pushes.write(conn, push, true));
         }
         return pushed;
+    }
+
+    /** Saves how far a running task has come, and writes what it has staged so far. */
+    void saveCursor(ActiveTaskHandle<T> task, String cursor) {
+        CallerTx caller = new CallerTx(engine, null);
+        Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
+        EngineTx.Work<List<PushPath.Pushed>> work = conn -> {
+            if (!engine.tasks.saveCursor(conn, task.row.claim(), cursor, bound.isPresent() || worker.synchronousCommit)) {
+                throw claimLost(task);
+            }
+            List<ActiveTaskHandle<T>> one = List.of(task);
+            runHooks(conn, one, List.of());
+            return pushStaged(conn, one);
+        };
+        try {
+            if (bound.isPresent()) {
+                caller.run(false, (conn, afterCommit) -> {
+                    List<PushPath.Pushed> pushed = work.run(conn);
+                    afterCommit.accept(() -> pushed.forEach(engine.pushes::announce));
+                    return pushed;
+                });
+                ActiveTaskHandle.Written written = task.takeWritten();
+                bound.get().afterCompletion(committed -> {
+                    if (committed) {
+                        task.close(written);
+                    } else {
+                        task.putBack(written);
+                    }
+                });
+            } else {
+                List<PushPath.Pushed> pushed = engine.tx.retrying(false, () -> !engine.mayCommit(), work);
+                task.close(task.takeWritten());
+                pushed.forEach(engine.pushes::announce);
+            }
+        } catch (Throwable t) {
+            task.notWritten();
+            throw t;
+        }
     }
 
     private static VardeException claimLost(ActiveTaskHandle<?> task) {

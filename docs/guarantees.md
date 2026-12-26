@@ -25,10 +25,12 @@ A handler runs again after a failure that you let Varde retry. It can also run a
 - Postgres crashed within a fraction of a second after a claim ([what is flushed](tasks.md#options))
 
 None of these uses up an attempt of the retry policy. But a task that has lost its node 5 times, or as often as it has attempts
-if that is more, becomes a dead letter: it may be what brings the nodes down.
+if that is more, becomes a dead letter: it may be what brings the nodes down. The count starts over when a
+[long task](tasks.md#long-tasks) saves a new cursor.
 
 **In your database**, use `task.onCommit(conn -> ...)`. It commits together with the task's outcome, and an attempt that has
-lost its task can't commit. So these writes happen once.
+lost its task can't commit. So these writes happen once. A [long task](tasks.md#long-tasks) can commit them in parts, each together
+with how far it has come.
 
 **In other systems**, send `task.idempotencyKey()`, and have them ignore what they have already done. It stays the same however
 often the task is retried or revived.

@@ -627,6 +627,7 @@ final class TopicWorker<T> {
             List<ActiveTaskHandle<T>> tasks = rows.stream()
                 .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();
             for (ActiveTaskHandle<T> task : tasks) {
+                task.committer = committer;
                 ActiveTaskHandle<?> before = engine.activeTasks.put(task.id(), task);
                 if (before != null) {
                     before.replaced = true;

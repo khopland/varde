@@ -7,6 +7,18 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-junit`, `varde-workflow`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes) and
+  [workflows](docs/workflows.md#crashes-and-failing-steps).
+  - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
+    commit of the handler, `saveCursor`, `once`, and the calls that you mark with `CrashPoints`. A failure names the place.
+    `WorkflowTester` has the same for workflows, and `VardeTester.crashTest()` has settings.
+  - `WorkflowTester.assertCompensates` lets each step fail in turn, and checks that what had completed is undone in reverse order.
+  - `VardeTester.withChaos` runs a test with duplicate deliveries, lost leases, late starts and JDBC errors. A failure prints the
+    seed that repeats those decisions.
+  - `@VardeTest` puts a proxy around the application's `DataSource` beans to see their statements;
+    `varde.test.observe-data-source=false` turns it off.
+- `varde-workflow`: `WorkflowTester.runToEnd` moves the clock at once when a message that is due waits for a delayed one before it.
+  It used to wait for that in real time.
 - `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a

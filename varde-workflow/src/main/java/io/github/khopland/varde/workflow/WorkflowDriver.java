@@ -52,7 +52,7 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
             try (VardeObserver.Scope _ = task.openScope();
                  MDC.MDCCloseable _ = MDC.putCloseable("varde.workflow", definition.name())) {
                 engine.withHeaders(run.headers, () -> {
-                    code.run();
+                    engine.store.runFor(task, code);
                     return true;
                 });
             }

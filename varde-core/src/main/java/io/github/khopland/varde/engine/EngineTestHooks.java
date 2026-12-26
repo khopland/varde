@@ -1,7 +1,9 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeAdmin;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,6 +33,7 @@ public final class EngineTestHooks {
     private final Map<String, AtomicInteger> stepPermits = new ConcurrentHashMap<>();
     private final AtomicReference<@Nullable Function<String, @Nullable Throwable>> failures = new AtomicReference<>();
     private final AtomicReference<@Nullable BiPredicate<String, List<Long>>> loseCommit = new AtomicReference<>();
+    private final AtomicReference<@Nullable TaskProbe> probe = new AtomicReference<>();
     private final List<VardeEngine.PushCaptureListener> pushListeners = new CopyOnWriteArrayList<>();
 
     EngineTestHooks(VardeEngine engine) {
@@ -70,16 +73,86 @@ public final class EngineTestHooks {
     /** Rolls a commit back as if the node had crashed right before it. */
     static final class LostCommit extends RuntimeException {
         private static final long serialVersionUID = 1L;
+
+        /** How to put the tasks back, or 0 if only some of them are lost: then each must commit on its own. */
+        final int kind;
+
+        LostCommit(int kind) {
+            this.kind = kind;
+        }
     }
 
     boolean mayLoseCommits() {
-        return loseCommit.get() != null;
+        return loseCommit.get() != null || probe.get() != null;
     }
 
     <T> void maybeLoseCommit(String topic, List<ActiveTaskHandle<T>> tasks) {
         BiPredicate<String, List<Long>> lose = loseCommit.get();
         if (lose != null && lose.test(topic, tasks.stream().map(ActiveTaskHandle::id).toList())) {
-            throw new LostCommit();
+            throw new LostCommit(-1);
+        }
+        TaskProbe asked = probe.get();
+        if (asked != null) {
+            List<TaskProbe.Fate> fates = tasks.stream()
+                .map(task -> asked.commit(task, Objects.requireNonNull(task.decision))).distinct().toList();
+            if (fates.size() > 1) {
+                throw new LostCommit(0);
+            } else if (!fates.contains(TaskProbe.Fate.KEPT)) {
+                throw new LostCommit(fates.contains(TaskProbe.Fate.NODE_DIED) ? -4 : -1);
+            }
+        }
+    }
+
+    @Nullable Duration postponed(Task<?> task) {
+        TaskProbe asked = probe.get();
+        return asked == null ? null : asked.postpone(task);
+    }
+
+    // ---- where code runs ----
+
+    /** The tasks that the code on a thread belongs to, and who wants to know. */
+    public record Here(TaskProbe probe, List<Task<?>> tasks) {}
+
+    private static final ScopedValue<Here> HERE = ScopedValue.newInstance();
+
+    /** What runs on this thread, or null if that is no task's code or nobody wants to know. */
+    public static @Nullable Here here() {
+        if (HERE.isBound()) {
+            return HERE.get();
+        }
+        TaskProbe asked = TopicScope.currentOwner() instanceof VardeEngine engine ? engine.testHooks.probe.get() : null;
+        if (asked == null) {
+            return null;
+        }
+        Task<?> current = TopicScope.current();
+        List<Task<?>> tasks = current != null ? List.of(current) : ((VardeEngine) Objects.requireNonNull(TopicScope.currentOwner()))
+            .activeTasks.values().stream().filter(ActiveTaskHandle::runsHere).<Task<?>>map(task -> task).toList();
+        return tasks.isEmpty() ? null : new Here(asked, tasks);
+    }
+
+    /** Runs code that belongs to {@code task} on a thread that has no {@link TopicScope}. */
+    void runFor(Task<?> task, Runnable code) {
+        TaskProbe asked = probe.get();
+        if (asked == null) {
+            code.run();
+        } else {
+            ScopedValue.where(HERE, new Here(asked, List.of(task))).run(code);
+        }
+    }
+
+    /** See {@link TaskProbe#reached}. {@code name} goes where {@code place} has {@code %s}. */
+    public static void reached(String place, String name) {
+        Here here = here();
+        if (here != null) {
+            here.probe.reached(here.tasks, place.replace("%s", name));
+        }
+    }
+
+    /** Leaves code that must not go on, because the node that it runs on has died in a simulation. */
+    public static void checkAlive() {
+        Here here = here();
+        if (here != null) {
+            here.probe.reached(here.tasks, null);
         }
     }
 
@@ -251,6 +324,19 @@ public final class EngineTestHooks {
     /** Commits that the predicate picks, by topic and task ids, roll back as if the node had crashed. */
     public void setLoseCommitPredicate(@Nullable BiPredicate<String, List<Long>> predicate) {
         loseCommit.set(predicate);
+    }
+
+    /** Follows the tasks that run from now on. Null ends it. */
+    public void setProbe(@Nullable TaskProbe follower) {
+        probe.set(follower);
+    }
+
+    /** Ends the lease of this node, as after a long pause. It goes on as a new node, and what it runs is interrupted. */
+    public void loseLease() {
+        engine.tx.heartbeat(conn -> engine.db.sql(SHIFT_LEASE).set("node", engine.lease.id)
+            .set("by_ms", -engine.config.nodeLease().plusSeconds(1).toMillis()).update(conn));
+        engine.lease.heartbeat();
+        engine.housekeeper.dueIn(Duration.ZERO);
     }
 
     /** Tasks fail with what the injector returns for their topic, instead of running. */

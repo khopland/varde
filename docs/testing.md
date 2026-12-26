@@ -74,6 +74,8 @@ class OrderFlowTest {
   start again from their configured state). It does not touch your own tables. Turn it
   off with `resetAfterEach = false`.
 - **`WorkflowTester`** is a bean when `varde-workflow` is on the classpath.
+- **[Crash tests](#crashes) and [chaos](#chaos)** see the statements on your own `DataSource` beans too, through a proxy that keeps
+  their class. `varde.test.observe-data-source=false` turns that off.
 
 [`QuickstartTest`](../examples/quickstart/src/test/java/com/example/quickstart/QuickstartTest.java) shows the whole setup.
 
@@ -86,7 +88,9 @@ class OrderFlowTest {
 | `step` | Runs one batch of a topic's ready tasks |
 | `failNext` | Makes a topic's next tasks fail |
 | `deliverTwice` | Crashes each task just before its first commit and delivers it again, to check idempotency |
-| `assertIdempotent`, `runWithSimulatedCrashBeforeCommit` | Does that for one task, and [checks its effects](#idempotency) |
+| `assertIdempotent`, `runWithSimulatedCrashBeforeCommit` | Does that for one task, and checks its effects |
+| `assertSurvivesEveryCrash`, `crashTest` | Crash a task at [every place where its node could die](#crashes) |
+| `withChaos` | Runs a part of a test with [random duplicates, delays and errors](#chaos) |
 | `assertPushed`, `assertNothingPushed`, `pushed` | Check what was pushed |
 | `assertSucceeded`, `assertDeadLettered`, `assertFiltered`, `assertSuspended`, `assertNoDeadLetters` | Check how tasks ended |
 | `advanceClock` | Moves the database clock, without fencing the node |
@@ -134,21 +138,98 @@ assertThat(task)
 You can stop at a [breakpoint](tasks.md#breakpoints) in a handler without losing the task, when your IDE runs the test in debug
 mode. The time still counts against the timeout of a `drain`, so give it a longer one if the pause makes the test fail.
 
-## Idempotency
+## Crashes
 
-Varde runs a task at least once: a node that dies after the handler and before the commit leaves the task to run again.
-`assertIdempotent` pushes a task, crashes it just before its first commit, and delivers it again. The handler runs twice
-with the same `task.idempotencyKey()`, while only the second run's commit, `onCommit` hooks and pushes take effect. Then it
-runs your check:
+Varde runs a task at least once: a node that dies in the middle of a task leaves it to run again. What your handler had done by
+then depends on where the node died. `assertSurvivesEveryCrash` finds the places where it can die, and runs the task once for
+each of them:
+
+```java
+tester.assertSurvivesEveryCrash(
+    run -> TaskDraft.of(ChargeHandler.class, "order-" + run, new Charge("order-" + run, 100)),
+    run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
+```
+
+It pushes the first task and lets it run without a crash, to learn the places. Then it pushes one task for each place, crashes it
+there, lets Varde run it again, and does your check. `run` is another number each time, so make the identifier and the data from
+it. Each task must also end as the first one did. A failure names the places:
+
+```
+The task does not survive 1 of 5 crashes (5 points):
+
+  point 4, after a commit, at ChargeHandler.handle(ChargeHandler.java:31) (attempt 1 of task 'order-5' on 'charge')
+    Expected size: 1 but was: 2
+
+To repeat one of them alone, use crashTest().only(4)
+```
+
+The places are:
+
+- before and after each JDBC statement of the handler and its `onCommit` hooks, and each commit that the handler does itself
+- before and after `task.saveCursor(...)` and `task.once(...)` save
+- before the commit of the task
+- before and after each call that you mark
+
+**Calls to other systems** can't be seen by themselves, so mark them in the fakes that you give your handlers:
+
+```java
+var gateway = CrashPoints.wrap(PaymentGateway.class, new FakeGateway()); // each method of an interface
+CrashPoints.call("charge", () -> fake.charge(order));                    // or one call
+CrashPoints.mark("file written");                                        // or one place
+```
+
+`tester.crashTest()` has more settings. `only(4)` repeats one place, and `maxPoints` says how many are tried: 50, unless you set
+it, spread evenly if there are more. The report that a test returns has the ones left out in `skipped()`.
+`assertScenario(...)` does the same for work that takes several tasks. Workflows have
+[tests of their own](workflows.md#testing).
+
+What a crash is here: an error is thrown at that place, and all that the attempt does after it on the database, or in a call that
+you marked, is refused. Its open transactions roll back. Two things differ from a node that really dies: `catch` and `finally`
+blocks still run, and the other tasks on the node go on. The kit sees threads that the handler starts only if they use
+[`TopicScope.capture()`](tasks.md#several-threads-in-one-handler).
+
+Embedded databases and the `DataSource` beans of a `@VardeTest` are seen by themselves. If you give an extension or an engine a
+`DataSource` of your own, wrap it with `CrashPoints.observe(dataSource)` first, and give your handlers the same one.
+
+`assertIdempotent` is a quicker test of one place, just before the first commit:
 
 ```java
 tester.assertIdempotent(ChargeHandler.class, "order-42", charge,
     () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
 ```
 
-It fails if the check fails, if the task doesn't succeed, or if the push was deduplicated, so push an identifier that is
-new. `runWithSimulatedCrashBeforeCommit` does the same without the check. What the handler writes in `onCommit` happens
-once by itself; a call to another system needs the idempotency key.
+What a handler writes in `onCommit` happens once by itself; a call to another system needs `task.idempotencyKey()`.
+
+## Chaos
+
+`withChaos` runs a part of a test while things go wrong at random. The test must pass all the same:
+
+```java
+tester.withChaos(Chaos.random(), () -> {
+    orders.place("order-1");
+    tester.drain(ChargeHandler.class);
+    assertThat(payments.chargesFor("order-1")).hasSize(1);
+});
+```
+
+| Kind | What it does |
+|---|---|
+| `duplicateDeliveries` | Loses the commit of an attempt that is done, so the task runs again |
+| `lostLeases` | Takes the lease from the node, so all that it runs is interrupted and runs again |
+| `lateStarts` | Puts an attempt off for up to 10 seconds of the test's clock. Signals and timers of workflows come late |
+| `jdbcErrors` | Lets statements and commits of handlers and `onCommit` hooks fail with a deadlock |
+| `jitter` | Lets them wait a little, in real time |
+
+All but `jitter` are on, with a probability that you can set. `Chaos.seeded(42).nothing().jdbcErrors(0.5)` turns on only one. None
+uses up the attempts of a task. The retries of a workflow step do count the JDBC errors, of which a run gets at most two.
+
+A failure prints the seed and what was done to which task. Repeat it with `Chaos.seeded(...)`, or with
+`-Dvarde.test.chaosSeed=...`, which replaces the seed of every `Chaos`.
+
+**What a seed repeats:** the decision for each place in each attempt of each task, which depends only on the seed, the topic, the
+identifier and the place. **What it doesn't:** the timing of threads, which tasks a worker claims together, and the order in which
+several workers take tasks. It also decides something else once your code pushes other identifiers or does other statements. A bug
+that needs such timing may take several runs with the same seed; [manual processing](#manual-processing) leaves less to chance.
 
 ## Manual processing
 

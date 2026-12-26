@@ -1,10 +1,5 @@
 package io.github.khopland.varde.junit;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
@@ -51,86 +46,22 @@ final class JdbcJitter {
         }
         long maxNanos = TimeUnit.MILLISECONDS.toNanos(maxJitterMs);
         AtomicLong state = new AtomicLong(seed != 0 ? seed : 0x9E3779B97F4A7C15L);
-        return (DataSource) Proxy.newProxyInstance(
-            JdbcJitter.class.getClassLoader(),
-            new Class<?>[] {DataSource.class},
-            (_, method, args) -> {
-                if ("unwrap".equals(method.getName()) && args != null && args.length == 1
-                        && args[0] instanceof Class<?> iface && iface.isInstance(target)) {
-                    return target;
-                }
-                if ("isWrapperFor".equals(method.getName()) && args != null && args.length == 1
-                        && args[0] instanceof Class<?> iface && iface.isInstance(target)) {
-                    return true;
-                }
-                Object result = invoke(method, target, args);
-                if ("getConnection".equals(method.getName()) && result instanceof Connection conn) {
-                    return wrapConnection(conn, maxNanos, state);
-                }
-                return result;
-            });
+        JdbcObserver.Listener listener = _ -> park(state.updateAndGet(JdbcJitter::mix), maxNanos);
+        return JdbcObserver.wrap(target, listener);
     }
 
-    private static Connection wrapConnection(Connection target, long maxNanos, AtomicLong state) {
-        return (Connection) Proxy.newProxyInstance(
-            JdbcJitter.class.getClassLoader(),
-            new Class<?>[] {Connection.class},
-            (_, method, args) -> {
-                String name = method.getName();
-                if ("unwrap".equals(name) || "isWrapperFor".equals(name)) {
-                    return invoke(method, target, args);
-                }
-                if ("commit".equals(name)) {
-                    jitter(maxNanos, state);
-                }
-                Object result = invoke(method, target, args);
-                if (result instanceof PreparedStatement ps) {
-                    return wrapStatement(ps, PreparedStatement.class, maxNanos, state);
-                }
-                if (result instanceof Statement st) {
-                    return wrapStatement(st, Statement.class, maxNanos, state);
-                }
-                return result;
-            });
+    /** The next of a series of numbers that look random. */
+    static long mix(long x) {
+        long z = x + 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
     }
 
-    private static <S extends Statement> S wrapStatement(
-        S target, Class<S> type, long maxNanos, AtomicLong state
-    ) {
-        Object proxy = Proxy.newProxyInstance(
-            JdbcJitter.class.getClassLoader(),
-            new Class<?>[] {type},
-            (_, method, args) -> {
-                String name = method.getName();
-                if (name.startsWith("execute")) {
-                    jitter(maxNanos, state);
-                }
-                return invoke(method, target, args);
-            });
-        return type.cast(proxy);
-    }
-
-    private static void jitter(long maxNanos, AtomicLong state) {
-        if (Thread.currentThread().isInterrupted()) {
-            return;
-        }
-        long next = state.updateAndGet(x -> {
-            long z = x + 0x9E3779B97F4A7C15L;
-            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-            return z ^ (z >>> 31);
-        });
-        long delay = Long.remainderUnsigned(next, maxNanos + 1);
-        if (delay > 0) {
+    static void park(long random, long maxNanos) {
+        long delay = Long.remainderUnsigned(random, maxNanos + 1);
+        if (delay > 0 && !Thread.currentThread().isInterrupted()) {
             LockSupport.parkNanos(delay);
-        }
-    }
-
-    private static Object invoke(java.lang.reflect.Method method, Object target, Object[] args) throws Throwable {
-        try {
-            return method.invoke(target, args);
-        } catch (InvocationTargetException e) {
-            throw e.getCause();
         }
     }
 }

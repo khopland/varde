@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.engine.EngineTestHooks;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.RunStore.Found;
@@ -28,6 +29,8 @@ final class Engine implements Backend {
     final RunWatcher watcher;
     /** Runs that a test wants to start over after each step. */
     final Set<String> crashing = ConcurrentHashMap.newKeySet();
+    /** What a test follows the steps with. */
+    final AtomicReference<@Nullable StepWatch> watch = new AtomicReference<>();
     private final Map<String, WorkflowDefinition<?, ?>> definitions;
     private final Values values;
     private final WorkflowObserver observer;
@@ -126,11 +129,13 @@ final class Engine implements Backend {
 
     @Override
     public void save(Save save) {
+        EngineTestHooks.checkAlive();
         store.save(save);
     }
 
     @Override
     public <R extends @Nullable Object> R transact(SqlCode<R> code) throws Exception {
+        EngineTestHooks.checkAlive();
         return store.transact(code);
     }
 
@@ -156,6 +161,19 @@ final class Engine implements Backend {
     @Override
     public boolean crashes(RunRow run) {
         return !crashing.isEmpty() && crashing.contains(run.workflow + "/" + run.key);
+    }
+
+    @Override
+    public void beforeStep(RunRow run, String path) {
+        StepWatch watching = watch.get();
+        if (watching != null) {
+            watching.before(run, path);
+        }
+    }
+
+    @Override
+    public void reached(String place, String step) {
+        EngineTestHooks.reached(place, step);
     }
 
     @Override

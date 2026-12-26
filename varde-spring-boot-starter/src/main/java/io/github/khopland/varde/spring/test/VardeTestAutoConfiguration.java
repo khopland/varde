@@ -46,6 +46,13 @@ import org.springframework.core.env.Environment;
 @ConditionalOnBean(Varde.class)
 public class VardeTestAutoConfiguration {
 
+    /** Turn it off with {@code varde.test.observe-data-source=false} if something needs the bean itself. */
+    @Bean
+    @ConditionalOnProperty(name = "varde.test.observe-data-source", havingValue = "true", matchIfMissing = true)
+    static VardeTestDataSources vardeTestDataSources() {
+        return new VardeTestDataSources();
+    }
+
     @Bean
     @ConditionalOnMissingBean
     VardeTestClock vardeTestClock() {

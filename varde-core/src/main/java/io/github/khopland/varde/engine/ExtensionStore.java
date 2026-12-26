@@ -130,6 +130,11 @@ public final class ExtensionStore {
         return engine.config.headers().of(headers);
     }
 
+    /** Runs a part of what the handler of {@code task} does, on a thread where nothing says so. For the test kit. */
+    public void runFor(Task<?> task, Runnable code) {
+        engine.testHooks.runFor(task, code);
+    }
+
     /** Runs code for something other than a task that has {@code headers}: what it pushes inherits them, and none of others. */
     public <R extends @Nullable Object, X extends Throwable> R callWithHeaders(
         Map<String, String> headers, ScopedValue.CallableOp<R, X> code

@@ -2,6 +2,7 @@ package io.github.khopland.varde.workflow;
 
 import static java.util.stream.Collectors.joining;
 
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.engine.Db;
@@ -117,6 +118,11 @@ final class RunStore {
 
     void committed() {
         store.committed();
+    }
+
+    /** Runs a part of what {@code task} does, so that the test kit can tell. */
+    void runFor(Task<?> task, Runnable code) {
+        store.runFor(task, code);
     }
 
     static @Nullable String sqlState(Throwable error) {
@@ -442,9 +448,11 @@ final class RunStore {
         return store.write(List.of(store.sql(PRUNE).set("at", now).set("limit", limit)), List.of(), Db.Results::count);
     }
 
-    /** When something is due next for a run or one of its descendants. */
-    @Nullable Instant nextActivation(UUID id) {
-        return store.one(store.sql(NEXT_ACTIVATION).set("id", id),
-            rs -> Objects.requireNonNullElse(Db.instant(rs, "min"), Instant.MAX));
+    /** When a run, or one of its descendants, gets its next message. {@code later} is when the first one comes that is not due yet, if no worker has any. */
+    record NextActivation(@Nullable Instant due, @Nullable Instant later) {}
+
+    NextActivation nextActivation(UUID id) {
+        return Objects.requireNonNull(store.one(store.sql(NEXT_ACTIVATION).set("id", id),
+            rs -> new NextActivation(Db.instant(rs, "due"), Db.instant(rs, "later"))));
     }
 }

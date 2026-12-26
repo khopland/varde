@@ -588,10 +588,12 @@ final class Activation<I, O> {
             Visit<I> visit = new Visit<>(this, "comp/" + undoable.path(), undoable.scope(), false);
             long started = System.nanoTime();
             try {
+                backend.reached("before undoing step '%s'", undoable.path());
                 user(visit, true, null, () -> {
                     undoable.undo().action().run(visit, batch.context);
                     return null;
                 });
+                backend.reached("after undoing step '%s', before that was saved", undoable.path());
             } catch (Throwable t) {
                 Halt halt = failed(visit, null, t);
                 if (halt != null && halt.end instanceof Decided) {
@@ -986,8 +988,13 @@ final class Activation<I, O> {
         long started = System.nanoTime();
         batch.permits.acquireUninterruptibly();
         try {
+            if (!call.pure()) {
+                visits.forEach(visit -> backend.beforeStep(visit.activation.row, visit.path));
+                backend.reached("before step '%s'", visits.getFirst().path);
+            }
             if (call.sql()) {
                 transact(node, call, visits);
+                backend.reached("after step '%s' was committed", visits.getFirst().path);
             } else {
                 invoke(node, call, null, visits);
             }
@@ -1021,6 +1028,10 @@ final class Activation<I, O> {
         CallableOp<@Nullable Object, Exception> shared =
             () -> backend.<@Nullable Object, Exception>withHeaders(sharedHeaders(visits), code);
         Object result = this.<@Nullable Object>user(visits.getFirst(), !call.batch(), node.timeout, call.batch() ? shared : code);
+        if (!call.pure()) {
+            backend.reached(call.sql() ? "after the code of step '%s', before its transaction was committed"
+                : "after the code of step '%s', before its result was saved", visits.getFirst().path);
+        }
         for (Visit<I> visit : visits) {
             visit.result = call.batch() ? result == null ? null : ((Map<?, ?>) result).get(visit.id()) : result;
             visit.executed = true;
@@ -1218,6 +1229,9 @@ final class Activation<I, O> {
         }
         if (error instanceof CheckpointException) {
             return halt(visit.scope, new Stuck(error));
+        }
+        if (error instanceof StepWatch.FailedOnPurpose) {
+            return null;
         }
         RetryPolicy policy = node != null && node.retry != null ? node.retry : definition.options().retryPolicy();
         FailureKind kind = policy.classify(error);

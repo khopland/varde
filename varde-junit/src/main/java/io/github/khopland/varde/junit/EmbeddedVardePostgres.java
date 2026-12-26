@@ -128,6 +128,18 @@ public final class EmbeddedVardePostgres {
         }
     }
 
+    /** Lets the test kit see what tasks do with their connections. */
+    private static final class Pool extends HikariDataSource {
+        Pool(HikariConfig config) {
+            super(config);
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            return JdbcObserver.forTasks(super.getConnection());
+        }
+    }
+
     private record Server(String host, int port) {
         String jdbcUrl(String db) {
             return "jdbc:postgresql://" + host + ":" + port + "/" + db;
@@ -151,7 +163,7 @@ public final class EmbeddedVardePostgres {
             cfg.setMinimumIdle(Math.min(2, maxPoolSize));
             cfg.setConnectionTimeout(5_000);
             cfg.setPoolName("varde-test-" + db);
-            HikariDataSource ds = new HikariDataSource(cfg);
+            HikariDataSource ds = new Pool(cfg);
             OPEN_POOLS.add(ds);
             return ds;
         }

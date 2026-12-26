@@ -150,5 +150,11 @@ interface Backend {
         return false;
     }
 
+    /** Before the code of a step. A test may throw something here that makes the step fail. */
+    default void beforeStep(RunRow run, String path) {}
+
+    /** The run has got to a place where a test may let the node die, by throwing. {@code %s} stands for the step. */
+    default void reached(String place, String step) {}
+
     default void finished(RunRow run) {}
 }

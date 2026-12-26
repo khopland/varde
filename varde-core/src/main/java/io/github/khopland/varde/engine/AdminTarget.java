@@ -49,6 +49,9 @@ final class AdminTarget {
         if (scope != SelectorScope.DEAD_LETTER && (selector.deadAfter() != null || selector.deadBefore() != null)) {
             unusable.add("deadAfter/deadBefore");
         }
+        if (scope != SelectorScope.DEAD_LETTER && selector.errorSignature() != null) {
+            unusable.add("errorSignature");
+        }
         if (scope != SelectorScope.OUTCOME && (selector.completedAfter() != null || selector.completedBefore() != null)) {
             unusable.add("completedBetween");
         }
@@ -81,6 +84,7 @@ final class AdminTarget {
             .set("after", s.afterTaskId()).set("before", s.beforeTaskId() > 0 ? s.beforeTaskId() : null)
             .set("identifier", s.identifier()).set("headers", s.headers().isEmpty() ? null : HeadersJson.encode(s.headers()))
             .set("created_from", s.createdAfter()).set("created_to", s.createdBefore()).set("error", s.errorContains())
+            .set("error_signature", s.errorSignature())
             .set("state", s.state() != null ? s.state().code() : null).set("outcomes", outcomes)
             .set("finished_from", scope == SelectorScope.DEAD_LETTER ? s.deadAfter() : s.completedAfter())
             .set("finished_to", scope == SelectorScope.DEAD_LETTER ? s.deadBefore() : s.completedBefore());

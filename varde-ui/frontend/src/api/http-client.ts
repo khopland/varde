@@ -5,6 +5,7 @@ import type {
   BulkAction,
   BulkPreview,
   Capabilities,
+  DeadLetterGroup,
   DecodeCheck,
   Diagnosis,
   FeedDetail,
@@ -25,9 +26,11 @@ import type {
   IndexStats,
   NodeSummary,
   Overview,
+  PatchPreview,
   ConcurrencyEntry,
   RateLimitEntry,
   ReproExport,
+  ReviveResult,
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
@@ -327,6 +330,7 @@ export const httpClient = {
     topic?: string;
     state?: string;
     identifier?: string;
+    errorSignature?: string;
     limit?: number;
     after?: number;
   }): Promise<TaskSummary[]> => {
@@ -370,7 +374,7 @@ export const httpClient = {
       if (params.state === 'FAILED') {
         const dls = await request<
           Array<{ taskId: number; identifier: string; failures: number; deadAt: string; lastError: string | null }>
-        >(`/api/topics/${enc}/dead-letters${qs({ limit: perTopicLimit })}`);
+        >(`/api/topics/${enc}/dead-letters${qs({ limit: perTopicLimit, errorSignature: params.errorSignature })}`);
         for (const d of dls) {
           rows.push({
             id: d.taskId,
@@ -540,8 +544,52 @@ export const httpClient = {
     request<{ taskId: number }>(`/api/dead-letters/${id}/revive-with-payload${qs({ contentType })}`, 'POST', payload),
 
   /** Whether the payloads of a topic's dead letters decode, changing nothing. */
-  decodeCheck: async (topic: string, limit = 500): Promise<DecodeCheck[]> =>
-    request<DecodeCheck[]>(`/api/topics/${encodeURIComponent(topic)}/dead-letters/decode-check${qs({ limit })}`),
+  decodeCheck: async (topic: string, limit = 500, errorSignature?: string): Promise<DecodeCheck[]> =>
+    request<DecodeCheck[]>(
+      `/api/topics/${encodeURIComponent(topic)}/dead-letters/decode-check${qs({ limit, errorSignature })}`,
+    ),
+
+  deadLetterGroups: async (topic: string, limit = 100): Promise<DeadLetterGroup[]> =>
+    request<DeadLetterGroup[]>(`/api/topics/${encodeURIComponent(topic)}/dead-letters/groups${qs({ limit })}`),
+
+  previewDeadLetterPatch: async (
+    topic: string,
+    patchJson: string,
+    params?: { errorSignature?: string; limit?: number },
+  ): Promise<PatchPreview> =>
+    request<PatchPreview>(
+      `/api/topics/${encodeURIComponent(topic)}/dead-letters/patch-preview${qs({
+        errorSignature: params?.errorSignature,
+        limit: params?.limit ?? 200,
+      })}`,
+      'POST',
+      patchJson,
+    ),
+
+  reviveDeadLettersWithPatch: async (
+    topic: string,
+    patchJson: string,
+    params?: {
+      errorSignature?: string;
+      mode?: 'ABORT_BATCH' | 'SKIP_INVALID';
+      ratePerSecond?: number;
+      burst?: number;
+      startAt?: string;
+      limit?: number;
+    },
+  ): Promise<ReviveResult> =>
+    request<ReviveResult>(
+      `/api/topics/${encodeURIComponent(topic)}/dead-letters/revive-with-patch${qs({
+        errorSignature: params?.errorSignature,
+        mode: params?.mode ?? 'SKIP_INVALID',
+        ratePerSecond: params?.ratePerSecond,
+        burst: params?.burst,
+        startAt: params?.startAt,
+        limit: params?.limit ?? 200,
+      })}`,
+      'POST',
+      patchJson,
+    ),
 
   discardTask: async (id: number): Promise<{ affected: number }> => {
     const res = await request<{ discarded: number }>(`/api/dead-letters/${id}/discard`, 'POST');
@@ -625,7 +673,7 @@ export const httpClient = {
 
   bulkPreview: async (
     action: BulkAction,
-    params: { topic?: string; state?: string; limit?: number },
+    params: { topic?: string; state?: string; errorSignature?: string; limit?: number },
   ): Promise<BulkPreview> => {
     const target = resolveBulkTarget(action, params.state);
     if (!target || !params.topic) return { count: 0, ids: [] };
@@ -633,6 +681,7 @@ export const httpClient = {
       `/api/topics/${encodeURIComponent(params.topic)}/preview${qs({
         scope: target.scope,
         state: target.queueState,
+        errorSignature: target.scope === 'DEAD_LETTER' ? params.errorSignature : undefined,
         limit: params.limit ?? 20,
       })}`,
     );
@@ -641,7 +690,7 @@ export const httpClient = {
 
   bulkAction: async (
     action: BulkAction,
-    params: { topic?: string; state?: string; limit?: number },
+    params: { topic?: string; state?: string; errorSignature?: string; ratePerSecond?: number; burst?: number; limit?: number },
   ): Promise<{ affected: number }> => {
     const target = resolveBulkTarget(action, params.state);
     if (!target) {
@@ -652,18 +701,31 @@ export const httpClient = {
     const batchSize = Math.min(params.limit ?? 500, 500);
     const maxBatches = 20;
     let total = 0;
+    let nextStartAt: string | undefined;
 
     for (let i = 0; i < maxBatches; i++) {
       let step = 0;
       if (action === 'retry') {
-        const res = await request<{ revived: number }>(
-          `/api/topics/${enc}/dead-letters/revive${qs({ limit: batchSize })}`,
+        const res = await request<{ revived: number; nextRunAt?: string }>(
+          `/api/topics/${enc}/dead-letters/revive${qs({
+            limit: batchSize,
+            errorSignature: params.errorSignature,
+            ratePerSecond: params.ratePerSecond,
+            burst: params.burst,
+            startAt: nextStartAt,
+          })}`,
           'POST',
         );
         step = res.revived;
+        if (res.nextRunAt) {
+          nextStartAt = res.nextRunAt;
+        }
       } else if (action === 'delete') {
         const res = await request<{ discarded: number }>(
-          `/api/topics/${enc}/dead-letters/discard${qs({ limit: batchSize })}`,
+          `/api/topics/${enc}/dead-letters/discard${qs({
+            limit: batchSize,
+            errorSignature: params.errorSignature,
+          })}`,
           'POST',
         );
         step = res.discarded;

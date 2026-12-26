@@ -89,6 +89,39 @@ export interface DecodeCheck {
   error: string | null;
 }
 
+/** Dead letters of a topic grouped by normalized error signature. */
+export interface DeadLetterGroup {
+  signature: string;
+  count: number;
+  oldestDeadAt: string;
+  newestDeadAt: string;
+  sampleTaskId: number;
+  sampleIdentifier: string;
+  sampleError: string | null;
+}
+
+export interface PatchSample {
+  taskId: number;
+  contentType: string;
+  beforeJson: string | null;
+  afterJson: string | null;
+  error: string | null;
+}
+
+export interface PatchPreview {
+  inspected: number;
+  valid: number;
+  invalid: number;
+  skippedNonJson: number;
+  samples: PatchSample[];
+}
+
+export interface ReviveResult {
+  revived: number;
+  nextRunAt: string;
+  skippedTaskIds: number[];
+}
+
 export interface TaskSummary {
   id: number;
   topic: string;

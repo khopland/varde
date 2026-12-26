@@ -114,6 +114,11 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         return self();
     }
 
+    /** Sets a header by its key. */
+    public <V> SELF header(HeaderKey<V> key, V value) {
+        return header(Objects.requireNonNull(key, "key").name(), key.encode(value));
+    }
+
     public SELF headers(Map<String, String> headers) {
         headers.forEach(this::header);
         return self();

@@ -87,7 +87,7 @@ final class TimeTravelFork {
 
         WorkflowOptions wfOptions = engine.options(plan.source().workflow);
         NewRun newRun = new NewRun(newRunId, plan.source().workflow, businessKey, wfOptions.keyUniqueness(),
-            null, null, false, plan.source().version, null, plan.effectiveInput(), now);
+            null, null, false, plan.source().version, null, plan.effectiveInput(), now, plan.source().headers);
         Message wakeUp = new Message(plan.source().workflow, newRunId, null);
         String auditDetail = "forked from " + plan.source().id + " (rev " + plan.source().revision + ") -> "
             + newRunId + (options.reason() != null ? ": " + options.reason() : "");
@@ -334,6 +334,7 @@ final class TimeTravelFork {
         if (definition != null) {
             RunRow candidate = new RunRow(source.id, source.workflow, source.key, source.parent, source.parentWorkflow,
                 source.version, source.startsAt, effectiveInput);
+            candidate.headers = source.headers;
             candidate.generation = source.generation;
             candidate.status = RunStatus.RUNNING;
             candidate.replaceJournal(Journal.of(selected));

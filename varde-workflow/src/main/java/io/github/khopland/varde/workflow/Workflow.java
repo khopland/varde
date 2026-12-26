@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
@@ -230,6 +231,16 @@ public final class Workflow<I, O> implements WorkflowHandler<I, O> {
 
         /** The input, which is null only if the run was started with null. */
         I input();
+
+        /** The headers that the run was started with, and those it got from what started it. They stay the same. */
+        default Map<String, String> headers() {
+            return Map.of();
+        }
+
+        /** The header of a key, or empty if the run doesn't have it. */
+        default <V> Optional<V> header(HeaderKey<V> key) {
+            return Optional.ofNullable(headers().get(key.name())).map(key::decode);
+        }
 
         /** The same key each time this run is at this step: {@code workflow/run/step}. */
         String idempotencyKey();

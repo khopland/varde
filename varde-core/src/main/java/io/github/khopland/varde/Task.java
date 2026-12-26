@@ -87,6 +87,17 @@ public interface Task<T> {
     /** Pure user headers (never contains internal engine metadata). */
     Map<String, String> headers();
 
+    /** The header of a key, or empty if the task doesn't have it. */
+    default <V> Optional<V> header(HeaderKey<V> key) {
+        return Optional.ofNullable(headers().get(Objects.requireNonNull(key, "key").name())).map(key::decode);
+    }
+
+    /** @throws IllegalStateException if the task doesn't have the header */
+    default <V> V requireHeader(HeaderKey<V> key) {
+        return header(key).orElseThrow(() -> new IllegalStateException(
+            "Task " + id() + " on topic '" + topic() + "' has no header '" + key.name() + "'"));
+    }
+
     Instant createdAt();
 
     /** True if cancellation has been requested while this task is running. */
@@ -118,8 +129,8 @@ public interface Task<T> {
      * for the next call, or for the task's success. If a transaction is open on this thread that {@link TransactionBinding} knows
      * of, it all becomes part of that one, and is only saved when that commits.
      *
-     * <p>Each call is a transaction, so save after a chunk of work and not after every row. Don't stage anything from another
-     * thread meanwhile.
+     * <p>Each call is a transaction, so save after a chunk of work and not after every row. What another thread stages meanwhile
+     * waits for the next one.
      *
      * @param cursor what the handler needs to go on, such as the last id it is done with; best kept short
      * @throws VardeException if nothing was saved, for example because this attempt no longer has the task. The handler should let
@@ -128,6 +139,52 @@ public interface Task<T> {
      */
     default void saveCursor(String cursor) {
         throw new UnsupportedOperationException("This task can't save a cursor: " + getClass().getName());
+    }
+
+    /**
+     * Runs {@code action} and saves its result with the task, so that a later attempt gets that result instead of running it
+     * again: after a failure, a crash or a revive.
+     *
+     * {@snippet :
+     * String charge = task.once("charge", String.class, () -> payments.charge(order, task.idempotencyKey() + ":charge"));
+     * String label = task.once("label", String.class, () -> shipping.label(order, charge));
+     * }
+     *
+     * <p>If the node dies after the action has run and before its result is saved, the action runs again. So give an
+     * {@link #idempotencyKey()} with the step's name to what must not happen twice. An action that throws saves nothing.
+     *
+     * <p>Saving is one more round trip for each step. No connection is held while the action runs. If a transaction is open on
+     * this thread that {@link TransactionBinding} knows of, the result is only saved when that commits. Unlike
+     * {@link #saveCursor}, this leaves what was staged with {@link #push} and {@link #onCommit} for the task's success. Several
+     * threads can run different steps at the same time.
+     *
+     * <p>This is for the two or three calls of an ordinary task, with small results: 32 steps and 64 KB at most. A replayed task,
+     * or one that is revived with another payload, begins without results. For more, use {@code varde-workflow}.
+     *
+     * @param step the name of the step, which no other step of this task may have
+     * @param type the type of the result, for which there must be a {@link PayloadCodec}
+     * @throws VardeException if the result was not saved, for example because this attempt no longer has the task. The handler
+     *     should let it through
+     * @throws IllegalStateException inside a commit hook, after the attempt has ended, if the step runs already, or if there are
+     *     too many or too large results
+     */
+    default <R extends @Nullable Object, X extends Throwable> R once(
+        String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
+    ) throws X {
+        throw new UnsupportedOperationException("This task can't save the results of steps: " + getClass().getName());
+    }
+
+    /** {@link #once(String, TypeRef, ScopedValue.CallableOp)} for a result without type parameters. */
+    default <R extends @Nullable Object, X extends Throwable> R once(
+        String step, Class<R> type, ScopedValue.CallableOp<? extends R, X> action
+    ) throws X {
+        return once(step, TypeRef.of(type), action);
+    }
+
+    /** {@link #once(String, TypeRef, ScopedValue.CallableOp)} for an action that returns nothing. */
+    @SuppressWarnings("NullAway") // the result of an action is always null
+    default <X extends Throwable> void once(String step, TopicScope.ScopedAction<X> action) throws X {
+        this.<Void, X>once(step, TypeRef.of(Void.class), action);
     }
 
     /**

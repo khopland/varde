@@ -200,6 +200,8 @@ class HotStatementPlanTest {
             hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, node, runningKept, 1, false)));
             hot.put("save a cursor", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveCursor(
                 c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "42", true)).isTrue()));
+            hot.put("save the result of a step", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveOnce(
+                c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "{\"charge\":\"text cGF5LTE=\"}")).isTrue()));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, node, running, 0, false)));
             hot.put("dead-letter", new Hot(Settings.BOTH, 380, c -> settle(engine, c, node, running, 6, false)));
             // Postgres 15 and 16 go down the index once for each task

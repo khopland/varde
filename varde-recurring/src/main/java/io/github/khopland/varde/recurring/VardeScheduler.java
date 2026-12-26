@@ -99,7 +99,9 @@ public final class VardeScheduler implements AutoCloseable {
         this.varde = Objects.requireNonNull(varde, "varde");
         // Same schema as the engine: schedules live next to its tables
         this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
-        this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
+        PayloadCodecs all = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
+        // Without its version, a payload would be read as the oldest one
+        this.codecs = varde instanceof VardeEngine engine ? engine.upcasters().applyTo(all) : all;
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
         this.pusher = new EncodedPusher(clockOffsetSupplier);
         this.observer = SchedulerObserver.composite(List.of(Objects.requireNonNull(observer, "observer")));
@@ -121,7 +123,7 @@ public final class VardeScheduler implements AutoCloseable {
     /** Registers or updates a recurring schedule in {@code varde.schedule}, preserving headers. */
     public <T> void register(RecurringSchedule<T> schedule) {
         Objects.requireNonNull(schedule, "schedule");
-        PayloadCodec<T> codec = resolveCodec(schedule.payloadType());
+        PayloadCodec<T> codec = resolveCodec(schedule.topicName(), schedule.payloadType());
         byte[] payloadBytes = schedule.payload() != null ? codec.encode(schedule.payload()) : null;
         String headersJson = ExtensionJdbc.headersJson(schedule.headers());
 
@@ -710,8 +712,8 @@ public final class VardeScheduler implements AutoCloseable {
     }
 
     @SuppressWarnings("unchecked")
-    private <T> PayloadCodec<T> resolveCodec(TypeRef<T> typeRef) {
-        PayloadCodec<?> codec = codecs.codecFor(typeRef);
+    private <T> PayloadCodec<T> resolveCodec(String topic, TypeRef<T> typeRef) {
+        PayloadCodec<?> codec = codecs.codecFor(topic, typeRef);
         if (codec == null) {
             throw new VardeException("No PayloadCodec registered for " + typeRef);
         }

@@ -268,6 +268,9 @@ cancels it with its parent; change that with `businessKey(...)` and `onParentCan
   it is a new one.
 - **In your own transaction**, use `workflows.on(connection).start(...)`, also from `task.onCommit(...)`. With the starter,
   plain `workflows.start(...)` joins `@Transactional`.
+- **Headers**: `StartOptions.defaults().header(HeaderKey.TENANT_ID, tenant)` gives a run a header, which `flow.header(key)`
+  reads. A run also gets the [headers that follow the work](tasks.md#headers-that-follow-the-work) from the task or run that
+  starts it, and hands them on to its children and tasks. A step for a batch of runs pushes only with those that all its runs share.
 - **Cancelling** sends the run a message. It takes effect when the run handles it, after the step that is running now.
   Children are cancelled with their parent, and then completed steps are undone.
 - **`workflows.admin()`** (`WorkflowAdmin`) lists runs, shows a workflow's steps (`stepGraph`) and everything about one run

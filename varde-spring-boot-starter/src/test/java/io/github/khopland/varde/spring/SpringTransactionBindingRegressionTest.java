@@ -150,6 +150,40 @@ class SpringTransactionBindingRegressionTest {
         }
     }
 
+    @VardeName("tx.once")
+    interface OnceTopic extends TopicHandler<String> {}
+
+    @Test
+    void theResultOfAStepIsForgottenWhenTheHandlersTransactionRollsBack() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            DataSource ds = db.dataSource();
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            CompletableFuture<List<String>> ran = new CompletableFuture<>();
+            try (Varde varde = Varde.builder(ds).migrateSchema(false).transactionBinding(new SpringTransactionBinding(ds))
+                .handler((OnceTopic) task -> {
+                    List<String> results = new ArrayList<>();
+                    try {
+                        for (String result : List.of("rolled back", "first", "second")) {
+                            tx.executeWithoutResult(status -> {
+                                results.add(task.once("charge", String.class, () -> result));
+                                if (result.equals("rolled back")) {
+                                    status.setRollbackOnly();
+                                }
+                            });
+                        }
+                        ran.complete(results);
+                    } catch (Throwable t) {
+                        ran.completeExceptionally(t);
+                    }
+                    return Decision.success();
+                }).build()) {
+                varde.start();
+                varde.push(TaskDraft.of(OnceTopic.class, "k", "v"));
+                assertThat(ran.get(20, TimeUnit.SECONDS)).containsExactly("rolled back", "first", "first");
+            }
+        }
+    }
+
     @Test
     void joinsTransactionsAcrossWrappedDataSourcesAndFailsFastOnUnrelatedDataSource() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();

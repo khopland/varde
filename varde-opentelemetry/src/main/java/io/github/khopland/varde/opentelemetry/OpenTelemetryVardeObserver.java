@@ -1,16 +1,21 @@
 package io.github.khopland.varde.opentelemetry;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.VardeObserver;
 
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.baggage.Baggage;
+import io.opentelemetry.api.baggage.BaggageBuilder;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
@@ -59,15 +64,29 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
     private final Tracer tracer;
     private final TextMapPropagator propagator;
 
-    private OpenTelemetryVardeObserver(OpenTelemetry openTelemetry) {
+    /** The headers to have in the baggage. */
+    private final Set<String> baggageHeaders;
+
+    private OpenTelemetryVardeObserver(OpenTelemetry openTelemetry, Collection<? extends HeaderKey<?>> baggageHeaders) {
         Objects.requireNonNull(openTelemetry, "openTelemetry");
         this.tracer = openTelemetry.getTracer(INSTRUMENTATION_SCOPE, version());
         this.propagator = openTelemetry.getPropagators().getTextMapPropagator();
+        this.baggageHeaders = baggageHeaders.stream().map(HeaderKey::name).collect(Collectors.toUnmodifiableSet());
     }
 
     /** An observer that traces with {@code openTelemetry}'s tracer and carries the context with its propagators. */
     public static OpenTelemetryVardeObserver create(OpenTelemetry openTelemetry) {
-        return new OpenTelemetryVardeObserver(openTelemetry);
+        return create(openTelemetry, List.of());
+    }
+
+    /**
+     * Also has these headers of a task in the baggage while it runs, by their names. <b>Baggage leaves the application</b>: the
+     * propagators send it along with calls to other services, so leave out what those must not see.
+     */
+    public static OpenTelemetryVardeObserver create(
+        OpenTelemetry openTelemetry, Collection<? extends HeaderKey<?>> baggageHeaders
+    ) {
+        return new OpenTelemetryVardeObserver(openTelemetry, baggageHeaders);
     }
 
     @Override
@@ -87,7 +106,7 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
 
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
-        Context parent = extract(systemMeta, task.headers());
+        Context parent = withBaggage(extract(systemMeta, task.headers()), task.headers(), false);
         Span span = messaging(tracer.spanBuilder("process " + task.topic()), task.topic(), "process", "process")
             .setSpanKind(SpanKind.CONSUMER)
             .setParent(parent)
@@ -117,7 +136,7 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
                 shared = context;
             }
         }
-        Context parent = producers.size() == 1 && shared != null ? shared : Context.root();
+        Context parent = withBaggage(producers.size() == 1 && shared != null ? shared : Context.root(), sharedHeaders(tasks), false);
         Span span = builder.setParent(parent).startSpan();
         return new SpanScope(span, parent.with(span));
     }
@@ -131,6 +150,49 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
             .setAttribute(STEP, stepName)
             .startSpan();
         return new SpanScope(span, Context.current().with(span));
+    }
+
+    @Override
+    public Scope openHeaderScope(Map<String, String> headers) {
+        return baggageHeaders.isEmpty() ? Scope.NOOP : attach(withBaggage(Context.current(), headers, true));
+    }
+
+    @Override
+    public ContextSnapshot captureContext() {
+        Context context = Context.current();
+        return () -> attach(context);
+    }
+
+    @SuppressWarnings("MustBeClosedChecker") // whoever has the scope closes it
+    private static Scope attach(Context context) {
+        return context.makeCurrent()::close;
+    }
+
+    /** {@code context} with the baggage of {@code headers}. {@code clearOthers} takes out that of headers it does not have. */
+    private Context withBaggage(Context context, Map<String, String> headers, boolean clearOthers) {
+        if (baggageHeaders.isEmpty()) {
+            return context;
+        }
+        BaggageBuilder baggage = Baggage.fromContext(context).toBuilder();
+        for (String name : baggageHeaders) {
+            String value = headers.get(name);
+            if (value != null) {
+                baggage.put(name, value);
+            } else if (clearOthers) {
+                baggage.remove(name);
+            }
+        }
+        return context.with(baggage.build());
+    }
+
+    /** The headers that are the same for all tasks. */
+    private Map<String, String> sharedHeaders(List<? extends Task<?>> tasks) {
+        if (baggageHeaders.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> shared = new LinkedHashMap<>(tasks.getFirst().headers());
+        tasks.forEach(task -> shared.entrySet().removeIf(e -> !e.getValue().equals(task.headers().get(e.getKey()))));
+        return shared;
     }
 
     private static SpanBuilder messaging(SpanBuilder builder, String topic, String operation, String type) {

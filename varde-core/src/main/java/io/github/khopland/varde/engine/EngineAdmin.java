@@ -774,7 +774,7 @@ final class EngineAdmin implements VardeAdmin {
             row.taskId(), row.topic(), row.identifier(), row.state(), row.priority(),
             row.claims(), row.failures(), row.createdAt(), row.runAt(), row.expiresAt(), row.completedAt(),
             row.parentId(), row.rootId(), row.batchId(), row.lastError(),
-            payload, redactedHeaders, row.systemMeta(), attempts, scrubbedLineage
+            payload, redactedHeaders, OnceResults.hide(row.systemMeta()), attempts, scrubbedLineage
         );
         return Optional.of(new ReproBundle(
             ReproBundle.CURRENT_VERSION, ReproBundle.Kind.TASK, Instant.now(), now,

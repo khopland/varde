@@ -151,6 +151,57 @@ that was never claimed, in your transaction, and returns how many. Tasks that ra
 retry, are left alone. On a topic that isn't replaceable it scans the topic's waiting tasks, which is slow on a large
 backlog.
 
+### Headers that follow the work
+
+A header can go along from a task to everything that comes of it, such as the tenant or a correlation id:
+
+```java
+Varde varde = Varde.builder(ds)
+    .propagateHeaders(HeaderKey.TENANT_ID, HeaderKey.CORRELATION_ID)
+    .build();
+
+// where work comes in, such as a servlet filter: each push in here gets the header
+TopicScope.callWithHeader(HeaderKey.TENANT_ID, tenant, () -> chain.proceed(request));
+
+// in any handler down the line
+String tenant = task.requireHeader(HeaderKey.TENANT_ID);
+```
+
+With Spring, name them in `varde.headers.propagate`. Follow-up tasks get these headers from the task that pushes them, and
+[workflow runs](workflows.md#starting-and-operating-runs) hand them on to their children and tasks. A header that a push sets
+itself wins. What isn't named there stays on its own task.
+
+`TENANT_ID`, `CORRELATION_ID` and `ACTOR_ID` are also in the MDC while a handler runs, as `tenantId`, `correlationId` and
+`actorId`. For a key of your own, use `HeaderKey.ofUuid("order-ref").withMdcKey("orderRef")`, or `varde.headers.mdc`. A handler
+that takes a batch has only the values that all its tasks share.
+
+`varde.mdc-headers` is something else: it carries MDC entries, and the handler does not see them as headers.
+
+### Changing a payload type
+
+Adding a field that may be null needs nothing. For any other change, tasks of the old release may still wait in the queue or
+among the dead letters. Keep the old type, and say how to get from it to the new one:
+
+```java
+PayloadUpcasters upcasters = PayloadUpcasters.builder()
+    .topic(OrdersHandler.class, start -> start
+        .from(1, OrderV1.class, old -> new OrderV2(old.id(), old.customer(), "NOK"))
+        .from(2, OrderV2.class, old -> new Order(old.id(), old.customer(), Money.of(old.currency(), 0))))
+    .build();
+
+Varde varde = Varde.builder(ds).codecs(codecs).upcasters(upcasters).build(); // or a bean, with Spring
+```
+
+- The topic's payloads are now stored with their version, as content type `json;v=3`. One without a version is version 1.
+- The handler only ever sees the newest type. `type(Order.class, ...)` does the same for every topic with that payload.
+- **Give every application that pushes to the topic the same chain.** One without it would push payloads without a version, which
+  are then read as version 1.
+- **In a rolling deploy**, a node of the old release can't read a new payload. It puts the task back for a node that can.
+- Once no task of a version is left, also not among the dead letters, remove its step. The others keep their numbers.
+- `TestTask.upcasted(...)` tests a chain; see [testing](testing.md#without-a-database).
+
+Steps of workflows are not versioned like this; see [changing a workflow](workflows.md#changing-a-workflow-while-runs-are-under-way).
+
 ## Follow-up tasks
 
 Pushing from inside a handler stages the task and inserts it in the transaction that completes the current one, only if
@@ -319,6 +370,49 @@ public Decision handle(Task<ImportFile> task) {
 
 In a unit test, `TestTask` has `withCursor(...)`, `savedCursor()` and `requestShutdown()`. For work that is made of different
 steps rather than many rows, use a [workflow](workflows.md).
+
+### Steps that run once
+
+A handler that calls two or three other systems should not call the first one again because the last one failed. Give each call
+a name, and its result is saved with the task:
+
+```java
+String charge = task.once("charge", String.class, () -> payments.charge(order, task.idempotencyKey() + ":charge"));
+String label = task.once("label", String.class, () -> shipping.label(order, charge));
+task.once("mail", () -> mail.sendReceipt(order, label));
+```
+
+The next attempt gets the saved results instead of running these steps again, after a failure, a crash or a revive.
+
+- **If the node dies between the call and the save, the step runs again.** So still send an idempotency key.
+- Each step costs one more round trip. No connection is held while its code runs. If you call `once` inside a `@Transactional`
+  method, the result is saved when that commits, and forgotten if it rolls back.
+- Hooks and follow-up tasks are not saved with a step, as they are with [`saveCursor`](#long-tasks). They wait for the task's success.
+- Results go through your `PayloadCodecs`. 32 steps and 64 KB of results are the most a task can have, so return an id and not
+  a document.
+- A replayed task starts without results, and so does one that is revived with another payload. If you change the type of a
+  result, change the step's name too.
+
+For more steps than this, waits, or undoing, use a [workflow](workflows.md).
+
+### Several threads in one handler
+
+`TopicScope.capture()` gives other threads what belongs to the task: the scope that makes `varde.push(...)` a
+[follow-up](#follow-up-tasks), the logging context (MDC), and the current trace.
+
+```java
+TopicScope.Context context = TopicScope.capture();
+try (var threads = Executors.newThreadPerTaskExecutor(context.threadFactory(Thread.ofVirtual().factory()))) {
+    threads.submit(() -> stock.reserve(task.payload()));
+    threads.submit(() -> varde.push(ReceiptTopic.class, task.identifier(), receipt)); // commits with the task
+}
+```
+
+With a `StructuredTaskScope`, pass the same factory to `withThreadFactory`. For a pool that others use too, wrap each piece of
+work with `context.wrap(...)` instead.
+
+Wait for the threads before the handler returns. After that, `push` and `onCommit` throw `IllegalStateException` in them, since
+nobody would commit it any more.
 
 ### Shutdowns and outages
 

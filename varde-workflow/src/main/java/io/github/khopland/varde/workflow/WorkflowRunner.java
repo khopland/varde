@@ -1,6 +1,7 @@
 package io.github.khopland.varde.workflow;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
@@ -33,6 +34,7 @@ public final class WorkflowRunner<I, O> {
     private final Map<String, Function<@Nullable Object, @Nullable Object>> children = new HashMap<>();
     private final List<Entry> signals = new ArrayList<>();
     private final List<TaskDraft<?>> pushed = new ArrayList<>();
+    private final Map<String, String> headers = new HashMap<>();
     private final Map<String, Object> states = new HashMap<>();
     private final Map<String, Class<?>> aliases = new HashMap<>();
     private Instant clock = Instant.parse("2026-01-01T00:00:00Z");
@@ -44,6 +46,12 @@ public final class WorkflowRunner<I, O> {
     /** Sets the time at which the runs start. */
     public WorkflowRunner<I, O> clock(Instant initialTime) {
         clock = initialTime;
+        return this;
+    }
+
+    /** Gives a header to each run. */
+    public <V> WorkflowRunner<I, O> withHeader(HeaderKey<V> key, V value) {
+        headers.put(key.name(), key.encode(value));
         return this;
     }
 
@@ -102,6 +110,7 @@ public final class WorkflowRunner<I, O> {
         inputs.forEach((key, input) -> {
             RunRow run = new RunRow(RunStore.newId(clock), definition.name(), key, null, null, definition.options().version(),
                 null, memory.values().encodeExactly("input", input, definition.descriptor().inputType().type()));
+            run.headers = Map.copyOf(headers);
             signals.forEach(run.journal()::add);
             memory.runs.put(run.id, run);
             memory.messages.add(new Backend.Message(run.workflow, run.id, null));

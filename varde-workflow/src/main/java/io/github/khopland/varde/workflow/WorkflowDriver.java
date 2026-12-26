@@ -51,7 +51,10 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
         Consumer<Runnable> context = code -> {
             try (VardeObserver.Scope _ = task.openScope();
                  MDC.MDCCloseable _ = MDC.putCloseable("varde.workflow", definition.name())) {
-                code.run();
+                engine.withHeaders(run.headers, () -> {
+                    code.run();
+                    return true;
+                });
             }
         };
         List<Decision> decision = new ArrayList<>();

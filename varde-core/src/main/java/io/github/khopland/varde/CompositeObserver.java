@@ -37,6 +37,19 @@ record CompositeObserver(List<VardeObserver> observers) implements VardeObserver
     }
 
     @Override
+    public Scope openHeaderScope(Map<String, String> headers) {
+        return new Scopes(open(observer -> observer.openHeaderScope(headers)), Map.of());
+    }
+
+    @Override
+    public ContextSnapshot captureContext() {
+        List<ContextSnapshot> snapshots = observers.stream().map(VardeObserver::captureContext)
+            .filter(snapshot -> !snapshot.equals(ContextSnapshot.NOOP)).toList();
+        return snapshots.isEmpty() ? ContextSnapshot.NOOP
+            : () -> new Scopes(open(snapshots, ContextSnapshot::attach), Map.of());
+    }
+
+    @Override
     public void onEvent(TaskEvent event) {
         rethrow(each(observers, observer -> observer.onEvent(event)));
     }
@@ -58,9 +71,13 @@ record CompositeObserver(List<VardeObserver> observers) implements VardeObserver
 
     /** Opens a scope per observer, and returns the last one first, because that is how they close. */
     private <S extends Scope> List<S> open(Function<VardeObserver, S> opener) {
-        List<S> scopes = new ArrayList<>(observers.size());
+        return open(observers, opener);
+    }
+
+    private static <A, S extends Scope> List<S> open(List<A> openers, Function<A, S> opener) {
+        List<S> scopes = new ArrayList<>(openers.size());
         try {
-            observers.forEach(observer -> scopes.addFirst(opener.apply(observer)));
+            openers.forEach(each -> scopes.addFirst(opener.apply(each)));
         } catch (Throwable t) {
             Throwable closing = each(scopes, Scope::close);
             if (closing != null) {

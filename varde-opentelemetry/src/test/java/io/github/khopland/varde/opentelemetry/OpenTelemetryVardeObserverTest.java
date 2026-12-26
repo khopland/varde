@@ -2,8 +2,10 @@ package io.github.khopland.varde.opentelemetry;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.Task;
@@ -14,6 +16,7 @@ import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 
+import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -150,6 +153,49 @@ class OpenTelemetryVardeObserverTest {
         assertThat(batch.getParentSpanContext().isValid()).isFalse();
         assertThat(batch.getLinks()).hasSize(2);
         assertThat(batch.getAttributes().get(OpenTelemetryVardeObserver.BATCH_COUNT)).isEqualTo(2L);
+    }
+
+    @Test
+    void aThreadOfTheHandlerTracesInTheSpanOfTheTask() throws Exception {
+        TestTask<String> task = TestTask.of("t-1", "x").withTopic("otel-orders");
+        try (VardeObserver.Scope _ = observer.openExecutionScope(task, Map.of())) {
+            VardeObserver.ContextSnapshot context = observer.captureContext();
+            Thread thread = Thread.ofVirtual().start(() -> {
+                try (VardeObserver.Scope _ = context.attach()) {
+                    otel.getTracer("test").spanBuilder("call").startSpan().end();
+                }
+            });
+            thread.join();
+        }
+        SpanData process = span("process otel-orders");
+        assertThat(span("call").getParentSpanId()).isEqualTo(process.getSpanId());
+    }
+
+    @Test
+    void onlyTheHeadersThatWereChosenAreInTheBaggage() {
+        OpenTelemetryVardeObserver withBaggage = OpenTelemetryVardeObserver.create(otel, List.of(HeaderKey.TENANT_ID, HeaderKey.ACTOR_ID));
+        TestTask<String> acme = TestTask.of("a", "x").withHeader(HeaderKey.TENANT_ID, "acme").withHeader(HeaderKey.ACTOR_ID, "kari")
+            .withHeader("secret", "s");
+        TestTask<String> globex = TestTask.of("b", "x").withHeader(HeaderKey.TENANT_ID, "globex").withHeader(HeaderKey.ACTOR_ID, "kari");
+
+        try (VardeObserver.Scope _ = withBaggage.openExecutionScope(acme, Map.of())) {
+            assertThat(baggage()).isEqualTo(Map.of("tenant-id", "acme", "actor-id", "kari"));
+            try (VardeObserver.Scope _ = withBaggage.openHeaderScope(Map.of("tenant-id", "globex"))) {
+                assertThat(baggage()).isEqualTo(Map.of("tenant-id", "globex"));
+            }
+            assertThat(baggage()).containsEntry("tenant-id", "acme");
+        }
+        try (VardeObserver.Scope _ = withBaggage.openBatchExecutionScope("t", List.of(acme, globex), List.of(Map.of(), Map.of()))) {
+            assertThat(baggage()).isEqualTo(Map.of("actor-id", "kari"));
+        }
+        try (VardeObserver.Scope _ = observer.openExecutionScope(acme, Map.of())) {
+            assertThat(baggage()).isEmpty();
+        }
+    }
+
+    private static Map<String, String> baggage() {
+        return Baggage.current().asMap().entrySet().stream()
+            .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getValue()));
     }
 
     private SpanData span(String name) {

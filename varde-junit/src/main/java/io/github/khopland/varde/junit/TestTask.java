@@ -7,18 +7,22 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.extension.SpecResolver.TopicDescriptor;
 import io.github.khopland.varde.Task;
@@ -26,6 +30,7 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TypeRef;
 
 import org.jspecify.annotations.Nullable;
 
@@ -56,9 +61,10 @@ public final class TestTask<T> implements Task<T> {
         @Nullable Long batchId,
         @Nullable BatchSummary batchSummary,
         @Nullable Instant scheduledFor,
-        @Nullable String cursor
+        @Nullable String cursor,
+        Map<String, Optional<Object>> onceResults
     ) {
-        static final Origin NONE = new Origin(null, null, null, null, null, null, null);
+        static final Origin NONE = new Origin(null, null, null, null, null, null, null, Map.of());
     }
 
     private final long id;
@@ -77,6 +83,7 @@ public final class TestTask<T> implements Task<T> {
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
     private final AtomicReference<@Nullable TaskProgress> progress = new AtomicReference<>();
+    private final Map<String, Optional<Object>> onceResults;
     private volatile boolean cancelRequested;
     private volatile boolean shuttingDown;
     private volatile @Nullable String savedCursor;
@@ -105,6 +112,7 @@ public final class TestTask<T> implements Task<T> {
         this.claimToken = claimToken;
         this.createdAt = createdAt;
         this.origin = origin;
+        this.onceResults = new ConcurrentHashMap<>(origin.onceResults);
         this.deadline = new AtomicReference<>(deadline);
         this.clock = clock;
         this.contexts = Map.copyOf(contexts);
@@ -170,6 +178,47 @@ public final class TestTask<T> implements Task<T> {
         return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(desc.name());
     }
 
+    /**
+     * A task that an older version of the application has pushed with {@code payload}: encodes it as {@code version}, and reads
+     * it as the engine would, through {@code upcasters}. {@code codecs} are those of the application.
+     */
+    public static <V, T> TestTask<T> upcasted(
+        Class<? extends TopicSpec<T>> topic, PayloadCodecs codecs, PayloadUpcasters upcasters, int version, String identifier,
+        V payload
+    ) {
+        TopicDescriptor<T> resolved = SpecResolver.resolveTopic(Objects.requireNonNull(topic, "topic"));
+        @SuppressWarnings("unchecked") // the codec of its own class
+        PayloadCodec<V> codec = (PayloadCodec<V>) codec(withBuiltIn(codecs), resolved.name(), TypeRef.of(payload.getClass()));
+        return decoded(topic, codecs, upcasters, identifier, codec.encode(payload), codec.contentType() + ";v=" + version);
+    }
+
+    /**
+     * A task with a payload as it is stored, such as one copied from production: reads {@code bytes} as the engine would,
+     * through {@code upcasters}. {@code contentType} is stored with the payload, for example {@code json} or {@code json;v=2}.
+     */
+    public static <T> TestTask<T> decoded(
+        Class<? extends TopicSpec<T>> topic, PayloadCodecs codecs, PayloadUpcasters upcasters, String identifier, byte[] bytes,
+        String contentType
+    ) {
+        TopicDescriptor<T> resolved = SpecResolver.resolveTopic(Objects.requireNonNull(topic, "topic"));
+        @SuppressWarnings("unchecked") // the codec of the topic's payload type
+        PayloadCodec<T> codec =
+            (PayloadCodec<T>) codec(upcasters.applyTo(withBuiltIn(codecs)), resolved.name(), resolved.payloadType());
+        return of(identifier, codec.decode(bytes, contentType)).withTopic(resolved.name());
+    }
+
+    private static PayloadCodecs withBuiltIn(PayloadCodecs codecs) {
+        return PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
+    }
+
+    private static PayloadCodec<?> codec(PayloadCodecs codecs, String topic, TypeRef<?> type) {
+        PayloadCodec<?> codec = codecs.codecFor(topic, type);
+        if (codec == null) {
+            throw new IllegalStateException("No PayloadCodec registered for " + type);
+        }
+        return codec;
+    }
+
     public TestTask<T> withId(long id) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
             createdAt, origin, deadline.get(), clock, contexts);
@@ -183,6 +232,16 @@ public final class TestTask<T> implements Task<T> {
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
             failures, claimToken, createdAt, origin, deadline.get(), clock, contexts);
+    }
+
+    public TestTask<T> withHeader(String name, String value) {
+        Map<String, String> next = new HashMap<>(headers);
+        next.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
+        return withHeaders(next);
+    }
+
+    public <V> TestTask<T> withHeader(HeaderKey<V> key, V value) {
+        return withHeader(key.name(), key.encode(value));
     }
 
     /** As if the task had failed this many times before; the claim token follows. */
@@ -201,37 +260,45 @@ public final class TestTask<T> implements Task<T> {
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
         return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor));
+            origin.scheduledFor, origin.cursor, origin.onceResults));
     }
 
     /** As if the task had been revived from the dead letter with this id. */
     public TestTask<T> withRevivedFrom(@Nullable Long revivedFrom) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor));
+            origin.scheduledFor, origin.cursor, origin.onceResults));
     }
 
     /** As if the task were a member of this batch. */
     public TestTask<T> withBatchId(@Nullable Long batchId) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor));
+            origin.scheduledFor, origin.cursor, origin.onceResults));
     }
 
     /** As if the task were the {@code onComplete} task of a batch that ended like this. */
     public TestTask<T> withBatchSummary(@Nullable BatchSummary batchSummary) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary,
-            origin.scheduledFor, origin.cursor));
+            origin.scheduledFor, origin.cursor, origin.onceResults));
     }
 
     /** As if a schedule had pushed the task for this time. */
     public TestTask<T> withScheduledFor(@Nullable Instant scheduledFor) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            scheduledFor, origin.cursor));
+            scheduledFor, origin.cursor, origin.onceResults));
     }
 
     /** As if an earlier attempt had saved this cursor. */
     public TestTask<T> withCursor(@Nullable String cursor) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, cursor));
+            origin.scheduledFor, cursor, origin.onceResults));
+    }
+
+    /** As if an earlier attempt had run this step of {@link #once} and got {@code result}. */
+    public TestTask<T> withOnce(String step, @Nullable Object result) {
+        Map<String, Optional<Object>> next = new LinkedHashMap<>(origin.onceResults);
+        next.put(Objects.requireNonNull(step, "step"), Optional.ofNullable(result));
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, origin.cursor, next));
     }
 
     private TestTask<T> withOrigin(Origin origin) {
@@ -410,6 +477,29 @@ public final class TestTask<T> implements Task<T> {
     @Override
     public void saveCursor(String cursor) {
         savedCursor = Objects.requireNonNull(cursor, "cursor");
+    }
+
+    /**
+     * Runs the action and keeps its result for {@link #onceResults}, unless {@link #withOnce} or an earlier call has one. It
+     * does not encode the result.
+     */
+    @Override
+    @SuppressWarnings({"unchecked", "NullAway"}) // the test says what the step gave, which may be null
+    public <R extends @Nullable Object, X extends Throwable> R once(
+        String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
+    ) throws X {
+        Optional<Object> earlier = onceResults.get(Objects.requireNonNull(step, "step"));
+        if (earlier != null) {
+            return (R) earlier.orElse(null);
+        }
+        R result = action.call();
+        onceResults.put(step, Optional.ofNullable(result));
+        return result;
+    }
+
+    /** The steps of {@link #once} that have a result, with the ones from {@link #withOnce}. An empty one was null. */
+    public Map<String, Optional<Object>> onceResults() {
+        return Map.copyOf(onceResults);
     }
 
     @Override

@@ -25,6 +25,26 @@ schema; the release's section says what changed and what to do about it.
     `/actuator/info`, applies fast local lifecycle defaults when Spring Boot DevTools is on the classpath
     (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
     node lease immediately.
+- `varde-core`: `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
+  doesn't make the call again. For handlers with two or three calls; workflows stay the tool for more. `varde-kotlin` has
+  `onceOf` and `suspendOnce`. See [tasks](docs/tasks.md#steps-that-run-once).
+- `varde-core`: `PayloadUpcasters` turns payloads of older releases into the current type before a handler sees them. Topics that
+  have them store the version in the content type, as `json;v=2`; nothing changes for others. Spring takes them as beans. See
+  [tasks](docs/tasks.md#changing-a-payload-type).
+- `varde-core`, `varde-workflow`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
+  those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up tasks, to
+  workflow runs, their children and their tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
+  in the MDC (`varde.headers.mdc`) and, if you choose so, in the OpenTelemetry baggage (`varde.headers.baggage`). See
+  [tasks](docs/tasks.md#headers-that-follow-the-work).
+- `varde-core`: `TopicScope.capture()` gives the threads of a handler its task, its MDC and its trace, for a `StructuredTaskScope`
+  or an executor. See [tasks](docs/tasks.md#several-threads-in-one-handler).
+- `varde-core`: what one thread of a handler stages while another is in `task.saveCursor(...)` is no longer lost.
+- **Breaking:** `task.push(...)` and `task.onCommit(...)` throw `IllegalStateException` in a thread that is still running when its
+  handler has returned. Until now, what they staged was silently dropped, or committed if it came just in time. Wait for the
+  threads of a handler before it returns.
+- **Breaking:** the experimental record `StartOptions` has a new last component `headers`. The constructor without it stays.
+- `varde-workflow`: a new schema script, `V007__varde_workflow_headers.sql`, adds a column to `varde.workflow_run`. Nodes on 0.3.0
+  keep working with it, but runs that they start have no headers.
 - `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **Time-Travel Production Replay
   & Workflow Forking**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
   `WorkflowAdmin.exportRepro`, and the dashboard's **Export repro** buttons (configurable via `ReproRedactor`,

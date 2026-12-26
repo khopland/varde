@@ -95,6 +95,11 @@ final class Visit<I> implements Workflow.Run<I> {
     }
 
     @Override
+    public Map<String, String> headers() {
+        return activation.row.headers;
+    }
+
+    @Override
     public String idempotencyKey() {
         return workflowName() + "/" + activation.pathInRun(path);
     }

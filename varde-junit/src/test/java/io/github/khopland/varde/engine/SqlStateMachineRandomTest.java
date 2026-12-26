@@ -145,7 +145,7 @@ class SqlStateMachineRandomTest {
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
         "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
-        "later", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
+        "later", "save-once", "save-once.revived", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
         "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
@@ -245,6 +245,8 @@ class SqlStateMachineRandomTest {
         @Nullable Long firstFailedAt;
         /** The fairness key the task's system metadata names, if any. */
         @Nullable String fairnessKey;
+        /** What the steps of {@code task.once} gave. */
+        @Nullable String once;
 
         Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup, long createdAt) {
             this.id = id;
@@ -256,7 +258,8 @@ class SqlStateMachineRandomTest {
         }
     }
 
-    private record Dead(long id, int topic, String ident, int claims, int failures, @Nullable String fairnessKey) {}
+    private record Dead(long id, int topic, String ident, int claims, int failures, @Nullable String fairnessKey,
+                        @Nullable String once) {}
 
     private record Outcome(int code, int topic, String ident, @Nullable String fairnessKey) {}
 
@@ -342,7 +345,7 @@ class SqlStateMachineRandomTest {
         }
 
         private void randomOperation() throws SQLException {
-            int roll = rnd.nextInt(118);
+            int roll = rnd.nextInt(121);
             if (roll < 28) {
                 push();
             } else if (roll < 46) {
@@ -389,8 +392,10 @@ class SqlStateMachineRandomTest {
                 bulkDead();
             } else if (roll < 117) {
                 switchOrdering();
-            } else {
+            } else if (roll < 118) {
                 purge();
+            } else {
+                saveOnce();
             }
         }
 
@@ -607,6 +612,7 @@ class SqlStateMachineRandomTest {
                     existing.state = existing.runAt <= now ? 0 : 2;
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
+                    existing.once = null;
                     hit("push.coalesce-merge");
                     return;
                 }
@@ -779,7 +785,7 @@ class SqlStateMachineRandomTest {
         private void kill(Row row, int failures) {
             queue.remove(row.id);
             openWindow(row);
-            dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, failures, row.fairnessKey));
+            dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, failures, row.fairnessKey, row.once));
         }
 
         private void later() throws SQLException {
@@ -803,6 +809,23 @@ class SqlStateMachineRandomTest {
                 hit("later");
             }
             expect("later result", expected, got);
+        }
+
+        private void saveOnce() throws SQLException {
+            Token tok = activeToken();
+            if (tok == null) {
+                return;
+            }
+            String results = "{\"step\": \"" + rnd.nextInt(1000) + "\"}";
+            note("saveOnce %s %s".formatted(tok, results));
+            boolean got = op(c -> engine.tasks.saveOnce(c, held(tok), results));
+            Row row = matching(tok);
+            if (row != null) {
+                row.once = results;
+                row.leaseRequeues = 0;
+                hit("save-once");
+            }
+            expect("result of a step saved", row != null, got);
         }
 
         private void suspendOrResume() throws SQLException {
@@ -941,9 +964,13 @@ class SqlStateMachineRandomTest {
                     dead.remove(d.id());
                     Row row = new Row(newId, d.topic(), d.ident(), false, null, now);
                     row.fairnessKey = d.fairnessKey();
+                    row.once = d.once();
                     row.priority = 1;
                     row.runAt = now;
                     queue.put(newId, row);
+                    if (row.once != null) {
+                        hit("save-once.revived");
+                    }
                     hit(path);
                 }
             } else {
@@ -1395,7 +1422,7 @@ class SqlStateMachineRandomTest {
                     + "(extract(epoch FROM (run_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (expires_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint, lane_key, "
-                    + "CASE WHEN node_id IS NOT NULL AND lane_slot >= 0 THEN -task_id ELSE lane_slot END "
+                    + "CASE WHEN node_id IS NOT NULL AND lane_slot >= 0 THEN -task_id ELSE lane_slot END, system_meta ->> 'once' "
                     + "FROM varde.run_queue ORDER BY task_id")) {
                 Timestamp baseTs = Timestamp.from(baseInstant);
                 ps.setTimestamp(1, baseTs);
@@ -1407,24 +1434,24 @@ class SqlStateMachineRandomTest {
                     rs.getBoolean(9) ? "coalescable" : "-", "d" + rs.getString(10),
                     "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
                     "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15), "key " + rs.getString(16),
-                    "slot " + nullableLong(rs, 17)));
+                    "slot " + nullableLong(rs, 17), "once " + rs.getString(18)));
             }
             List<String> modelQueue = queue.values().stream().map(r -> String.join(" ",
                 "#" + r.id, "t" + topicIds[r.topic], r.ident, "s" + r.state, "c" + r.claims, "f" + r.failures,
                 "p" + r.priority, "n" + r.node, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
                 "lr" + r.leaseRequeues, r.cancelRequested ? "cancel" : "-", "run" + r.runAt, "exp" + r.expiresAt,
-                "ff" + r.firstFailedAt, "key " + laneKeyOf(r), "slot " + laneSlotOf(r)))
+                "ff" + r.firstFailedAt, "key " + laneKeyOf(r), "slot " + laneSlotOf(r), "once " + r.once))
                 .toList();
             expect("run_queue", modelQueue, dbQueue);
 
             List<String> dbDead;
             try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT task_id, topic_id, identifier, claims, failures FROM varde.task_outcome WHERE outcome = 6 ORDER BY task_id")) {
+                "SELECT task_id, topic_id, identifier, claims, failures, system_meta ->> 'once' FROM varde.task_outcome WHERE outcome = 6 ORDER BY task_id")) {
                 dbDead = rows(ps, rs -> String.join(" ", "#" + rs.getLong(1), "t" + rs.getShort(2), rs.getString(3),
-                    "c" + rs.getInt(4), "f" + rs.getInt(5)));
+                    "c" + rs.getInt(4), "f" + rs.getInt(5), "once " + rs.getString(6)));
             }
             List<String> modelDead = dead.values().stream().map(d -> String.join(" ", "#" + d.id(), "t" + topicIds[d.topic()],
-                d.ident(), "c" + d.claims(), "f" + d.failures())).toList();
+                d.ident(), "c" + d.claims(), "f" + d.failures(), "once " + d.once())).toList();
             expect("dead letters", modelDead, dbDead);
 
             List<String> dbOutcomes;

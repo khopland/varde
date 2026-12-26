@@ -5,6 +5,7 @@ import io.github.khopland.varde.KeyTopicSpec
 import io.github.khopland.varde.Task
 import io.github.khopland.varde.TopicSpec
 import io.github.khopland.varde.VardeName
+import io.github.khopland.varde.junit.TestTask
 import io.github.khopland.varde.junit.VardeAssertions
 import io.github.khopland.varde.junit.VardeExtension
 import io.github.khopland.varde.workflow.Workflow
@@ -13,6 +14,7 @@ import io.github.khopland.varde.workflow.WorkflowSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -119,6 +121,16 @@ class VardeKotlinTest {
                 .task("i-1").succeeded().andPushed<Receipts>("i-1").andTopic()
                 .task("i-2").filtered()
         assertThat(receipts).containsExactly("receipt for open")
+    }
+
+    @Test
+    fun `a step has the type that it names`() {
+        val task = TestTask.of("o-1", "x").withOnce("lines", listOf(1, 2))
+        assertThat(task.onceOf<List<Int>>("lines") { error("ran already") }).containsExactly(1, 2)
+        assertThat(task.onceOf<String?>("nothing") { null }).isNull()
+        val charged = runBlocking { task.suspendOnce<String>("charge") { withContext(Dispatchers.Default) { "pay-1" } } }
+        assertThat(charged).isEqualTo("pay-1")
+        assertThat(task.onceResults()).containsOnlyKeys("lines", "nothing", "charge")
     }
 
     @Test

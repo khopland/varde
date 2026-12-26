@@ -207,7 +207,8 @@ public final class WorkflowAdmin {
         ReproBundle.WorkflowData workflowData = new ReproBundle.WorkflowData(
             run.id, run.workflow, run.key, run.status.name(), run.revision, run.generation, run.version,
             run.parent, run.parentWorkflow, run.startsAt, found.info().createdAt(), found.info().updatedAt(),
-            run.cancelRequested, run.cancelReason, error, input, output, journal, waiting
+            run.cancelRequested, run.cancelReason, error, input, output, journal, waiting,
+            options.redactor().redactHeaders("$.workflow.headers", run.headers, redactedPaths)
         );
         return Optional.of(new ReproBundle(
             ReproBundle.CURRENT_VERSION, ReproBundle.Kind.WORKFLOW, Instant.now(), dbClock,

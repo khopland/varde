@@ -4,6 +4,7 @@ import io.github.khopland.varde.engine.ExtensionStore.Claim;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
@@ -22,6 +23,8 @@ final class RunRow {
     final int version;
     final @Nullable Instant startsAt;
     Stored input;
+    /** The headers it was started with. */
+    Map<String, String> headers = Map.of();
     long revision;
     int generation;
     RunStatus status = RunStatus.RUNNING;

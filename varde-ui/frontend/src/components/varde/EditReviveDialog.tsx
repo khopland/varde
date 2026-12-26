@@ -4,7 +4,7 @@ import { RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import type { TaskDetail } from '@/api/types';
-import { payloadProblem } from '@/lib/task-actions';
+import { isJson, payloadProblem } from '@/lib/task-actions';
 import { tryFormatJson } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
@@ -29,7 +29,7 @@ export function EditReviveDialog({
   onRevived: (newTaskId: number) => void;
 }) {
   const contentType = task.contentType ?? 'json';
-  const initial = task.payload == null ? '' : contentType === 'json' ? tryFormatJson(task.payload).formatted : task.payload;
+  const initial = task.payload == null ? '' : isJson(contentType) ? tryFormatJson(task.payload).formatted : task.payload;
   const [text, setText] = useState(initial);
 
   useEffect(() => {

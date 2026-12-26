@@ -19,6 +19,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
 /**
@@ -46,6 +47,7 @@ import org.springframework.context.annotation.Bean;
     }
 )
 @ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+@EnableConfigurationProperties(VardeProperties.class)
 public class VardeObservabilityAutoConfiguration {
 
     /** Task metrics from {@link MicrometerVardeObserver}. */
@@ -129,8 +131,8 @@ public class VardeObservabilityAutoConfiguration {
         @Bean
         @ConditionalOnBean(OpenTelemetry.class)
         @ConditionalOnMissingBean(OpenTelemetryVardeObserver.class)
-        OpenTelemetryVardeObserver vardeOpenTelemetryObserver(OpenTelemetry openTelemetry) {
-            return OpenTelemetryVardeObserver.create(openTelemetry);
+        OpenTelemetryVardeObserver vardeOpenTelemetryObserver(OpenTelemetry openTelemetry, VardeProperties properties) {
+            return OpenTelemetryVardeObserver.create(openTelemetry, properties.getHeaders().baggageKeys());
         }
     }
 

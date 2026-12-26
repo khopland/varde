@@ -94,7 +94,17 @@ final class PushPath {
         engine.observe(scope::close);
     }
 
+    /** For a push on this thread: adds the headers that it inherits, and calls the interceptors. */
     <T> List<TaskDraft<T>> intercept(List<TaskDraft<T>> drafts, PushContext context) {
+        return interceptAll(PropagatedHeaders.addTo(drafts, engine.config.headers().here()), context);
+    }
+
+    /** The same, for a push of the task that has the headers {@code parent}. */
+    <T> List<TaskDraft<T>> intercept(List<TaskDraft<T>> drafts, PushContext context, Map<String, String> parent) {
+        return interceptAll(PropagatedHeaders.addTo(drafts, engine.config.headers().from(parent)), context);
+    }
+
+    private <T> List<TaskDraft<T>> interceptAll(List<TaskDraft<T>> drafts, PushContext context) {
         return engine.config.extensions().isEmpty() ? drafts : drafts.stream().map(d -> intercept(d, context)).toList();
     }
 

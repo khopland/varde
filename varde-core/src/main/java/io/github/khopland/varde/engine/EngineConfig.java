@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetentionPurgeCallback;
 import io.github.khopland.varde.TopicOptions;
@@ -50,11 +51,14 @@ public record EngineConfig(
     List<TopicExtension> extensions,
     List<BatchContextRegistration<?>> batchContexts,
     PayloadCodecs codecs,
+    PayloadUpcasters upcasters,
+    PropagatedHeaders headers,
     Retention defaultRetention,
     boolean startNewTopicsPaused,
     SqlSchema schema
 ) {
     public EngineConfig {
+        codecs = upcasters.applyTo(codecs);
         includeTopicGlobs = List.copyOf(includeTopicGlobs);
         excludeTopicGlobs = List.copyOf(excludeTopicGlobs);
         topicOverrides = copy(topicOverrides);

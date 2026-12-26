@@ -136,7 +136,7 @@ class ReproBundleTest {
                 new ReproBundle.ErrorData("java.lang.IllegalStateException", "bad state", "stack"),
                 payload, null,
                 List.of(new ReproBundle.JournalEntryData("load", "STEP", "OK", now.minusSeconds(20), 12, "@Orders.java:10", null, payload)),
-                List.of()
+                List.of(), Map.of("tenant-id", "acme")
             )
         );
         assertThat(ReproBundle.fromJson(workflowBundle.toJson())).isEqualTo(workflowBundle);

@@ -1,4 +1,4 @@
 UPDATE varde.run_queue q
 SET content_type = :content_type::text, payload = :payload::bytea,
-    system_meta = q.system_meta - ARRAY['first_run', 'cursor'] -- another payload is other work, with its own idempotency key and no cursor yet
+    system_meta = q.system_meta - ARRAY['first_run', 'cursor', 'once'] -- another payload is other work, with its own idempotency key and nothing done yet
 WHERE q.task_id = :task::bigint

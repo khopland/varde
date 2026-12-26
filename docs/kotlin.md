@@ -61,6 +61,14 @@ as the handler returns or throws. `withContext(Dispatchers.IO)` and others work 
 argument, or `coroutineContext` in a `SuspendTopicHandler`, adds elements such as a `CoroutineName`. Register them as
 beans or with `Varde.Builder.handler(...)`, as any [handler](tasks.md#handlers).
 
+[Steps that run once](tasks.md#steps-that-run-once) take their type from the type argument, and `suspendOnce` is for code that
+suspends:
+
+```kotlin
+val charge = task.onceOf<Charge>("charge") { payments.charge(order) }
+val label = task.suspendOnce<String>("label") { shipping.label(order, charge) }
+```
+
 ## Pipelines
 
 ```kotlin

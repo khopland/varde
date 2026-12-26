@@ -65,6 +65,17 @@ public interface Task<T> {
         return null;
     }
 
+    /**
+     * The time in its schedule that this task is for, such as 03:00 of a nightly report that ran at 03:07 because nodes were
+     * down. It stays the same when the task is retried, revived or replayed. When one task makes up for several times that
+     * were missed, it is the first of them, unless they came while the task before was still waiting: then it is the last.
+     * For a schedule that was run by hand, it is when that happened. Null for a task that no schedule pushed, or that a
+     * version before 0.4 did.
+     */
+    default @Nullable Instant scheduledFor() {
+        return null;
+    }
+
     /** Monotonic claim fencing token; pass to downstream stores or idempotent APIs. */
     int claimToken();
 

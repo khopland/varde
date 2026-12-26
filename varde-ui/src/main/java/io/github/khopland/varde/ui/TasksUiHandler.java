@@ -193,6 +193,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "topics/*/rate-limit/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearRateLimit());
             case "schedules/*/pause" -> UiAnswer.done("paused", UiQueries.setSchedulePaused(dataSource, call.name(), true));
             case "schedules/*/resume" -> UiAnswer.done("resumed", UiQueries.setSchedulePaused(dataSource, call.name(), false));
+            case "schedules/*/run-now" -> UiAnswer.done("fired", UiQueries.runScheduleNow(dataSource, varde, call.name()));
             default -> pauseFeed(call);
         };
     }

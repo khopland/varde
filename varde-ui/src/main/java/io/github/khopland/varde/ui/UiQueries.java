@@ -6,13 +6,18 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.EncodedPusher;
+import io.github.khopland.varde.engine.ExtensionJdbc;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import org.jspecify.annotations.Nullable;
 
@@ -194,6 +199,39 @@ final class UiQueries {
         } catch (SQLException e) {
             throw new VardeException("Failed to update schedule pause state", e);
         }
+    }
+
+    /**
+     * Pushes a schedule's task now, also while it is paused, and leaves its next time alone, as
+     * {@code VardeScheduler.triggerNow} does. Returns false if there is no such schedule.
+     */
+    static boolean runScheduleNow(DataSource ds, Varde varde, String name) {
+        VardeEngine engine = varde instanceof VardeEngine e ? e : null;
+        EncodedPusher pusher = new EncodedPusher(engine != null ? engine::clockOffset : () -> Duration.ZERO);
+        String topic = ExtensionJdbc.<@Nullable String>inTransaction(ds, "Failed to run schedule " + name, conn -> {
+            Instant now = pusher.now(conn);
+            try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE varde.schedule SET last_fired_at = ?, updated_at = ? WHERE name = ?
+                RETURNING topic_name, identifier, content_type, payload, headers::text
+                """)) {
+                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+                ps.setTimestamp(1, Timestamp.from(now));
+                ps.setTimestamp(2, Timestamp.from(now));
+                ps.setString(3, name);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    String topicName = rs.getString(1);
+                    pusher.coalesce(conn, topicName, rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getString(5), now);
+                    return topicName;
+                }
+            }
+        });
+        if (topic != null && engine != null) {
+            engine.announceReady(topic);
+        }
+        return topic != null;
     }
 
     static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {

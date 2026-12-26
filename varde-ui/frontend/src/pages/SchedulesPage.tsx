@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pause, Play } from 'lucide-react';
+import { FastForward, Pause, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
@@ -27,6 +27,16 @@ export function SchedulesPage() {
       paused ? api.resumeSchedule(name) : api.pauseSchedule(name),
     onSuccess: (_res, vars) => {
       toast.success(vars.paused ? `Resumed schedule ${vars.name}` : `Paused schedule ${vars.name}`);
+      void queryClient.invalidateQueries({ queryKey: ['schedules'] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const runNow = useMutation({
+    mutationFn: (name: string) => api.runScheduleNow(name),
+    onSuccess: (res, name) => {
+      if (res.fired) toast.success(`Ran schedule ${name}`);
+      else toast.warning(`There is no schedule ${name} any more`);
       void queryClient.invalidateQueries({ queryKey: ['schedules'] });
     },
     onError: (err: Error) => toast.error(err.message),
@@ -94,7 +104,17 @@ export function SchedulesPage() {
                     >
                       {formatRelativeTime(s.lastRunAt)}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="whitespace-nowrap text-right">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Push its task now. The next run stays when it is"
+                        disabled={!canMutate || runNow.isPending}
+                        onClick={() => runNow.mutate(s.name)}
+                      >
+                        <FastForward className="h-3.5 w-3.5" />
+                        Run now
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"

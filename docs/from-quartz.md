@@ -35,7 +35,7 @@ Checked with Quartz 2.5, with its tables in Postgres, and Spring Boot 4.
 | [Trigger](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-04.html) with a `startAt` | `varde.topic(...).draft(id, payload).runAt(instant).push()` |
 | [`CronTrigger`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/crontrigger.html) | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring); see [below](#cron-expressions) |
 | `SimpleTrigger` that repeats | `RecurringSchedule.fixedRate(...)` |
-| `triggerJob(key)` | `varde.push(...)`, or `VardeScheduler.triggerNow(name)` |
+| `triggerJob(key)` | `varde.push(...)`, `VardeScheduler.triggerNow(name)`, or **Run now** in the dashboard |
 | `unscheduleJob`, `deleteJob` | `varde.cancelPending(ReminderHandler.class, id)` |
 | `JobExecutionException` that refires, or a job that reschedules itself | Throw, or return `Decision.retryAfter(delay, cause)` |
 | [`@DisallowConcurrentExecution`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-03.html) | `Ordering.SINGULAR`, one at a time for each identifier |

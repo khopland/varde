@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -46,9 +47,15 @@ class VardeSchedulerTest {
     private static final class TicksHandler implements TicksTopic, TopicHandler<String> {
 
         private final AtomicInteger ran = new AtomicInteger();
+        private final List<Instant> scheduledFor = new CopyOnWriteArrayList<>();
+        private boolean fails;
 
         @Override
         public Decision handle(Task<String> task) {
+            scheduledFor.add(Objects.requireNonNullElse(task.scheduledFor(), Instant.MIN));
+            if (fails) {
+                return Decision.deadLetter(new IllegalStateException("broken"));
+            }
             ran.incrementAndGet();
             return Decision.success();
         }
@@ -141,6 +148,64 @@ class VardeSchedulerTest {
         ext.advanceClock(Duration.ofSeconds(61));
         assertThat(scheduler.fireDueOnce()).isEqualTo(1);
         assertThat(nextFireAt("hourly")).isEqualTo(first.plus(Duration.ofHours(1)));
+    }
+
+    @Test
+    void theHandlerIsToldWhichTimeItRunsForAlsoWhenItRunsLate() throws Exception {
+        registerHourly("hourly");
+        Instant due = nextFireAt("hourly");
+        ext.advanceClock(Duration.ofMinutes(200)); // three times were missed: one task makes up for them
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        ticks.fails = true;
+        ext.tester().drain(TicksTopic.class);
+
+        ticks.fails = false;
+        assertThat(ext.varde().admin().topic("ticks").tasks(
+            ext.varde().admin().topic("ticks").deadLetters(1).getFirst().taskId()).revive()).isEqualTo(1);
+        ext.tester().drain(TicksTopic.class);
+        assertThat(ticks.scheduledFor).containsExactly(due, due);
+
+        Instant next = nextFireAt("hourly");
+        ext.advanceClock(Duration.ofHours(1));
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        ext.advanceClock(Duration.ofHours(1));
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1); // merges into the one that still waits
+        ext.tester().drain(TicksTopic.class);
+        assertThat(ticks.scheduledFor).containsExactly(due, due, next.plus(Duration.ofHours(1)));
+
+        ext.varde().push(TicksTopic.class, "by-hand", "x");
+        ext.tester().drain(TicksTopic.class);
+        assertThat(ticks.scheduledFor).last().isEqualTo(Instant.MIN);
+    }
+
+    @Test
+    void aFiringThatFailedFirstIsStillForTheTimeItWasDue() throws Exception {
+        RecurringSchedule<String> yearly =
+            RecurringSchedule.cron("yearly", TicksTopic.class, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC);
+        scheduler.register(yearly);
+        Instant due = Instant.parse("2020-01-01T00:00:00Z");
+        // Resumed from the dashboard late in 2019, so the scheduler works the time out itself
+        execute("UPDATE varde.schedule SET next_fire_at = 'epoch', updated_at = '2019-12-01T00:00:00Z'");
+        execute("ALTER TABLE varde.run_queue ADD CONSTRAINT break_push CHECK (identifier <> 'yearly') NOT VALID");
+        assertThat(scheduler.fireDueOnce()).isZero();
+        execute("ALTER TABLE varde.run_queue DROP CONSTRAINT break_push");
+        scheduler.register(yearly); // a node that starts meanwhile doesn't forget it
+        ext.advanceClock(Duration.ofSeconds(61));
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        ext.tester().drain(TicksTopic.class);
+        assertThat(ticks.scheduledFor).containsExactly(due);
+    }
+
+    @Test
+    void anotherCronExpressionForgetsTheTimeThatTheOldOneMissed() throws Exception {
+        scheduler.register(RecurringSchedule.cron("s", TicksTopic.class, "s", "x", "0 * * * *", ZoneOffset.UTC));
+        execute("UPDATE varde.schedule SET phase_at = next_fire_at - interval '5 hours'"); // as after a failed firing
+        scheduler.register(RecurringSchedule.cron("s", TicksTopic.class, "s", "x", "30 * * * *", ZoneOffset.UTC));
+        Instant due = nextFireAt("s");
+        ext.advanceClock(Duration.ofMinutes(61));
+        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
+        ext.tester().drain(TicksTopic.class);
+        assertThat(ticks.scheduledFor).containsExactly(due);
     }
 
     @Test

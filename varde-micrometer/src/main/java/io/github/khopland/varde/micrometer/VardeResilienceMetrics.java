@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
+import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
@@ -31,6 +32,8 @@ import io.micrometer.core.instrument.binder.MeterBinder;
  *       {@code varde.resilience.limiter.available}, {@code varde.resilience.limiter.max},
  *       {@code varde.resilience.limiter.waiting}, and {@code varde.resilience.limiter.deferred}.</li>
  *   <li>{@link DeadLetterGuard}: {@code varde.resilience.dead_letter_guard.trips} (counter of topics it paused).</li>
+ *   <li>{@link AdaptiveConcurrency}: {@code varde.resilience.adaptive.limit} (how many tasks of a {@code topic} may run at once,
+ *       from its first overload on) and {@code varde.resilience.adaptive.cuts} (counter of overloads that lowered it).</li>
  * </ul>
  */
 public final class VardeResilienceMetrics implements MeterBinder {
@@ -50,10 +53,14 @@ public final class VardeResilienceMetrics implements MeterBinder {
 
     public static final String GUARD_TRIPS = "varde.resilience.dead_letter_guard.trips";
 
+    public static final String ADAPTIVE_LIMIT = "varde.resilience.adaptive.limit";
+    public static final String ADAPTIVE_CUTS = "varde.resilience.adaptive.cuts";
+
     private final List<CircuitBreaker> circuitBreakers;
     private final List<RateLimit> rateLimits;
     private final List<PrioritizingTaskLimiter> limiters;
     private final List<DeadLetterGuard> guards;
+    private final List<AdaptiveConcurrency> adaptive;
 
     public VardeResilienceMetrics(
         Collection<CircuitBreaker> circuitBreakers,
@@ -61,10 +68,21 @@ public final class VardeResilienceMetrics implements MeterBinder {
         Collection<PrioritizingTaskLimiter> limiters,
         Collection<DeadLetterGuard> guards
     ) {
+        this(circuitBreakers, rateLimits, limiters, guards, List.of());
+    }
+
+    public VardeResilienceMetrics(
+        Collection<CircuitBreaker> circuitBreakers,
+        Collection<RateLimit> rateLimits,
+        Collection<PrioritizingTaskLimiter> limiters,
+        Collection<DeadLetterGuard> guards,
+        Collection<AdaptiveConcurrency> adaptive
+    ) {
         this.circuitBreakers = List.copyOf(Objects.requireNonNull(circuitBreakers, "circuitBreakers"));
         this.rateLimits = List.copyOf(Objects.requireNonNull(rateLimits, "rateLimits"));
         this.limiters = List.copyOf(Objects.requireNonNull(limiters, "limiters"));
         this.guards = List.copyOf(Objects.requireNonNull(guards, "guards"));
+        this.adaptive = List.copyOf(Objects.requireNonNull(adaptive, "adaptive"));
     }
 
     @Override
@@ -142,6 +160,20 @@ public final class VardeResilienceMetrics implements MeterBinder {
                 .description("Times this guard paused a topic because of its dead letters")
                 .tag("guard", guard.name())
                 .register(registry);
+        }
+
+        for (AdaptiveConcurrency extension : adaptive) {
+            FunctionCounter.builder(ADAPTIVE_CUTS, extension, AdaptiveConcurrency::cutCount)
+                .description("Times that fewer tasks were let run at once because of an overload")
+                .tag("limiter", extension.name())
+                .register(registry);
+
+            extension.addLimitListener((name, topic, _) -> // the registry keeps the first gauge with these tags
+                Gauge.builder(ADAPTIVE_LIMIT, extension, e -> e.limit(topic).orElse(0))
+                    .description("Tasks of this topic that may run at once on this node, or 0 if there is no limit")
+                    .tag("limiter", name)
+                    .tag("topic", topic)
+                    .register(registry));
         }
     }
 

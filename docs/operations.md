@@ -465,7 +465,7 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 | `varde.workflow.runs.attention` | Workflow runs that are stuck |
 | `varde.workflow.activations`, `varde.workflow.activation.duration`, `varde.workflow.steps`, `varde.workflow.step.duration` | Workflow activation and step latency, counts, and outcomes |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
-| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, and topics that a `DeadLetterGuard` paused |
+| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips`, `varde.resilience.adaptive.*` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, topics that a `DeadLetterGuard` paused, and the limits of `AdaptiveConcurrency` |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks and feeds that keep

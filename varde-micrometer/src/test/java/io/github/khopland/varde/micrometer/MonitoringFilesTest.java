@@ -28,6 +28,7 @@ import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Lag;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
@@ -138,7 +139,8 @@ class MonitoringFilesTest {
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
         CircuitBreaker breaker = CircuitBreaker.builder().name("payments").build();
         new VardeResilienceMetrics(List.of(breaker), List.of(RateLimit.builder(1, Duration.ofSeconds(1)).name("slow").build()),
-            List.of(PrioritizingTaskLimiter.builder(1).name("few").build()), List.of(DeadLetterGuard.builder().build())).bindTo(registry);
+            List.of(PrioritizingTaskLimiter.builder(1).name("few").build()), List.of(DeadLetterGuard.builder().build()),
+            List.of(AdaptiveConcurrency.builder().targetLatency(Duration.ofSeconds(1)).build())).bindTo(registry);
         breaker.forceOpen("mail");
 
         workflows.start(GreetWorkflow.class, "k-1", "Ada");

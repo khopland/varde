@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-resilience`: `AdaptiveConcurrency` runs fewer tasks of a topic at once while the system that its handler calls is
+  overloaded, and more again as it copes. Say what an overload is with `overloadWhen(...)`, `targetLatency(...)` or both. It does
+  nothing for a topic until you register it. `varde-micrometer` has its limits as `varde.resilience.adaptive.*`. See
+  [tasks](docs/tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
 - `varde-core`: `Task.scheduledFor()` is the time in its schedule that a task of `varde-recurring` is for, also when it runs late,
   is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
   [tasks](docs/tasks.md#recurring-schedules-varde-recurring).

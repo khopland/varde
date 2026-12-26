@@ -55,7 +55,8 @@ final class TopicWorker<T> {
     private static final String FORCED_STOP = "This node stopped before the handler was done";
 
     private final VardeEngine engine;
-    final int topicId;
+    /** Changes if a failover loses the topic, and it gets another one. */
+    volatile int topicId;
     final String topic;
     final TopicOptions options;
     final boolean synchronousCommit;
@@ -219,6 +220,13 @@ final class TopicWorker<T> {
     /** Tasks were put back on the queue, perhaps ahead of those that this node claimed last. */
     void startOver() {
         committer.startOver();
+    }
+
+    /** From now on it runs the tasks of the topic with this id. */
+    void moveTo(int topic) {
+        topicId = topic;
+        startOver();
+        wakeAll();
     }
 
     /** There may be a task to claim: gives one idle slot the chance. */

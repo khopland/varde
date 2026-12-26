@@ -125,7 +125,7 @@ class NodeLeaseTest {
             handler = _ -> Decision.success();
             TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
             varde.lease.heartbeat();
-            assertThat(varde.nodeId()).isGreaterThan(id);
+            assertThat(varde.nodeId()).isPositive().isNotEqualTo(id);
             assertThat(interrupted.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(log.lines("Varde node " + id + " is FENCED", "its lease expired or another node stopped it")).hasSize(1);
             assertThat(log.lines("goes on as node " + varde.nodeId() + "; the 1 task(s) that it was running run again")).hasSize(1);

@@ -63,7 +63,8 @@ And if the task from the time before still waits, the new one merges into it.
 - **Commits that last.** Varde is as durable as your database. After a failover to an asynchronous standby, or a restore from a
   backup, the last commits may be gone: tasks pushed in them are lost and tasks finished in them run again. So do tasks claimed
   in them, while their first attempt may still be running; that one can't commit. Your own tables lose the same commits, so the
-  two still agree. Nodes can stay up during a failover. Stop all nodes before you restore a backup.
+  two still agree. A topic or node that was registered in them registers again by itself, so nodes can stay up during a failover.
+  Stop all nodes before you restore a backup.
 - **`synchronous_commit`** as you have it. `varde.synchronous-commit=false` gives up the last fraction of a second when
   Postgres crashes, for a higher throughput.
 - **A connection pooler is fine**, also PgBouncer in transaction mode; see [JDBC settings](configuration.md#jdbc-settings).

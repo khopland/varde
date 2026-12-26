@@ -221,7 +221,7 @@ class VardeTesterAssertionsTest {
         ext.simulateLeaseLoss();
 
         assertThat(ext.varde().isHealthy()).isTrue();
-        assertThat(ext.varde().health().nodeId()).isGreaterThan(node);
+        assertThat(ext.varde().health().nodeId()).isPositive().isNotEqualTo(node);
     }
 
     @Test

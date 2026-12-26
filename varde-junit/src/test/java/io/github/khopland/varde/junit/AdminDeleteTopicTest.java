@@ -82,7 +82,7 @@ class AdminDeleteTopicTest {
         }
 
         VardeAdmin admin = ext.varde().admin();
-        short oldId = topicId(RETIRED_NAME);
+        int oldId = topicId(RETIRED_NAME);
         assertThat(admin.cluster().topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED_NAME);
 
         Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(RetiredTopic.class).delete();
@@ -156,7 +156,7 @@ class AdminDeleteTopicTest {
         VardeAdmin admin = ext.varde().admin();
         PushResult first = ext.varde().push(TaskDraft.of(RetiredTopic.class, "r-1", "x"));
         admin.tasks(first.taskId()).cancel();
-        short oldId = topicId(RETIRED_NAME);
+        int oldId = topicId(RETIRED_NAME);
         assertThat(admin.topic(RetiredTopic.class).delete()).isPresent();
 
         // This node cached the old id from its push; the next push must create a fresh topic row
@@ -191,23 +191,23 @@ class AdminDeleteTopicTest {
         }
     }
 
-    private short topicId(String name) {
+    private int topicId(String name) {
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
-                return rs.getShort(1);
+                return rs.getInt(1);
             }
         } catch (SQLException e) {
             throw new AssertionError(e);
         }
     }
 
-    private long countWhere(String table, short topicId) throws SQLException {
+    private long countWhere(String table, int topicId) throws SQLException {
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + table + " WHERE topic_id = ?")) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);

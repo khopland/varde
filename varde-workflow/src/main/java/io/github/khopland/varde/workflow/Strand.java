@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.extension.SpecResolver;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -121,11 +123,21 @@ final class Strand<I> implements Flow {
     /** Checks that the method may make a call now. */
     private void enter() {
         if (!Thread.currentThread().equals(owner)) {
-            throw new CheckpointException("A Flow works only on the thread and in the method or branch that got it. To do steps at"
-                + " the same time, use flow.fork(name, branch -> ...), and in the branch use the flow that it gets");
+            throw new CheckpointException(Diagnostic.error("VRD-E604", "Flow called from the wrong thread")
+                .location(Diagnostic.Location.Kind.SOURCE, line(), workflowContext())
+                .note("A Flow only works on the thread of the workflow method or fork branch that received it.")
+                .fix("Use flow.fork(name, branch -> ...) for concurrent steps and call methods on the branch's Flow",
+                    "flow.fork(\"parallel\", branch -> branch.step(\"work\", () -> ...));", "java")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         if (busy) {
-            throw new CheckpointException("The code of a step can't use the Flow: make this call beside the step");
+            throw new CheckpointException(Diagnostic.error("VRD-E604", "Flow cannot be called from inside a step")
+                .location(Diagnostic.Location.Kind.SOURCE, line(), workflowContext())
+                .note("Steps execute user work and must not call Flow methods nested inside them.")
+                .fix("Move the Flow call outside the step body so it runs directly in the workflow method")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         Halt end = halt;
         if (end != null) {
@@ -214,12 +226,30 @@ final class Strand<I> implements Flow {
     private CodeChangedException changed(Entry expected, String instead, @Nullable String line) {
         String was = Objects.requireNonNullElse(expected.source(), "an unknown line");
         String previous = path;
-        return new CodeChangedException(expected.path(), "The code does not do what the run has done. "
-            + (previous == null ? "The run began" : "After '" + previous + "' (" + source + ") the run went on") + " with "
-            + describe(expected.path(), expected.kind()) + " at " + was + ", but the code " + instead
-            + (line == null ? "" : " at " + line) + ". Code between steps runs again each time the run goes on, and must make the"
-            + " same choices: read what can change, such as the time, in a step. If the steps are new or gone, put the change in"
-            + " if (flow.patched(\"...\"))");
+        String locLabel = line != null ? line : was;
+        Diagnostic.Builder b = Diagnostic.error("VRD-E601",
+                "workflow replay diverged from recorded journal (run is now STUCK)")
+            .location(Diagnostic.Location.Kind.SOURCE, locLabel, workflowContext());
+        if (previous != null) {
+            String prevDesc = "'" + previous + "' (" + source + ")";
+            b.comparison("previous step", "Recorded in journal", prevDesc, "Executed by current code", prevDesc);
+        }
+        b.comparison("next call",
+            "Recorded in journal", describe(expected.path(), expected.kind()) + " at " + was,
+            "Executed by current code", instead + (line == null ? "" : " at " + line));
+        return new CodeChangedException(expected.path(), b
+            .note("Code between steps re-executes on every replay and must make the same calls. "
+                + "Read values that can change (such as Instant.now() or UUID.randomUUID()) inside a step.")
+            .fix("If steps were added or removed while runs were in flight, guard the change with flow.patched(...)",
+                "if (flow.patched(\"my-change\")) {\n    // new step(s)\n}", "java")
+            .fix("After deploying the fix, revive the stuck run via WorkflowAdmin.revive(runId) or the dashboard")
+            .doc("docs/workflows.md#changing-a-workflow-while-runs-are-under-way")
+            .build());
+    }
+
+    private String workflowContext() {
+        return "workflow \"" + activation.row.workflow + "\", run " + activation.row.id
+            + ", key \"" + activation.row.key + "\"";
     }
 
     private static String describe(String path, EventKind kind) {
@@ -327,9 +357,21 @@ final class Strand<I> implements Flow {
     private static @Nullable Object checked(String step, @Nullable TypeRef<?> type, @Nullable Object value) {
         if (value != null && type != null && UNTYPED.equals(type) && (value instanceof Collection<?> || value instanceof Map<?, ?>
                 || value instanceof Optional<?> || value.getClass().getTypeParameters().length > 0)) {
-            throw new CheckpointException("Step '" + step + "' gives a " + value.getClass().getName() + ", which could not be read"
-                + " back without its type parameters. Say its type: flow.step(\"" + step
-                + "\", new TypeRef<List<Item>>() {}, () -> ...)");
+            String simple = value instanceof List<?> ? "List<Item>"
+                : value instanceof Set<?> ? "Set<Item>"
+                : value instanceof Map<?, ?> ? "Map<String, Item>"
+                : value instanceof Optional<?> ? "Optional<Item>"
+                : value.getClass().getSimpleName() + "<...>";
+            throw new CheckpointException(Diagnostic.error("VRD-E602",
+                    "step '" + step + "' returned parameterized type " + value.getClass().getSimpleName() + " without a TypeRef")
+                .location(Diagnostic.Location.Kind.SOURCE, line(), "step: " + step)
+                .comparison("return type", "returned", value.getClass().getName(), "declared", "(erased — no TypeRef)")
+                .note("Java erases generic type parameters at runtime, so Varde cannot deserialize the journaled result "
+                    + "back into the right element types without a TypeRef.")
+                .fix("Pass a TypeRef to flow.step(...) or flow.transact(...)",
+                    "flow.step(\"" + step + "\", new TypeRef<" + simple + ">() {}, () -> ...)", "java")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         return value;
     }
@@ -356,14 +398,27 @@ final class Strand<I> implements Flow {
         Entry entry = activation.row.journal().get(at);
         Stored value = entry == null ? null : entry.value();
         if (value != null && UNTYPED.equals(output.type()) && value.type() == null && value.bytes().length > 0) {
-            throw new CheckpointException("Step '" + at + "' was recorded with a TypeRef, and can't be read without it");
+            throw new CheckpointException(Diagnostic.error("VRD-E603",
+                    "step '" + at + "' was recorded with a TypeRef and cannot be read without it")
+                .location(Diagnostic.Location.Kind.SOURCE, source != null ? source : line(), workflowContext())
+                .comparison("TypeRef", "recorded in journal", "TypeRef (erased class omitted)", "current call", "none")
+                .fix("Pass the matching TypeRef when reading step '" + at + "'",
+                    "flow.step(\"" + at + "\", new TypeRef<...>() {}, () -> ...)", "java")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         try {
             return (T) own.get(output);
         } catch (CheckpointException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new CheckpointException("What step '" + at + "' gave can't be read as " + output.type().type().getTypeName(), e);
+            throw new CheckpointException(Diagnostic.error("VRD-E603",
+                    "cannot decode recorded output of step '" + at + "' as " + output.type().type().getTypeName())
+                .location(Diagnostic.Location.Kind.SOURCE, source != null ? source : line(), workflowContext())
+                .summary(e.getMessage())
+                .fix("Ensure the return type of step '" + at + "' is compatible with the value recorded in the journal")
+                .doc("docs/workflows.md#changing-a-workflow-while-runs-are-under-way")
+                .build(), e);
         }
     }
 
@@ -373,7 +428,13 @@ final class Strand<I> implements Flow {
         Checks.notBlank(name, "name");
         String step = path;
         if (step == null || kind == null || !(isStep(kind) || kind == EventKind.CHILD_START)) {
-            throw new CheckpointException("compensate(\"" + name + "\") must come right after the step or child that it undoes");
+            throw new CheckpointException(Diagnostic.error("VRD-E605",
+                    "compensate(\"" + name + "\") must immediately follow the step or child it undoes")
+                .location(Diagnostic.Location.Kind.SOURCE, line(), workflowContext())
+                .fix("Call flow.compensate(\"" + name + "\", ...) right after flow.step(...) or flow.child(...)",
+                    "flow.step(\"reserve\", () -> ...);\nflow.compensate(\"" + name + "\", () -> ...);", "java")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         activation.undoable(new Node.Undo<>(name, (_, _) -> undo.run()), step, scope);
         kind = null; // it has one now

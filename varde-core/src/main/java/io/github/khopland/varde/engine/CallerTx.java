@@ -57,7 +57,8 @@ final class CallerTx {
             }
         } else if (bound.isPresent()) {
             Connection conn = bound.get().connection()
-                .orElseThrow(() -> new VardeException("Active transaction is not bound to Varde's DataSource"));
+                .orElseThrow(() -> new VardeException(EngineDiagnostics.wrongTransactionDataSource(
+                    bound.get().boundDataSourceDescription(), engine.dataSource).renderPlain()));
             try {
                 result = on(conn, work, actions);
             } finally {

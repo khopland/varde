@@ -117,6 +117,40 @@ export interface TaskDetail extends TaskSummary {
   completedAt: string | null;
 }
 
+/** Structured, compiler-style diagnostic attached to findings and errors. */
+export interface DiagnosticLocation {
+  kind: 'SOURCE' | 'PROPERTY' | 'DATABASE' | 'RUNTIME';
+  label: string;
+  detail: string | null;
+}
+
+export interface DiagnosticComparison {
+  field: string;
+  leftLabel: string;
+  left: string | null;
+  rightLabel: string;
+  right: string | null;
+}
+
+export interface DiagnosticFix {
+  title: string;
+  snippet: string | null;
+  language: string | null;
+}
+
+export interface Diagnostic {
+  code: string;
+  severity: 'ERROR' | 'WARNING' | 'INFO';
+  headline: string;
+  location: DiagnosticLocation | null;
+  summary: string | null;
+  comparisons: DiagnosticComparison[];
+  notes: string[];
+  fixes: DiagnosticFix[];
+  docPath: string | null;
+  since: string | null;
+}
+
 /** Something that is wrong, or that could not be checked. */
 export interface Finding {
   problem: string;
@@ -125,6 +159,7 @@ export interface Finding {
   topic: string | null;
   taskId: number | null;
   since: string | null;
+  diagnostic?: Diagnostic | null;
 }
 
 /** What is wrong, as one node sees it. */

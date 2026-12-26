@@ -3,6 +3,7 @@ package io.github.khopland.varde;
 import java.sql.Connection;
 import java.util.Optional;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Optional hook allowing {@code varde.push(...)} to join an active application transaction
@@ -18,6 +19,14 @@ public interface TransactionBinding {
     interface ActiveTransaction {
         /** The JDBC connection bound to the current transaction, if bound to Varde's DataSource. */
         Optional<Connection> connection();
+
+        /**
+         * Optional human-readable description of the {@link javax.sql.DataSource} bound to the current transaction,
+         * used in diagnostics when {@link #connection()} is empty.
+         */
+        default @Nullable String boundDataSourceDescription() {
+            return null;
+        }
 
         /**
          * Releases a connection obtained from {@link #connection()} after Varde finishes using it

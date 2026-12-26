@@ -508,8 +508,15 @@ final class FlowTest {
             flow.sleep(Duration.ofHours(1));
             return flow.step("ship", () -> did("ship"));
         }, (workflows, run) -> {
-            assertThat(error(workflows, run)).containsPattern("After 'load' \\(FlowTest\\.java:\\d+\\) the run went on with step"
-                + " 'charge' at FlowTest\\.java:\\d+, but the code now does step 'score' at FlowTest\\.java:\\d+\\.");
+            assertThat(error(workflows, run))
+                .contains("VRD-E601")
+                .containsPattern("'load' \\(FlowTest\\.java:\\d+\\)")
+                .containsPattern("step 'charge' at FlowTest\\.java:\\d+")
+                .containsPattern("now does step 'score' at FlowTest\\.java:\\d+");
+            WorkflowError persisted = workflows.admin().run(run.id()).orElseThrow().error();
+            assertThat(persisted).isNotNull();
+            assertThat(persisted.diagnostic()).isNotNull();
+            assertThat(persisted.diagnostic().code()).isEqualTo("VRD-E601");
             ReplayResult replay = workflows.admin().replay(run.id()).orElseThrow();
             assertThat(replay.problems()).singleElement().satisfies(problem -> {
                 assertThat(problem.kind()).isEqualTo(ReplayResult.Kind.CODE_CHANGED);
@@ -551,7 +558,7 @@ final class FlowTest {
             vip.set(false);
             tester.advance(Duration.ofHours(2));
             tester.drive(run);
-            assertThat(error(workflows, run)).contains("The run began with step 'gift'", "now does sleep 'sleep'");
+            assertThat(error(workflows, run)).contains("VRD-E601", "step 'gift'", "now does sleep 'sleep'");
             vip.set(true);
             assertThat(workflows.admin().revive(run.id())).isTrue();
             assertThat(tester.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("done"));
@@ -676,7 +683,7 @@ final class FlowTest {
     void aFlowIsRefusedInsideAStepAndOnOtherThreads() {
         assertThat(Workflow.runner(text((_, flow) -> flow.step("outer", () -> flow.step("inner", () -> "x")))).run("k", "x"))
             .isInstanceOfSatisfying(RunOutcome.Failed.class, failed ->
-                assertThat(failed.error().message()).contains("can't use the Flow"));
+                assertThat(failed.error().message()).contains("VRD-E604", "inside a step"));
         assertThat(Workflow.runner(text((_, flow) -> {
             AtomicReference<Throwable> thrown = new AtomicReference<>();
             Thread.ofVirtual().start(() -> {

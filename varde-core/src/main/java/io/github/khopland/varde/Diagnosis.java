@@ -21,19 +21,32 @@ public record Diagnosis(Instant at, String node, List<Finding> findings) {
     /**
      * One thing that is wrong, or that could not be checked.
      *
-     * @param message what is wrong, for people
-     * @param advice  what to do about it, for people
-     * @param topic   the topic that it is about, if it is about one
-     * @param taskId  a task to look at, if there is one
-     * @param since   since when, if that is known
+     * @param message    what is wrong, for people
+     * @param advice     what to do about it, for people
+     * @param topic      the topic that it is about, if it is about one
+     * @param taskId     a task to look at, if there is one
+     * @param since      since when, if that is known
+     * @param diagnostic structured diagnostic with error code, comparisons, and copy-pasteable fixes, if available
      */
     public record Finding(
-        Problem problem, String message, String advice, @Nullable String topic, @Nullable Long taskId, @Nullable Instant since
+        Problem problem,
+        String message,
+        String advice,
+        @Nullable String topic,
+        @Nullable Long taskId,
+        @Nullable Instant since,
+        @Nullable Diagnostic diagnostic
     ) {
         public Finding {
             Objects.requireNonNull(problem, "problem");
             Objects.requireNonNull(message, "message");
             Objects.requireNonNull(advice, "advice");
+        }
+
+        public Finding(
+            Problem problem, String message, String advice, @Nullable String topic, @Nullable Long taskId, @Nullable Instant since
+        ) {
+            this(problem, message, advice, topic, taskId, since, null);
         }
     }
 

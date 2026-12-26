@@ -109,6 +109,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Workflows](docs/workflows.md) | Durable multi-step runs with timers and signals, written as plain Java methods (`varde-workflow`); [`examples/shop`](examples/shop) uses one |
+| [Compile-time linter & schema lockfile](docs/compiler.md) | `javac` annotation processor catching workflow replay bugs, annotation mistakes, and breaking payload changes (`varde-compiler`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers, pipelines and workflows, and `suspend` handlers (`varde-kotlin`) |
@@ -131,6 +132,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
 | `varde-kotlin` | Reified pushes, builders and `suspend` handlers for Kotlin ([experimental](#experimental-modules)) |
 | `varde-workflow` | Durable workflows ([experimental](#experimental-modules)) |
+| `varde-compiler` | Compile-time workflow/task linter, schema lockfile checker, and opt-in typed client generator ([experimental](#experimental-modules)) |
 | `varde-feed` | Durable feed reading and publishing, with SQL sources built in ([experimental](#experimental-modules)) |
 | `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
@@ -140,7 +142,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 ### Experimental modules
 
-`varde-workflow`, the `varde-feed` modules, `varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like
+`varde-workflow`, `varde-compiler`, the `varde-feed` modules, `varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like
 the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
 label. The [changelog](CHANGELOG.md) says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
 queue itself does not depend on them.

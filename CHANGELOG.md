@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/`Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, missing/duplicate `@VardeName`, build-time rolling-deploy payload schema lockfile (`varde-schemas.lock.json`), and opt-in typed push/workflow client generation (`-Avarde.codegen=true`). See [compiler](docs/compiler.md).
+
 - `varde-junit`, `varde-workflow`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)` and
   `WorkflowAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
   `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, `Decision`, and workflow runs/outcomes (`isWaitingFor`,

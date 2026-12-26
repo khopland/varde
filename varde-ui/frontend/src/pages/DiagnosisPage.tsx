@@ -6,6 +6,7 @@ import { countProblems, NOT_CHECKED, useDiagnosis } from '@/lib/use-diagnosis';
 import { cn, formatRelativeTime, formatTimestamp } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { DiagnosticDetails } from '@/components/DiagnosticCard';
 
 const TITLES: Record<string, string> = {
   DATABASE: 'The database does not answer',
@@ -100,11 +101,17 @@ function FindingCard({ finding }: { finding: Finding }) {
               </span>
             )}
           </div>
-          <p className="text-sm wrap-anywhere">{finding.message}.</p>
-          <div className="rounded-md bg-muted/60 p-3 text-sm">
-            <p className="mb-0.5 text-xs font-medium text-muted-foreground">What to do</p>
-            <p className="wrap-anywhere">{finding.advice}</p>
-          </div>
+          {finding.diagnostic ? (
+            <DiagnosticDetails diagnostic={finding.diagnostic} />
+          ) : (
+            <>
+              <p className="text-sm wrap-anywhere">{finding.message}.</p>
+              <div className="rounded-md bg-muted/60 p-3 text-sm">
+                <p className="mb-0.5 text-xs font-medium text-muted-foreground">What to do</p>
+                <p className="wrap-anywhere">{finding.advice}</p>
+              </div>
+            </>
+          )}
           {(topic != null || taskId != null) && (
             <div className="flex flex-wrap gap-2">
               {taskId != null && (

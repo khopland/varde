@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
@@ -92,8 +93,13 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
             return bean;
         }
         if (registered) {
-            throw new VardeSetupException("Bean '" + beanName + "' has @VardeTask or @VardeScheduled methods, but was made after "
-                + "Varde had registered its handlers, so they would never run.", "Make it a singleton.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E307",
+                    "bean \"" + beanName + "\" was initialized after Varde registered its handlers")
+                .location(Diagnostic.Location.Kind.SOURCE, type.getName(), "bean: " + beanName)
+                .note("Beans with @VardeTask or @VardeScheduled methods must be created before Varde starts so their handlers can run.")
+                .fix("Make bean \"" + beanName + "\" a standard singleton bean (not prototype/request scoped)")
+                .doc("docs/tasks.md#handlers")
+                .build());
         }
         for (Map.Entry<Method, VardeTask> entry : tasks.entrySet()) {
             if (scheduled.containsKey(entry.getKey())) {
@@ -115,13 +121,25 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         for (ScheduledMethod schedule : schedules) {
             String other = methods.putIfAbsent(schedule.name(), schedule.method());
             if (other != null) {
-                throw new VardeSetupException("The @VardeScheduled methods " + other + " and " + schedule.method()
-                    + " have the same name, " + schedule.name() + ".", "Set another name in one of them.");
+                throw new VardeSetupException(Diagnostic.error("VRD-E304",
+                        "duplicate @VardeScheduled name \"" + schedule.name() + "\"")
+                    .location(Diagnostic.Location.Kind.SOURCE, schedule.method())
+                    .comparison("schedule name", "first method", other, "second method", schedule.method())
+                    .fix("Set a distinct name on one of the @VardeScheduled methods",
+                        "@VardeScheduled(name = \"" + schedule.name() + "-2\", ...)", "java")
+                    .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                    .build());
             }
         }
         if (!schedules.isEmpty() && !ClassUtils.isPresent(SCHEDULER, VardeMethodHandlers.class.getClassLoader())) {
-            throw new VardeSetupException("@VardeScheduled methods need varde-recurring, which is not on the class path: "
-                + schedules.stream().map(ScheduledMethod::name).toList() + ".", "Add io.github.khopland.varde:varde-recurring.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E308",
+                    "@VardeScheduled methods require varde-recurring on the classpath")
+                .location(Diagnostic.Location.Kind.SOURCE,
+                    schedules.stream().map(ScheduledMethod::name).toList().toString())
+                .fix("Add the varde-recurring dependency to your build",
+                    "io.github.khopland.varde:varde-recurring", null)
+                .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                .build());
         }
         handlers.forEach(varde::register);
         scheduledTopics.forEach(varde::registerInternal);
@@ -198,8 +216,15 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
             TypeRef<?> type = SpecResolver.resolveTopicRaw(topic).payloadType();
             return ResolvableType.forType(type.type()).toClass();
         } catch (IllegalArgumentException e) {
-            throw new VardeSetupException("@VardeTask on " + describe(method) + " names " + topic.getName()
-                + ", which is not a topic: " + e.getMessage() + ".", "Name an interface that extends TopicSpec<Payload>.", e);
+            throw new VardeSetupException(Diagnostic.error("VRD-E303",
+                    "@VardeTask on " + describe(method) + " references invalid TopicSpec " + topic.getSimpleName())
+                .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
+                .summary(e.getMessage())
+                .fix("Reference a concrete interface extending TopicSpec<Payload>",
+                    "public interface MyTopic extends TopicSpec<MyPayload> {}\n\n@VardeTask(MyTopic.class)\nvoid handle(MyPayload payload) { ... }",
+                    "java")
+                .doc("docs/tasks.md#handlers")
+                .build(), e);
         }
     }
 
@@ -225,12 +250,27 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
             }
             payloads++;
             if (payload == null) {
-                throw setupError(method, "takes a " + parameters[i].getSimpleName() + ", but has " + what
-                    + ", whose tasks have no payload", "Take nothing, or the Task.");
+                throw new VardeSetupException(Diagnostic.error("VRD-E304",
+                        what + " method takes a " + parameters[i].getSimpleName() + ", but scheduled tasks have no payload")
+                    .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
+                    .comparison("parameter[" + i + "]", "method", parameters[i].getName(), "expected", "none or Task<Void>")
+                    .fix("Remove the payload parameter or accept Task<Void>",
+                        what + "\nvoid " + method.getName() + "() { ... }", "java")
+                    .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                    .build());
             }
             if (!ClassUtils.isAssignable(parameters[i], payload)) {
-                throw setupError(method, "takes a " + parameters[i].getSimpleName() + ", but the payload of its topic is a "
-                    + payload.getSimpleName(), "Take the payload's type, or the Task.");
+                throw new VardeSetupException(Diagnostic.error("VRD-E304",
+                        what + " method parameter does not match topic payload type")
+                    .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
+                    .comparison("parameter[" + i + "]", what + " method", parameters[i].getName(),
+                        "TopicSpec payload", payload.getName())
+                    .note("@VardeTask methods may accept the topic's payload type, Task<" + payload.getSimpleName()
+                        + ">, both (in either order), or no parameters.")
+                    .fix("Change the parameter type to match " + payload.getSimpleName(),
+                        what + "\nvoid " + method.getName() + "(" + payload.getSimpleName() + " payload) { ... }", "java")
+                    .doc("docs/tasks.md#handlers")
+                    .build());
             }
         }
         if (payloads > 1 || parameters.length - payloads > 1) {
@@ -274,7 +314,23 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         return ClassUtils.getUserClass(method.getDeclaringClass()).getSimpleName() + "." + method.getName();
     }
 
+    static String describeSignature(Method method) {
+        StringBuilder params = new StringBuilder();
+        Class<?>[] types = method.getParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) {
+                params.append(", ");
+            }
+            params.append(types[i].getSimpleName());
+        }
+        return ClassUtils.getUserClass(method.getDeclaringClass()).getName() + "." + method.getName() + "(" + params + ")";
+    }
+
     static VardeSetupException setupError(Method method, String problem, String action) {
-        return new VardeSetupException(describe(method) + " " + problem + ".", action);
+        return new VardeSetupException(Diagnostic.error("VRD-E304", describe(method) + " " + problem)
+            .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
+            .fix(action)
+            .doc("docs/tasks.md#handlers")
+            .build());
     }
 }

@@ -47,6 +47,7 @@ public final class SchemaMigrator {
     public static final String LIQUIBASE_CHANGELOG = "classpath:io/github/khopland/varde/db/liquibase/varde-changelog.xml";
 
     private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__[a-z0-9_]+\\.sql");
+    private static final int MIN_POSTGRES_MAJOR = 15;
 
     private SchemaMigrator() {}
 
@@ -70,10 +71,11 @@ public final class SchemaMigrator {
             conn.setAutoCommit(false);
             boolean completed = false;
             try (Statement stmt = conn.createStatement()) {
+                checkPostgresVersion(stmt);
                 // Serialize concurrent node startups migrating the same DB
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 Set<Integer> applied = appliedVersions(stmt);
-                refuseOldSchema(stmt);
+                refuseOldSchema(stmt, schema);
                 for (Versioned v : scripts()) {
                     if (!applied.contains(v.version())) {
                         stmt.execute(v.load());
@@ -98,6 +100,9 @@ public final class SchemaMigrator {
                 }
             }
         } catch (SQLException e) {
+            if ("42501".equals(e.getSQLState())) {
+                throw insufficientPrivileges(schema, e);
+            }
             throw new VardeException("Failed to migrate Varde schema", e);
         }
     }
@@ -113,7 +118,8 @@ public final class SchemaMigrator {
         Map<String, Integer> needs = new HashMap<>();
         Set<Integer> applied;
         try (Connection conn = SqlSchema.of(schema).wrap(dataSource).getConnection(); Statement stmt = conn.createStatement()) {
-            refuseOldSchema(stmt);
+            checkPostgresVersion(stmt);
+            refuseOldSchema(stmt, schema);
             applied = appliedVersions(stmt);
             if (!applied.isEmpty()) {
                 try (ResultSet rs = stmt.executeQuery("SELECT module, max(needs) FROM varde.schema_version GROUP BY module")) {
@@ -126,21 +132,35 @@ public final class SchemaMigrator {
                 conn.rollback();
             }
         } catch (SQLException e) {
+            if ("42501".equals(e.getSQLState())) {
+                throw insufficientPrivileges(schema, e);
+            }
             throw new VardeException("Failed to read which version Varde's schema has", e);
         }
         List<Versioned> scripts = scripts();
         List<String> missing = scripts.stream().filter(script -> !applied.contains(script.version())).map(Versioned::resource).toList();
         if (!missing.isEmpty()) {
-            throw new VardeSetupException("The schema \"" + schema + "\" lacks " + String.join(", ", missing) + ".",
-                "Run Varde's migration before the application starts, or let Varde do it with migrateSchema(true), or with Spring "
-                + "with varde.migrate-schema=true.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E103", "schema \"" + schema + "\" is missing Varde migration scripts")
+                .location(Diagnostic.Location.Kind.DATABASE, "schema \"" + schema + "\"")
+                .comparison("missing scripts", "expected", String.join(", ", missing), "applied", applied.isEmpty() ? "(none)" : applied.size() + " script(s)")
+                .note("Varde verifies that every schema script for modules on the classpath has been applied before starting.")
+                .fix("Let Varde apply migrations automatically on startup",
+                    "Java:   Varde.builder(dataSource).migrateSchema(true)...\nSpring: varde.migrate-schema=true", "properties")
+                .fix("Or apply Varde's bundled scripts via Flyway / Liquibase before startup",
+                    "Flyway:    locations(\"" + FLYWAY_LOCATION + "\")\nLiquibase: include \"" + LIQUIBASE_CHANGELOG + "\"", "java")
+                .doc("docs/configuration.md#schema-migration")
+                .build());
         }
         needs.forEach((module, needed) -> {
             OptionalInt newest = scripts.stream().filter(script -> script.module().equals(module)).mapToInt(Versioned::version).max();
             if (newest.isPresent() && newest.getAsInt() < needed) {
-                throw new VardeSetupException("A newer version of " + module + " has changed the tables in the schema \"" + schema
-                    + "\" (script " + needed + "), and this version, which knows them up to script " + newest.getAsInt()
-                    + ", can't work with them.", "Upgrade this application.");
+                throw new VardeSetupException(Diagnostic.error("VRD-E104", "database schema is newer than this version of " + module)
+                    .location(Diagnostic.Location.Kind.DATABASE, "schema \"" + schema + "\"")
+                    .comparison(module + " schema", "this node supports", "up to script " + newest.getAsInt(), "database requires", "script " + needed)
+                    .note("A newer version of " + module + " changed the tables in a way this version cannot read safely.")
+                    .fix("Upgrade this application's Varde dependency to match or exceed the version that migrated the database")
+                    .doc("docs/configuration.md#schema-migration")
+                    .build());
             }
         });
     }
@@ -158,13 +178,51 @@ public final class SchemaMigrator {
         return List.copyOf(out);
     }
 
+    private static void checkPostgresVersion(Statement stmt) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("SELECT current_setting('server_version_num')::int, current_setting('server_version')")) {
+            if (!rs.next()) {
+                return;
+            }
+            int versionNum = rs.getInt(1);
+            String serverVersion = rs.getString(2);
+            int major = versionNum / 10_000;
+            if (major < MIN_POSTGRES_MAJOR) {
+                throw new VardeSetupException(Diagnostic.error("VRD-E102", "Postgres " + serverVersion + " is not supported")
+                    .location(Diagnostic.Location.Kind.DATABASE, "PostgreSQL server")
+                    .comparison("PostgreSQL major", "required", ">= " + MIN_POSTGRES_MAJOR, "connected", serverVersion)
+                    .note("Varde relies on PostgreSQL " + MIN_POSTGRES_MAJOR + "+ features and query planner behavior.")
+                    .fix("Upgrade the PostgreSQL server to version " + MIN_POSTGRES_MAJOR + " or newer")
+                    .doc("docs/architecture.md")
+                    .build());
+            }
+        }
+    }
+
+    private static VardeSetupException insufficientPrivileges(String schema, SQLException cause) {
+        return new VardeSetupException(Diagnostic.error("VRD-E106", "database user lacks privileges to access or migrate schema \"" + schema + "\"")
+            .location(Diagnostic.Location.Kind.DATABASE, "schema \"" + schema + "\"", "SQLSTATE 42501")
+            .summary(cause.getMessage())
+            .note("Automatic schema migration requires CREATE privileges on the database or target schema.")
+            .fix("Grant schema privileges to the application's database role",
+                "GRANT CREATE ON DATABASE <db> TO <role>;\nGRANT ALL ON SCHEMA " + schema + " TO <role>;", "sql")
+            .fix("Or run migrations with a privileged role via Flyway/Liquibase and disable auto-migration",
+                "varde.migrate-schema=false", "properties")
+            .doc("docs/configuration.md#schema-migration")
+            .build(), cause);
+    }
+
     /** The schema before version 0.3 cannot be migrated. */
-    private static void refuseOldSchema(Statement stmt) throws SQLException {
+    private static void refuseOldSchema(Statement stmt, String schema) throws SQLException {
         try (ResultSet rs = stmt.executeQuery("SELECT to_regclass('varde.dead_letter') IS NOT NULL")) {
             rs.next();
             if (rs.getBoolean(1)) {
-                throw new VardeSetupException("This database has the schema of Varde 0.2 or older, which this version can't read.",
-                    "Finish its tasks with the old version and then drop the schema, or configure another schema name.");
+                throw new VardeSetupException(Diagnostic.error("VRD-E105", "schema \"" + schema + "\" belongs to Varde 0.2 or older")
+                    .location(Diagnostic.Location.Kind.DATABASE, "schema \"" + schema + "\"")
+                    .note("The Varde 0.2 schema cannot be migrated in place to this version.")
+                    .fix("Drain remaining tasks with Varde 0.2, then drop the schema or configure a new schema name",
+                        "varde.schema=varde_v2", "properties")
+                    .doc("docs/configuration.md#schema-migration")
+                    .build());
             }
         }
     }

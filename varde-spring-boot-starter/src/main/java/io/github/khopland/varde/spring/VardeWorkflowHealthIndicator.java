@@ -78,6 +78,9 @@ public final class VardeWorkflowHealthIndicator extends AbstractHealthIndicator 
         info.put("status", run.status().name());
         if (run.error() != null) {
             info.put("error", run.error().toString());
+            if (run.error().diagnostic() != null) {
+                info.put("diagnostic", run.error().diagnostic());
+            }
         }
         info.put("updatedAt", run.updatedAt().toString());
         return info;

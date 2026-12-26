@@ -7,15 +7,28 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
-- `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/`Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, missing/duplicate `@VardeName`, build-time rolling-deploy payload schema lockfile (`varde-schemas.lock.json`), and opt-in typed push/workflow client generation (`-Avarde.codegen=true`). See [compiler](docs/compiler.md).
-
+- `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile 
+  time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/
+  `Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns
+  without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & 
+  `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, missing/duplicate `@VardeName`,
+  build-time rolling-deploy payload schema lockfile (`varde-schemas.lock.json`), and opt-in typed push/workflow client 
+  generation (`-Avarde.codegen=true`). See [compiler](docs/compiler.md).
+- `varde-core`, `varde-workflow`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
+  with stable codes `VRD-E101`..`VRD-E605` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
+  documentation anchors) across startup failures (`VardeSetupException`, `VardeSetupFailureAnalyzer` with optional ANSI color),
+  payload decode errors (`UnreadablePayloadException`), workflow replay errors (`CodeChangedException` / `CheckpointException` /
+  `WorkflowError`), `VardeHealth`, `Diagnosis.Finding`, Actuator health indicators, and the dashboard's **Diagnosis** page.
+  `SchemaMigrator` now also verifies PostgreSQL 15+ (`VRD-E102`) and reports insufficient migration privileges (`VRD-E106`).
+  See [operations](docs/operations.md#diagnostic-codes).
+- **Breaking:** `Diagnosis.Finding`, `VardeHealth`, and `WorkflowError` each gain a trailing `@Nullable Diagnostic` /
+  `List<Diagnostic>` record component (with backward-compatible constructors preserved).
 - `varde-junit`, `varde-workflow`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)` and
   `WorkflowAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
   `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, `Decision`, and workflow runs/outcomes (`isWaitingFor`,
   `executedSteps`, `compensated`, `completedWith`, `failedWith`), with automatic lazy DB state diagnostics on failure.
   `varde-kotlin` adds reified inline extensions (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
   `withError<E>()`, `isWaitingFor<Sig>()`). See [testing](docs/testing.md#fluent-assertj-assertions).
-
 - `varde-core`: a long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with
   the `task.onCommit` hooks and follow-up tasks staged so far, or in the Spring transaction that is open. The next attempt finds
   it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so

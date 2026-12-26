@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Diagnosis.Finding;
 import io.github.khopland.varde.Diagnosis.Problem;
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
@@ -172,21 +173,29 @@ final class EngineDiagnosis {
     }
 
     private List<Finding> pool() {
-        return engine.tx.waits.recent().map(waits -> new Finding(Problem.POOL_TOO_SMALL,
-            waits.calls() + (waits.calls() == 1 ? " database call" : " database calls") + " of this node had to wait for a connection in the last "
+        return engine.tx.waits.recent().map(waits -> {
+            String message = waits.calls() + (waits.calls() == 1 ? " database call" : " database calls")
+                + " of this node had to wait for a connection in the last "
                 + time(ConnectionWaits.MEMORY) + ", for up to " + time(waits.longest())
-                + PoolInfo.usage(engine.config.dataSource()).map(usage -> ". " + usage).orElse(""),
-            "Find out what keeps connections for long, such as a handler that calls something slow inside a transaction. Otherwise make "
-            + "the pool larger (maximumPoolSize, or spring.datasource.hikari.maximum-pool-size), or give Varde a data source of its own.",
-            null, null, null)).stream().toList();
+                + PoolInfo.usage(engine.config.dataSource()).map(usage -> ". " + usage).orElse("");
+            String advice = "Find out what keeps connections for long, such as a handler that calls something slow inside a transaction. "
+                + "Otherwise make the pool larger (maximumPoolSize, or spring.datasource.hikari.maximum-pool-size), or give Varde a data "
+                + "source of its own.";
+            int maxPool = PoolInfo.maximumSize(engine.config.dataSource()).orElse(0);
+            Diagnostic diag = EngineDiagnostics.poolWaiting(message, waits.calls(), maxPool, null);
+            return new Finding(Problem.POOL_TOO_SMALL, message, advice, null, null, null, diag);
+        }).stream().toList();
     }
 
     private List<Finding> notifications() {
         WakeUpBus bus = engine.lifecycle.bus;
         WakeUpBus.Deaf deaf = bus != null ? bus.deaf() : null;
-        return deaf == null ? List.of() : List.of(new Finding(Problem.NO_NOTIFICATIONS,
-            "This node doesn't hear when other nodes push tasks, so it finds those only when it polls. " + deaf.why(),
-            deaf.advice() + ".", null, null, null));
+        if (deaf == null) {
+            return List.of();
+        }
+        String message = "This node doesn't hear when other nodes push tasks, so it finds those only when it polls. " + deaf.why();
+        Diagnostic diag = EngineDiagnostics.listenDeaf(message, null);
+        return List.of(new Finding(Problem.NO_NOTIFICATIONS, message, deaf.advice() + ".", null, null, null, diag));
     }
 
     private static Finding notChecked(List<Failed> failed) {
@@ -249,11 +258,15 @@ final class EngineDiagnosis {
         return switch (cause) {
             case TOPIC_PAUSED -> new Finding(Problem.TOPIC_PAUSED, waits + ". " + because,
                 "Resume the topic when what it was paused for is over.", topic.topic, null, reason != null ? reason.at() : null);
-            case NO_HANDLER -> new Finding(Problem.NO_HANDLER, waits + ". Nodes are running, but none of them runs it",
-                "If the handler was renamed, give it the old name with options.aliases(\"" + topic.topic + "\"). If the nodes that have "
-                + "the handler are told which topics to run (varde.worker.include-topics and exclude-topics), let one of them run it. "
-                + "Otherwise start a node that has the handler, or delete the topic if nobody needs it any more. ClusterAdmin.nodes() "
-                + "lists which topics each node runs.", topic.topic, null, topic.since);
+            case NO_HANDLER -> {
+                String msg = waits + ". Nodes are running, but none of them runs it";
+                String advice = "If the handler was renamed, give it the old name with options.aliases(\"" + topic.topic
+                    + "\"). If the nodes that have the handler are told which topics to run (varde.worker.include-topics and "
+                    + "exclude-topics), let one of them run it. Otherwise start a node that has the handler, or delete the topic "
+                    + "if nobody needs it any more. ClusterAdmin.nodes() lists which topics each node runs.";
+                Diagnostic diag = EngineDiagnostics.noHandler(topic.topic, msg, engine.lifecycle.workerTopics.keySet(), topic.since);
+                yield new Finding(Problem.NO_HANDLER, msg, advice, topic.topic, null, topic.since, diag);
+            }
             case KEY_DEAD_LETTER -> new Finding(Problem.KEY_BLOCKED, waits + ". " + because,
                 "Look at why task " + other + " failed. Revive it once that is fixed, or discard it to let the others go on without it.",
                 topic.topic, other, topic.since);
@@ -314,12 +327,16 @@ final class EngineDiagnosis {
 
     private List<Finding> settings() {
         var declared = new EngineHealth(engine).declared();
-        Map<String, List<String>> drifts =
-            TopicStore.drifts(declared, list(engine.topicStore.find(declared.keySet()), TopicStore.Stored::read));
-        return drifts.entrySet().stream().map(topic -> new Finding(Problem.SETTINGS_DIFFER, "This node's options of \"" + topic.getKey()
-            + "\" are not the ones that are stored, which other nodes may use: " + String.join(", ", topic.getValue()),
-            "This is normal while a new version is rolled out. If it lasts, run the same version of the application on every node. A "
-            + "topic whose options change needs a higher settingsVersion.", topic.getKey(), null, null)).toList();
+        Map<String, List<Diagnostic.Comparison>> drifts =
+            TopicStore.driftComparisons(declared, list(engine.topicStore.find(declared.keySet()), TopicStore.Stored::read));
+        return drifts.entrySet().stream().map(topic -> {
+            String summary = topic.getValue().stream().map(TopicStore::formatComparison).collect(Collectors.joining(", "));
+            Diagnostic diag = EngineDiagnostics.topicSettingsDriftRuntime(topic.getKey(), topic.getValue());
+            return new Finding(Problem.SETTINGS_DIFFER, "This node's options of \"" + topic.getKey()
+                + "\" are not the ones that are stored, which other nodes may use: " + summary,
+                "This is normal while a new version is rolled out. If it lasts, run the same version of the application on every node. A "
+                + "topic whose options change needs a higher settingsVersion.", topic.getKey(), null, null, diag);
+        }).toList();
     }
 
     // ---- Postgres ----
@@ -358,13 +375,15 @@ final class EngineDiagnosis {
             }
         }
         if (sessions.hidden > 0) {
-            findings.add(new Finding(Problem.NOT_CHECKED, "The database user " + sessions.user + " may not see what "
+            String hiddenMsg = "The database user " + sessions.user + " may not see what "
                 + (sessions.hidden == 1 ? "1 session" : sessions.hidden + " sessions") + " of other users do, so Varde can't tell how long "
                 + "their transactions have been open. One that stays open keeps Postgres from cleaning up"
                 + (unclear == null ? "" : ". The oldest is that of " + unclear.session() + ", since which " + count(unclear.transactions)
-                    + (unclear.transactions == 1 ? " transaction has begun" : " transactions have begun")),
-                "Run GRANT pg_read_all_stats TO " + sessions.user + " as an administrator of the database. Until then, a transaction "
-                + "is listed here only once " + count(limits.manyTransactions) + " others have begun after it.", null, null, null));
+                    + (unclear.transactions == 1 ? " transaction has begun" : " transactions have begun"));
+            String hiddenAdvice = "Run GRANT pg_read_all_stats TO " + sessions.user + " as an administrator of the database. Until then, a transaction "
+                + "is listed here only once " + count(limits.manyTransactions) + " others have begun after it.";
+            Diagnostic diag = EngineDiagnostics.cleanupBlocked(hiddenMsg, hiddenAdvice, null, true, null);
+            findings.add(new Finding(Problem.NOT_CHECKED, hiddenMsg, hiddenAdvice, null, null, null, diag));
         }
         return findings;
     }
@@ -390,9 +409,11 @@ final class EngineDiagnosis {
                     ? "Run long reports on a replica without hot_standby_feedback, or set transaction_timeout (from Postgres 17 on)."
                     : "Set idle_in_transaction_session_timeout for that user to keep it from happening again.");
         };
-        return new Finding(Problem.CLEANUP_BLOCKED, message + ". Until it ends, Postgres can't remove the rows of tasks that finish, and "
-            + "tasks start later the longer it lasts. The queue has " + count(deadRows) + " such rows now",
-            advice, null, null, blocker.since);
+        String fullMsg = message + ". Until it ends, Postgres can't remove the rows of tasks that finish, and "
+            + "tasks start later the longer it lasts. The queue has " + count(deadRows) + " such rows now";
+        Diagnostic diag = EngineDiagnostics.cleanupBlocked(fullMsg, advice,
+            "SESSION".equals(blocker.kind) && blocker.pid != null ? blocker.pid.longValue() : null, false, blocker.since);
+        return new Finding(Problem.CLEANUP_BLOCKED, fullMsg, advice, null, null, blocker.since, diag);
     }
 
     private static String literal(@Nullable String text) {

@@ -181,6 +181,30 @@ public final class SpringTransactionBinding implements TransactionBinding {
         }
 
         @Override
+        public @Nullable String boundDataSourceDescription() {
+            List<String> bound = new ArrayList<>();
+            for (Map.Entry<Object, Object> entry : TransactionSynchronizationManager.getResourceMap().entrySet()) {
+                if (entry.getKey() instanceof DataSource ds && entry.getValue() instanceof ConnectionHolder) {
+                    bound.add(describeDataSource(ds));
+                }
+            }
+            return bound.isEmpty() ? null : String.join(", ", bound);
+        }
+
+        private static String describeDataSource(DataSource ds) {
+            String simple = ds.getClass().getSimpleName();
+            try {
+                Object poolName = ds.getClass().getMethod("getPoolName").invoke(ds);
+                if (poolName != null) {
+                    return simple + " (" + poolName + ")";
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // Not a HikariDataSource
+            }
+            return simple;
+        }
+
+        @Override
         public void release(Connection connection) {
             Objects.requireNonNull(connection, "connection");
             DataSource txDs = this.acquiredDataSource;

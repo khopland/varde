@@ -97,10 +97,8 @@ final class EngineLifecycle {
 
     private void add(Map<String, InternalTopic<?>> topics, InternalTopic<?> topic, String by) {
         if (topics.putIfAbsent(topic.name(), topic) != null) {
-            throw new VardeSetupException("The topic \"" + topic.name() + "\" is registered twice, by "
-                + registeredBy.getOrDefault(topic.name(), by) + " and by " + by + ".",
-                "Remove one of them, or give it a name of its own with @VardeName. With Spring, a handler that is a bean is "
-                + "registered by itself.");
+            throw new VardeSetupException(EngineDiagnostics.duplicateTopicRegistration(
+                topic.name(), registeredBy.getOrDefault(topic.name(), by), by));
         }
         registeredBy.put(topic.name(), by);
     }
@@ -141,9 +139,7 @@ final class EngineLifecycle {
                 started = false;
                 SQLException unreachable = TransientSql.unreachable(t);
                 if (unreachable != null) {
-                    throw new VardeSetupException("Varde can't connect to its database. " + unreachable.getMessage(),
-                        "Check that Postgres is running and has room for more connections, and that the data source has the right "
-                        + "URL, user name and password.", t);
+                    throw new VardeSetupException(EngineDiagnostics.dbUnreachable(unreachable), t);
                 }
                 throw t;
             }
@@ -398,15 +394,11 @@ final class EngineLifecycle {
         engine.config.topicOverrides().forEach((name, overrides) -> {
             InternalTopic<?> topic = resolved.get(name);
             if (topic == null) {
-                throw new VardeSetupException("There are options for the topic \"" + name + "\", but this application has no such "
-                    + "topic. It has " + names(resolved.keySet()) + ".", "Correct the name, or remove the options. They come from "
-                    + "overrideTopicOptions(\"" + name + "\", ...), or with Spring from the properties varde.topics." + name + ".*.");
+                throw new VardeSetupException(EngineDiagnostics.unknownTopicOverride(name, resolved.keySet()));
             }
             TopicOptions options = topic.options();
             if (options == null) {
-                throw new VardeSetupException("There are options for the topic \"" + name + "\", but this application only pushes "
-                    + "to it, and leaves its options to the one that handles it.",
-                    "Remove the options here, or register the topic with registerProducer(topic, options).");
+                throw new VardeSetupException(EngineDiagnostics.producerOnlyTopicOverride(name));
             }
             for (UnaryOperator<TopicOptions> override : overrides) {
                 options = Objects.requireNonNull(override.apply(options), "TopicOptions override returned null for " + name);
@@ -415,10 +407,8 @@ final class EngineLifecycle {
         });
         if (!engine.config.processingEnabled()
                 && (!engine.config.includeTopicGlobs().isEmpty() || !engine.config.excludeTopicGlobs().isEmpty())) {
-            throw new VardeSetupException("This node is producer-only, so it runs no topics, but it is also told which topics to run: "
-                + "include " + engine.config.includeTopicGlobs() + ", exclude " + engine.config.excludeTopicGlobs() + ".",
-                "Either run tasks here, or remove the topics. They come from includeTopics(...) and excludeTopics(...), or with Spring "
-                + "from the properties varde.worker.include-topics and varde.worker.exclude-topics.");
+            throw new VardeSetupException(EngineDiagnostics.producerOnlyWithGlobs(
+                engine.config.includeTopicGlobs(), engine.config.excludeTopicGlobs()));
         }
         List<Pattern> included = patterns("include", engine.config.includeTopicGlobs(), resolved.keySet());
         List<Pattern> excluded = patterns("exclude", engine.config.excludeTopicGlobs(), resolved.keySet());
@@ -455,16 +445,10 @@ final class EngineLifecycle {
         return globs.stream().map(glob -> {
             Pattern pattern = Pattern.compile(Arrays.stream(glob.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*")));
             if (topics.stream().noneMatch(topic -> matches(List.of(pattern), topic))) {
-                throw new VardeSetupException("This node is to " + kind + " topics like \"" + glob + "\", but this application has "
-                    + "none. It has " + names(topics) + ".", "Correct or remove the pattern. It comes from " + kind + "Topics(...), or "
-                    + "with Spring from the property varde.worker." + kind + "-topics.");
+                throw new VardeSetupException(EngineDiagnostics.unmatchedTopicGlob(kind, glob, topics));
             }
             return pattern;
         }).toList();
-    }
-
-    private static String names(Collection<String> topics) {
-        return topics.isEmpty() ? "no topics" : topics.stream().sorted().collect(Collectors.joining(", "));
     }
 
     // ---- extensions ----

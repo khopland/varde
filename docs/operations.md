@@ -40,6 +40,23 @@ been open, run `GRANT pg_read_all_stats TO <Varde's user>`.
 It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,000 tasks in 20 topics, and takes up to
 10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Feeds, schedules and workflow runs have pages of their own.
 
+### Diagnostic codes
+
+Startup errors (`VardeSetupException`), runtime errors (`UnreadablePayloadException`, `CodeChangedException`, `CheckpointException`),
+`VardeHealth`, and `Diagnosis.Finding` attach a structured `Diagnostic` with a stable code, side-by-side comparisons, and
+copy-pasteable fixes. Spring Boot's `VardeSetupFailureAnalyzer` renders ANSI colors when `spring.output.ansi.enabled` is active
+and plain text in logs.
+
+| Range | Subsystem | Examples |
+|---|---|---|
+| `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.3 schema, `E106` missing DB privileges |
+| `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic |
+| `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E302` lambda without topic spec, `E303` invalid `TopicSpec`, `E304` `@VardeTask`/`@VardeScheduled` signature mismatch, `E305` `@VardeWorkflow` signature mismatch, `E306` `@Transactional` on `@VardeWorkflow`, `E307` late bean registration, `E308` missing `varde-recurring` |
+| `VRD-E401`–`VRD-E499` | Codecs & Payloads | `E401` no `PayloadCodec` registered, `E402` unreadable payload, `E403` payload exceeds `maxPayloadBytes` |
+| `VRD-E501`–`VRD-E599` | Transactions | `E501` active transaction bound to a different `DataSource` |
+| `VRD-E601`–`VRD-E699` | Workflows & Replay | `E601` non-deterministic replay (`STUCK`), `E602` generic step return missing `TypeRef`, `E603` `TypeRef` read mismatch, `E604` `Flow` misuse, `E605` misplaced `compensate()` |
+| `VRD-W101`–`VRD-W599` | Runtime Health & Diagnosis | `W101` cleanup blocked, `W201` rolling-deploy topic drift, `W202` no node handles topic, `W501` `maxDbInFlight > maximumPoolSize`, `W502` connection pool waits, `W503` `LISTEN` notifications deaf |
+
 ## `VardeAdmin`
 
 `varde.admin()` does everything an operator needs. `admin.tasks(...)` picks tasks to act on, `admin.topic(...)` picks a topic,

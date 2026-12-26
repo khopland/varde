@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.extension.SpecResolver;
@@ -61,8 +62,12 @@ final class VardeWorkflowMethods implements BeanPostProcessor, BeanFactoryAware 
             return bean;
         }
         if (registered) {
-            throw new VardeSetupException("Bean '" + beanName + "' has @VardeWorkflow methods, but was made after Varde had"
-                + " registered its workflows, so they would never run.", "Make it a singleton.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E307",
+                    "bean \"" + beanName + "\" was initialized after Varde registered its workflows")
+                .location(Diagnostic.Location.Kind.SOURCE, type.getName(), "bean: " + beanName)
+                .fix("Make bean \"" + beanName + "\" a singleton so Varde can register its @VardeWorkflow methods at startup")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
         methods.forEach((method, annotation) -> handlers.add(handler(bean, type, method, annotation)));
         return bean;
@@ -136,8 +141,14 @@ final class VardeWorkflowMethods implements BeanPostProcessor, BeanFactoryAware 
         ResolvableType wants = ResolvableType.forType(declared.type());
         if (input ? !(actual == Void.class || has.toClass().isAssignableFrom(wants.toClass()))
                 : !wants.toClass().isAssignableFrom(has.toClass())) {
-            throw VardeMethodHandlers.setupError(method, verb + " " + has + ", but its workflow " + spec.getSimpleName() + " " + verb
-                + " " + wants, "Use the type of the WorkflowSpec.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E305",
+                    "@VardeWorkflow method " + verb + " " + has + ", but " + spec.getSimpleName() + " " + verb + " " + wants)
+                .location(Diagnostic.Location.Kind.SOURCE, VardeMethodHandlers.describeSignature(method))
+                .comparison(input ? "input" : "return type", "@VardeWorkflow method", has.toString(),
+                    "WorkflowSpec (" + spec.getSimpleName() + ")", wants.toString())
+                .fix("Align the method's " + (input ? "input parameter" : "return type") + " with " + spec.getSimpleName())
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
     }
 
@@ -148,8 +159,14 @@ final class VardeWorkflowMethods implements BeanPostProcessor, BeanFactoryAware 
             found = AnnotatedElementUtils.findMergedAnnotationAttributes(type, TRANSACTIONAL, false, false);
         }
         if (found != null && !WITHOUT_TRANSACTION.contains(String.valueOf(found.get("propagation")))) {
-            throw VardeMethodHandlers.setupError(method, "is @Transactional, but has @VardeWorkflow", "Remove @Transactional, or"
-                + " set its propagation to NOT_SUPPORTED if it is on the class. Write in flow.transact(...) instead.");
+            throw new VardeSetupException(Diagnostic.error("VRD-E306",
+                    "@VardeWorkflow method " + VardeMethodHandlers.describe(method) + " must not be @Transactional")
+                .location(Diagnostic.Location.Kind.SOURCE, VardeMethodHandlers.describeSignature(method))
+                .note("A transaction around the workflow method holds a DB connection across steps and cannot roll back completed steps.")
+                .fix("Remove @Transactional (or set propagation = Propagation.NOT_SUPPORTED if on the class) and use flow.transact(...) for DB writes",
+                    "@Transactional(propagation = Propagation.NOT_SUPPORTED)\n@VardeWorkflow(...)", "java")
+                .doc("docs/workflows.md#workflows-as-plain-methods")
+                .build());
         }
     }
 

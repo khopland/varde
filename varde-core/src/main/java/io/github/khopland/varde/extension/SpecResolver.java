@@ -1,6 +1,7 @@
 package io.github.khopland.varde.extension;
 
 import io.github.khopland.varde.BatchTopicHandler;
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.PipelineHandler;
@@ -229,9 +230,15 @@ public final class SpecResolver {
                 "Cannot use SPI base interface " + unwrapped.getSimpleName() + " directly as a topic spec");
         }
         if (unwrapped.isHidden() && resolveCanonicalType(unwrapped, TopicSpec.class, CORE_TOPIC_SPI_BASES) == unwrapped) {
-            throw new VardeSetupException("A lambda in " + unwrapped.getName().replaceFirst("\\$\\$Lambda.*", "") + " is registered "
-                + "as a handler, but a lambda has no class name to name a topic after, and does not know the type of its payload.",
-                "Write the handler as a class of its own, or say which topic it is for: TopicHandler.forTopic(MyTopic.class, task -> ...).");
+            String owner = unwrapped.getName().replaceFirst("\\$\\$Lambda.*", "");
+            throw new VardeSetupException(Diagnostic.error("VRD-E302", "lambda registered as handler without a topic spec")
+                .location(Diagnostic.Location.Kind.SOURCE, owner)
+                .note("A lambda has no class name to derive a topic name from and erases its generic payload type.")
+                .fix("Pass the topic spec explicitly using TopicHandler.forTopic(...)",
+                    "TopicHandler.forTopic(MyTopic.class, task -> ...)", "java")
+                .fix("Or implement TopicHandler<Payload> as a named class")
+                .doc("docs/tasks.md#handlers")
+                .build());
         }
         String name = resolveName(unwrapped, TopicSpec.class, CORE_TOPIC_SPI_BASES);
         Type payloadType = resolveTypeArgument(unwrapped, TopicSpec.class, 0);

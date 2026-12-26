@@ -138,10 +138,10 @@ class VardeWorkflowMethodsTest {
     void aMethodThatCantBeAWorkflowFailsTheStart() {
         refuses(new NoFlow(), "NoFlow.run takes no Flow");
         refuses(new TwoInputs(), "more than a Flow and one input");
-        refuses(new InTransaction(), "is @Transactional");
+        refuses(new InTransaction(), "VRD-E306");
         refuses(new NoName(), "either a name or a spec");
-        refuses(new WrongType(), "takes java.lang.Integer, but its workflow Greeting takes java.lang.String");
-        refuses(new WrongResult(), "returns java.lang.Void, but its workflow Greeting returns java.lang.String");
+        refuses(new WrongType(), "takes java.lang.Integer, but Greeting takes java.lang.String");
+        refuses(new WrongResult(), "returns java.lang.Void, but Greeting returns java.lang.String");
         refuses(new BadName(), "Invalid name 'not a name'");
     }
 

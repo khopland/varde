@@ -230,7 +230,8 @@ class SpringTransactionBindingRegressionTest {
                 assertThatThrownBy(() -> unrelatedTx.executeWithoutResult(_ ->
                     varde.push(TaskDraft.of(TxDemoTopic.class, "wrong-ds", "v"))))
                     .isInstanceOf(VardeException.class)
-                    .hasMessageContaining("not bound to Varde's DataSource");
+                    .hasMessageContaining("VRD-E501")
+                    .hasMessageContaining("different DataSource than Varde");
             }
         }
     }

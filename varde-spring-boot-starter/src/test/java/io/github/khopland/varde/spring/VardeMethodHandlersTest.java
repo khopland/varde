@@ -135,7 +135,9 @@ class VardeMethodHandlersTest {
         VardeMethodHandlers handlers = new VardeMethodHandlers();
         assertThatThrownBy(() -> handlers.postProcessAfterInitialization(new WrongPayload(), "wrong"))
             .isInstanceOf(VardeSetupException.class)
-            .hasMessageContaining("WrongPayload.handle takes a Integer, but the payload of its topic is a String");
+            .hasMessageContaining("VRD-E304")
+            .hasMessageContaining("java.lang.Integer")
+            .hasMessageContaining("java.lang.String");
         assertThatThrownBy(() -> handlers.postProcessAfterInitialization(new NoSchedule(), "none"))
             .isInstanceOf(VardeSetupException.class)
             .hasMessageContaining("NoSchedule.tick needs either cron or fixedRate");

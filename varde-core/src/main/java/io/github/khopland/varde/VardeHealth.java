@@ -29,13 +29,31 @@ public record VardeHealth(
     @Nullable Instant lastHeartbeatAt,
     List<String> topicConfigDrifts,
     Map<String, Map<String, String>> extensionDiagnostics,
-    List<TopicIssue> topicIssues
+    List<TopicIssue> topicIssues,
+    List<Diagnostic> diagnostics
 ) {
 
     public VardeHealth {
         topicConfigDrifts = List.copyOf(topicConfigDrifts);
         extensionDiagnostics = copyDiagnostics(extensionDiagnostics);
         topicIssues = List.copyOf(topicIssues);
+        diagnostics = List.copyOf(diagnostics);
+    }
+
+    public VardeHealth(
+        Status status,
+        long nodeId,
+        boolean producerOnly,
+        boolean running,
+        boolean fenced,
+        boolean lastHeartbeatOk,
+        @Nullable Instant lastHeartbeatAt,
+        List<String> topicConfigDrifts,
+        Map<String, Map<String, String>> extensionDiagnostics,
+        List<TopicIssue> topicIssues
+    ) {
+        this(status, nodeId, producerOnly, running, fenced, lastHeartbeatOk, lastHeartbeatAt,
+            topicConfigDrifts, extensionDiagnostics, topicIssues, List.of());
     }
 
     private static Map<String, Map<String, String>> copyDiagnostics(Map<String, Map<String, String>> input) {

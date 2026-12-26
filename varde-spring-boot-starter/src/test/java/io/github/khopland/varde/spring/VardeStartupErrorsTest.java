@@ -69,15 +69,15 @@ class VardeStartupErrorsTest {
             assertThatThrownBy(() -> run(App.class, url(db), "--spring.datasource.username=postgres", "--varde.topics.mial.concurrency=2"));
         }
         assertThat(output).contains("APPLICATION FAILED TO START",
-            "There are options for the topic \"mial\", but this application has no such topic. It has mail.", "Correct the name").doesNotContain("\tat ");
+            "VRD-E202", "mial", "Did you mean \"mail\"?", "varde.topics.mail.*").doesNotContain("\tat ");
     }
 
     @Test
     void noDatabase(CapturedOutput output) {
         assertThatThrownBy(() -> run(App.class, "--spring.datasource.url=jdbc:postgresql://localhost:1/shop",
             "--spring.datasource.hikari.initialization-fail-timeout=-1", "--spring.datasource.hikari.connection-timeout=250"));
-        assertThat(output).contains("APPLICATION FAILED TO START", "Varde can't connect to its database. Connection to localhost:1 refused",
-            "Check that Postgres is running");
+        assertThat(output).contains("APPLICATION FAILED TO START", "VRD-E101", "Connection to localhost:1 refused",
+            "Check that PostgreSQL is running");
     }
 
     @Test

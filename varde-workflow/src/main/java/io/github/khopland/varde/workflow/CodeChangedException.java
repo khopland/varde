@@ -1,5 +1,6 @@
 package io.github.khopland.varde.workflow;
 
+import io.github.khopland.varde.Diagnostic;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
@@ -13,6 +14,11 @@ public final class CodeChangedException extends CheckpointException {
 
     CodeChangedException(String step, String message) {
         super(message);
+        this.step = step;
+    }
+
+    CodeChangedException(String step, Diagnostic diagnostic) {
+        super(diagnostic);
         this.step = step;
     }
 

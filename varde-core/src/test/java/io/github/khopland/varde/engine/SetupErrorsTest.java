@@ -63,7 +63,8 @@ class SetupErrorsTest {
     private static VardeSetupException failure(ThrowingCallable setup) {
         VardeSetupException e = catchThrowableOfType(VardeSetupException.class, setup);
         assertThat(e).isNotNull();
-        assertThat(e).hasMessage(e.problem() + " " + e.action());
+        assertThat(e.diagnostic()).isNotNull();
+        assertThat(e).hasMessage(e.diagnostic().renderPlain());
         return e;
     }
 
@@ -76,8 +77,8 @@ class SetupErrorsTest {
     @Test
     void twoHandlersForOneTopic() {
         VardeSetupException e = failure(() -> node().handler(new MailHandler()).handler(new OtherMailHandler()).build());
-        assertThat(e.problem()).isEqualTo("The topic \"mail\" is registered twice, by the handler " + MailHandler.class.getName()
-            + " and by the handler " + OtherMailHandler.class.getName() + ".");
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E301");
+        assertThat(e.problem()).contains("mail", MailHandler.class.getName(), OtherMailHandler.class.getName());
         assertThat(e.action()).contains("@VardeName");
     }
 
@@ -88,15 +89,16 @@ class SetupErrorsTest {
             varde.registerProducer(MailHandler.class);
             varde.registerProducer(MailHandler.class, _ -> { });
         });
-        assertThat(e.problem()).isEqualTo("The topic \"mail\" is registered twice, by registerProducer(MailHandler.class) and by "
-            + "registerProducer(MailHandler.class).");
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E301");
+        assertThat(e.problem()).contains("mail", "registerProducer(MailHandler.class)");
     }
 
     @Test
     void aLambdaThatNamesNoTopic() {
         TopicHandler<String> lambda = _ -> Decision.success();
         VardeSetupException e = failure(() -> node().handler(lambda).build());
-        assertThat(e.problem()).startsWith("A lambda in " + getClass().getName() + " is registered as a handler");
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E302");
+        assertThat(e.problem()).contains(getClass().getName(), "lambda");
         assertThat(e.action()).contains("TopicHandler.forTopic(MyTopic.class, task -> ...)");
 
         start(node().handler((NamedTopic) _ -> Decision.success()));
@@ -105,20 +107,23 @@ class SetupErrorsTest {
     @Test
     void optionsForATopicThatIsNotThere() {
         VardeSetupException e = failure(() -> start(node().handler(new MailHandler()).overrideTopicOptions("mial", o -> o)));
-        assertThat(e.problem()).isEqualTo("There are options for the topic \"mial\", but this application has no such topic. It has mail.");
-        assertThat(e.action()).contains("varde.topics.mial.*");
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E202");
+        assertThat(e.problem()).contains("mial", "mail", "Did you mean \"mail\"?");
+        assertThat(e.action()).contains("varde.topics.mail.*");
     }
 
     @Test
     void optionsForATopicThatIsOnlyPushedTo() {
         VardeSetupException e = failure(() -> start(node().producerTopic(MailHandler.class).overrideTopicOptions("mail", o -> o)));
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E203");
         assertThat(e.problem()).contains("\"mail\"", "only pushes");
     }
 
     @Test
     void aPatternThatMatchesNoTopic() {
         VardeSetupException e = failure(() -> start(node().handler(new MailHandler()).excludeTopics(List.of("sms.*"))));
-        assertThat(e.problem()).isEqualTo("This node is to exclude topics like \"sms.*\", but this application has none. It has mail.");
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E205");
+        assertThat(e.problem()).contains("sms.*", "mail");
         assertThat(e.action()).contains("excludeTopics(...)", "varde.worker.exclude-topics");
     }
 
@@ -126,6 +131,7 @@ class SetupErrorsTest {
     void otherOptionsUnderTheSameVersion() {
         start(node().handler(new MailHandler()));
         VardeSetupException e = failure(() -> start(node().handler(new ChangedMailHandler())));
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E201");
         assertThat(e.problem()).contains("\"mail\"", "settingsVersion 0", "retention");
         assertThat(e.action()).contains("settingsVersion to 1", "varde.topics.mail.settings-version");
     }
@@ -142,7 +148,8 @@ class SetupErrorsTest {
         config.setConnectionTimeout(250);
         try (HikariDataSource nowhere = new HikariDataSource(config)) {
             VardeSetupException e = failure(() -> start(Varde.builder(nowhere).nodeName("n")));
-            assertThat(e.problem()).startsWith("Varde can't connect to its database. Connection to ").contains("localhost:" + port);
+            assertThat(e.diagnostic().code()).isEqualTo("VRD-E101");
+            assertThat(e.problem()).contains("cannot connect to Postgres database", "localhost:" + port);
             assertThat(e).hasCauseInstanceOf(Exception.class);
         }
     }
@@ -155,7 +162,9 @@ class SetupErrorsTest {
         config.setInitializationFailTimeout(-1);
         config.setConnectionTimeout(250);
         try (HikariDataSource missing = new HikariDataSource(config)) {
-            assertThat(failure(() -> start(Varde.builder(missing).nodeName("n"))).problem()).contains("database \"shop\" does not exist");
+            VardeSetupException e = failure(() -> start(Varde.builder(missing).nodeName("n")));
+            assertThat(e.diagnostic().code()).isEqualTo("VRD-E101");
+            assertThat(e.problem()).contains("database \"shop\" does not exist");
         }
     }
 }

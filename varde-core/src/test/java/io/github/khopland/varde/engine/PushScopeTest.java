@@ -169,15 +169,20 @@ class PushScopeTest {
             assertThat(heardNow()).containsExactly("open mail", "close");
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE system_meta->>'trace' = 't1'")).isEqualTo(1);
 
-            String tooLong = "Encoded payload for topic 'mail' is 6 bytes, exceeding maxPayloadBytes=5";
-            assertThatThrownBy(() -> varde.push(draft("mail", "123456"))).hasMessage(tooLong);
+            String tooLong = assertThatThrownBy(() -> varde.push(draft("mail", "123456")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("VRD-E403")
+                .hasMessageContaining("6 bytes")
+                .hasMessageContaining("5 bytes")
+                .actual().getMessage();
             assertThat(heardNow()).containsExactly("open mail", "error " + tooLong, "close");
 
             assertThatThrownBy(() -> varde.pushAll(List.of(draft("mail", "a"), draft("sms", "b"))))
                 .hasMessage("pushAll requires all drafts to target the same topic");
             assertThatThrownBy(() -> varde.push(TaskDraft.ofInternal("mail", TypeRef.of(Thread.class), "k", Thread.currentThread())))
-                .isInstanceOf(VardeException.class).hasMessageContaining("No PayloadCodec registered for")
-                .hasMessageContaining("on topic 'mail'");
+                .isInstanceOf(VardeException.class).hasMessageContaining("VRD-E401")
+                .hasMessageContaining("no PayloadCodec registered for")
+                .hasMessageContaining("on topic \"mail\"");
             assertThat(varde.pushAll(List.<TaskDraft<String>>of())).isEmpty();
             assertThat(pushed()).isEqualTo(1);
         }
@@ -208,9 +213,11 @@ class PushScopeTest {
             varde.admin().topic("mail").pushRaw(List.of(raw(5)));
             assertThat(heardNow()).containsExactly("open mail", "close");
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE system_meta->>'trace' = 't1'")).isEqualTo(1);
-            assertThatThrownBy(() -> varde.admin().topic("mail").pushRaw(List.of(raw(6)))).isInstanceOf(IllegalArgumentException.class);
-            assertThat(heardNow()).containsExactly("open mail",
-                "error Encoded payload for topic 'mail' is 6 bytes, exceeding maxPayloadBytes=5", "close");
+            String adminTooLong = assertThatThrownBy(() -> varde.admin().topic("mail").pushRaw(List.of(raw(6))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("VRD-E403")
+                .actual().getMessage();
+            assertThat(heardNow()).containsExactly("open mail", "error " + adminTooLong, "close");
         }
     }
 
@@ -266,10 +273,12 @@ class PushScopeTest {
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = 'sms' "
                 + "AND task_id = " + results.get(1).taskId())).as("the results are in the order of the drafts").isEqualTo(1);
 
-            assertThatThrownBy(() -> varde.batches().pushAll("b", List.of(draft("mail", "a"), draft("sms", "123456")), draft("done", "d")))
-                .hasMessageContaining("exceeding maxPayloadBytes=5");
-            assertThat(heardNow()).containsExactly("open mail", "close", "open sms",
-                "error Encoded payload for topic 'sms' is 6 bytes, exceeding maxPayloadBytes=5", "close");
+            String batchTooLong = assertThatThrownBy(
+                () -> varde.batches().pushAll("b", List.of(draft("mail", "a"), draft("sms", "123456")), draft("done", "d")))
+                .hasMessageContaining("VRD-E403")
+                .hasMessageContaining("maxPayloadBytes")
+                .actual().getMessage();
+            assertThat(heardNow()).containsExactly("open mail", "close", "open sms", "error " + batchTooLong, "close");
 
             interceptor = (draft, _) -> draft.batchId() != null ? draft.toBuilder().batch(4711).build() : draft;
             assertThatThrownBy(() -> varde.batches().pushAll("b", drafts, draft("done", "d"))).isInstanceOf(IllegalStateException.class)
@@ -303,7 +312,7 @@ class PushScopeTest {
             varde.start();
             varde.push(draft("parent", "v"));
             TestDb.await(() -> heard.contains("returns") && heard.getLast().equals("close"));
-            assertThat(refused).containsExactly("Encoded payload for topic 'mail' is 6 bytes, exceeding maxPayloadBytes=5");
+            assertThat(refused).singleElement().asString().contains("VRD-E403", "6 bytes", "5 bytes");
             assertThat(heardNow()).filteredOn(line -> !line.contains("parent")).containsSubsequence("open mail", "detach",
                 "error " + refused.getFirst(), "close", "refused", "open mail", "detach", "returns", "close");
             assertThat(pushed()).isEqualTo(1);

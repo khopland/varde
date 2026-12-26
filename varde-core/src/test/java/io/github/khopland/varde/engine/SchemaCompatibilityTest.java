@@ -46,9 +46,12 @@ class SchemaCompatibilityTest {
         run("INSERT INTO varde.schema_version (version, needs, module, description) VALUES (900, 900, 'varde-core', 'breaks')");
 
         try (Varde varde = varde(true)) {
-            assertThatThrownBy(varde::start).isInstanceOf(VardeSetupException.class)
-                .hasMessage("A newer version of varde-core has changed the tables in the schema \"varde\" (script 900), and this version, "
-                    + "which knows them up to script 6, can't work with them. Upgrade this application.");
+            assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
+                assertThat(e.diagnostic()).isNotNull();
+                assertThat(e.diagnostic().code()).isEqualTo("VRD-E104");
+                assertThat(e.problem()).contains("varde-core", "script 900", "up to script 6");
+                assertThat(e.action()).contains("Upgrade");
+            });
             assertThat(varde.isRunning()).isFalse();
         }
     }
@@ -68,7 +71,9 @@ class SchemaCompatibilityTest {
     void saysWhichScriptsHaveNotRun() throws SQLException {
         try (Varde varde = varde(false)) {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
-                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql, V006__varde_topics.sql.");
+                assertThat(e.diagnostic()).isNotNull();
+                assertThat(e.diagnostic().code()).isEqualTo("VRD-E103");
+                assertThat(e.problem()).contains("V001__varde_schema.sql", "V006__varde_topics.sql");
                 assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
             });
 
@@ -83,8 +88,11 @@ class SchemaCompatibilityTest {
         run("CREATE SCHEMA varde; CREATE TABLE varde.dead_letter (id bigint); CREATE TABLE varde.schema_version (version int)");
 
         try (Varde varde = varde(false)) {
-            assertThatThrownBy(varde::start).isInstanceOf(VardeSetupException.class)
-                .hasMessageStartingWith("This database has the schema of Varde 0.2 or older");
+            assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
+                assertThat(e.diagnostic()).isNotNull();
+                assertThat(e.diagnostic().code()).isEqualTo("VRD-E105");
+                assertThat(e.problem()).contains("Varde 0.2 or older");
+            });
         }
     }
 

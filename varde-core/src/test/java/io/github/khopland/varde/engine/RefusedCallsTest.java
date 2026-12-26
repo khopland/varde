@@ -74,8 +74,8 @@ class RefusedCallsTest {
     @ParameterizedTest
     @EnumSource(value = Insertion.class, names = {"REPLACE", "REPLACE_WAITING"})
     void aTopicSaysWhetherATaskMayReplaceAnother(Insertion insertion) {
-        refused("Topic 'mail' takes " + insertion + " pushes only when declared with TopicOptions.builder().replaceable(true)",
-            () -> varde.push(draft("k").toBuilder().insertion(insertion).build()));
+        refused("VRD-E206", () -> varde.push(draft("k").toBuilder().insertion(insertion).build()));
+        refused("replaceable(true)", () -> varde.push(draft("k").toBuilder().insertion(insertion).build()));
     }
 
     @Test
@@ -170,7 +170,7 @@ class RefusedCallsTest {
 
     @Test
     void aPayloadHasALimitForAdminsToo() throws Exception {
-        String tooLong = "Encoded payload for topic 'mail' is 101 bytes, exceeding maxPayloadBytes=100";
+        String tooLong = "VRD-E403";
         refused(tooLong, () -> admin.topic("mail").pushRaw(List.of(raw("k", new byte[101], false, null))));
         long task = admin.topic("mail").pushRaw(List.of(raw("raw", new byte[100], true, "look at it first"))).getFirst();
         assertThat(admin.topic("mail").queuedTasks(null, 0, 10)).filteredOn(t -> t.taskId() == task).singleElement()

@@ -250,6 +250,7 @@ be called more than once meanwhile, but their writes are committed once.
 | `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
 | `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
 | `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
+| `clusterConcurrency` | unset | About how many run at once on all nodes together, which share it out; see below |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
@@ -271,6 +272,24 @@ database is limited by the connection pool: past about 16 on a pool of 10, throu
 connection get longer, also for the rest of the application. Lower it for a service that can't take the calls, or for
 topics that share a small pool with web requests. A larger `batchSize` hardly helps a `TopicHandler`. For a batch handler
 or pipeline it is the setting to raise, but a batch handler that throws has its whole batch retried.
+
+**A limit for all nodes together.** With `clusterConcurrency(20)`, the nodes that run the topic share out 20 evenly, so four
+nodes run up to 5 tasks each, whatever number of nodes you deploy. `concurrency` still limits each node. The limit costs no
+extra query, but it is not exact:
+
+- When a node starts or stops, the others share out anew with their next heartbeat, within `heartbeatInterval` (5 seconds).
+  Until then, and until tasks that already run are done, more than the limit can run. The share of a node that crashed is free
+  once its lease has ended.
+- A node with nothing to do doesn't lend its share to a busy one.
+- With more nodes than the limit, some nodes run none of the topic's tasks.
+- Each node goes by the limit in its own code, so give all of them the same. During an upgrade from 0.3, nodes that still run
+  0.3 don't know the limit.
+
+For a limit that is never exceeded, use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
+`maxConcurrencyPerKey`. For calls per second rather than at once, use a
+[rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
+
+Both can be [changed while nodes run](operations.md#change-the-concurrency).
 
 **Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, and a delayed task that
 never ran does not block others. By default (`LaneBlocking.NONE`), a dead letter or suspended task leaves the line so

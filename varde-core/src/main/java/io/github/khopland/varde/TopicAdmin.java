@@ -7,6 +7,7 @@ import java.util.Optional;
 
 import io.github.khopland.varde.VardeAdmin.ActiveTaskInfo;
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
+import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
 import io.github.khopland.varde.VardeAdmin.DeletedTopic;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
@@ -125,6 +126,24 @@ public interface TopicAdmin {
      * @throws RateLimitConflictException if {@code expectedRevision} is given and someone else changed it
      */
     boolean clearRateLimit(@Nullable Long expectedRevision);
+
+    /** The concurrency that is set for the topic in the database, if any. */
+    Optional<ConcurrencyOverride> concurrency();
+
+    /**
+     * Changes how many tasks of the topic run at once, or with a {@link BatchHandler} how many batches, on nodes that already
+     * run. They follow with their next heartbeat, and it holds until {@link #clearConcurrency()}, also for nodes that start
+     * later. When it is lowered, handlers that run are left to finish. It replaces what was set before, so a value that is
+     * {@code null} goes back to the one in the code of each node.
+     *
+     * @param perNode the most on each node, instead of its {@link TopicOptions#concurrency()}, or {@code null}
+     * @param cluster about how many on all nodes together, which share it out as with
+     *                {@link TopicOptions.Builder#clusterConcurrency}, or {@code null}
+     */
+    ConcurrencyOverride setConcurrency(@Nullable Integer perNode, @Nullable Integer cluster);
+
+    /** Removes the concurrency from the database, so that nodes go back to the one in their code. False if there was none. */
+    boolean clearConcurrency();
 
     /**
      * Deletes a retired or renamed topic for good, with its dead letters and finished tasks.

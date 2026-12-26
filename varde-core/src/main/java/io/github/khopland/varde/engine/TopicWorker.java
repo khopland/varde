@@ -48,6 +48,9 @@ final class TopicWorker<T> {
     /** How long after its push a task that this node cannot read may still be from a deploy that rolls out. */
     private static final Duration UNREADABLE_WAIT = Duration.ofHours(1);
 
+    /** A slot that may not take more looks again after this long, unless something wakes it, as a new limit does. */
+    private static final Duration UNTIL_CHANGED = Duration.ofHours(1);
+
     private static final String FORCED_STOP = "This node stopped before the handler was done";
 
     private final VardeEngine engine;
@@ -58,6 +61,8 @@ final class TopicWorker<T> {
     /** As the database has it; other nodes may have changed it. */
     volatile int ordering;
     volatile boolean laneBlocking;
+    /** How many tasks, or batches of a batch handler, run here at once. It is 0 if a limit for the cluster leaves none for this node. */
+    private volatile int concurrency;
     final @Nullable TopicHealthWindow health;
     /** Tasks from their claim until their commit. */
     final AtomicInteger inFlight = new AtomicInteger();
@@ -80,6 +85,7 @@ final class TopicWorker<T> {
     private long wakeUps;
     private long gateWakeUps;
     private long nextPollAt;
+    private @Nullable Executor executor;
 
     TopicWorker(
         VardeEngine engine, int topicId, String topic, TopicOptions options, @Nullable TaskHandler<T> handler,
@@ -101,14 +107,61 @@ final class TopicWorker<T> {
         this.contexts = contexts;
         this.committer = new Committer<>(engine, this);
         this.taskThreads = Thread.ofVirtual().name("varde-" + topic + "-task-", 0).factory();
-        int tasks = batchHandler != null ? options.concurrency() * options.batchSize() : options.concurrency();
-        for (int left = tasks; left > 0; left -= options.batchSize()) {
-            slots.add(new Slot(Math.min(options.batchSize(), left)));
-        }
+        this.concurrency = options.concurrency();
     }
 
     void start(Executor executor) {
-        slots.forEach(executor::execute);
+        lock.lock();
+        try {
+            this.executor = executor;
+            addSlots();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Starts the slots that the concurrency needs. Those that it no longer needs stay, and claim nothing. */
+    private void addSlots() {
+        while (executor != null && allowance(slots.size()) > 0) {
+            Slot slot = new Slot(slots.size());
+            slots.add(slot);
+            executor.execute(slot);
+        }
+    }
+
+    /** How many tasks the slot with this number may run at once. */
+    private int allowance(int slot) {
+        int each = options.batchSize();
+        return batchHandler != null ? slot < concurrency ? each : 0 : (int) Math.clamp(concurrency - (long) slot * each, 0L, each);
+    }
+
+    int concurrency() {
+        return concurrency;
+    }
+
+    /**
+     * Follows what the database says about the topic. A limit for the whole cluster is shared out: each of the {@code nodes}
+     * that run the topic gets as much as the others, and the {@code before} of them that come first get what is left over.
+     */
+    void limit(@Nullable Integer perNode, @Nullable Integer cluster, int nodes, int before) {
+        int limit = perNode != null ? perNode : options.concurrency();
+        Integer all = cluster != null ? cluster : options.clusterConcurrency();
+        if (all != null) {
+            int sharing = Math.max(nodes, 1);
+            limit = Math.min(limit, all / sharing + (before < all % sharing ? 1 : 0));
+        }
+        if (limit == concurrency || isStopping()) {
+            return;
+        }
+        VardeEngine.log.info("Topic {} runs up to {} at once on this node from now on, instead of {}", topic, limit, concurrency);
+        lock.lock();
+        try {
+            concurrency = limit;
+            addSlots();
+            wakeAll();
+        } finally {
+            lock.unlock();
+        }
     }
 
     void stop() {
@@ -208,7 +261,7 @@ final class TopicWorker<T> {
 
     /** Whether handlers use all the room that the topic has. */
     boolean isFull() {
-        return inFlight.get() >= slots.stream().mapToInt(slot -> slot.capacity).sum();
+        return inFlight.get() >= (long) concurrency * (batchHandler != null ? options.batchSize() : 1);
     }
 
     /** When claim gates let the topic claim again, if they hold back every slot. */
@@ -216,8 +269,9 @@ final class TopicWorker<T> {
         Instant now = engine.now();
         lock.lock();
         try {
-            return inFlight.get() == 0 && slots.stream().allMatch(s -> s.gatedUntil != null && s.gatedUntil.isAfter(now))
-                ? slots.stream().map(s -> Objects.requireNonNull(s.gatedUntil)).min(Instant::compareTo) : Optional.empty();
+            List<Slot> used = slots.stream().filter(slot -> allowance(slot.index) > 0).toList();
+            return inFlight.get() == 0 && used.stream().allMatch(s -> s.gatedUntil != null && s.gatedUntil.isAfter(now))
+                ? used.stream().map(s -> Objects.requireNonNull(s.gatedUntil)).min(Instant::compareTo) : Optional.empty();
         } finally {
             lock.unlock();
         }
@@ -266,11 +320,18 @@ final class TopicWorker<T> {
     }
 
     /** What a slot waits for besides its running tasks. */
-    private enum Wait { FINISHED_TASKS, WAKE_UP_OR_POLL, GATE_OR_TIMEOUT }
+    private enum Wait {
+        FINISHED_TASKS,
+        /** Also for a new limit, which may give the slot more room. */
+        FINISHED_TASKS_OR_LIMIT,
+        WAKE_UP_OR_POLL,
+        /** Also for a new limit. */
+        GATE_OR_TIMEOUT
+    }
 
     private final class Slot implements Runnable {
 
-        private final int capacity;
+        private final int index;
         /** The contexts of the batch that runs; only the slot's thread uses this. */
         private @Nullable TaskContexts<T> batchContexts;
 
@@ -284,8 +345,8 @@ final class TopicWorker<T> {
         private boolean exited;
         private @Nullable Instant gatedUntil;
 
-        Slot(int capacity) {
-            this.capacity = capacity;
+        Slot(int index) {
+            this.index = index;
         }
 
         private void signal() {
@@ -296,7 +357,7 @@ final class TopicWorker<T> {
 
         @Override
         public void run() {
-            Thread.currentThread().setName("varde-" + topic + "-" + slots.indexOf(this));
+            Thread.currentThread().setName("varde-" + topic + "-" + index);
             boolean going = true;
             while (going) {
                 try {
@@ -321,7 +382,9 @@ final class TopicWorker<T> {
         /** One round of the loop; returns false when the slot is done for good. */
         private boolean turn() {
             List<ActiveTaskHandle<T>> done;
+            int allowed;
             int free;
+            boolean empty;
             long wakeUpsSeen;
             long gateWakeUpsSeen;
             lock.lock();
@@ -329,14 +392,16 @@ final class TopicWorker<T> {
                 boolean takes = contexts.isEmpty() || running.isEmpty(); // contexts see their whole batch at once
                 done = takes ? List.copyOf(finished) : List.of();
                 finished.removeAll(done);
-                free = capacity - running.size();
+                allowed = allowance(index);
+                free = Math.max(0, allowed - running.size()); // more than allowed run on if the limit was lowered
+                empty = running.isEmpty();
                 wakeUpsSeen = wakeUps;
                 gateWakeUpsSeen = gateWakeUps;
                 gatedUntil = null;
             } finally {
                 lock.unlock();
             }
-            if (isStopping() && done.isEmpty() && free == capacity) {
+            if (isStopping() && done.isEmpty() && empty) {
                 return false;
             }
             if (!done.isEmpty()) {
@@ -344,12 +409,14 @@ final class TopicWorker<T> {
                 gates.batchFinished(done.size());
             }
 
-            Wait wait = Wait.FINISHED_TASKS;
-            Duration timeout = Duration.ZERO;
+            // A slot that has all the room it can ever have needs to hear of nothing but its own tasks
+            Wait full = allowed == options.batchSize() ? Wait.FINISHED_TASKS : Wait.FINISHED_TASKS_OR_LIMIT;
+            Wait wait = free > 0 || isStopping() ? Wait.FINISHED_TASKS : empty ? Wait.GATE_OR_TIMEOUT : full;
+            Duration timeout = UNTIL_CHANGED;
             ClaimGateCoordinator.Grant grant = null;
             int limit = 0;
             long node = engine.lease.id;
-            if (!isStopping() && free > 0 && (contexts.isEmpty() || free == capacity)) {
+            if (!isStopping() && free > 0 && (contexts.isEmpty() || empty)) {
                 if (!mayClaim() || engine.testHooks.holdsClaim(topic)) {
                     wait = Wait.GATE_OR_TIMEOUT;
                     timeout = options.pollInterval();
@@ -389,7 +456,7 @@ final class TopicWorker<T> {
                 } finally {
                     lock.unlock();
                 }
-                wait = Wait.FINISHED_TASKS;
+                wait = full;
             }
             // The claim got to less than there is, or a gate allowed less than there is room for
             boolean again = more && turn.claimed().size() < free;
@@ -397,7 +464,7 @@ final class TopicWorker<T> {
             if (again) {
                 return true;
             }
-            await(wait, wait == Wait.GATE_OR_TIMEOUT ? gateWakeUpsSeen : wakeUpsSeen, timeout, turn.passed());
+            await(wait, wait == Wait.WAKE_UP_OR_POLL ? wakeUpsSeen : gateWakeUpsSeen, timeout, turn.passed());
             return true;
         }
 
@@ -464,7 +531,7 @@ final class TopicWorker<T> {
                     nextPollAt = start + limit;
                     idle.add(this);
                     engine.idlePoll.dueAt(nextPollAt);
-                } else if (wait == Wait.GATE_OR_TIMEOUT && gateWakeUps != wakeUpsSeen) {
+                } else if (wait != Wait.FINISHED_TASKS && gateWakeUps != wakeUpsSeen) {
                     return;
                 }
                 signalled = false;
@@ -479,7 +546,8 @@ final class TopicWorker<T> {
                             return;
                         }
                         left = Math.min(left, patience == Long.MAX_VALUE ? patience : start + patience - now);
-                    } else if (running.isEmpty()) {
+                    }
+                    if (running.isEmpty() && (wait == Wait.FINISHED_TASKS || wait == Wait.FINISHED_TASKS_OR_LIMIT)) {
                         return;
                     }
                     if (left <= 0) {
@@ -545,7 +613,7 @@ final class TopicWorker<T> {
             }
             if (batchHandler != null) {
                 runBatch(batchHandler, runnable, deadline);
-            } else if (capacity == 1) {
+            } else if (options.batchSize() == 1) { // or else a higher limit would have to wait for this handler
                 run(runnable.getFirst());
             } else {
                 for (ActiveTaskHandle<T> task : runnable) {

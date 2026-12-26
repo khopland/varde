@@ -46,6 +46,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
 
@@ -158,6 +160,9 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql RATE_LIMITS = Sql.load("admin/rate_limits");
     private static final Sql SET_RATE_LIMIT = Sql.load("admin/set_rate_limit");
     private static final Sql CLEAR_RATE_LIMIT = Sql.load("admin/clear_rate_limit");
+    private static final Sql CONCURRENCIES = Sql.load("admin/concurrencies");
+    private static final Sql SET_CONCURRENCY = Sql.load("admin/set_concurrency");
+    private static final Sql CLEAR_CONCURRENCY = Sql.load("admin/clear_concurrency");
     private static final Sql PAUSE = Sql.load("topic/pause");
     private static final Sql RESUME_TOPIC = Sql.load("topic/resume");
     private static final Sql IN_USE = Sql.load("topic/in_use");
@@ -629,7 +634,9 @@ final class EngineAdmin implements VardeAdmin {
         worker.gatedUntil().ifPresent(until -> reasons.add(new Reason(Cause.GATE,
             "A claim gate, such as a rate limit, holds back the topic on this node, which looks again at " + until, null, until)));
         if (worker.isFull()) {
-            reasons.add(new Reason(Cause.NODE_BUSY, "This node runs as many tasks of the topic as its concurrency allows: " + worker.inFlight.get(), null, null));
+            reasons.add(new Reason(Cause.NODE_BUSY, worker.concurrency() == 0
+                ? "The topic's limit for the whole cluster is lower than the number of nodes that run it, and leaves none for this node"
+                : "This node runs as many tasks of the topic as its concurrency allows: " + worker.inFlight.get(), null, null));
         }
     }
 
@@ -857,6 +864,38 @@ final class EngineAdmin implements VardeAdmin {
         return true;
     }
 
+    // ---- concurrency ----
+
+    private static ConcurrencyOverride concurrency(ResultSet rs) throws SQLException {
+        return new ConcurrencyOverride(rs.getString("name"), rs.getObject("per_node", Integer.class),
+            rs.getObject("cluster", Integer.class), Db.time(rs, "updated_at"), rs.getString("updated_by"));
+    }
+
+    private ConcurrencyOverride setConcurrency(String topic, @Nullable Integer perNode, @Nullable Integer cluster) {
+        if (perNode == null && cluster == null) {
+            throw new IllegalArgumentException("Give perNode, cluster or both. To remove what is set, use clearConcurrency()");
+        }
+        if (perNode != null && (perNode < 1 || perNode > ConcurrencyOverride.MAX_PER_NODE)) {
+            throw new IllegalArgumentException("perNode must be from 1 to " + ConcurrencyOverride.MAX_PER_NODE
+                + ". To run no tasks at all, pause the topic");
+        }
+        if (cluster != null && cluster < 1) {
+            throw new IllegalArgumentException("cluster must be >= 1. To run no tasks at all, pause the topic");
+        }
+        String detail = Stream.of(perNode != null ? perNode + " per node" : "", cluster != null ? cluster + " in the cluster" : "")
+            .filter(part -> !part.isEmpty()).collect(Collectors.joining(", "));
+        Db.Call set = db.sql(SET_CONCURRENCY).set("topic", topic).set("per_node", perNode).set("cluster", cluster)
+            .set("updated_by", named(null));
+        List<ConcurrencyOverride> saved = tx.tx(conn -> {
+            List<ConcurrencyOverride> rows = set.list(conn, EngineAdmin::concurrency);
+            if (!rows.isEmpty()) {
+                log.topic(conn, Kind.SET_CONCURRENCY, topic, detail, null);
+            }
+            return rows;
+        });
+        return first(saved).orElseThrow(() -> new IllegalArgumentException("Unknown topic: " + topic));
+    }
+
     /** Whether {@code change} changed the topic. */
     private boolean changeTopic(Kind kind, String topic, @Nullable String detail, @Nullable String named, Db.Call change) {
         return tx.tx(conn -> {
@@ -1070,6 +1109,21 @@ final class EngineAdmin implements VardeAdmin {
         }
 
         @Override
+        public Optional<ConcurrencyOverride> concurrency() {
+            return first(list(db.sql(CONCURRENCIES).set("topic", topic), EngineAdmin::concurrency));
+        }
+
+        @Override
+        public ConcurrencyOverride setConcurrency(@Nullable Integer perNode, @Nullable Integer cluster) {
+            return EngineAdmin.this.setConcurrency(topic, perNode, cluster);
+        }
+
+        @Override
+        public boolean clearConcurrency() {
+            return changeTopic(Kind.CLEAR_CONCURRENCY, topic, null, null, db.sql(CLEAR_CONCURRENCY).set("topic", topic));
+        }
+
+        @Override
         public Optional<DeletedTopic> delete() {
             return deleteTopic(topic);
         }
@@ -1132,6 +1186,11 @@ final class EngineAdmin implements VardeAdmin {
         @Override
         public List<RateLimitOverride> rateLimits() {
             return list(db.sql(RATE_LIMITS).set("topic", null), EngineAdmin::rateLimit);
+        }
+
+        @Override
+        public List<ConcurrencyOverride> concurrencies() {
+            return list(db.sql(CONCURRENCIES).set("topic", null), EngineAdmin::concurrency);
         }
 
         @Override

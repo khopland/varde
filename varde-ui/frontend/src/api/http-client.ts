@@ -21,6 +21,7 @@ import type {
   IndexStats,
   NodeSummary,
   Overview,
+  ConcurrencyEntry,
   RateLimitEntry,
   ScheduleSummary,
   SnapshotPoint,
@@ -596,6 +597,18 @@ export const httpClient = {
 
   clearRateLimit: async (topic: string): Promise<{ ok: boolean }> => {
     await request(`/api/topics/${encodeURIComponent(topic)}/rate-limit/clear`, 'POST');
+    return { ok: true };
+  },
+
+  concurrencies: (): Promise<ConcurrencyEntry[]> => request<ConcurrencyEntry[]>('/api/concurrencies'),
+
+  setConcurrency: async (topic: string, perNode?: number, cluster?: number): Promise<{ ok: boolean }> => {
+    await request(`/api/topics/${encodeURIComponent(topic)}/concurrency${qs({ perNode, cluster })}`, 'POST');
+    return { ok: true };
+  },
+
+  clearConcurrency: async (topic: string): Promise<{ ok: boolean }> => {
+    await request(`/api/topics/${encodeURIComponent(topic)}/concurrency/clear`, 'POST');
     return { ok: true };
   },
 

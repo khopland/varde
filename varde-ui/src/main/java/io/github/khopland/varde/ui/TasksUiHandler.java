@@ -81,6 +81,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "topics" -> UiAnswer.ok(UiJson.topics(topicSummaries()));
             case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.cluster().queueSnapshots()));
             case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.cluster().indexStats()));
+            case "concurrencies" -> UiAnswer.ok(UiJson.write(admin.cluster().concurrencies()));
             case "rate-limits" -> UiAnswer.ok(UiJson.rateLimits(admin.cluster().rateLimits()));
             case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.cluster().nodes()));
             case "schedules" -> UiAnswer.ok(tables().recurring() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
@@ -189,6 +190,9 @@ final class TasksUiHandler implements UiEndpoint {
             case "topics/*/pause" -> UiAnswer.done("paused", admin.topic(call.name()).pause(call.reason(), by));
             case "topics/*/resume" -> UiAnswer.done("resumed", admin.topic(call.name()).resume());
             case "topics/*/delete" -> deleteTopic(admin, call.name());
+            case "topics/*/concurrency" -> UiAnswer.ok(UiJson.write(
+                admin.topic(call.name()).setConcurrency(number(call, "perNode"), number(call, "cluster"))));
+            case "topics/*/concurrency/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearConcurrency());
             case "topics/*/rate-limit" -> setRateLimit(admin, call);
             case "topics/*/rate-limit/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearRateLimit());
             case "schedules/*/pause" -> UiAnswer.done("paused", UiQueries.setSchedulePaused(dataSource, call.name(), true));
@@ -228,6 +232,11 @@ final class TasksUiHandler implements UiEndpoint {
         } catch (VardeAdmin.TopicInUseException e) {
             return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "topic_in_use"));
         }
+    }
+
+    private static @Nullable Integer number(UiCall call, String name) {
+        String value = call.param(name);
+        return value != null ? Integer.valueOf(value) : null;
     }
 
     private static UiAnswer setRateLimit(VardeAdmin admin, UiCall call) {

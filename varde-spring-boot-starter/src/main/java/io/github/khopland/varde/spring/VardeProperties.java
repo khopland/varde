@@ -203,6 +203,7 @@ public class VardeProperties {
         private @Nullable Boolean replaceable;
         private @Nullable LaneBlocking laneBlocking;
         private @Nullable Integer maxConcurrencyPerKey;
+        private @Nullable Integer clusterConcurrency;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
         private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
@@ -314,6 +315,15 @@ public class VardeProperties {
             this.maxConcurrencyPerKey = maxConcurrencyPerKey;
         }
 
+        /** About how many tasks of the topic run at once on all nodes together, which share it out evenly. */
+        public @Nullable Integer getClusterConcurrency() {
+            return clusterConcurrency;
+        }
+
+        public void setClusterConcurrency(@Nullable Integer clusterConcurrency) {
+            this.clusterConcurrency = clusterConcurrency;
+        }
+
         public RetryOverride getRetry() {
             return retry;
         }
@@ -395,6 +405,9 @@ public class VardeProperties {
             }
             if (maxConcurrencyPerKey != null) {
                 b.maxConcurrencyPerKey(maxConcurrencyPerKey);
+            }
+            if (clusterConcurrency != null) {
+                b.clusterConcurrency(clusterConcurrency);
             }
         }
     }

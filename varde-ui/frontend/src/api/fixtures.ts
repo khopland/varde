@@ -20,6 +20,7 @@ import type {
   IndexStats,
   NodeSummary,
   Overview,
+  ConcurrencyEntry,
   RateLimitEntry,
   ScheduleSummary,
   SnapshotPoint,
@@ -228,6 +229,10 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
 const fixtureRateLimits: RateLimitEntry[] = [
   { topic: 'shipping.quote', ratePerSec: 25, burst: 50, refilledAt: iso(-1) },
   { topic: 'notifications.email', ratePerSec: 100, burst: 250, refilledAt: iso(-1) },
+];
+
+let fixtureConcurrencies: ConcurrencyEntry[] = [
+  { topic: 'payments.authorize', perNode: null, cluster: 12, updatedAt: iso(-30), updatedBy: 'ola' },
 ];
 
 const fixtureFlows: FlowRunDetail[] = [
@@ -683,6 +688,17 @@ export function getFixtureHistory(params: { taskId?: number; topic?: string }): 
 
 export function getFixtureIndexStats(): IndexStats[] {
   return fixtureIndexStats;
+}
+
+export function getFixtureConcurrencies(): ConcurrencyEntry[] {
+  return fixtureConcurrencies;
+}
+
+export function setFixtureConcurrency(topic: string, perNode: number | null, cluster: number | null) {
+  fixtureConcurrencies = fixtureConcurrencies.filter((c) => c.topic !== topic);
+  if (perNode != null || cluster != null) {
+    fixtureConcurrencies.push({ topic, perNode, cluster, updatedAt: new Date().toISOString(), updatedBy: null });
+  }
 }
 
 export function getFixtureRateLimits(): RateLimitEntry[] {

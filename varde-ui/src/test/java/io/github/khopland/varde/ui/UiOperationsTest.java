@@ -115,6 +115,17 @@ final class UiOperationsTest {
     }
 
     @Test
+    void changesTheConcurrency() throws Exception {
+        assertThat(client.post("/api/topics/uo-mail/concurrency").statusCode()).isEqualTo(400);
+        assertThat(client.post("/api/topics/uo-mail/concurrency?perNode=many").statusCode()).isEqualTo(400);
+        assertThat(post("topics/uo-mail/concurrency?perNode=4")).contains("\"perNode\":4", "\"cluster\":null");
+        assertThat(post("topics/uo-mail/concurrency?perNode=4&cluster=9")).contains("\"perNode\":4", "\"cluster\":9");
+        assertThat(get("concurrencies")).contains("\"topic\":\"uo-mail\"", "\"cluster\":9");
+        assertThat(post("topics/uo-mail/concurrency/clear")).isEqualTo("{\"cleared\":true}");
+        assertThat(get("concurrencies")).isEqualTo("[]");
+    }
+
+    @Test
     void aRateLimitNeedsItsNumbers() throws Exception {
         assertThat(client.post("/api/topics/uo-mail/rate-limit?permits=5").statusCode()).isEqualTo(400);
         assertThat(post("topics/uo-mail/rate-limit?permits=5&perMs=1000")).contains("\"permits\":5", "\"burst\":5");

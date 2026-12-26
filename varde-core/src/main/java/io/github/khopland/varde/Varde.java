@@ -364,6 +364,7 @@ public interface Varde extends AutoCloseable {
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private @Nullable Duration nodeLease;
         private @Nullable Boolean debugging;
+        private @Nullable FailureLogs failureLogs;
         private Duration nodeRetention = Duration.ofDays(7);
         private Duration batchRetention = Duration.ofDays(30);
         private Duration adminHistoryRetention = Duration.ofDays(30);
@@ -568,6 +569,16 @@ public interface Varde extends AutoCloseable {
          */
         public Builder debugging(boolean debugging) {
             this.debugging = debugging;
+            return this;
+        }
+
+        /**
+         * Keeps the last lines that a task logged with an attempt that fails, for {@link VardeAdmin#attemptErrors} and the
+         * dashboard. Off unless you call this. An appender of your logging framework has to pass the lines on, see
+         * {@link TopicScope#log()}; the Spring Boot starter has one for Logback.
+         */
+        public Builder failureLogs(FailureLogs failureLogs) {
+            this.failureLogs = Objects.requireNonNull(failureLogs, "failureLogs");
             return this;
         }
 
@@ -843,6 +854,7 @@ public interface Varde extends AutoCloseable {
                 heartbeatInterval,
                 lease,
                 debugged,
+                failureLogs,
                 nodeRetention,
                 batchRetention,
                 adminHistoryRetention,

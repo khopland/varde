@@ -53,6 +53,15 @@ on a topic to turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
 
+**Log lines of failed attempts.** See [operations](operations.md#log-lines-of-a-failed-attempt).
+
+| Property | Default | Description |
+|---|---|---|
+| `varde.failure-logs.enabled` | auto | Keep the last lines that a task logged with an attempt that fails. Unset, only with Spring Boot DevTools, since log lines may hold personal data |
+| `varde.failure-logs.max-lines` | `50` | How many lines to keep, from 1 to 500 |
+| `varde.failure-logs.max-bytes` | `8000` | About how much they may take together, from 1000 to 65536 |
+| `varde.failure-logs.mask` | `[]` | Regular expressions for what to mask in the messages, besides passwords and tokens. Write them as a YAML list or as `mask[0]=...`: a comma in a plain value starts the next expression |
+
 What a node logs has no properties of its own. Set the level of its loggers, such as
 `logging.level.io.github.khopland.varde.failures=error`; see [operations](operations.md#logging).
 

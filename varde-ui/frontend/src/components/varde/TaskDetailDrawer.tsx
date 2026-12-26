@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { ActionHistory } from './ActionHistory';
+import { AttemptLogs } from './AttemptLogs';
 import { EditReviveDialog } from './EditReviveDialog';
 import { StatusBadge } from './StatusBadge';
 import { JsonCodeBlock } from './JsonCodeBlock';
@@ -429,6 +430,7 @@ export function TaskDetailDrawer() {
                               </pre>
                             </details>
                           )}
+                          <AttemptLogs attempt={a} />
                         </div>
                       );
                     })

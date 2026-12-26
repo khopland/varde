@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.Retention;
@@ -37,6 +38,7 @@ public record EngineConfig(
     Duration heartbeatInterval,
     Duration nodeLease,
     boolean debugging,
+    @Nullable FailureLogs failureLogs,
     Duration nodeRetention,
     Duration batchRetention,
     Duration adminHistoryRetention,

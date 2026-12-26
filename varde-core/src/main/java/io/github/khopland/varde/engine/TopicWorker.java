@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskEvent;
@@ -549,11 +550,16 @@ final class TopicWorker<T> {
             if (done.isEmpty()) {
                 return;
             }
+            boolean lost = false;
             for (ActiveTaskHandle<T> task : done) {
                 if (task.needsTransaction()) {
                     task.closeStaged(new VardeException("Staged push was not committed"));
                 }
                 engine.activeTasks.remove(task.id(), task); // not a later attempt, which this node may have claimed too
+                lost |= task.lost;
+            }
+            if (lost) { // only now, since a look does not see what is among the active tasks
+                engine.lease.suspectLost = true;
             }
             inFlight.addAndGet(-done.size());
             completions.addAndGet(done.size());
@@ -795,12 +801,15 @@ final class TopicWorker<T> {
             long start = System.nanoTime();
             Thread current = Thread.currentThread();
             tasks.forEach(task -> task.attach(current, tasks.size() == 1));
+            FailureLogs logs = engine.config.failureLogs();
+            AttemptLog log = logs != null ? new AttemptLog(logs) : null;
+            tasks.forEach(task -> task.batchLog = log);
             VardeObserver.Scope scope = openBatchScope(tasks);
             Map<Long, Decision> decisions = Map.of();
             Throwable error = null;
             try {
-                decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine,
-                    () -> batch.handle(Collections.unmodifiableList(tasks))), "handler returned no decisions");
+                decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine, () ->
+                    TopicScope.callWithLog(log, () -> batch.handle(Collections.unmodifiableList(tasks)))), "handler returned no decisions");
             } catch (Throwable t) {
                 engine.observe(() -> scope.onError(t));
                 error = t;

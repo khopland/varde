@@ -56,6 +56,14 @@ schema; the release's section says what changed and what to do about it.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
   breakpoint, the next start on the same machine takes its tasks over at once. What you have set yourself still applies, and
   `varde.debugging=false` or `Varde.Builder.debugging(false)` turns it off. See [tasks](docs/tasks.md#breakpoints).
+- `varde-core`, `varde-spring-boot-starter`, `varde-ui`: Varde can keep the last lines that a task logged with an attempt that fails.
+  The dashboard shows them below the stack trace, and `AttemptError.logs()` has them. Off by default, except with Spring Boot
+  DevTools, since log lines may hold personal data: turn it on with `varde.failure-logs.enabled=true` or
+  `Varde.Builder.failureLogs(FailureLogs.defaults())`. Passwords and tokens are masked, and repro exports mask the messages. Tasks
+  that succeed, or fail once, write no more than before. The starter connects Logback; other frameworks pass lines to
+  `TopicScope.log()`. See [operations](docs/operations.md#log-lines-of-a-failed-attempt).
+  **Breaking:** the record `VardeAdmin.AttemptError` has a new last component, `logs`. The old constructor stays, but a record
+  pattern needs one more variable.
 - `varde-core`, `varde-spring-boot-starter`: **Spring Boot DX Bundle**.
   - **Zero-boilerplate `@VardeTask` & `TopicRef<T>`**: declare topics directly on `@VardeTask` methods without a
     `TopicSpec` interface (`@VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)`
@@ -165,6 +173,8 @@ schema; the release's section says what changed and what to do about it.
   See [tasks](docs/tasks.md#handlers).
 - **Breaking:** the record `TopicOptions` has two new last components, `clusterConcurrency` and `aliases`. Code that uses its
   builder is not affected.
+- `varde-core`: a task whose commit did not take, for example after a failover, always runs again. Before, a heartbeat at the
+  moment the node found out could leave the task marked as running until the node stopped or lost its lease.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
   count is now right for a topic with up to 5,000 finished tasks.
 - `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and

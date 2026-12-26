@@ -2,11 +2,13 @@ package io.github.khopland.varde.ui;
 
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -15,6 +17,8 @@ import io.github.khopland.varde.junit.VardeExtension;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -50,6 +54,7 @@ class UiUsersTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+        .failureLogs(FailureLogs.defaults())
         .codecs(new PayloadCodecs() {
             @Override
             public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
@@ -62,7 +67,10 @@ class UiUsersTest {
             }
         })
         .internalTopic(InternalTopic.of("mail", STRING, TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
-            _ -> Decision.deadLetter(new IllegalStateException("boom"))))
+            task -> {
+                Objects.requireNonNull(TopicScope.log()).add(Instant.now(), "WARN", "com.shop.Mail", "could not send " + task.payload());
+                return Decision.deadLetter(new IllegalStateException("boom"));
+            }))
         .internalTopic(InternalTopic.of("strict", STRING, TopicOptions.builder().retryPolicy(RetryPolicy.none()).build(),
             _ -> Decision.deadLetter(new IllegalStateException("boom")))));
 
@@ -98,6 +106,21 @@ class UiUsersTest {
             }
         }
         assertThat(ext.varde().admin().find(id).orElseThrow().state()).isEqualTo("ready");
+    }
+
+    @Test
+    void onlyThoseWhoSeePayloadsSeeWhatAFailedAttemptLogged() throws Exception {
+        long id = push("secret");
+        ext.tester().drain("mail");
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna"); UiClient viewer = new UiClient(server, "bob")) {
+                assertThat(operator.get("/api/tasks/" + id + "/attempts").body()).contains("\"level\":\"WARN\"",
+                    "\"logger\":\"com.shop.Mail\"", "\"message\":\"could not send secret\"", "\"logsHidden\":false");
+                assertThat(viewer.get("/api/tasks/" + id + "/attempts").body())
+                    .contains("boom", "\"logs\":[]", "\"logsHidden\":true").doesNotContain("secret");
+            }
+        }
     }
 
     @Test

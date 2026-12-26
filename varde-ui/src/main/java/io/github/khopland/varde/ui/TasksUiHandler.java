@@ -108,7 +108,7 @@ final class TasksUiHandler implements UiEndpoint {
                 .map(task -> UiJson.taskDetail(task, UiQueries.loadTaskPayload(dataSource, call.id()), call.user().seesPayloads())));
             case "tasks/*/lineage" -> UiAnswer.ok(UiJson.taskSummaries(admin.lineage(call.id(), call.limit(500))));
             case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::explanation));
-            case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id())));
+            case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id()), call.user().seesPayloads()));
             case "tasks/*/repro" -> exportRepro(admin, call);
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =

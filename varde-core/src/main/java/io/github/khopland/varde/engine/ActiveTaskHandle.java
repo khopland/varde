@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -13,6 +14,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
+import io.github.khopland.varde.extension.TaskLog;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -50,10 +52,16 @@ final class ActiveTaskHandle<T> implements Task<T> {
     /** What the attempt came to; null while it runs. */
     volatile @Nullable Decision decision;
     volatile long durationNanos;
+    /** What it logs; null if that is not kept. */
+    final @Nullable AttemptLog log;
+    /** What a batch handler logs that belongs to no task in particular. */
+    volatile @Nullable AttemptLog batchLog;
     private volatile @Nullable String step;
     private volatile boolean cancelRequested;
     /** This node has claimed another task with the same id, so a failover has lost this one or its claim. */
     volatile boolean replaced;
+    /** Its commit did not take, so the database may still have it running here. */
+    volatile boolean lost;
     /** What the handler last said with {@link #reportProgress}; the heartbeat sends it. */
     private volatile @Nullable TaskProgress progress;
 
@@ -79,6 +87,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
         this.node = node;
         this.run = run;
         this.deadline = deadline;
+        FailureLogs logs = engine.config.failureLogs();
+        this.log = logs != null ? new AttemptLog(logs) : null;
         this.scopeThreads = engine.eventsEnabled ? ConcurrentHashMap.newKeySet(1) : Set.of();
     }
 
@@ -191,6 +201,12 @@ final class ActiveTaskHandle<T> implements Task<T> {
         open.forEach(s -> engine.pushes.close(s.scope, error));
     }
 
+    /** What is stored with this attempt if it fails with {@code cause}, besides the error. */
+    String stored(Throwable cause) {
+        FailureLogs logs = engine.config.failureLogs();
+        return AttemptLog.stored(cause, logs, logs != null ? AttemptLog.last(logs, log, batchLog) : List.of());
+    }
+
     @Nullable String step() {
         return step;
     }
@@ -208,6 +224,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
     public <C> Optional<C> findContext(Class<C> type) {
         if (type == ExtensionStore.Claim.class) { // this way, a task that an interceptor has wrapped has it too
             return Optional.of(type.cast(new ExtensionStore.Claim(row.claim())));
+        }
+        if (type == TaskLog.class) {
+            return Optional.ofNullable(type.cast(log));
         }
         return Optional.ofNullable(type.cast(contexts.get(Objects.requireNonNull(type, "type"))));
     }

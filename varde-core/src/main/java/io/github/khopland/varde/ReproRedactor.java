@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
@@ -45,6 +46,11 @@ public interface ReproRedactor {
         public Map<String, String> redactHeaders(String rootPath, Map<String, String> headers, List<String> redactedPaths) {
             return headers;
         }
+
+        @Override
+        public String redactLogMessage(String path, String message, List<String> redactedPaths) {
+            return message;
+        }
     };
 
     /** Name of the redaction profile recorded in the exported bundle. */
@@ -55,6 +61,15 @@ public interface ReproRedactor {
 
     /** Redacts task headers, appending each redacted path to {@code redactedPaths}. */
     Map<String, String> redactHeaders(String rootPath, Map<String, String> headers, List<String> redactedPaths);
+
+    /**
+     * Redacts the message of a line that a failed attempt logged, see {@link FailureLogs}. Masks all of it unless a redactor
+     * says otherwise, because nothing tells what is in free text. Time, level and logger stay.
+     */
+    default String redactLogMessage(String path, String message, List<String> redactedPaths) {
+        redactedPaths.add(path);
+        return DefaultRedactor.REDACTED;
+    }
 
     /** Default redactor scrubbing common credentials and PII fields while preserving JSON types. */
     static ReproRedactor defaults() {
@@ -73,6 +88,7 @@ public interface ReproRedactor {
         private final List<Pattern> sensitiveKeyPatterns = new ArrayList<>(DefaultRedactor.DEFAULT_KEY_PATTERNS);
         private final List<Pattern> sensitiveValuePatterns = new ArrayList<>(DefaultRedactor.DEFAULT_VALUE_PATTERNS);
         private @Nullable String pseudonymizeSalt;
+        private @Nullable UnaryOperator<String> logMessages;
 
         private Builder() {}
 
@@ -115,9 +131,18 @@ public interface ReproRedactor {
             return this;
         }
 
+        /**
+         * Keeps the messages of log lines, as {@code redactor} returns them. Without this they are masked as a whole. Use
+         * {@link FailureLogs#maskSecrets} to mask only credentials, or {@code message -> message} for what is stored.
+         */
+        public Builder logMessages(UnaryOperator<String> redactor) {
+            this.logMessages = Objects.requireNonNull(redactor, "redactor");
+            return this;
+        }
+
         public ReproRedactor build() {
             return new DefaultRedactor(profile, Set.copyOf(sensitiveHeaders), List.copyOf(sensitiveKeyPatterns),
-                List.copyOf(sensitiveValuePatterns), pseudonymizeSalt);
+                List.copyOf(sensitiveValuePatterns), pseudonymizeSalt, logMessages);
         }
     }
 
@@ -145,7 +170,7 @@ public interface ReproRedactor {
         );
 
         static final DefaultRedactor DEFAULT = new DefaultRedactor(
-            "default", DEFAULT_HEADERS, DEFAULT_KEY_PATTERNS, DEFAULT_VALUE_PATTERNS, null
+            "default", DEFAULT_HEADERS, DEFAULT_KEY_PATTERNS, DEFAULT_VALUE_PATTERNS, null, null
         );
 
         private final String profile;
@@ -153,19 +178,31 @@ public interface ReproRedactor {
         private final List<Pattern> sensitiveKeyPatterns;
         private final List<Pattern> sensitiveValuePatterns;
         private final @Nullable String pseudonymizeSalt;
+        private final @Nullable UnaryOperator<String> logMessages;
 
         DefaultRedactor(
             String profile,
             Set<String> sensitiveHeaders,
             List<Pattern> sensitiveKeyPatterns,
             List<Pattern> sensitiveValuePatterns,
-            @Nullable String pseudonymizeSalt
+            @Nullable String pseudonymizeSalt,
+            @Nullable UnaryOperator<String> logMessages
         ) {
             this.profile = profile;
             this.sensitiveHeaders = sensitiveHeaders;
             this.sensitiveKeyPatterns = sensitiveKeyPatterns;
             this.sensitiveValuePatterns = sensitiveValuePatterns;
             this.pseudonymizeSalt = pseudonymizeSalt;
+            this.logMessages = logMessages;
+        }
+
+        @Override
+        public String redactLogMessage(String path, String message, List<String> redactedPaths) {
+            String kept = logMessages != null ? logMessages.apply(message) : REDACTED;
+            if (!kept.equals(message)) {
+                redactedPaths.add(path);
+            }
+            return kept;
         }
 
         @Override

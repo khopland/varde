@@ -70,6 +70,12 @@ final class UiJson {
     /** Whether a dead letter's payload decodes; {@code error} only for those who see payloads, since it may quote them. */
     record DecodeCheckDto(long taskId, String contentType, boolean decodes, @Nullable String error) {}
 
+    /** The log lines of an attempt are only for those who see payloads, since an application may log what is in them. */
+    record AttemptDto(
+        int attempt, Instant failedAt, @Nullable String node, VardeAdmin.AttemptKind kind, @Nullable String error,
+        @Nullable String trace, List<VardeAdmin.LogLine> logs, boolean logsHidden
+    ) {}
+
     record TaskPayloadDto(
         String contentType,
         @Nullable String payloadText,
@@ -116,8 +122,9 @@ final class UiJson {
         return write(explanation);
     }
 
-    static String attempts(List<VardeAdmin.AttemptError> list) {
-        return write(list);
+    static String attempts(List<VardeAdmin.AttemptError> list, boolean seesPayloads) {
+        return write(list.stream().map(a -> new AttemptDto(a.attempt(), a.failedAt(), a.node(), a.kind(), a.error(), a.trace(),
+            seesPayloads ? a.logs() : List.of(), !seesPayloads && !a.logs().isEmpty())).toList());
     }
 
     static String deadLetterRows(List<DeadLetterRow> list) {

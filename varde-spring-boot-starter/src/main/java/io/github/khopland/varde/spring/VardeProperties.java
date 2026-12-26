@@ -5,8 +5,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.LaneBlocking;
@@ -65,6 +67,7 @@ public class VardeProperties {
     private final Processing processing = new Processing();
     private final Health health = new Health();
     private final DevTools devtools = new DevTools();
+    private final KeptLogs failureLogs = new KeptLogs();
     private final TopicOverride defaults = new TopicOverride();
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
 
@@ -225,6 +228,68 @@ public class VardeProperties {
 
     public DevTools getDevtools() {
         return devtools;
+    }
+
+    public KeptLogs getFailureLogs() {
+        return failureLogs;
+    }
+
+    /** The last log lines of a failed attempt, which are kept with it in the database. */
+    public static final class KeptLogs {
+        /**
+         * Whether to keep them. By default only with Spring Boot DevTools, since log lines may hold personal data.
+         */
+        private @Nullable Boolean enabled;
+        /** How many lines to keep, from 1 to 500. */
+        private int maxLines = 50;
+        /** About how many bytes they may take together, from 1000 to 65536. */
+        private int maxBytes = 8_000;
+        /** Regular expressions for what to mask in the messages, besides passwords and tokens, which are masked anyway. */
+        private List<String> mask = new ArrayList<>();
+
+        boolean isWanted(boolean developing) {
+            return enabled != null ? enabled : developing;
+        }
+
+        FailureLogs settings() {
+            FailureLogs settings = FailureLogs.defaults().withMaxLines(maxLines).withMaxBytes(maxBytes);
+            for (String pattern : mask) {
+                settings = settings.withMask(Pattern.compile(pattern));
+            }
+            return settings;
+        }
+
+        public @Nullable Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(@Nullable Boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getMaxLines() {
+            return maxLines;
+        }
+
+        public void setMaxLines(int maxLines) {
+            this.maxLines = maxLines;
+        }
+
+        public int getMaxBytes() {
+            return maxBytes;
+        }
+
+        public void setMaxBytes(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        public List<String> getMask() {
+            return mask;
+        }
+
+        public void setMask(@Nullable List<String> mask) {
+            this.mask = mask != null ? new ArrayList<>(mask) : new ArrayList<>();
+        }
     }
 
     /** Local development defaults applied when Spring Boot DevTools is on the classpath. */

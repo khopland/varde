@@ -415,17 +415,27 @@ public record ReproBundle(
             .put("kind", a.kind().name())
             .put("error", a.error())
             .put("trace", a.trace())
+            .put("logs", a.logs().isEmpty() ? null : new Arr(a.logs().stream().<Value>map(line -> Obj.builder()
+                .put("at", line.at().toString())
+                .put("level", line.level())
+                .put("logger", line.logger())
+                .put("message", line.message())
+                .build()).toList()))
             .build();
     }
 
     private static VardeAdmin.AttemptError decodeAttempt(Obj o) {
+        Arr logs = o.arrOrNull("logs");
         return new VardeAdmin.AttemptError(
             o.requireInt("attempt"),
             Instant.parse(o.requireString("failedAt")),
             o.stringOrNull("node"),
             VardeAdmin.AttemptKind.valueOf(o.requireString("kind")),
             o.stringOrNull("error"),
-            o.stringOrNull("trace")
+            o.stringOrNull("trace"),
+            logs == null ? List.of() : logs.items().stream().map(Value::asObj).map(line -> new VardeAdmin.LogLine(
+                Instant.parse(line.requireString("at")), line.requireString("level"), line.requireString("logger"),
+                line.requireString("message"))).toList()
         );
     }
 

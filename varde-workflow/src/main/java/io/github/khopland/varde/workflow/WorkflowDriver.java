@@ -3,8 +3,10 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.ExtensionStore;
+import io.github.khopland.varde.extension.TaskLog;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,10 +53,11 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
         Consumer<Runnable> context = code -> {
             try (VardeObserver.Scope _ = task.openScope();
                  MDC.MDCCloseable _ = MDC.putCloseable("varde.workflow", definition.name())) {
-                engine.withHeaders(run.headers, () -> {
+                // Its steps have threads of their own, where no task is bound
+                TopicScope.callWithLog(task.findContext(TaskLog.class).orElse(null), () -> engine.withHeaders(run.headers, () -> {
                     engine.store.runFor(task, code);
                     return true;
-                });
+                }));
             }
         };
         List<Decision> decision = new ArrayList<>();

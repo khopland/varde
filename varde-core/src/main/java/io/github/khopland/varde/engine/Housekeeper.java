@@ -234,6 +234,7 @@ final class Housekeeper {
                 move(MERGE_OUTCOMES, topic.id);
                 if (move(MERGE_TASKS, topic.id) > 0) {
                     engine.announce(List.of(topic.target));
+                    dueIn(Duration.ZERO); // for retries among them, which only the node that stopped knew of
                 }
                 List<Boolean> empty = engine.tx.auto(conn ->
                     engine.db.sql(IS_EMPTY).set("topic", topic.id).list(conn, rs -> rs.getBoolean(1)));

@@ -182,7 +182,7 @@ class DiagnoseTest {
                 assertThat(diagnose(off)).extracting(Finding::problem, Finding::topic)
                     .containsExactlyInAnyOrder(tuple(Problem.NO_HANDLER, "old-name"), tuple(Problem.NO_HANDLER, "other"),
                         tuple(Problem.NO_HANDLER, "third"));
-                assertThat(diagnose(off).getFirst().advice()).contains("@VardeName(\"");
+                assertThat(diagnose(off).getFirst().advice()).contains("options.aliases(\"");
             }
         }
     }

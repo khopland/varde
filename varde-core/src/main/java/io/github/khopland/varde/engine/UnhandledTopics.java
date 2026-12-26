@@ -60,8 +60,8 @@ final class UnhandledTopics {
         if (!topics.isEmpty()) {
             VardeEngine.log.warn("Tasks wait on topics that no running node handles: {}. If you renamed a handler, give it the old "
                 + "name as an alias, with options.aliases(...). If nodes are told which topics to run, with includeTopics or "
-                + "excludeTopics, let one of them run "
-                + "these. Otherwise start a node that has the handler, or delete the topic", topics);
+                + "excludeTopics, let one of them run these. Otherwise start a node that has the handler, "
+                + "or delete the topic", topics);
         }
     }
 }

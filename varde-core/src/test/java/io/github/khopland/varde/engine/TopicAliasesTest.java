@@ -274,15 +274,31 @@ class TopicAliasesTest {
     @Test
     void aTopicMadeAgainWithTheOldNameIsMerged() throws Exception {
         try (VardeEngine node = start("new", options("old"))) {
-            // As a node on 0.3 does
-            TestDb.update(ds, "INSERT INTO varde.topic (name) VALUES ('old')");
+            // As a node on 0.3 does. In one statement, or the node's own sweep can rename the topic in between
+            assertThat(TestDb.update(ds, "WITH made AS (INSERT INTO varde.topic (name) VALUES ('old') RETURNING id) "
+                + "INSERT INTO varde.run_queue (task_id, created_at, run_at, topic_id, identifier) "
+                + "SELECT nextval('varde.task_id_seq'), now(), now(), id, 'b' FROM made")).isOne();
             push(node, "old", "a");
-            TestDb.update(ds, "INSERT INTO varde.run_queue (task_id, created_at, run_at, topic_id, identifier) "
-                + "SELECT nextval('varde.task_id_seq'), now(), now(), id, 'b' FROM varde.topic WHERE name = 'old'");
             node.housekeeper.sweep();
             awaitEmptyQueue();
             assertThat(ran).containsExactlyInAnyOrder("new a", "new b");
             assertThat(rows("name = 'old'")).isZero();
+        }
+    }
+
+    @Test
+    void aRetryThatAStoppedNodeLeftBehindRunsAsSoonAsItMoved() throws Exception {
+        try (VardeEngine node = start("new", options("old"))) {
+            push(node, "new", "first");
+            awaitEmptyQueue();
+            // The housekeeper has nothing to do for half a minute now, and does not know of this one
+            node.housekeeper.sweep();
+            TestDb.update(ds, "WITH made AS (INSERT INTO varde.topic (name) VALUES ('old') RETURNING id) "
+                + "INSERT INTO varde.run_queue (task_id, created_at, run_at, topic_id, identifier, stage, claims, failures) "
+                + "SELECT nextval('varde.task_id_seq'), now(), now(), id, 'retry', 2, 1, 1 FROM made");
+            node.housekeeper.sweep();
+            awaitEmptyQueue();
+            assertThat(ran).containsExactly("new first", "new retry");
         }
     }
 

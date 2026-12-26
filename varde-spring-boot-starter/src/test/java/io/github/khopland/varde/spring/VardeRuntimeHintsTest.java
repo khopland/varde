@@ -4,14 +4,20 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnostic;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.workflow.WorkflowAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
@@ -142,7 +148,8 @@ class VardeRuntimeHintsTest {
 
     /**
      * Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count, and
-     * the records of the core that the dashboard server writes as they are. Those of served feeds are listed.
+     * the records of the core that the dashboard server writes as they are, together with the records that they hold.
+     * Those of served feeds are listed.
      */
     @Test
     void registersEveryJsonRecordOfTheAdminControllersTheDashboardAndServedFeeds() throws ClassNotFoundException {
@@ -181,16 +188,40 @@ class VardeRuntimeHintsTest {
             "io.github.khopland.varde.ui.FlowsUiHandler$RunDto");
         records.add("io.github.khopland.varde.feed.web.SequenceJsonFormat$Document");
         records.add("io.github.khopland.varde.feed.web.PublishedEntry");
+        // What the dashboard writes without a record of its own around it
+        records.addAll(List.of("io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
+            VardeAdmin.DeadLetterGroup.class.getName(), VardeAdmin.PatchPreview.class.getName(),
+            WorkflowAdmin.ForkPreview.class.getName(), WorkflowAdmin.ForkResult.class.getName(),
+            WorkflowAdmin.PatchResult.class.getName()));
+        Set<String> all = new TreeSet<>();
         for (String name : records) {
-            Class.forName(name, false, getClass().getClassLoader());
-            assertThat(RuntimeHintsPredicates.reflection()
-                .onType(TypeReference.of(name))
-                .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
-                .as("reflection hint for %s", name)
-                .accepts(hints);
+            addWithWhatItHolds(Class.forName(name, false, getClass().getClassLoader()), all);
         }
+        assertThat(all).contains(Diagnostic.class.getName(), Diagnostic.Location.class.getName());
+        assertThat(all).as("types without a reflection hint").allMatch(name -> RuntimeHintsPredicates.reflection()
+            .onType(TypeReference.of(name))
+            .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS)
+            .test(hints));
         for (String name : VardeRuntimeHints.UI_DTO_TYPES) {
             Class.forName(name, false, getClass().getClassLoader());
+        }
+    }
+
+    private static void addWithWhatItHolds(Type type, Set<String> found) {
+        switch (type) {
+            case ParameterizedType generic -> {
+                for (Type argument : generic.getActualTypeArguments()) {
+                    addWithWhatItHolds(argument, found);
+                }
+            }
+            case Class<?> known when known.isRecord() && known.getName().startsWith("io.github.khopland.varde.") -> {
+                if (found.add(known.getName())) {
+                    for (RecordComponent component : known.getRecordComponents()) {
+                        addWithWhatItHolds(component.getGenericType(), found);
+                    }
+                }
+            }
+            default -> {}
         }
     }
 

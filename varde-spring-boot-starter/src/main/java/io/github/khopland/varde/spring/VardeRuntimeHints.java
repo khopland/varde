@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
+import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -51,6 +52,9 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.workflow.WorkflowAdmin$SignalInfo",
         "io.github.khopland.varde.workflow.WorkflowAdmin$StateEntry",
         "io.github.khopland.varde.workflow.WorkflowAdmin$RunQuery",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$ForkPreview",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$ForkResult",
+        "io.github.khopland.varde.workflow.WorkflowAdmin$PatchResult",
         "io.github.khopland.varde.workflow.WorkflowError",
         "io.github.khopland.varde.workflow.ReplayResult$Problem",
         "io.github.khopland.varde.workflow.ReplayResult$Kind",
@@ -72,6 +76,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto",
         "io.github.khopland.varde.ui.FlowsUiHandler$ReplayDto",
         "io.github.khopland.varde.ui.FlowsUiHandler$SnapshotDto",
+        "io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
         "io.github.khopland.varde.ui.UiJson$TopicRow",
         "io.github.khopland.varde.ui.UiJson$DeadLetterRow",
         "io.github.khopland.varde.ui.UiJson$HealthDto",
@@ -139,6 +144,15 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
             VardeAdmin.AttemptKind.class,
             VardeAdmin.IndexStats.class,
             VardeAdmin.DecodeCheck.class,
+            VardeAdmin.DeadLetterGroup.class,
+            VardeAdmin.PatchPreview.class,
+            VardeAdmin.PatchSample.class,
+            Diagnostic.class,
+            Diagnostic.Severity.class,
+            Diagnostic.Location.class,
+            Diagnostic.Location.Kind.class,
+            Diagnostic.Comparison.class,
+            Diagnostic.Fix.class,
             TaskProgress.class,
             BatchInfo.class,
             BatchInfo.State.class,

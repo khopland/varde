@@ -23,6 +23,6 @@ class TopicHealthAndSchemaPackagingTest {
             assertThat(includeAll.getAttribute("relativeToChangelogFile")).isEqualTo("true");
         }
         // Only the core is on this module's class path; the starter's VardeSchemaMigrationTest covers every module
-        assertThat(SchemaMigrator.scriptNames()).containsExactly("V001__varde_schema.sql", "V006__varde_topic_concurrency.sql");
+        assertThat(SchemaMigrator.scriptNames()).containsExactly("V001__varde_schema.sql", "V006__varde_topics.sql");
     }
 }

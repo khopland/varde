@@ -13,7 +13,7 @@ the class path. A new script takes the next free number across all modules.
 | `run_queue` | Every waiting, running and suspended task, with its payload and latest 20 errors |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB) |
+| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB). [Aliases](tasks.md#handlers) are in `aliases`, and `merged_into` is set on a topic whose tasks the housekeeper moves to another |
 | `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
 | `node` | One row per worker node, with its lease, the topics it runs, and what its running tasks last said about their progress |
 | `schema_version` | Which schema scripts have run, the modules' included |

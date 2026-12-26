@@ -12,6 +12,6 @@ public final class CoreSchemaScripts implements SchemaScripts {
 
     @Override
     public List<String> scriptNames() {
-        return List.of("V001__varde_schema.sql", "V006__varde_topic_concurrency.sql");
+        return List.of("V001__varde_schema.sql", "V006__varde_topics.sql");
     }
 }

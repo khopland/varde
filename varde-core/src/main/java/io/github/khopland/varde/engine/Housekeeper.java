@@ -9,9 +9,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
@@ -32,6 +34,11 @@ final class Housekeeper {
     private static final Sql PROMOTE = Sql.load("housekeeping/promote");
     private static final Sql NEXT_WAKE = Sql.load("housekeeping/next_wake");
     private static final Sql PURGE = Sql.load("housekeeping/purge");
+    private static final Sql MERGING = Sql.load("topic/merging");
+    private static final Sql MERGE_TASKS = Sql.load("topic/merge_tasks");
+    private static final Sql MERGE_OUTCOMES = Sql.load("topic/merge_outcomes");
+    private static final Sql MERGE_BATCHES = Sql.load("topic/merge_batches");
+    private static final Sql IS_EMPTY = Sql.load("topic/is_empty");
     private static final Sql LEFT_BEHIND = Sql.load("topic/left_behind");
     private static final Sql AUTO_REVIVE = Sql.load("task/copy", "source", "{{> task/dead_source}}",
         "pick", "{{> housekeeping/revivable}}", "revives", "COALESCE((o.system_meta ->> 'auto_revives')::int, 0) + 1");
@@ -47,6 +54,8 @@ final class Housekeeper {
     private long wakeAt = System.nanoTime();
     private long sweepAt = System.nanoTime();
     private boolean swept;
+    /** Topics that have been emptied into others. Only the sweep uses it. */
+    private final Set<Integer> merged = new HashSet<>();
 
     Housekeeper(VardeEngine engine) {
         this.engine = engine;
@@ -184,6 +193,7 @@ final class Housekeeper {
             engine.topicStore.realign(conn);
             return null;
         }));
+        attempt("Merging renamed topics", this::mergeTopics);
         attempt("Completing batches", this::completeBatches);
         attempt("Reviving dead letters", this::autoRevive);
         attempt("Purging finished tasks", this::purge);
@@ -203,6 +213,47 @@ final class Housekeeper {
         } catch (Throwable e) {
             VardeEngine.log.warn("{} failed: {}", what, e.toString());
         }
+    }
+
+    private record Merging(int id, int target, boolean handled, boolean waiting) {}
+
+    /** Moves the tasks of topics whose names are now aliases of others, once no node runs them under the old name. */
+    void mergeTopics() {
+        engine.tx.<@Nullable Void>auto(conn -> {
+            engine.topicStore.retire(conn);
+            return null;
+        });
+        List<Merging> topics = engine.tx.auto(conn -> engine.db.sql(MERGING).list(conn, rs ->
+            new Merging(rs.getInt("id"), rs.getInt("target"), rs.getBoolean("handled"), rs.getBoolean("waiting"))));
+        for (Merging topic : topics) {
+            if (topic.handled) {
+                merged.remove(topic.id);
+            } else if (topic.waiting || !merged.contains(topic.id)) {
+                // Tasks last: while one is left, the next sweep does it all again
+                engine.tx.auto(conn -> engine.db.sql(MERGE_BATCHES).set("topic", topic.id).update(conn));
+                move(MERGE_OUTCOMES, topic.id);
+                if (move(MERGE_TASKS, topic.id) > 0) {
+                    engine.announce(List.of(topic.target));
+                    dueIn(Duration.ZERO); // for retries among them, which only the node that stopped knew of
+                }
+                List<Boolean> empty = engine.tx.auto(conn ->
+                    engine.db.sql(IS_EMPTY).set("topic", topic.id).list(conn, rs -> rs.getBoolean(1)));
+                if (empty.getFirst()) {
+                    merged.add(topic.id);
+                }
+            }
+        }
+    }
+
+    private int move(Sql piece, int topic) {
+        int total = 0;
+        int moved;
+        do {
+            moved = engine.tx.auto(conn ->
+                engine.db.sql(piece).set("topic", topic).set("limit", PURGE_BATCH).list(conn, _ -> true)).size();
+            total += moved;
+        } while (moved == PURGE_BATCH && !engine.isStopping());
+        return total;
     }
 
     int completeBatches() {

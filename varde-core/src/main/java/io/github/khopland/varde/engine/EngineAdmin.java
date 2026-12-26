@@ -655,7 +655,7 @@ final class EngineAdmin implements VardeAdmin {
             case SUSPENDED -> "It is suspended" + because;
             case TOPIC_PAUSED -> "The topic is paused" + (node != null ? " by " + node : "") + because;
             case NO_NODE -> "No node that runs tasks is running";
-            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name with @VardeName. If "
+            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name as an alias. If "
                 + "the nodes that have it are told which topics to run, with includeTopics or excludeTopics, none of them runs this one";
             case SCHEDULED -> number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
                 : "It is due at " + at;
@@ -771,6 +771,10 @@ final class EngineAdmin implements VardeAdmin {
         TopicStore.Stored topic = engine.topicStore.lock(conn, name);
         if (topic == null) {
             return null;
+        }
+        if (!topic.storedName().equals(name)) {
+            throw new TopicInUseException("'" + name + "' is an old name of the topic '" + topic.storedName()
+                + "'; delete it by that one");
         }
         record InUse(boolean queued, boolean batches, boolean hasSchedules, boolean hasBuckets, @Nullable String handledBy) {}
         InUse use = db.sql(IN_USE).set("topic", topic.id())

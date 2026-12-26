@@ -1,7 +1,10 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
+
+import io.github.khopland.varde.extension.SpecResolver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -52,6 +55,7 @@ import org.jspecify.annotations.Nullable;
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
  *   <li>{@code healthPolicy}: optional local SLA thresholds (maximum failure rate and/or maximum ready-task
  *       idle time) checked by {@link Varde#health()}. Not stored in {@code varde.topic}.</li>
+ *   <li>{@code aliases}: names that the topic had before, see {@link Builder#aliases(String...)}.</li>
  * </ul>
  */
 public record TopicOptions(
@@ -72,7 +76,8 @@ public record TopicOptions(
     LaneBlocking laneBlocking,
     @Nullable Integer maxConcurrencyPerKey,
     @Nullable Duration executionTimeout,
-    @Nullable Integer clusterConcurrency
+    @Nullable Integer clusterConcurrency,
+    List<String> aliases
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -99,6 +104,8 @@ public record TopicOptions(
         if (clusterConcurrency != null) {
             Checks.atLeast(1, clusterConcurrency, "clusterConcurrency");
         }
+        aliases = List.copyOf(aliases);
+        aliases.forEach(alias -> SpecResolver.requireName(alias, "an alias"));
         Checks.atLeast(0, settingsVersion, "settingsVersion");
         Checks.positive(pollInterval, "pollInterval");
         Checks.positive(batchDeadline, "batchDeadline");
@@ -141,7 +148,8 @@ public record TopicOptions(
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
             .executionTimeout(executionTimeout)
-            .clusterConcurrency(clusterConcurrency);
+            .clusterConcurrency(clusterConcurrency)
+            .aliases(aliases);
     }
 
     public static final class Builder {
@@ -163,6 +171,7 @@ public record TopicOptions(
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
         private @Nullable Integer clusterConcurrency;
+        private List<String> aliases = List.of();
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -319,10 +328,28 @@ public record TopicOptions(
             return this;
         }
 
+        /**
+         * Names that the topic had before. When a node with this starts, it renames the topic that has such a name, so that
+         * everything in it stays: tasks that wait or run, dead letters, history, and whether it is paused. Pushes to the old name
+         * still get to it, also from other applications.
+         *
+         * <p>If there already is a topic with the new name as well, the tasks of the old one move there once no running node handles
+         * it any more. Keep an alias for as long as something may use it, and give the old name to no other topic.
+         */
+        public Builder aliases(String... aliases) {
+            return aliases(List.of(aliases));
+        }
+
+        /** Like {@link #aliases(String...)}. */
+        public Builder aliases(List<String> aliases) {
+            this.aliases = List.copyOf(aliases);
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
-                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout, clusterConcurrency);
+                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout, clusterConcurrency, aliases);
         }
     }
 }

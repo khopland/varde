@@ -250,7 +250,7 @@ final class EngineDiagnosis {
             case TOPIC_PAUSED -> new Finding(Problem.TOPIC_PAUSED, waits + ". " + because,
                 "Resume the topic when what it was paused for is over.", topic.topic, null, reason != null ? reason.at() : null);
             case NO_HANDLER -> new Finding(Problem.NO_HANDLER, waits + ". Nodes are running, but none of them runs it",
-                "If the handler was renamed, give it the topic's name with @VardeName(\"" + topic.topic + "\"). If the nodes that have "
+                "If the handler was renamed, give it the old name with options.aliases(\"" + topic.topic + "\"). If the nodes that have "
                 + "the handler are told which topics to run (varde.worker.include-topics and exclude-topics), let one of them run it. "
                 + "Otherwise start a node that has the handler, or delete the topic if nobody needs it any more. ClusterAdmin.nodes() "
                 + "lists which topics each node runs.", topic.topic, null, topic.since);

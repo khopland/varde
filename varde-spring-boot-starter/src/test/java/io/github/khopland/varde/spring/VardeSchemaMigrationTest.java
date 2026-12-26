@@ -45,7 +45,7 @@ class VardeSchemaMigrationTest {
             "V003__varde_feed.sql",
             "V004__varde_workflow.sql",
             "V005__varde_resilience.sql",
-            "V006__varde_topic_concurrency.sql");
+            "V006__varde_topics.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply

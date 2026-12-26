@@ -68,7 +68,7 @@ class SchemaCompatibilityTest {
     void saysWhichScriptsHaveNotRun() throws SQLException {
         try (Varde varde = varde(false)) {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
-                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql, V006__varde_topic_concurrency.sql.");
+                assertThat(e.problem()).isEqualTo("The schema \"varde\" lacks V001__varde_schema.sql, V006__varde_topics.sql.");
                 assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
             });
 

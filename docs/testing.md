@@ -68,7 +68,7 @@ class OrderFlowTest {
 - **Embedded Postgres** is used when the test has no `DataSource`, `@ServiceConnection` or `spring.datasource.url`. Turn
   it off with `embeddedPostgres = false`.
 - **Faster defaults** apply (`varde.heartbeat-interval=200ms`, `varde.node-lease=2s`). They override `application.yml`,
-  and test properties override them.
+  and test properties override them. In a [debugger](#breakpoints), the lease is an hour.
 - **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
   topics, so tests share one Spring context. It also deletes workflow runs, feed positions and history (feeds then
   start again from their configured state). It does not touch your own tables. Turn it
@@ -128,6 +128,11 @@ assertThat(task)
     .stagedPush(ShipmentsHandler.class, "order-42", expectedShipment)
     .registeredCommitHooks(1);
 ```
+
+## Breakpoints
+
+You can stop at a [breakpoint](tasks.md#breakpoints) in a handler without losing the task, when your IDE runs the test in debug
+mode. The time still counts against the timeout of a `drain`, so give it a longer one if the pause makes the test fail.
 
 ## Idempotency
 

@@ -57,6 +57,7 @@ public final class VardeEngine implements Varde {
     final EngineTx tx;
     final PushPath pushes;
     final NodeLease lease;
+    final KilledNodes killedNodes;
     final DatabaseClock databaseClock = new DatabaseClock();
     final Housekeeper housekeeper;
     final IdlePoll idlePoll;
@@ -88,6 +89,7 @@ public final class VardeEngine implements Varde {
         this.tx = new EngineTx(this);
         this.pushes = new PushPath(this);
         this.lease = new NodeLease(this);
+        this.killedNodes = new KilledNodes(this);
         this.housekeeper = new Housekeeper(this);
         this.idlePoll = new IdlePoll(this);
         this.testHooks = new EngineTestHooks(this);

@@ -43,6 +43,11 @@ public class VardeProperties {
     private @Nullable String listenUrl;
     private Duration heartbeatInterval = Duration.ofSeconds(5);
     private Duration nodeLease = Duration.ofSeconds(30);
+    /**
+     * Whether to use timings that let a handler wait at a breakpoint. By default they are used if a debugger started this JVM
+     * or it waited for one, and with Spring Boot DevTools also if one can connect.
+     */
+    private @Nullable Boolean debugging;
     private Duration nodeRetention = Duration.ofDays(7);
     /** How long finished (completed or cancelled) batches are kept. */
     private Duration batchRetention = Duration.ofDays(30);
@@ -62,6 +67,14 @@ public class VardeProperties {
     private final DevTools devtools = new DevTools();
     private final TopicOverride defaults = new TopicOverride();
     private final Map<String, TopicOverride> topics = new LinkedHashMap<>();
+
+    public @Nullable Boolean getDebugging() {
+        return debugging;
+    }
+
+    public void setDebugging(@Nullable Boolean debugging) {
+        this.debugging = debugging;
+    }
 
     public boolean isDedicatedHeartbeatPool() {
         return dedicatedHeartbeatPool;

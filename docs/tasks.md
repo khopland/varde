@@ -427,6 +427,26 @@ If the database is out of reach when a handler finishes, the node keeps the resu
 It gives up when it loses its lease, or after `nodeLease` (30 seconds), and then the task runs again. `task.onCommit` hooks may
 be called more than once meanwhile, but their writes are committed once.
 
+### Breakpoints
+
+A breakpoint usually stops every thread, so the heartbeats too. With the usual lease, the node would lose the task that you are
+looking at: its handler is interrupted when you go on, and the task starts over. So a node that is being debugged keeps its tasks
+for an hour without a heartbeat, and its handlers have a `batchDeadline` of a day, as workflows have an `activationDeadline`. It
+logs a line that says so. A `nodeLease`, a deadline, an `executionTimeout` or the timeout of a workflow step that you have set
+yourself still applies.
+
+- **It counts as being debugged** if a debugger started the JVM, as an IDE does, or if the JVM waited for one (`suspend=y`). With
+  Spring Boot DevTools, an open debug port is enough. In production it isn't: a node that crashed there would hold its tasks for
+  the whole hour.
+- **If you stop the program at a breakpoint**, its lease is still there. The next node that starts on the same machine and in the
+  same database ends it, and the task runs again at once. It finds the node through a note in the temporary directory. Until
+  then, or if you don't start one, the task waits for the lease to run out.
+- **Other nodes** don't take the task over while you are looking at it. They go on with the rest. With `clusterConcurrency`, a
+  program that was killed keeps its share of the limit until its lease ends.
+
+`varde.debugging`, or `Varde.Builder.debugging(...)`, turns this off with `false`, and on with `true` for a JVM that isn't
+recognized.
+
 ## Options
 
 | Option | Default | Meaning |

@@ -20,7 +20,8 @@ What you can rely on, what you can't, and how each promise is checked.
 A handler runs again after a failure that you let Varde retry. It can also run again without having failed:
 
 - its node crashed, or was killed, before the task's outcome was committed
-- its node could not reach the database, or stood still, for longer than `varde.node-lease`, so that another node took over
+- its node could not reach the database, or stood still, for longer than `varde.node-lease`, so that another node took over.
+  A [breakpoint](tasks.md#breakpoints) stops a node as well, which Varde allows for
 - a shutdown took longer than `varde.shutdown-drain-timeout`, and the handler was interrupted
 - Postgres crashed within a fraction of a second after a claim ([what is flushed](tasks.md#options))
 

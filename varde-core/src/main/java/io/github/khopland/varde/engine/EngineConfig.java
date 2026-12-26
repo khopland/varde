@@ -36,6 +36,7 @@ public record EngineConfig(
     Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides,
     Duration heartbeatInterval,
     Duration nodeLease,
+    boolean debugging,
     Duration nodeRetention,
     Duration batchRetention,
     Duration adminHistoryRetention,

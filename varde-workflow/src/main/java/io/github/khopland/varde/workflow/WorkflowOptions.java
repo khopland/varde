@@ -4,6 +4,7 @@ import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.RetryPolicy;
 import java.time.Duration;
 import org.jetbrains.annotations.ApiStatus.Experimental;
+import org.jspecify.annotations.Nullable;
 
 /**
  * How the runs of a workflow are executed and kept.
@@ -51,7 +52,7 @@ public record WorkflowOptions(
         private KeyUniqueness keyUniqueness = KeyUniqueness.FOREVER;
         private Duration retention = Duration.ofDays(30);
         private int version = 1;
-        private Duration activationDeadline = Duration.ofMinutes(10);
+        private @Nullable Duration activationDeadline;
         private RetryPolicy retryPolicy = RetryPolicy.standard();
 
         private Builder() {}
@@ -91,6 +92,10 @@ public record WorkflowOptions(
             return this;
         }
 
+        boolean hasActivationDeadline() {
+            return activationDeadline != null;
+        }
+
         /** The policy so far, to change a part of it. */
         public RetryPolicy retryPolicy() {
             return retryPolicy;
@@ -103,7 +108,7 @@ public record WorkflowOptions(
 
         public WorkflowOptions build() {
             return new WorkflowOptions(concurrency, batchSize, stepConcurrency, keyUniqueness, retention, version,
-                activationDeadline, retryPolicy);
+                activationDeadline != null ? activationDeadline : Duration.ofMinutes(10), retryPolicy);
         }
     }
 }

@@ -14,6 +14,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.engine.Debugger;
 import io.github.khopland.varde.engine.SqlSchema;
 import io.github.khopland.varde.engine.EngineConfig;
 import io.github.khopland.varde.engine.PropagatedHeaders;
@@ -361,7 +362,8 @@ public interface Varde extends AutoCloseable {
         private Consumer<TopicOptions.Builder> defaultTopicOptions = _ -> {};
         private final Map<String, List<UnaryOperator<TopicOptions>>> topicOverrides = new LinkedHashMap<>();
         private Duration heartbeatInterval = Duration.ofSeconds(5);
-        private Duration nodeLease = Duration.ofSeconds(30);
+        private @Nullable Duration nodeLease;
+        private @Nullable Boolean debugging;
         private Duration nodeRetention = Duration.ofDays(7);
         private Duration batchRetention = Duration.ofDays(30);
         private Duration adminHistoryRetention = Duration.ofDays(30);
@@ -551,8 +553,21 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** How long until other nodes take over the tasks of a node that is silent. Default 30 seconds. */
         public Builder nodeLease(Duration nodeLease) {
             this.nodeLease = Checks.positive(nodeLease, "nodeLease");
+            return this;
+        }
+
+        /**
+         * Whether this JVM is being debugged. A breakpoint also stops the heartbeats, so by default the node then has a lease of
+         * an hour, and handlers a {@linkplain TopicOptions#batchDeadline() batch deadline} of a day. What you set yourself stays.
+         *
+         * <p>Unless you say, it is so if the JVM was started by a debugger or waited for one, as from an IDE. A JVM that merely
+         * has a debug port open does not count: if it crashed, its tasks would wait for the whole hour.
+         */
+        public Builder debugging(boolean debugging) {
+            this.debugging = debugging;
             return this;
         }
 
@@ -793,7 +808,9 @@ public interface Varde extends AutoCloseable {
         }
 
         public Varde build() {
-            if (nodeLease.compareTo(heartbeatInterval.multipliedBy(2)) < 0) {
+            boolean debugged = debugging != null ? debugging : Debugger.startedThisJvm();
+            Duration lease = nodeLease != null ? nodeLease : debugged ? Debugger.NODE_LEASE : Duration.ofSeconds(30);
+            if (lease.compareTo(heartbeatInterval.multipliedBy(2)) < 0) {
                 throw new IllegalArgumentException("nodeLease must be at least 2x heartbeatInterval");
             }
 
@@ -824,7 +841,8 @@ public interface Varde extends AutoCloseable {
                 defaultTopicOptions,
                 topicOverrides,
                 heartbeatInterval,
-                nodeLease,
+                lease,
+                debugged,
                 nodeRetention,
                 batchRetention,
                 adminHistoryRetention,

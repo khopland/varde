@@ -3,12 +3,19 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** A registered workflow. */
-record WorkflowDefinition<I, O>(WorkflowDescriptor<I, O> descriptor, WorkflowOptions options, Workflow<I, O> workflow) {
+/**
+ * A registered workflow.
+ *
+ * @param ownDeadline whether the application has set the activation deadline
+ */
+record WorkflowDefinition<I, O>(
+    WorkflowDescriptor<I, O> descriptor, WorkflowOptions options, Workflow<I, O> workflow, boolean ownDeadline
+) {
 
     static <I, O> WorkflowDefinition<I, O> of(
         WorkflowHandler<I, O> handler, Consumer<WorkflowOptions.Builder> defaults,
@@ -24,7 +31,7 @@ record WorkflowDefinition<I, O>(WorkflowDescriptor<I, O> descriptor, WorkflowOpt
             workflow.configure(options);
         }
         overrides.getOrDefault(descriptor.name(), _ -> {}).accept(options);
-        return new WorkflowDefinition<>(descriptor, options.build(), workflow);
+        return new WorkflowDefinition<>(descriptor, options.build(), workflow, options.hasActivationDeadline());
     }
 
     String name() {
@@ -36,12 +43,12 @@ record WorkflowDefinition<I, O>(WorkflowDescriptor<I, O> descriptor, WorkflowOpt
         return "workflow." + workflow;
     }
 
-    TopicOptions topicOptions() {
+    TopicOptions topicOptions(InternalTopicRegistrar registrar) {
         return TopicOptions.builder()
             .ordering(Ordering.SINGULAR)
             .concurrency(options.concurrency())
             .batchSize(options.batchSize())
-            .batchDeadline(options.activationDeadline())
+            .batchDeadline(ownDeadline ? options.activationDeadline() : registrar.defaultDeadline(options.activationDeadline()))
             .retryPolicy(RetryPolicy.standard().forever())
             .build();
     }

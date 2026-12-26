@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.workflow.Journal.Entry;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +29,27 @@ class ActivationTest {
     private final CompletableFuture<Boolean> working = new CompletableFuture<>();
     private final CompletableFuture<Boolean> firstSave = new CompletableFuture<>();
     private final CompletableFuture<Thread> otherBranch = new CompletableFuture<>();
+
+    @Test
+    void aDebuggerMakesOnlyADeadlineLongerThatNobodyHasSet() {
+        InternalTopicRegistrar debugged = new InternalTopicRegistrar() {
+            @Override
+            public void register(InternalTopic<?> topic) {}
+
+            @Override
+            public Duration defaultDeadline(Duration usual) {
+                assertThat(usual).isEqualTo(Duration.ofMinutes(10));
+                return Duration.ofDays(1);
+            }
+        };
+        Workflow<String, String> workflow = Workflow.forSpec(Splitting.class).returns((_, _) -> "done");
+        assertThat(WorkflowDefinition.of(workflow, _ -> {}, Map.of()).topicOptions(debugged).batchDeadline())
+            .isEqualTo(Duration.ofDays(1));
+        assertThat(WorkflowDefinition.of(workflow, _ -> {}, Map.of()).topicOptions(_ -> {}).batchDeadline())
+            .isEqualTo(Duration.ofMinutes(10));
+        assertThat(WorkflowDefinition.of(workflow, o -> o.activationDeadline(Duration.ofMinutes(10)), Map.of())
+            .topicOptions(debugged).batchDeadline()).isEqualTo(Duration.ofMinutes(10));
+    }
 
     /** The branch that waits to save must also save what the other one has failed to: its entries say that the child exists. */
     @Test

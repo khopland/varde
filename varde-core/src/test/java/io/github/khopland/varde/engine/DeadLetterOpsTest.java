@@ -33,6 +33,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -138,7 +139,7 @@ class DeadLetterOpsTest {
             fail.set(false);
 
             // Page 1: 4 tasks at 2/sec (burst 2 -> 1s per tick: tasks 0,1 at T0; tasks 2,3 at T0+1s; nextRunAt = T0+2s)
-            Instant startAt = Instant.now().plusSeconds(60);
+            Instant startAt = Instant.now().truncatedTo(ChronoUnit.MICROS).plusSeconds(60);
             Selector page1Sel = Selector.builder(OrderTopic.class).limit(4).build();
             ReviveResult page1 = varde.admin().tasks(page1Sel).revive(ReviveOptions.atRate(2.0, 2).withStartAt(startAt));
             assertThat(page1.revived()).isEqualTo(4);

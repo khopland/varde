@@ -1389,7 +1389,8 @@ public final class VardeTester implements AutoCloseable {
                 return info.paused();
             }
         }
-        return false;
+        throw new IllegalArgumentException("There is no topic " + topicName + ", only "
+            + admin.cluster().topics().stream().map(VardeAdmin.TopicInfo::name).sorted().toList());
     }
 
     private boolean anyBusyUnheld(@Nullable String focusedTopic) {

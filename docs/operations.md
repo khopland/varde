@@ -454,7 +454,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | Meter | Watch it for |
 |---|---|
 | `varde.queue.oldest.ready.seconds` | Backlog: how long the oldest ready task has waited |
-| `varde.queue.oldest.failing.seconds`, `varde.queue.failing` | Tasks that keep failing |
+| `varde.queue.oldest.failing.seconds`, `varde.queue.failing` | Tasks that keep failing. Dead letters are in `varde.queue.tasks` with `state=dead_letter` |
 | `varde.queue.tasks` | Queue depth |
 | `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
 | `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |

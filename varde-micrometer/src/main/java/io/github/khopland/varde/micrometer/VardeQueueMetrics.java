@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
  *   <li>{@value #TOPICS}: number of topics observed in the latest snapshot</li>
  *   <li>{@value #TASKS}: tasks per {@code topic} and {@code state} ({@code ready}, {@code active},
  *       {@code scheduled}, {@code suspended}, {@code dead_letter})</li>
- *   <li>{@value #FAILING}: tasks currently failing or dead-lettered per {@code topic}</li>
+ *   <li>{@value #FAILING}: tasks in the queue that have failed, per {@code topic}, without dead letters</li>
  *   <li>{@value #OLDEST_READY_SECONDS}: age in seconds of the oldest ready task (0 when none)</li>
  *   <li>{@value #OLDEST_FAILING_SECONDS}: age in seconds since the oldest failing task first failed (0 when none)</li>
  *   <li>{@value #INDEX_SIZE_BYTES}: size of each {@code run_queue} index, tagged {@code index}</li>

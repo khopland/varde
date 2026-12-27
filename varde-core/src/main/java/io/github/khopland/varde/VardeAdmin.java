@@ -629,7 +629,13 @@ public interface VardeAdmin {
         }
     }
 
-    /** Point-in-time queue counts and SLA ages for one topic. */
+    /**
+     * What one topic's queue looked like at one moment.
+     *
+     * @param failing         tasks in the queue that have failed at least once. Dead letters only count in {@code deadLetter}
+     * @param oldestReadyAt   when the ready task that has waited the longest became due, or null if none is ready
+     * @param oldestFailingAt when the {@code failing} task that has failed the longest did so for the first time, or null
+     */
     record TopicQueueSnapshot(
         String topic,
         long ready,

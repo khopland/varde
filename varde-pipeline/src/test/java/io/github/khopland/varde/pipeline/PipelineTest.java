@@ -358,6 +358,23 @@ class PipelineTest {
     }
 
     @Test
+    void aBatchStepCantDecideTasksOutsideTheBatch() {
+        List<TestTask<Order>> tasks = List.of(task(1, "a", 1), task(2, "b", 1));
+
+        Map<Long, Decision> wrongId = run(steps -> steps
+            .with("lookup", (_, _) -> Map.of(1L, Decision.filtered("known"), 77L, Decision.filtered("unknown")))
+            .build(), tasks);
+        assertThat(wrongId.values()).allSatisfy(d ->
+            assertThat(retryCause(d)).hasMessageContaining("'lookup' returned decisions for tasks that are not in the batch: [77]"));
+
+        Map<Long, Decision> decidedBefore = run(steps -> steps
+            .withEach("first", (task, _) -> task.id() == 1 ? Decision.filtered("early") : Decision.success())
+            .with("all", (_, _) -> Map.of(1L, Decision.filtered("late"), 2L, Decision.filtered("late")))
+            .build(), tasks);
+        assertThat(decidedBefore).containsEntry(1L, Decision.filtered("early")).containsEntry(2L, Decision.filtered("late"));
+    }
+
+    @Test
     void batchStepsAreNotCalledWhenNoTaskIsLeft() {
         AtomicBoolean called = new AtomicBoolean();
         Map<Long, Decision> decisions = run(steps -> steps

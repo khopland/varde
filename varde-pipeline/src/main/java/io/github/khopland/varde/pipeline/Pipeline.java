@@ -536,7 +536,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
         /**
          * Adds a named batch-wide step receiving all still-active tasks. Any active task omitted
          * from the returned map, or mapped to {@link Decision.Success}, continues; any other
-         * decision stops that task. An exception retries every task still active.
+         * decision stops that task. An exception, or an id that is not in the batch, retries every task still active.
          */
         public SELF with(String name, BatchStep<T> step) {
             Objects.requireNonNull(step, "step");
@@ -546,6 +546,7 @@ public final class Pipeline<T> implements BatchHandler<T> {
                     throw new VardeException("Pipeline step '" + name + "' returned null");
                 }
                 // Looks at every entry first, so that a bad map never leaves the batch half decided
+                run.requireOwnTasks(name, out.keySet());
                 for (Task<T> task : run.tasks(slots)) {
                     if (out.containsKey(task.id()) && out.get(task.id()) == null) {
                         throw new VardeException("Pipeline step '" + name + "' returned null for task " + task.id());

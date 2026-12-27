@@ -479,4 +479,11 @@ class VardeTesterTest {
             }
         }
     }
+
+    @Test
+    void drainingATopicThatDoesNotExistFails() {
+        assertThatThrownBy(() -> ext.tester().drain("no-such-topic"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("There is no topic no-such-topic, only [");
+    }
 }

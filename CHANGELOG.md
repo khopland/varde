@@ -17,6 +17,12 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `VardeAdmin.TopicQueueSnapshot.oldestReadyAt` and the meter `varde.queue.oldest.ready.seconds` count from when a
   task became due, and not from when it was pushed. A task that had been delayed for a day looked like a backlog of a day once it
   was due.
+- **Breaking:** `VardeAdmin.TopicQueueSnapshot.failing` and `oldestFailingAt`, and the meters `varde.queue.failing` and
+  `varde.queue.oldest.failing.seconds`, leave out dead letters, which have a count of their own. The alert `VardeTasksKeepFailing` in
+  `monitoring` stayed on for as long as a topic had an old dead letter.
+- **Breaking:** a `BatchHandler`, or a step that a pipeline adds with `with(...)`, that returns a decision for a task that is not in
+  the batch fails the batch. The decision was ignored, so the task that it was meant for counted as done.
+- **Breaking:** `VardeTester.drain` throws if there is no such topic. It returned zeros, as if there was nothing to do.
 - `varde-core`: the advice of some diagnostics named classes and tables that don't exist.
 - `varde-recurring`, `varde-spring-boot-starter`: with Spring, the scheduler starts only when all schedules are registered and
   those without a bean are pruned, so a schedule that the new release lacks doesn't fire once more. While the database is

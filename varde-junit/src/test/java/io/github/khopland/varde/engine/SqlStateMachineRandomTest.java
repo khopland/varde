@@ -1429,7 +1429,7 @@ class SqlStateMachineRandomTest {
                 ps.setTimestamp(2, baseTs);
                 ps.setTimestamp(3, baseTs);
                 dbQueue = rows(ps, rs -> String.join(" ",
-                    "#" + rs.getLong(1), "t" + rs.getShort(2), rs.getString(3), "s" + rs.getInt(4),
+                    "#" + rs.getLong(1), "t" + rs.getInt(2), rs.getString(3), "s" + rs.getInt(4),
                     "c" + rs.getInt(5), "f" + rs.getInt(6), "p" + rs.getInt(7), "n" + nullableLong(rs, 8),
                     rs.getBoolean(9) ? "coalescable" : "-", "d" + rs.getString(10),
                     "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
@@ -1447,7 +1447,7 @@ class SqlStateMachineRandomTest {
             List<String> dbDead;
             try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT task_id, topic_id, identifier, claims, failures, system_meta ->> 'once' FROM varde.task_outcome WHERE outcome = 6 ORDER BY task_id")) {
-                dbDead = rows(ps, rs -> String.join(" ", "#" + rs.getLong(1), "t" + rs.getShort(2), rs.getString(3),
+                dbDead = rows(ps, rs -> String.join(" ", "#" + rs.getLong(1), "t" + rs.getInt(2), rs.getString(3),
                     "c" + rs.getInt(4), "f" + rs.getInt(5), "once " + rs.getString(6)));
             }
             List<String> modelDead = dead.values().stream().map(d -> String.join(" ", "#" + d.id(), "t" + topicIds[d.topic()],
@@ -1457,7 +1457,7 @@ class SqlStateMachineRandomTest {
             List<String> dbOutcomes;
             try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT task_id, outcome, topic_id, identifier FROM varde.task_outcome WHERE outcome BETWEEN 1 AND 5 ORDER BY task_id")) {
-                dbOutcomes = rows(ps, rs -> "#" + rs.getLong(1) + " o" + rs.getShort(2) + " t" + rs.getShort(3) + " " + rs.getString(4));
+                dbOutcomes = rows(ps, rs -> "#" + rs.getLong(1) + " o" + rs.getShort(2) + " t" + rs.getInt(3) + " " + rs.getString(4));
             }
             List<String> modelOutcomes = outcomes.entrySet().stream()
                 .map(e -> "#" + e.getKey() + " o" + e.getValue().code() + " t" + topicIds[e.getValue().topic()] + " " + e.getValue().ident())

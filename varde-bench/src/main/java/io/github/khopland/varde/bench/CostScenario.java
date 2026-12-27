@@ -1,5 +1,8 @@
 package io.github.khopland.varde.bench;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -118,19 +121,20 @@ final class CostScenario {
             if (!probe.checkpoint(notes)) {
                 notes.add("No CHECKPOINT before the run: full-page-image bytes may be higher in the first phase.");
             }
-            // Declared before the pushes, or the drain would also convert tasks that were pushed as FIFO. One at a time, so
-            // that both sides of a comparison give them the same ids: the SINGULAR drain writes 4% less WAL for the topic
-            // with the highest id than for the others.
+            // Declared before the pushes, or the drain would also convert tasks that were pushed as FIFO
             TopicOptions singular = topicOptions(opt, Ordering.SINGULAR);
             List<InternalTopic<byte[]>> declared = List.of(
                 InternalTopic.producerOnly("cost-singular-kept", BYTES, singular.toBuilder().succeededRetentionDays(1).build()),
                 InternalTopic.producerOnly("cost-coalesce", BYTES, singular),
-                InternalTopic.producerOnly("cost-singular", BYTES, singular));
-            for (InternalTopic<byte[]> topic : declared) {
-                try (Varde declaring = producer(db).internalTopic(topic).build()) {
-                    declaring.start();
-                }
+                InternalTopic.producerOnly("cost-singular", BYTES, singular),
+                InternalTopic.producerOnly("cost-fifo", BYTES, topicOptions(opt, Ordering.FIFO)),
+                InternalTopic.producerOnly("cost-retry", BYTES, topicOptions(opt, Ordering.FIFO)));
+            Varde.Builder declaring = producer(db);
+            declared.forEach(declaring::internalTopic);
+            try (Varde varde = declaring.build()) {
+                varde.start();
             }
+            numberTopics(db, declared);
             Varde.Builder builder = producer(db);
             declared.forEach(builder::internalTopic);
             Varde producer = builder.build();
@@ -154,6 +158,24 @@ final class CostScenario {
                     flatten(phases), List.copyOf(phases), List.copyOf(notes));
             } finally {
                 producer.close();
+            }
+        }
+    }
+
+    /**
+     * Gives the topics the same ids in every run, and none that a node can have on a version that counts its nodes from 1.
+     * Postgres leaves out of an UPDATE's WAL record what the old and the new row have in common at the start and the end.
+     * If a claim writes a {@code node_id} that happens to equal the {@code topic_id}, the rows look alike for 16 bytes more,
+     * and a SINGULAR drain seems 4% cheaper than it is.
+     */
+    private static void numberTopics(BenchDb db, List<InternalTopic<byte[]>> topics) throws SQLException {
+        try (Connection connection = db.raw().getConnection();
+             PreparedStatement update = connection.prepareStatement("UPDATE varde.topic SET id = ? WHERE name = ?")) {
+            int id = 100;
+            for (InternalTopic<byte[]> topic : topics) {
+                update.setInt(1, ++id);
+                update.setString(2, topic.name());
+                update.executeUpdate();
             }
         }
     }

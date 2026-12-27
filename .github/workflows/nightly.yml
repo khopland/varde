@@ -118,6 +118,7 @@ jobs:
             lab.txt
             ${{ runner.temp }}/lab/*.log
             ${{ runner.temp }}/lab/*-finished.txt
+            ${{ runner.temp }}/lab/*-threads.txt
           retention-days: 14
 
   # Makes an image of examples/shop, and uses it. Metadata that is missing in a module or the starter shows nowhere else

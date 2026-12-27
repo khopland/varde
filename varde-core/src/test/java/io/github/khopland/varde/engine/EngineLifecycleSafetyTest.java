@@ -438,7 +438,6 @@ class EngineLifecycleSafetyTest {
             handled.incrementAndGet();
             return Decision.success();
         };
-        long before = query("SELECT coalesce(max(id), 0) FROM varde.node");
         Varde varde = builder("life-start")
             .extension(new TopicExtension() {
                 @Override
@@ -465,8 +464,8 @@ class EngineLifecycleSafetyTest {
         assertThat(engine.nodeId()).isEqualTo(-1);
         assertThat(engine.topicIds).isEmpty();
         assertThat(engine.workers).isEmpty();
-        assertThat(query("SELECT count(*) FROM varde.node WHERE id > " + before)).isEqualTo(1);
-        assertThat(query("SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND id > " + before))
+        assertThat(query("SELECT count(*) FROM varde.node WHERE name = 'life-start'")).isEqualTo(1);
+        assertThat(query("SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND name = 'life-start'"))
             .as("the failed attempt's node is not left to expire").isZero();
 
         try {

@@ -420,7 +420,7 @@ With the Spring starter:
 A node logs what it runs once it has started, so a topic that is missing or set up another way is easy to see:
 
 ```
-Varde 0.3.0 is running as node 12 (shop-1) in schema "varde"
+Varde 0.3.0 is running as node 1483920577 (shop-1) in schema "varde"
   mail          FIFO      16 at once       5 attempts        2 dead letters
   stock-levels  SINGULAR  4 batches of 10  1 attempt         paused
   web-hooks     FIFO      2 at once        retries for 12 h

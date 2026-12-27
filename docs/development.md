@@ -149,8 +149,10 @@ java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.F
 
 It prints every fault and how long nodes took to recover, and ends with exit code 1 if anything went wrong. It counts only the
 faults that it saw happen: the node has to say that it got every connection, or what its clock says now. `--faults="clock
-set,pool taken"` breaks only these things. `--dir` keeps the nodes' logs and the database for a closer look. `--other-version=<jars>` puts other versions of the modules first on the
-class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
+set,pool taken"` breaks only these things. `--dir` keeps the nodes' logs and the database for a closer look, and for a node that
+got stuck what its threads did. A test that fails keeps these files, but not the database, in
+`varde-bench/target/surefire-reports/lab`, which CI uploads. `--other-version=<jars>` puts other versions of the modules first on
+the class path of every second node, as during a rolling deploy. `--pooler=pgbouncer` puts that program between the nodes and
 Postgres, in transaction mode. `--standby=async` or `--standby=sync` gives Postgres a standby. Tests do short runs; the nightly
 job does long ones, among them one with PgBouncer, one with each kind of standby and one with the last
 release on every second node.

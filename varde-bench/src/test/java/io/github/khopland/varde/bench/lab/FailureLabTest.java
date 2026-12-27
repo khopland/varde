@@ -12,7 +12,7 @@ class FailureLabTest {
 
     @Test
     void nothingIsLostOrDoneTwiceWhileNodesNetworksAndPostgresFail(@TempDir Path dir) throws Exception {
-        FailureLab.Result result = FailureLab.run("--duration=12s", "--nodes=2", "--dir=" + dir);
+        FailureLab.Result result = LabRun.in(dir, "--duration=12s", "--nodes=2");
 
         assertThat(result.problems()).as(result.report()).isEmpty();
         assertThat(result.faults()).isNotEmpty();
@@ -22,7 +22,7 @@ class FailureLabTest {
     /** The lab counts a fault only if it saw it happen. Each node starts with another one, so they all come. */
     @Test
     void faultsInsideANodeReallyHappen(@TempDir Path dir) throws Exception {
-        FailureLab.Result result = FailureLab.run("--duration=7s", "--nodes=4", "--dir=" + dir,
+        FailureLab.Result result = LabRun.in(dir, "--duration=7s", "--nodes=4",
             "--faults=pool taken,listen cut,listen silent,clock set");
 
         assertThat(result.problems()).as(result.report()).isEmpty();

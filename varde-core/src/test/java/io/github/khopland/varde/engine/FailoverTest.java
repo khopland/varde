@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -191,6 +192,47 @@ class FailoverTest {
                 TestDb.query(slow, "SELECT setval('varde.task_id_seq', " + lost + ", false)");
                 assertThat(push(varde, "mail", "new")).isEqualTo(lost);
                 await(() -> ran.contains("new"));
+            }
+        }
+    }
+
+    /** The registration of a node is gone, and the sequence is back where it was before that. */
+    @Test
+    void aNodeDoesNotGetTheIdOfALostOne() throws Exception {
+        try (Varde one = node("one", "lost-node", 1, false)) {
+            long lost = ((VardeEngine) one).nodeId();
+            TestDb.update(ds, "DELETE FROM varde.node WHERE id = " + lost);
+            TestDb.query(ds, "SELECT setval(pg_get_serial_sequence('varde.node', 'id'), " + lost + ", false)");
+            try (Varde two = node("two", "lost-node", 1, false)) {
+                assertThat(((VardeEngine) two).nodeId()).isNotEqualTo(lost);
+                await(() -> ((VardeEngine) one).nodeId() != lost);
+                await(() -> count("SELECT count(*) FROM varde.node WHERE name IN ('one', 'two') AND stopped_at IS NULL"
+                    + " AND id IN (" + ((VardeEngine) one).nodeId() + ", " + ((VardeEngine) two).nodeId() + ")") == 2);
+            }
+        }
+    }
+
+    /** The topic is gone and another one is made before anyone misses it. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aLostTopicComesBackAndNoOtherGetsItsTasks(boolean pushedFirst) throws Exception {
+        String topic = "lost-topic-" + pushedFirst;
+        String other = "other-topic-" + pushedFirst;
+        try (Varde one = node("one", topic, 1, false)) {
+            int lost = Objects.requireNonNull(((VardeEngine) one).topicIds.get(topic));
+            TestDb.update(ds, "DELETE FROM varde.topic WHERE id = " + lost);
+            TestDb.query(ds, "SELECT setval(pg_get_serial_sequence('varde.topic', 'id'), " + lost + ", false)");
+            try (Varde _ = node("two", other, 1, false)) {
+                if (!pushedFirst) {
+                    await(() -> count("SELECT count(*) FROM varde.topic WHERE name = '" + topic + "'") == 1);
+                }
+                long task = push(one, topic, "succeeds");
+                await(() -> !started.isEmpty());
+                assertThat(started).containsExactly("one succeeds");
+                finish("one succeeds");
+                awaitDone(task);
+                await(() -> count("SELECT count(*) FROM varde.node n JOIN varde.topic t ON t.id = ANY (n.topics) WHERE t.name = '"
+                    + topic + "' AND n.stopped_at IS NULL") == 1);
             }
         }
     }

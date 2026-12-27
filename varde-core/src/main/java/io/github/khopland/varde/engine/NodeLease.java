@@ -7,9 +7,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
 
@@ -27,6 +30,7 @@ final class NodeLease {
     private static final Sql CLOCK = Sql.load("node/clock");
     private static final Sql HELD = Sql.load("node/held");
     private static final Sql STOP = Sql.load("node/stop");
+    private static final Sql TOPICS = Sql.load("node/topics");
 
     /** The most tasks whose progress one heartbeat sends. */
     private static final int MAX_PROGRESS_ENTRIES = 1_000;
@@ -141,13 +145,15 @@ final class NodeLease {
                 return;
             }
             boolean wasFenced = isFenced();
+            List<TopicWorker<?>> workers = List.copyOf(engine.workers.values());
+            Set<Integer> found = new HashSet<>();
             Instant serverNow = engine.tx.<@Nullable Instant>heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
                 try (Db.Results results = engine.db.run(conn, List.of(
                         engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
                             .set("progress", progress(id)),
                         engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
-                        followed()))) {
+                        followed(workers)))) {
                     List<Instant> renewed = results.list(rs -> {
                         engine.databaseClock.told(Db.time(rs, "server_time"), start);
                         return Db.time(rs, "server_started");
@@ -158,7 +164,7 @@ final class NodeLease {
                             task.requestCancel();
                         }
                     }
-                    results.list(this::follow);
+                    found.addAll(results.list(this::follow));
                     return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });
@@ -183,6 +189,7 @@ final class NodeLease {
                 VardeEngine.log.info("Postgres has restarted, or another server has taken over");
             }
             requeueLost();
+            declareLost(workers.stream().filter(worker -> !found.contains(worker.topicId)).toList());
         } catch (Throwable e) { // the timer would not run a heartbeat that throws again
             healthy = false;
             observe(false, start);
@@ -194,12 +201,11 @@ final class NodeLease {
 
     /** Reads what the workers follow, before they start. */
     void followTopics() {
-        engine.tx.heartbeat(conn -> followed().list(conn, this::follow));
+        engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, this::follow));
     }
 
     /** What the database says about the topics that run here, which other nodes and operators may change. */
-    private Db.Call followed() {
-        List<TopicWorker<?>> workers = List.copyOf(engine.workers.values());
+    private Db.Call followed(List<TopicWorker<?>> workers) {
         return engine.db.sql(FOLLOWED).set("node", id).set("topics", workers.stream().map(worker -> worker.topicId).toList())
             .set("limited", workers.stream().filter(worker -> worker.options.clusterConcurrency() != null)
                 .map(worker -> worker.topicId).toList());
@@ -215,6 +221,34 @@ final class NodeLease {
                 rs.getInt("nodes"), rs.getInt("nodes_before"));
         }
         return topic;
+    }
+
+    /**
+     * Declares the topics again that run here but are gone, as after a failover that lost them. Someone who pushed may have done
+     * so already, so they have other ids now.
+     */
+    private void declareLost(List<TopicWorker<?>> homeless) {
+        if (homeless.isEmpty()) {
+            return;
+        }
+        Map<TopicWorker<?>, TopicStore.Stored> declared = new HashMap<>();
+        EngineTx.<@Nullable Void>run(engine.heartbeatDataSource::getConnection, false, new EngineTx.Attempt(), conn -> {
+            // In the same order on every node, as this locks them
+            for (TopicWorker<?> worker : homeless.stream().sorted(Comparator.comparing(worker -> worker.topic)).toList()) {
+                declared.put(worker, engine.topicStore.ensure(conn, worker.topic, worker.options));
+            }
+            engine.db.sql(TOPICS).set("node", id).set("topics", engine.workers.values().stream()
+                .map(worker -> declared.containsKey(worker) ? declared.get(worker).id() : worker.topicId).toList()).update(conn);
+            return null;
+        });
+        declared.forEach((worker, topic) -> {
+            VardeEngine.log.warn("The topic \"{}\" was gone, as after a failover that lost it, and is declared again", worker.topic);
+            engine.workers.remove(worker.topicId, worker);
+            engine.topicIds.put(worker.topic, topic.id());
+            engine.firstNames.put(worker.topic, topic.firstName());
+            engine.workers.put(topic.id(), worker);
+            worker.moveTo(topic.id());
+        });
     }
 
     /**

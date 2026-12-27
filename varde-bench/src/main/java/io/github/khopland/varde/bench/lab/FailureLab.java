@@ -376,6 +376,20 @@ public final class FailureLab {
             return answer == null ? null : Long.valueOf(answer);
         }
 
+        /** Writes down what its threads do, the virtual ones too. */
+        void dumpThreads() throws InterruptedException {
+            try {
+                Process jcmd = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "jcmd").toString(),
+                    Long.toString(process().pid()), "Thread.dump_to_file", "-overwrite", options.dir().resolve(name + "-threads.txt").toString())
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                if (!jcmd.waitFor(20, TimeUnit.SECONDS)) {
+                    jcmd.destroyForcibly();
+                }
+            } catch (IOException e) {
+                say("Could not see what the threads of " + name + " do: " + e);
+            }
+        }
+
         void setClock(long aheadMs) throws IOException {
             clockAheadMs = aheadMs;
             Long off = tell(LabNode.CLOCK + aheadMs);
@@ -534,7 +548,8 @@ public final class FailureLab {
         for (Node node : nodes) {
             while (number(postgres, "SELECT count(*) FROM lab.effect WHERE node = '%s' AND ended_at > '%s'".formatted(node.name, healed)) == 0) {
                 if (System.nanoTime() > end) {
-                    problems.add(node.name + " did nothing for " + SETTLE + " after the last fault; see its log");
+                    node.dumpThreads();
+                    problems.add(node.name + " did nothing for " + SETTLE + " after the last fault; see its log and its threads");
                     break;
                 }
                 Thread.sleep(100);

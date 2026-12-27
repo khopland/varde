@@ -40,8 +40,12 @@ class BatchStatementPlanTest {
             st.execute("ALTER TABLE varde.task_outcome SET (autovacuum_enabled = false)");
             st.execute("ALTER TABLE varde.task_batch SET (autovacuum_enabled = false)");
             st.execute("ANALYZE");
-            int dead = engine.topicStore.ensure(conn, "dead", TopicOptions.builder().build()).id();
-            int kept = engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build()).id();
+            engine.topicStore.ensure(conn, "dead", TopicOptions.builder().build());
+            engine.topicStore.ensure(conn, "kept", TopicOptions.builder().succeededRetentionDays(7).build());
+            // In the order that their tasks come in, which a planner looks at; their own ids are random
+            int dead = 1;
+            int kept = 2;
+            st.execute("UPDATE varde.topic SET id = CASE name WHEN 'dead' THEN " + dead + " ELSE " + kept + " END");
             finish(st, dead, 0, 6, "now()");
             finish(st, kept, ROWS, 1, "now() - interval '30 days'");
             st.execute("INSERT INTO varde.task_batch (created_at, completed_at, state, name)"

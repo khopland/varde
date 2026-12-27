@@ -147,6 +147,9 @@ public final class LabNode {
         config.setConnectionTimeout(2_000);
         config.setValidationTimeout(1_000);
         config.setInitializationFailTimeout(-1);
+        // HikariCP asks the first connection for its isolation level. If Postgres goes away just then, it takes the level to
+        // be -1, and every later connection fails on that until the process restarts.
+        config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
         config.addDataSourceProperty("socketTimeout", 10);
         config.addDataSourceProperty("connectTimeout", 2);
         return new HikariDataSource(config);

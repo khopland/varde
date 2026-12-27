@@ -175,13 +175,13 @@ class VardeResilienceAndLongRunningTest {
 
     @Test
     void purgeExpiredOutcomesDeletesOldRowsFromPlainTable() throws Exception {
-        short topicId;
+        int topicId;
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
             ps.setString(1, SpecResolver.topicName(LongJobTopic.class));
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
-                topicId = rs.getShort(1);
+                topicId = rs.getInt(1);
             }
         }
         try (Connection conn = ext.dataSource().getConnection();
@@ -190,7 +190,7 @@ class VardeResilienceAndLongRunningTest {
                      task_id, created_at, completed_at, topic_id, identifier, outcome, claims, failures, content_type, payload
                  ) VALUES (999999, '2020-01-01 00:00:00+00', '2020-01-01 00:01:00+00', ?, 'old', 2, 1, 0, 'text', '\\x61'::bytea)
                  """)) {
-            ps.setShort(1, topicId);
+            ps.setInt(1, topicId);
             ps.executeUpdate();
         }
 

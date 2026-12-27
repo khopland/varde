@@ -74,7 +74,7 @@ class NodeOutageTest {
             network.before = JdbcProbe.Hook.NONE;
 
             await(varde::isHealthy);
-            assertThat(varde.health().nodeId()).isGreaterThan(lost);
+            assertThat(varde.health().nodeId()).isPositive().isNotEqualTo(lost);
             await(() -> !rejoins.isEmpty()); // the observer hears of it a moment after the node is healthy
             assertThat(rejoins).containsExactly(List.of(lost, varde.health().nodeId()));
             assertThat(count("SELECT cardinality(topics) FROM varde.node WHERE id = " + varde.health().nodeId())).isEqualTo(1);
@@ -265,7 +265,7 @@ class NodeOutageTest {
             varde.start();
             varde.start();
             assertThat(varde.isHealthy()).isTrue();
-            assertThat(varde.health().nodeId()).isGreaterThan(before);
+            assertThat(varde.health().nodeId()).isPositive().isNotEqualTo(before);
             assertThat(count("SELECT count(*) FROM varde.node WHERE stopped_at IS NULL AND name = 'restart'")).isEqualTo(1);
             await(() -> starts.get() == 2);
             stubborn.set(false);

@@ -7,6 +7,11 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
+  ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
+  another topic. New nodes and topics now get random ids: `node 1483920577` rather than `node 12`. Existing topics keep theirs.
+  `ClusterAdmin.nodes()` and the dashboard list the newest nodes first, as before. If a topic is lost, the nodes that run it declare
+  it again with their next heartbeat, so nobody has to restart them.
 - **Varde without Spring** got easier, such as in Quarkus. See [other frameworks](docs/configuration.md#other-frameworks), which has a
   `TransactionBinding` for JTA.
   - Every module: the jars bring the GraalVM metadata for what Varde itself needs in a native image. So far, only the Spring starter

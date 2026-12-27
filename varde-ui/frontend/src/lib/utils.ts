@@ -64,9 +64,42 @@ export function formatTimestamp(iso: string | null | undefined): string {
 export function tryFormatJson(raw: string | null | undefined): { formatted: string; isJson: boolean } {
   if (!raw) return { formatted: '', isJson: false };
   try {
-    const parsed = JSON.parse(raw);
-    return { formatted: JSON.stringify(parsed, null, 2), isJson: true };
+    JSON.parse(raw);
+    return { formatted: indentJson(raw), isJson: true };
   } catch {
     return { formatted: raw, isJson: false };
   }
+}
+
+/**
+ * Indents valid JSON and leaves every value as it is written. Parsing it and writing it again would change numbers that
+ * JavaScript can't hold, such as ids over 2^53.
+ */
+function indentJson(json: string): string {
+  let out = '';
+  let depth = 0;
+  const newLine = () => '\n' + '  '.repeat(depth);
+  for (const [token] of json.matchAll(/"(?:[^"\\]|\\.)*"|\{\s*\}|\[\s*\]|[{}[\],:]|[^\s{}[\],:"]+/g)) {
+    if (token === '{' || token === '[') {
+      depth++;
+      out += token + newLine();
+    } else if (token === '}' || token === ']') {
+      depth--;
+      out += newLine() + token;
+    } else if (token === ',') {
+      out += token + newLine();
+    } else if (token === ':') {
+      out += ': ';
+    } else {
+      out += token.startsWith('{') ? '{}' : token.startsWith('[') ? '[]' : token;
+    }
+  }
+  return out;
+}
+
+/** A rate as people say it: `25/s`, or `6/min` and `2/h` where the rate per second would be a fraction. */
+export function formatRate(perSecond: number): string {
+  const [rate, unit] =
+    perSecond >= 1 ? [perSecond, 's'] : perSecond * 60 >= 1 ? [perSecond * 60, 'min'] : [perSecond * 3600, 'h'];
+  return `${Number(rate.toPrecision(rate >= 100 ? 6 : 3))}/${unit}`;
 }

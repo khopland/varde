@@ -8,11 +8,15 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
+import io.github.khopland.varde.TopicScope;
 
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.SimpleConnectionHandle;
+import org.springframework.transaction.UnexpectedRollbackException;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 /**
  * Bridges Varde's atomic completion connection into Spring's {@link TransactionSynchronizationManager}
@@ -38,6 +42,11 @@ public final class VardeCommitTransaction {
      * <p>If a Spring transaction is already active on the current thread (for example, when
      * {@link Task#saveCursor(String)} is called inside a {@code @Transactional} method), {@code action}
      * runs directly in that transaction without re-binding.
+     *
+     * <p>The callbacks of the transaction run as in any other, such as those of a {@code @TransactionalEventListener}. By the time
+     * of {@code afterCommit}, the transaction is over, and what they write commits by itself. If a {@code @Transactional}
+     * method that {@code action} calls marks the transaction for rollback, the attempt fails, even if {@code action}
+     * goes on.
      */
     public CommitHook bind(Runnable action) {
         Objects.requireNonNull(action, "action");
@@ -68,14 +77,37 @@ public final class VardeCommitTransaction {
                 initializedSync = true;
             }
             action.run();
+            if (initializedSync && !holder.isRollbackOnly()) {
+                TransactionSynchronizationUtils.triggerBeforeCommit(false);
+            }
+            if (holder.isRollbackOnly()) {
+                throw new UnexpectedRollbackException("Transaction rolled back because it has been marked as rollback-only");
+            }
         } finally {
             if (initializedSync) {
+                TransactionSynchronizationUtils.triggerBeforeCompletion();
+                List<TransactionSynchronization> callbacks = TransactionSynchronizationManager.getSynchronizations();
                 TransactionSynchronizationManager.clearSynchronization();
+                if (!TopicScope.afterCompletion(committed -> completed(callbacks, committed))) {
+                    // Varde doesn't run this hook, so nobody tells how it ended
+                    TransactionSynchronizationUtils.invokeAfterCompletion(callbacks, TransactionSynchronization.STATUS_UNKNOWN);
+                }
             }
             TransactionSynchronizationManager.setActualTransactionActive(false);
             for (DataSource key : boundKeys) {
                 TransactionSynchronizationManager.unbindResourceIfPossible(key);
             }
+        }
+    }
+
+    private static void completed(List<TransactionSynchronization> callbacks, boolean committed) {
+        try {
+            if (committed) {
+                TransactionSynchronizationUtils.invokeAfterCommit(callbacks);
+            }
+        } finally {
+            TransactionSynchronizationUtils.invokeAfterCompletion(callbacks,
+                committed ? TransactionSynchronization.STATUS_COMMITTED : TransactionSynchronization.STATUS_ROLLED_BACK);
         }
     }
 

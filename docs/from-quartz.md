@@ -215,7 +215,7 @@ public void moveReminders() throws SchedulerException {
         }
         JobDataMap data = scheduler.getJobDetail(old.getJobKey()).getJobDataMap();
         if (scheduler.unscheduleJob(key)) {
-            varde.topic(ReminderHandler.class)
+            varde.topic(REMINDER)
                 .draft(key.getName(), new Reminder(data.getString("orderId"), data.getString("email")))
                 .runAt(old.getNextFireTime().toInstant())
                 .dedupKey(key.getName())

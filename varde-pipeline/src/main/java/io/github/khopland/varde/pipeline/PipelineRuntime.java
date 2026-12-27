@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -373,6 +374,16 @@ final class PipelineRuntime {
                     stepScope.onError(t);
                     failUndecided(slots, stepName, t);
                 }
+            }
+        }
+
+        /** A decision under a wrong id would otherwise go unseen. One for a task that an earlier step has decided does no harm. */
+        void requireOwnTasks(String stepName, Set<Long> ids) {
+            Set<Long> unknown = new LinkedHashSet<>(ids);
+            tasks.forEach(task -> unknown.remove(task.id()));
+            if (!unknown.isEmpty()) {
+                throw new VardeException(
+                    "Pipeline step '" + stepName + "' returned decisions for tasks that are not in the batch: " + unknown);
             }
         }
 

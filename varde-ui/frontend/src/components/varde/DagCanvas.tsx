@@ -29,7 +29,7 @@ const BORDER_BY_STATE: Record<string, string> = {
   CANCELED: 'border-l-zinc-400',
 };
 
-function VardeNode({ data, selected }: NodeProps<Node<DagNodeData>>) {
+function VardeNode({ data, selected, sourcePosition, targetPosition }: NodeProps<Node<DagNodeData>>) {
   const key = data.state.toUpperCase();
   const stripe = BORDER_BY_STATE[key] ?? 'border-l-primary';
 
@@ -41,7 +41,7 @@ function VardeNode({ data, selected }: NodeProps<Node<DagNodeData>>) {
         selected && 'ring-2 ring-primary',
       )}
     >
-      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-border !bg-muted-foreground" />
+      <Handle type="target" position={targetPosition ?? Position.Left} className="!h-2 !w-2 !border-border !bg-muted-foreground" />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate font-mono text-xs font-semibold text-foreground">{data.title}</div>
@@ -67,7 +67,7 @@ function VardeNode({ data, selected }: NodeProps<Node<DagNodeData>>) {
         <div className="mt-1.5 truncate font-mono text-[10px] text-muted-foreground">{data.meta}</div>
       ) : null}
 
-      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-border !bg-muted-foreground" />
+      <Handle type="source" position={sourcePosition ?? Position.Right} className="!h-2 !w-2 !border-border !bg-muted-foreground" />
     </div>
   );
 }

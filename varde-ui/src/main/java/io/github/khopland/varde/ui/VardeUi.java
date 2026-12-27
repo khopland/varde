@@ -162,7 +162,7 @@ public final class VardeUi implements AutoCloseable {
             return fail(deadline, 503, "service_unavailable");
         } catch (RuntimeException | IOException e) {
             // Never echo raw SQL or internal error details to HTTP callers
-            log.warn("Varde UI request failed: {}", e.getMessage());
+            log.warn("Varde UI request failed", e);
             return fail(deadline, 500, "internal_error");
         } finally {
             deadline.finish();

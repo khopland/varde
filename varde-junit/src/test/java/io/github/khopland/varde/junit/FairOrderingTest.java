@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 
 import javax.sql.DataSource;
 
@@ -159,6 +160,35 @@ class FairOrderingTest {
             // first claim (4 tasks), not after 5000 heavy ones
             assertThat(handled.indexOf("another")).isLessThan(4);
             assertThat(handled.indexOf("light-other")).isLessThan(4);
+        }
+    }
+
+    /** Tasks with a priority that fill every claim leave the other keys their turn. */
+    @Test
+    void aBacklogWithPriorityDoesNotHoldBackOtherKeysForGood() throws Exception {
+        List<String> handled = new CopyOnWriteArrayList<>();
+        try (Node node = Node.start(true, new TenantTopic() {
+            @Override
+            public void configure(TopicOptions.Builder o) {
+                o.ordering(Ordering.FAIR).concurrency(4).batchSize(4);
+            }
+
+            @Override
+            public Decision handle(Task<String> t) {
+                handled.add(t.payload());
+                if (handled.size() == 40) {
+                    t.push(task("another", "another")); // by now the claims have gone by its place among the keys
+                }
+                return Decision.success();
+            }
+        })) {
+            node.varde().pushAll(IntStream.range(0, 400).mapToObj(i ->
+                TaskDraft.builder(TENANT_TOPIC, "gold-" + i % 2).payload("gold").priority(1).build()).toList());
+
+            node.tester().drain(TENANT_TOPIC, Duration.ofMinutes(1));
+
+            assertThat(handled).hasSize(401);
+            assertThat(handled.indexOf("another")).isLessThan(100);
         }
     }
 

@@ -194,7 +194,7 @@ can be moved with no moment where it exists twice or not at all:
 @Transactional
 public void moveReminders() {
     for (ScheduledExecution<Reminder> old : scheduler.getScheduledExecutionsForTask("payment-reminder", Reminder.class)) {
-        varde.topic(ReminderHandler.class)
+        varde.topic(REMINDER)
             .draft(old.getTaskInstance().getId(), old.getData())
             .runAt(old.getExecutionTime())
             .dedupKey(old.getTaskInstance().getId())

@@ -70,8 +70,6 @@ public interface Varde extends AutoCloseable {
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 
     // -----------------------------------------------------------------------
-    // Typed Handler-Class SPI push & cancel shortcuts (TopicScope-aware)
-    // -----------------------------------------------------------------------
     // Typed TopicRef push & cancel shortcuts (TopicScope-aware)
     // -----------------------------------------------------------------------
 
@@ -560,8 +558,9 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Hands these headers on: from a task to those it pushes, unless a draft sets the header itself. Those with a {@linkplain HeaderKey#withMdcKey key for the MDC} are in the logging
-         * context while the task runs. Can be called several times.
+         * Hands these headers on: from a task to those it pushes, unless a draft sets the header itself. Those with a
+         * {@linkplain HeaderKey#withMdcKey key for the MDC} are in the logging context while the task runs. Can be called
+         * several times.
          */
         public Builder propagateHeaders(HeaderKey<?>... keys) {
             return propagateHeaders(List.of(keys));

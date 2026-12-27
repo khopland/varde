@@ -29,9 +29,9 @@ final VardeExtension ext = VardeExtension.create().configure(b -> b.handler(new 
 
 @Test
 void fulfils() {
-    ext.varde().push(OrdersHandler.class, "order-42", order);
-    ext.tester().drain(OrdersHandler.class);
-    ext.tester().assertSucceeded(OrdersHandler.class, "order-42");
+    ext.varde().push(Topics.ORDERS, "order-42", order);
+    ext.tester().drain(Topics.ORDERS);
+    ext.tester().assertSucceeded(Topics.ORDERS, "order-42");
 }
 ```
 
@@ -53,14 +53,14 @@ class OrderFlowTest {
     @Test
     void committedOrderIsFulfilled() {
         orders.placeOrder("ord-42");
-        varde.assertPushed(OrderFulfillmentHandler.class, 1);
-        varde.drain(OrderFulfillmentHandler.class); // runs until nothing is left to run
+        varde.assertPushed(Topics.FULFILLMENT, 1);
+        varde.drain(Topics.FULFILLMENT); // runs until nothing is left to run
     }
 
     @Test
     void hourlyDigestFires() {
         varde.advanceClock(Duration.ofHours(1)); // also fires recurring schedules that came due
-        varde.drain(OrderDigestHandler.class);
+        varde.drain(Topics.DIGEST);
     }
 }
 ```
@@ -106,11 +106,11 @@ When `org.assertj:assertj-core` is on the test classpath (included by `spring-bo
 import static io.github.khopland.varde.junit.VardeAssertions.assertThat;
 
 assertThat(ext)
-    .topic(OrdersHandler.class)
+    .topic(Topics.ORDERS)
         .wasPushed(2)
         .task("order-42")
             .succeeded()
-            .andPushed(ShipmentsHandler.class, "order-42")
+            .andPushed(Topics.SHIPMENTS, "order-42")
             .lineage().allSucceeded()
         .and()
     .hasNoDeadLetters();
@@ -123,10 +123,10 @@ For pure unit tests without Postgres, `assertThat(testTask)` and `assertThat(dec
 commit hooks, cursors, progress, and all `Decision` variants:
 
 ```java
-var task = TestTask.of(OrdersHandler.class, "order-42", order);
+var task = TestTask.of(Topics.ORDERS, "order-42", order);
 assertThat(handler.handle(task)).isSuccess();
 assertThat(task)
-    .stagedPush(ShipmentsHandler.class, "order-42", expectedShipment)
+    .stagedPush(Topics.SHIPMENTS, "order-42", expectedShipment)
     .registeredCommitHooks(1);
 ```
 
@@ -143,7 +143,7 @@ each of them:
 
 ```java
 tester.assertSurvivesEveryCrash(
-    run -> TaskDraft.of(ChargeHandler.class, "order-" + run, new Charge("order-" + run, 100)),
+    run -> TaskDraft.of(Topics.CHARGES, "order-" + run, new Charge("order-" + run, 100)),
     run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
 ```
 
@@ -190,7 +190,7 @@ Embedded databases and the `DataSource` beans of a `@VardeTest` are seen by them
 `assertIdempotent` is a quicker test of one place, just before the first commit:
 
 ```java
-tester.assertIdempotent(ChargeHandler.class, "order-42", charge,
+tester.assertIdempotent(Topics.CHARGES, "order-42", charge,
     () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
 ```
 
@@ -203,7 +203,7 @@ What a handler writes in `onCommit` happens once by itself; a call to another sy
 ```java
 tester.withChaos(Chaos.random(), () -> {
     orders.place("order-1");
-    tester.drain(ChargeHandler.class);
+    tester.drain(Topics.CHARGES);
     assertThat(payments.chargesFor("order-1")).hasSize(1);
 });
 ```
@@ -212,7 +212,7 @@ tester.withChaos(Chaos.random(), () -> {
 |---|---|
 | `duplicateDeliveries` | Loses the commit of an attempt that is done, so the task runs again |
 | `lostLeases` | Takes the lease from the node, so all that it runs is interrupted and runs again |
-| `lateStarts` | Puts an attempt off for up to 10 seconds of the test's clock. |
+| `lateStarts` | Puts an attempt off for up to 10 seconds of the test's clock |
 | `jdbcErrors` | Lets statements and commits of handlers and `onCommit` hooks fail with a deadlock |
 | `jitter` | Lets them wait a little, in real time |
 
@@ -239,10 +239,10 @@ VardeExtension.create().manualProcessing().configure(...);
 ```
 
 ```java
-varde.push(OrdersHandler.class, "o-1", order);
-assertThat(admin.topic(OrdersHandler.class).stats().ready()).isEqualTo(1);    // nothing can have claimed it
-tester.drain(OrdersHandler.class);                                    // runs this topic only
-assertThat(admin.topic(ShipmentsHandler.class).stats().ready()).isEqualTo(1); // the follow-up is still queued
+varde.push(Topics.ORDERS, "o-1", order);
+assertThat(admin.topic(Topics.ORDERS).stats().ready()).isEqualTo(1);    // nothing can have claimed it
+tester.drain(Topics.ORDERS);                                            // runs this topic only
+assertThat(admin.topic(Topics.SHIPMENTS).stats().ready()).isEqualTo(1); // the follow-up is still queued
 ```
 
 Keep the default for tests of background behaviour itself, such as wake-ups between nodes, and wait for an outcome there

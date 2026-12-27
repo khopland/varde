@@ -152,6 +152,80 @@ describe('finished tasks', () => {
   });
 });
 
+describe('tasks of all topics', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const answer = (bodies: Record<string, unknown>) => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        return new Response(JSON.stringify(bodies[url.split('?')[0]]), { status: 200 });
+      }),
+    );
+    return urls;
+  };
+
+  it('lists the latest dead letters first, whichever topic they are of', async () => {
+    const dead = (taskId: number, deadAt: string) => ({ taskId, identifier: 'x', failures: 1, deadAt, lastError: 'e' });
+    answer({
+      '/api/topics': [
+        { name: 'a', deadLetter: 2 },
+        { name: 'b', deadLetter: 1 },
+      ],
+      '/api/topics/a/dead-letters': [dead(2, '2026-01-01T00:00:02Z'), dead(1, '2026-01-01T00:00:01Z')],
+      '/api/topics/b/dead-letters': [dead(3, '2026-01-01T00:00:03.5Z')],
+    });
+
+    expect((await api.tasks({ state: 'FAILED', limit: 2 })).map((t) => t.id)).toEqual([3, 2]);
+  });
+
+  it('finds an identifier in the topic and state that are chosen', async () => {
+    const task = (taskId: number, topic: string, state: string) => ({
+      taskId, topic, state, identifier: 'x', claims: 0, failures: 0, parentId: null, rootId: null,
+      createdAt: '2026-01-01T00:00:00Z', completedAt: null, lastError: null,
+    });
+    answer({ '/api/tasks/search': [task(1, 'a', 'READY'), task(2, 'a', 'DEAD_LETTER'), task(3, 'b', 'DEAD_LETTER')] });
+
+    expect((await api.tasks({ identifier: 'x' })).map((t) => t.id)).toEqual([1, 2, 3]);
+    expect((await api.tasks({ identifier: 'x', topic: 'a', state: 'FAILED' })).map((t) => t.id)).toEqual([2]);
+  });
+
+  it('limits a bulk action to the identifier that is typed', async () => {
+    const urls = answer({
+      '/api/topics/a/preview': { count: 1, samples: [] },
+      '/api/topics/a/dead-letters/discard': { discarded: 1 },
+      '/api/topics/a/tasks/cancel': { cancelled: 1 },
+    });
+
+    await api.bulkPreview('delete', { topic: 'a', identifier: 'x', limit: 5 });
+    await api.bulkAction('delete', { topic: 'a', identifier: 'x', limit: 5 });
+    await api.bulkAction('cancel', { topic: 'a', identifier: 'x', limit: 5 });
+
+    expect(urls).toEqual([
+      '/api/topics/a/preview?scope=DEAD_LETTER&identifier=x&limit=5',
+      '/api/topics/a/dead-letters/discard?limit=5&identifier=x',
+      '/api/topics/a/tasks/cancel?identifier=x&limit=5',
+    ]);
+  });
+
+  it('adds up the topics for the trend, and takes the longest wait', async () => {
+    const takenAt = '2026-01-01T00:01:00Z';
+    answer({
+      '/api/snapshots': [
+        { topic: 'a', ready: 2, oldestReadyAt: '2026-01-01T00:00:50Z', takenAt },
+        { topic: 'b', ready: 3, oldestReadyAt: '2026-01-01T00:00:00Z', takenAt },
+        { topic: 'c', ready: 0, oldestReadyAt: null, takenAt },
+      ],
+    });
+
+    expect(await api.queueSample()).toEqual({ at: takenAt, ready: 5, oldestReadyAgeMs: 60_000 });
+  });
+});
+
 describe('rateToPermitsPerMs', () => {
   it('preserves integer and fractional rates accurately', () => {
     expect(rateToPermitsPerMs(10)).toEqual({ permits: 10, perMs: 1000 });

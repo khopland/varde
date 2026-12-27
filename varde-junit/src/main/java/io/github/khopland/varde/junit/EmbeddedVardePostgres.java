@@ -31,7 +31,7 @@ public final class EmbeddedVardePostgres {
 
     /** Names the databases of this copy of the class. */
     private static final String PREFIX = "varde_t_" + ProcessHandle.current().pid() + "_"
-        + Long.toString(System.nanoTime(), Character.MAX_RADIX) + "_";
+        + Long.toUnsignedString(System.nanoTime(), Character.MAX_RADIX) + "_";
     private static final AtomicInteger DB_SEQ = new AtomicInteger();
     private static final Set<HikariDataSource> OPEN_POOLS = ConcurrentHashMap.newKeySet();
     private static volatile @Nullable Server server;

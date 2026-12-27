@@ -14,6 +14,10 @@ import java.util.Set;
 @FunctionalInterface
 public interface BatchHandler<T> {
 
+    /**
+     * Returns what to do with the tasks, by {@link Task#id()}. Those that are not in the map have succeeded. If this throws, or
+     * the map has an id that is not in the batch, the whole batch has failed.
+     */
     Map<Long, Decision> handle(List<Task<T>> batch) throws Exception;
 
     /** Optional per-batch contexts contributed by this handler (e.g. a pipeline). */

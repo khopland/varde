@@ -1,11 +1,11 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.TaskTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.Objects;
 import java.util.function.LongSupplier;
-import io.github.khopland.varde.TaskTimeoutException;
 import org.jspecify.annotations.Nullable;
 
 /**

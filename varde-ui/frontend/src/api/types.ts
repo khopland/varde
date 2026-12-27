@@ -30,13 +30,11 @@ export interface Overview {
   topics: TopicStats[];
 }
 
-export interface SnapshotPoint {
-  capturedAt: string;
-  topic: string;
+/** All topics together at one moment. */
+export interface QueueSample {
+  at: string;
   ready: number;
-  running: number;
-  retry: number;
-  failed: number;
+  /** How long the task that has been ready the longest has waited. */
   oldestReadyAgeMs: number;
 }
 
@@ -121,6 +119,8 @@ export interface TaskDetail extends TaskSummary {
   contentType?: string | null;
   /** The payload is too large to show whole, so it cannot be edited here. */
   payloadTruncated?: boolean;
+  /** The payload is not text, so what is shown stands in for it. */
+  payloadBinary?: boolean;
   headers: string | null;
   completedAt: string | null;
 }

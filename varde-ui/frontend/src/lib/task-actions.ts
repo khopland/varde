@@ -26,16 +26,17 @@ export function taskActions(state: TaskState | undefined): TaskActions {
 
 /**
  * Why a dead letter's payload cannot be edited and revived by this user, or null if it can: they must be allowed to change
- * things and to see payloads, and the whole payload must be there to edit.
+ * things and to see payloads, and the whole payload must be there to edit, as text.
  */
 export function editPayloadBlocker(
-  task: Pick<TaskDetail, 'state' | 'payloadTruncated'> | undefined,
+  task: Pick<TaskDetail, 'state' | 'payloadTruncated' | 'payloadBinary'> | undefined,
   capabilities: Pick<Capabilities, 'canMutate' | 'seesPayloads'> | undefined,
 ): string | null {
   if (task?.state !== 'FAILED') return 'Only dead letters can be revived';
   if (!capabilities?.canMutate) return 'You may only look';
   if (!capabilities.seesPayloads) return 'Payloads are not shown to you';
   if (task.payloadTruncated) return 'The payload is too large to edit here';
+  if (task.payloadBinary) return 'The payload is not text';
   return null;
 }
 

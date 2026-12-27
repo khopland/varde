@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.ObjIntConsumer;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
@@ -51,6 +52,7 @@ final class WakeUpBus implements AutoCloseable {
     private final Runnable onListening;
     private final Set<String> pending = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
+    private final ReentrantLock flushing = new ReentrantLock();
     private final PoolInfo.@Nullable Direct direct;
     /** Whether that is not where the pool connects to. */
     private final boolean ownUrl;
@@ -115,16 +117,15 @@ final class WakeUpBus implements AutoCloseable {
 
     void announce(int topicId, boolean gate) {
         wake.accept(gate, topicId);
-        if (closed || !notifies) {
-            return;
+        if (notifies) {
+            pending.add(gate ? "g" + topicId : Integer.toString(topicId));
+            scheduleFlush();
         }
-        pending.add(gate ? "g" + topicId : Integer.toString(topicId));
-        scheduleFlush();
     }
 
     /** One flush at a time: what comes while it waits for the database shares the next one. */
     private void scheduleFlush() {
-        if (!pending.isEmpty() && flushScheduled.compareAndSet(false, true)) {
+        if (!closed && !pending.isEmpty() && flushScheduled.compareAndSet(false, true)) {
             long delay = Math.max(0L, lastFlush + COALESCE_WINDOW.toNanos() - System.nanoTime());
             try {
                 var _ = scheduler.schedule(this::flush, delay, TimeUnit.NANOSECONDS);
@@ -135,10 +136,43 @@ final class WakeUpBus implements AutoCloseable {
     }
 
     private void flush() {
-        lastFlush = System.nanoTime();
+        flushing.lock();
+        try {
+            lastFlush = System.nanoTime();
+            send(dataSource);
+        } finally {
+            flushing.unlock();
+            flushScheduled.set(false);
+        }
+        scheduleFlush();
+    }
+
+    /**
+     * Sends what is left after {@link #close}, such as what the node gave back as it stopped: the flush for it was cut short,
+     * or never ran.
+     */
+    void flushLast(DataSource from) {
+        boolean mine = false;
+        try {
+            mine = flushing.tryLock(1, TimeUnit.SECONDS);
+            pending.remove(ECHO);
+            if (mine && !pending.isEmpty()) {
+                send(from);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (mine) {
+                flushing.unlock();
+            }
+        }
+    }
+
+    private void send(DataSource from) {
+        List<String> tokens = List.copyOf(pending);
         List<String> payloads = new ArrayList<>();
         StringBuilder payload = new StringBuilder();
-        for (String token : List.copyOf(pending)) {
+        for (String token : tokens) {
             pending.remove(token);
             if (payload.length() + token.length() > MAX_PAYLOAD) {
                 payloads.add(payload.toString());
@@ -148,7 +182,7 @@ final class WakeUpBus implements AutoCloseable {
         }
         payloads.add(payload.toString());
         try {
-            EngineTx.<@Nullable Void>run(dataSource::getConnection, true, new EngineTx.Attempt(), conn -> {
+            EngineTx.<@Nullable Void>run(from::getConnection, true, new EngineTx.Attempt(), conn -> {
                 try (PreparedStatement ps = conn.prepareStatement("SELECT pg_notify(?, p) FROM unnest(?::text[]) p WHERE p <> ''")) {
                     ps.setString(1, channel);
                     ps.setArray(2, conn.createArrayOf("text", payloads.toArray()));
@@ -158,10 +192,10 @@ final class WakeUpBus implements AutoCloseable {
             });
         } catch (RuntimeException e) {
             log.debug("NOTIFY failed, other nodes still poll: {}", e.getMessage());
-        } finally {
-            flushScheduled.set(false);
+            if (closed) {
+                pending.addAll(tokens); // for flushLast
+            }
         }
-        scheduleFlush();
     }
 
     private Connection connect() throws SQLException {

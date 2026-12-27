@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
 
@@ -282,11 +283,14 @@ final class Committer<T> {
         List<PushPath.Pushed> pushed = new ArrayList<>();
         Committed committed;
         boolean[] written = new boolean[1];
+        List<Consumer<Boolean>> completions = new ArrayList<>(0);
+        boolean ended = false;
         try {
             // The handler is done, so wait for a database that is gone. With a claim, the caller tries again without it first
             Duration outage = claim == null ? engine.config.nodeLease() : Duration.ZERO;
             committed = engine.tx.retrying(!transactional, () -> {
                 written[0] = false; // here, since an attempt may not even get a connection
+                ended(completions, false);
                 return !engine.mayCommit();
             }, outage, conn -> {
                 Committed result = engine.tasks.commit(conn, decisions, claim, worker.synchronousCommit);
@@ -294,7 +298,7 @@ final class Committer<T> {
                     checkClaims(succeeded, contextHooks, result);
                     pushed.clear();
                     try {
-                        runHooks(conn, succeeded, contextHooks);
+                        runHooks(conn, succeeded, contextHooks, completions);
                         pushed.addAll(pushStaged(conn, succeeded));
                     } catch (Throwable t) {
                         throw OwnFailure.of(t);
@@ -304,6 +308,7 @@ final class Committer<T> {
                 }
                 return result;
             });
+            ended = true;
         } catch (VardeException e) {
             // What the hooks wrote may break a constraint that Postgres only checks at the end
             throw written[0] && TransientSql.isRefused(e.getCause()) ? OwnFailure.of(Objects.requireNonNull(e.getCause())) : e;
@@ -315,10 +320,15 @@ final class Committer<T> {
                 "The test kit simulated a crash before the commit", 0L)).toList(), null, true));
             report(done, Map.of(), start, new VardeException("Completion transaction rolled back"));
             return committed;
+        } finally {
+            if (!ended) {
+                ended(completions, false);
+            }
         }
         Map<Long, Settled> settled = committed.settled();
         succeeded.forEach(task -> task.closeStaged(null));
         pushed.forEach(engine.pushes::announce);
+        ended(completions, true);
         engine.completeBatches(settled.values());
         report(done, settled, start, null);
         if (contexts != null) {
@@ -379,8 +389,18 @@ final class Committer<T> {
         }
     }
 
-    private void runHooks(Connection conn, List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks) throws SQLException {
-        Connection hookConnection = SchemaJdbc.unwrap(conn);
+    private void runHooks(
+        Connection conn, List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks, List<Consumer<Boolean>> completions
+    ) throws SQLException {
+        TopicScope.<@Nullable Void, SQLException>callWithCompletions(completions, () -> {
+            runHooks(SchemaJdbc.unwrap(conn), succeeded, contextHooks);
+            return null;
+        });
+    }
+
+    private void runHooks(
+        Connection hookConnection, List<ActiveTaskHandle<T>> succeeded, List<CommitHook> contextHooks
+    ) throws SQLException {
         for (ActiveTaskHandle<T> task : succeeded) {
             task.beginCommit();
             for (CommitHook hook : task.hooks()) {
@@ -392,6 +412,20 @@ final class Committer<T> {
         }
         for (CommitHook hook : contextHooks) {
             hook.onCommit(hookConnection);
+        }
+    }
+
+    /** Tells what the hooks left behind how their transaction ended, once. */
+    private void ended(List<Consumer<Boolean>> completions, boolean committed) {
+        List<Consumer<Boolean>> actions = List.copyOf(completions);
+        completions.clear();
+        for (Consumer<Boolean> action : actions) {
+            try {
+                action.accept(committed);
+            } catch (Throwable t) {
+                EngineSupport.rethrowFatal(t);
+                VardeEngine.log.warn("What a commit hook on topic {} wanted to do after its transaction failed", worker.topic, t);
+            }
         }
     }
 
@@ -413,12 +447,13 @@ final class Committer<T> {
     void saveCursor(ActiveTaskHandle<T> task, String cursor) {
         CallerTx caller = new CallerTx(engine, null);
         Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
+        List<Consumer<Boolean>> completions = new ArrayList<>(0);
         EngineTx.Work<List<PushPath.Pushed>> work = conn -> {
             if (!engine.tasks.saveCursor(conn, task.row.claim(), cursor, bound.isPresent() || worker.synchronousCommit)) {
                 throw claimLost(task);
             }
             List<ActiveTaskHandle<T>> one = List.of(task);
-            runHooks(conn, one, List.of());
+            runHooks(conn, one, List.of(), completions);
             return pushStaged(conn, one);
         };
         try {
@@ -435,14 +470,20 @@ final class Committer<T> {
                     } else {
                         task.putBack(written);
                     }
+                    ended(completions, committed);
                 });
             } else {
-                List<PushPath.Pushed> pushed = engine.tx.retrying(false, () -> !engine.mayCommit(), work);
+                List<PushPath.Pushed> pushed = engine.tx.retrying(false, () -> {
+                    ended(completions, false);
+                    return !engine.mayCommit();
+                }, work);
                 task.close(task.takeWritten());
                 pushed.forEach(engine.pushes::announce);
+                ended(completions, true);
             }
         } catch (Throwable t) {
             task.notWritten();
+            ended(completions, false);
             throw t;
         }
     }

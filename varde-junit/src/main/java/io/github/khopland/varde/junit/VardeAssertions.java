@@ -17,10 +17,10 @@ import org.jspecify.annotations.Nullable;
  * import static io.github.khopland.varde.junit.VardeAssertions.assertThat;
  *
  * assertThat(ext)
- *     .topic(OrdersHandler.class)
+ *     .topic(ORDERS)
  *         .task("order-42")
  *             .succeeded()
- *             .andPushed(ShipmentsHandler.class, "order-42")
+ *             .andPushed(SHIPMENTS, "order-42")
  *     .and()
  *     .hasNoDeadLetters();
  * }</pre>

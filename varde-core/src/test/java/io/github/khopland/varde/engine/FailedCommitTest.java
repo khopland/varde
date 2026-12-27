@@ -10,6 +10,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.AttemptError;
@@ -20,6 +21,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -116,6 +119,57 @@ class FailedCommitTest {
             }
             assertThat(writes(topic + "bad")).as("what a failed attempt wrote is undone").isZero();
             assertThat(writes(topic + "good")).as("the others of the batch commit").isEqualTo(1);
+        }
+    }
+
+    @Test
+    void codeInAHookHearsHowItsTransactionEnded() throws Exception {
+        List<String> heard = new CopyOnWriteArrayList<>();
+        assertThat(TopicScope.afterCompletion(_ -> {})).as("outside of a hook").isFalse();
+        try (Varde varde = node("hook-ends", 1, task -> {
+            if (task.cursor() == null) {
+                task.onCommit(_ -> TopicScope.afterCompletion(committed -> heard.add("cursor " + committed)));
+                task.saveCursor("half");
+            }
+            task.onCommit(conn -> {
+                insert(conn, "writes", "ends");
+                boolean registered = TopicScope.afterCompletion(committed -> {
+                    heard.add("task " + committed + ", writes " + unchecked(() -> writes("ends")));
+                    throw new IllegalStateException("only logged");
+                });
+                assertThat(registered).isTrue();
+                if (task.failures() == 0) {
+                    throw new IllegalStateException("the first attempt fails");
+                }
+            });
+            return Decision.success();
+        }).build()) {
+            varde.start();
+            push(varde, "hook-ends", "k");
+            TestDb.await(() -> heard.size() == 3);
+            awaitDone(varde, "hook-ends");
+            assertThat(heard).containsExactly("cursor true", "task false, writes 0", "task true, writes 1");
+        }
+    }
+
+    private static <R> R unchecked(Callable<R> code) {
+        try {
+            return code.call();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void aHookThatRegistersAnotherFailsInsteadOfLosingIt() throws Exception {
+        try (Varde varde = node("hook-in-hook", 1, task -> {
+            task.onCommit(_ -> task.onCommit(conn -> insert(conn, "writes", "in-hook")));
+            return Decision.success();
+        }).build()) {
+            varde.start();
+            push(varde, "hook-in-hook", "k");
+            assertThat(awaitDeadLetter(varde, "hook-in-hook").lastError())
+                .contains("task.onCommit can't be called inside a task.onCommit hook");
         }
     }
 

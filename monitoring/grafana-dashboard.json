@@ -790,7 +790,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Time in the handler, average",
-      "description": "How long one attempt runs. Compare it with the topic's claim timeout and with the time a node gets to shut down.",
+      "description": "How long one attempt runs. Compare it with the topic's batchDeadline and with the time a node gets to shut down.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

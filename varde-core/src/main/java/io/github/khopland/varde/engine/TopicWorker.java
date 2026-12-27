@@ -1,6 +1,5 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
@@ -12,6 +11,7 @@ import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;
 import java.time.Duration;
 import java.time.Instant;
@@ -803,6 +803,7 @@ final class TopicWorker<T> {
             try {
                 decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine,
                     () -> batch.handle(Collections.unmodifiableList(tasks))), "handler returned no decisions");
+                requireOwnTasks(decisions, tasks);
             } catch (Throwable t) {
                 engine.observe(() -> scope.onError(t));
                 error = t;
@@ -818,6 +819,15 @@ final class TopicWorker<T> {
                     : decision != null ? returned(task, deadline, decision) : Decision.success());
             }
             tasks.forEach(ActiveTaskHandle::detach);
+        }
+
+        /** A decision under a wrong id would otherwise go unseen, and the task that it was meant for would succeed. */
+        private static void requireOwnTasks(Map<Long, Decision> decisions, List<? extends ActiveTaskHandle<?>> tasks) {
+            Set<Long> unknown = new LinkedHashSet<>(decisions.keySet());
+            tasks.forEach(task -> unknown.remove(task.id()));
+            if (!unknown.isEmpty()) {
+                throw new IllegalStateException("handler returned decisions for tasks that are not in the batch: " + unknown);
+            }
         }
 
         private VardeObserver.Scope openBatchScope(List<ActiveTaskHandle<T>> tasks) {

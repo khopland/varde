@@ -447,6 +447,17 @@ class TaskStoreTest {
         assertThat(rest.cursor()).isEmpty();
     }
 
+    /** Tasks with a priority do not depend on the cursor, so they can fill a claim that passed no key. */
+    @Test
+    void aFullClaimThatPassedNoKeyStartsOver() throws SQLException {
+        int topic = topic(TopicOptions.builder().ordering(Ordering.FAIR));
+        push(topic, prioritized("k"), prioritized("k"), prioritized("k"));
+        TaskStore.Committed full = engine.tasks.commit(conn, List.of(), new TaskStore.Claim(topic, 2, false, node(), 2, "k"), true);
+        assertThat(full.claimed()).hasSize(2);
+        assertThat(full.wrapped()).isTrue();
+        assertThat(full.cursor()).isEmpty();
+    }
+
     /** A node that lost a task and got it back may commit both attempts at once. */
     @ParameterizedTest
     @CsvSource({ "1, 2", "2, 1" })
@@ -498,6 +509,11 @@ class TaskStoreTest {
 
     private static EncodedPush append(String key) {
         return EncodedPush.plain(key, "text", key.getBytes(StandardCharsets.UTF_8), null, null);
+    }
+
+    private static EncodedPush prioritized(String key) {
+        return new EncodedPush(key, "text", null, null, null, Insertion.APPEND, (short) 1, null, null, null, null, null, null, null,
+            false, null, null, false);
     }
 
     private static EncodedPush coalesce(String key) {

@@ -21,7 +21,7 @@ groups:
           severity: warning
         annotations:
           summary: 'A task of {{ $labels.topic }} has been failing for {{ $value | humanizeDuration }}'
-          description: Its error is in the dashboard. On a FIFO or SINGULAR topic it may hold back the tasks behind it.
+          description: Its error is in the dashboard. On a SINGULAR topic it holds back the later tasks of its key.
 
       - alert: VardeDeadLetters
         # The gauge and not the counter: the first increment of a counter that has no samples yet goes unseen

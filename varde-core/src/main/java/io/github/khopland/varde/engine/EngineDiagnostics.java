@@ -83,7 +83,7 @@ final class EngineDiagnostics {
             .location(Diagnostic.Location.Kind.PROPERTY, "varde.topics." + name + ".*")
             .note("This application only pushes to \"" + name + "\" and leaves its options to the node that handles it.")
             .fix("Remove the override on this producer node, or declare options explicitly via registerProducer",
-                "varde.registerProducer(MyTopic.class, options)", "java")
+                "varde.registerProducer(MY_TOPIC, options -> options.maxPayloadBytes(65_536))", "java")
             .doc("docs/configuration.md#topics")
             .build();
     }
@@ -153,10 +153,10 @@ final class EngineDiagnostics {
         return Diagnostic.error("VRD-E401", "no PayloadCodec registered for " + payloadType + " on topic \"" + topic + "\"")
             .location(Diagnostic.Location.Kind.RUNTIME, "topic: " + topic, payloadType)
             .note("Built-in codecs handle String, byte[], and Void; POJOs and records require a JSON or custom codec.")
-            .fix("Add varde-jackson to the classpath for automatic JSON serialization of records and POJOs",
-                "io.github.khopland.varde:varde-jackson", null)
-            .fix("Or register a custom codec on PayloadCodecs.builder()",
-                "PayloadCodecs.builder().register(MyType.class, myCodec).build()", "java")
+            .fix("Give Varde a codec for JSON, with Jackson 3 on the class path (the Spring starter does so if there is a JsonMapper)",
+                "Varde.builder(dataSource).codecs(new JacksonPayloadCodecs(jsonMapper))", "java")
+            .fix("Or write a codec of your own",
+                "Varde.builder(dataSource).codecs(type -> type.type() == MyType.class ? myCodec : null)", "java")
             .doc("docs/tasks.md#topics-and-handlers")
             .build();
     }
@@ -250,7 +250,7 @@ final class EngineDiagnostics {
         String summary, String advice, @Nullable Long pid, boolean needsGrant, @Nullable Instant since
     ) {
         Diagnostic.Builder b = Diagnostic.warning("VRD-W101", "Postgres autovacuum/cleanup is blocked on Varde tables")
-            .location(Diagnostic.Location.Kind.DATABASE, "varde.task")
+            .location(Diagnostic.Location.Kind.DATABASE, "varde.run_queue")
             .summary(summary)
             .since(since);
         if (pid != null) {

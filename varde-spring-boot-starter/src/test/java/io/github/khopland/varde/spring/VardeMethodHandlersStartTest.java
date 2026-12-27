@@ -21,6 +21,8 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -100,14 +102,31 @@ class VardeMethodHandlersStartTest {
                 .hasStackTraceContaining(VardeSetupException.class.getName()));
     }
 
-    private static void run(UnaryOperator<ApplicationContextRunner> setup,
-                            Consumer<AssertableApplicationContext> check) {
+    @Test
+    void anOverdueScheduleThatTheNewReleaseLacksDoesNotFireAnyMore() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            setup.apply(new ApplicationContextRunner()
-                    .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeRecurringAutoConfiguration.class))
-                    .withBean(DataSource.class, db::dataSource)
-                    .withPropertyValues("varde.dedicated-heartbeat-pool=false"))
-                .run(check::accept);
+            run(db, runner -> runner.withBean(Handlers.class), VardeMethodHandlersStartTest::runsBothMethods);
+            JdbcClient jdbc = JdbcClient.create(db.dataSource());
+            jdbc.sql("UPDATE varde.schedule SET next_fire_at = now() - interval '1 hour'").update();
+            run(db, runner -> runner.withPropertyValues("varde.recurring.prune-unregistered=true"),
+                ctx -> assertThat(ctx.getBean(VardeScheduler.class).list()).isEmpty());
+            assertThat(jdbc.sql("SELECT count(*) FROM varde.task_view").query(Long.class).single()).isZero();
         }
+    }
+
+    private static void run(UnaryOperator<ApplicationContextRunner> setup, Consumer<AssertableApplicationContext> check) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            run(db, setup, check);
+        }
+    }
+
+    private static void run(EmbeddedVardePostgres.TestDatabase db, UnaryOperator<ApplicationContextRunner> setup,
+                            Consumer<AssertableApplicationContext> check) {
+        setup.apply(new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeRecurringAutoConfiguration.class))
+                // Not the pool itself, which the first context to end would close
+                .withBean(DataSource.class, () -> new DelegatingDataSource(db.dataSource()))
+                .withPropertyValues("varde.dedicated-heartbeat-pool=false"))
+            .run(check::accept);
     }
 }

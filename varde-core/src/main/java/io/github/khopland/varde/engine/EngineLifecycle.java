@@ -153,6 +153,7 @@ final class EngineLifecycle {
         engine.workers.clear();
         engine.activeTasks.clear();
         engine.topics.clear();
+        engine.pushes.forgetInterceptors();
         engine.topicIds.clear();
         workerTopics = Map.of();
         engine.lease.id = -1;
@@ -304,6 +305,9 @@ final class EngineLifecycle {
         boolean interrupted = Thread.interrupted();
         try {
             engine.lease.stop();
+            if (open != null) {
+                open.flushLast(engine.heartbeatDataSource);
+            }
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -386,6 +390,7 @@ final class EngineLifecycle {
             }
         });
         engine.topics.putAll(resolved);
+        engine.pushes.forgetInterceptors();
         workerTopics = Collections.unmodifiableMap(worked);
     }
 

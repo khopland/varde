@@ -93,6 +93,7 @@ class PushInterceptorTest {
     private static final ThreadLocal<String> TENANT = new ThreadLocal<>();
 
     static final TopicRef<String> PI_PARENT = TopicRef.of("pi-parent", String.class);
+    static final TopicRef<String> PI_EARLY = TopicRef.of("pi-early", String.class);
     static final TopicRef<String> PI_CHILD = TopicRef.of("pi-child", String.class);
     static final TopicRef<String> PI_REJECT = TopicRef.of("pi-reject", String.class);
     static final TopicRef<String> PI_CHILD_REJECT_PARENT = TopicRef.of("pi-child-reject-parent", String.class);
@@ -160,6 +161,33 @@ class PushInterceptorTest {
                     assertThat(c.rootId()).isEqualTo(parentId);
                 });
         }
+    }
+
+    @Test
+    void aPushBeforeTheStartDoesNotHideTheTopicsOptions() {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        TopicExtension extension = new TopicExtension() {
+            @Override
+            public String name() {
+                return "options";
+            }
+
+            @Override
+            public PushInterceptor pushInterceptor(String topic, @Nullable TopicOptions options) {
+                asked.add(options == null ? "no options" : "concurrency " + options.concurrency());
+                return (draft, _) -> draft;
+            }
+        };
+        try (Varde varde = builder("pi-early-node").processingEnabled(false)
+            .extension(extension)
+            .topic(PI_EARLY, options -> options.concurrency(3), _ -> Decision.success())
+            .build()) {
+            varde.push(PI_EARLY, "before", "x");
+            varde.start();
+            varde.push(PI_EARLY, "after", "x");
+            varde.push(PI_EARLY, "after-2", "x");
+        }
+        assertThat(asked).containsExactly("no options", "concurrency 3");
     }
 
     @Test

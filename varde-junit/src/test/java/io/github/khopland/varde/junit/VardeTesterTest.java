@@ -208,6 +208,7 @@ class VardeTesterTest {
         tester.drain(ALWAYS_DEAD_TOPIC);
         // Pause before draining: drainOnly releases its hold on Step2Topic when it returns
         admin.topic(STEP2_TOPIC).pause();
+        admin.topic(STEP1_TOPIC).setConcurrency(3);
         ext.varde().push(TaskDraft.of(STEP1_TOPIC, "s-1", "one"));
         tester.drainOnly(STEP1_TOPIC);
         ext.varde().push(TaskDraft.builder(RETRY_DELAY_TOPIC, "later").payload("x").delay(Duration.ofDays(2)).build());
@@ -224,6 +225,7 @@ class VardeTesterTest {
             assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
         assertThat(admin.cluster().topics()).noneMatch(VardeAdmin.TopicInfo::paused);
+        assertThat(admin.cluster().concurrencies()).isEmpty();
         assertThat(tester.captured()).isEmpty();
         assertThat(ext.clockOffset()).isZero();
 
@@ -476,5 +478,12 @@ class VardeTesterTest {
                 }
             }
         }
+    }
+
+    @Test
+    void drainingATopicThatDoesNotExistFails() {
+        assertThatThrownBy(() -> ext.tester().drain("no-such-topic"))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("There is no topic no-such-topic, only [");
     }
 }

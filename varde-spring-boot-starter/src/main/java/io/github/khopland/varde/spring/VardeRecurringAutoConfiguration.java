@@ -75,11 +75,12 @@ public class VardeRecurringAutoConfiguration {
             Map<String, RecurringSchedule<?>> all = new LinkedHashMap<>();
             schedules.orderedStream().forEach(schedule -> add(all, schedule));
             methodHandlers.ifAvailable(found -> found.schedules().forEach(method -> add(all, schedule(method))));
-            scheduler.start();
             all.values().forEach(scheduler::register);
             if (recurring.isPruneUnregistered()) {
                 scheduler.pruneExcept(all.keySet());
             }
+            // Last, or it may fire what the release before this one registered
+            scheduler.start();
         }, scheduler::close);
     }
 

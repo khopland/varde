@@ -9,10 +9,10 @@ import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.context.annotation.Bean;
 
 /**
- * Registers the Actuator health indicators: {@link VardeHealthIndicator} for the engine, and
+ * Registers the Actuator health indicator, {@link VardeHealthIndicator}.
  *
- * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
- * ahead of the auto-configurations whose beans they need.
+ * <p>The nested class carries no {@code @Configuration}, so component scanning of this package never picks it up
+ * ahead of the auto-configuration whose bean it needs.
  */
 @AutoConfiguration(after = VardeAutoConfiguration.class)
 @ConditionalOnClass(AbstractHealthIndicator.class)

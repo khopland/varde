@@ -67,6 +67,7 @@ class MonitoringFilesTest {
         ext.varde().push(MAIL_HANDLER_TOPIC, "m-1", "hello");
         ext.tester().drain(MAIL_HANDLER_TOPIC);
         observer.onHeartbeat(false, Duration.ofMillis(1));
+        observer.openStepScope(MAIL_HANDLER_TOPIC.name(), "send").close();
 
         MicrometerSchedulerObserver schedulerObserver = new MicrometerSchedulerObserver(registry);
         schedulerObserver.onFired("nightly", "mail", false, 1);

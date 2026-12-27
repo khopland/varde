@@ -20,10 +20,10 @@ import org.jspecify.annotations.Nullable;
  * and nodes, and this interface the rest:
  *
  * <pre>{@code
- * admin.topic(OrderTopic.class).pause("the ERP is down", "kari");
+ * admin.topic(ORDERS).pause("the ERP is down", "kari");
  * admin.tasks(4711).cancel();
  *
- * TaskAdmin refused = admin.tasks(Selector.builder(OrderTopic.class).errorContains("Connection refused").limit(1_000).build());
+ * TaskAdmin refused = admin.tasks(Selector.builder(ORDERS).errorContains("Connection refused").limit(1_000).build());
  * while (refused.revive() > 0) { }
  * }</pre>
  *
@@ -40,8 +40,8 @@ public interface VardeAdmin {
     VardeAdmin withQueryTimeout(Duration timeout);
 
     /**
-     * This API for someone, whose name goes into {@link #history()} with everything they change, and to where a pause, a
-     * discard or a rate limit says who did it, unless that call has another name:
+     * This API for someone, whose name goes into {@link #history()} with everything they change, and to where a pause or a
+     * discard says who did it, unless that call has another name:
      *
      * <pre>{@code
      * admin.by("kari").tasks(4711).cancel();
@@ -629,7 +629,13 @@ public interface VardeAdmin {
         }
     }
 
-    /** Point-in-time queue counts and SLA ages for one topic. */
+    /**
+     * What one topic's queue looked like at one moment.
+     *
+     * @param failing         tasks in the queue that have failed at least once. Dead letters only count in {@code deadLetter}
+     * @param oldestReadyAt   when the ready task that has waited the longest became due, or null if none is ready
+     * @param oldestFailingAt when the {@code failing} task that has failed the longest did so for the first time, or null
+     */
     record TopicQueueSnapshot(
         String topic,
         long ready,

@@ -104,6 +104,11 @@ final class PushPath {
         return interceptAll(PropagatedHeaders.addTo(drafts, engine.config.headers().from(parent)), context);
     }
 
+    /** The options that the interceptors were made for have changed. A push before the start knows none. */
+    void forgetInterceptors() {
+        interceptors.clear();
+    }
+
     private <T> List<TaskDraft<T>> interceptAll(List<TaskDraft<T>> drafts, PushContext context) {
         return engine.config.extensions().isEmpty() ? drafts : drafts.stream().map(d -> intercept(d, context)).toList();
     }

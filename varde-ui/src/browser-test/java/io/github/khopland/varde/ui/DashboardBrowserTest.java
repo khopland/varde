@@ -247,7 +247,7 @@ class DashboardBrowserTest {
         try (Visitor kari = kari()) {
             kari.open("Topics", "charge").button("charge", "Pause").click();
             assertThat(kari.button("charge", "Resume")).isVisible();
-            kari.button("charge", "Rate limit: Unlimited").click();
+            kari.button("charge", "Rate limit: From code").click();
             kari.button("Save limit").click();
             assertThat(kari.main()).containsText("25/s (burst 50)");
             kari.button("charge", "Concurrency: From code").click();

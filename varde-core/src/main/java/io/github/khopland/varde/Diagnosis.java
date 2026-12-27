@@ -68,7 +68,7 @@ public record Diagnosis(Instant at, String node, List<Finding> findings) {
         NO_HANDLER,
         /** A dead letter, a suspended task or one that waits for a retry holds back the other tasks of its key. */
         KEY_BLOCKED,
-        /** Tasks wait for a claim gate, such as a rate limit or an open circuit breaker. */
+        /** Tasks wait for a claim gate, such as a rate limit. */
         GATE,
         /** Many tasks of a topic have failed and wait for another attempt. */
         FAILING,

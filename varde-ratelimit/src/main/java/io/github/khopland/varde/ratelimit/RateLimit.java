@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)) // 100 tasks a second...
  *     .burst(20)                                                 // ...at most 20 at once
- *     .topics(EmailHandler.class)
+ *     .topics(EMAILS)
  *     .build();
  * Varde.builder(dataSource).extension(limit)...
  * }</pre>
@@ -302,8 +302,8 @@ public final class RateLimit implements TopicExtension {
         }
 
         /**
-         * The name in logs, metrics, diagnostics and the admin history (default: {@code rate-limit}). Give each a name
-         * of its own when there are several.
+         * The name in logs, metrics and diagnostics (default: {@code rate-limit}). Give each a name of its own when
+         * there are several.
          */
         public Builder name(String name) {
             if (Objects.requireNonNull(name, "name").isBlank()) {

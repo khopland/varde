@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -164,7 +165,7 @@ public final class VardeScheduler implements AutoCloseable {
                 if (schedule.interval() != null) {
                     ps.setLong(5, schedule.interval().toMillis());
                 } else {
-                    ps.setNull(5, java.sql.Types.BIGINT);
+                    ps.setNull(5, Types.BIGINT);
                 }
                 ps.setString(6, schedule.zone().getId());
                 ps.setString(7, codec.contentType());
@@ -598,6 +599,7 @@ public final class VardeScheduler implements AutoCloseable {
 
     private void runLoop() {
         int contendedPasses = 0;
+        boolean failing = false;
         while (isMine()) {
             // Read the wake epoch BEFORE querying so a register()/resume() racing with this pass cannot be missed.
             long seen = wakeEpoch.get();
@@ -608,6 +610,10 @@ public final class VardeScheduler implements AutoCloseable {
                     continue;
                 }
                 Long untilNext = millisUntilNextFire();
+                if (failing) {
+                    failing = false;
+                    log.info("The recurring scheduler works again");
+                }
                 // Due, yet this pass got nothing: another node has the row locked and is firing it
                 boolean contended = untilNext != null && untilNext <= 0 && pass.due() == 0;
                 contendedPasses = contended ? contendedPasses + 1 : 0;
@@ -619,7 +625,12 @@ public final class VardeScheduler implements AutoCloseable {
                 }
             } catch (Throwable e) {
                 if (isMine()) {
-                    log.warn("Recurring scheduler cycle failed: {}", e.toString());
+                    if (failing) {
+                        log.debug("Recurring scheduler cycle failed again: {}", e.toString());
+                    } else {
+                        failing = true;
+                        log.warn("Recurring scheduler cycle failed, trying again every second: {}", e.toString());
+                    }
                     sleepMs = 1_000L;
                 }
             }

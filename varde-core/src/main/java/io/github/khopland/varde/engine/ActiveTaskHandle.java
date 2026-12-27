@@ -431,6 +431,10 @@ final class ActiveTaskHandle<T> implements Task<T> {
     @Override
     public void onCommit(CommitHook hook) {
         Objects.requireNonNull(hook, "hook");
+        String refusal = TopicScope.stagingRefusal();
+        if (refusal != null) {
+            throw new IllegalStateException("task.onCommit can't be called " + refusal);
+        }
         stage("onCommit", () -> hooks.add(hook));
     }
 

@@ -78,10 +78,6 @@ export function describeAction({ action, tasks }: ActionGroup, forTask = false):
       return 'Resumed the topic';
     case 'DELETE_TOPIC':
       return 'Deleted the topic';
-    case 'SET_RATE_LIMIT':
-      return 'Set the rate limit';
-    case 'CLEAR_RATE_LIMIT':
-      return 'Removed the rate limit';
     case 'SET_CONCURRENCY':
       return 'Set the concurrency';
     case 'CLEAR_CONCURRENCY':

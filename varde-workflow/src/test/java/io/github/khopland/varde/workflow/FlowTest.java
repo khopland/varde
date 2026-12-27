@@ -100,7 +100,7 @@ final class FlowTest {
     // ---- the shape of a workflow ----
 
     /** The workflow that the guide begins with. */
-    private final class OrderFlow implements FlowHandler<Order, Receipt> {
+    private final class OrderFlow implements WorkflowHandler<Order, Receipt> {
         @Override
         public Receipt run(Order order, Flow flow) {
             Customer customer = flow.step("load", () -> {
@@ -700,8 +700,6 @@ final class FlowTest {
             assertThat(Workflow.runner(text((_, flow) -> flow.<String>fork(name, _ -> "").join())).run("k", "x"))
                 .isInstanceOf(RunOutcome.Failed.class);
         }
-        assertThatThrownBy(() -> Workflow.forSpec(Text.class).sleep("s", Duration.ZERO).method((_, _) -> ""))
-            .hasMessageContaining("either steps or a method");
     }
 
     @Test

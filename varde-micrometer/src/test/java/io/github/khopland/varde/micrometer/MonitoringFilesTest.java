@@ -34,7 +34,7 @@ import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowObserver;
 
@@ -105,8 +105,8 @@ class MonitoringFilesTest {
     @VardeName("greet")
     static final class GreetWorkflow implements WorkflowHandler<String, String> {
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps.step("say", String.class, (run, _) -> "hi " + run.input()).returns(String.class);
+        public String run(String input, Flow flow) {
+            return flow.step("say", () -> "hi " + input);
         }
     }
 

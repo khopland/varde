@@ -24,8 +24,6 @@ final class WorkflowStressTest {
 
     interface Parent extends WorkflowSpec<Integer, Integer> {}
 
-    interface MethodParent extends WorkflowSpec<Integer, Integer> {}
-
     interface Child extends WorkflowSpec<Integer, Integer> {}
 
     private static VardeWorkflows workflows() {
@@ -33,23 +31,7 @@ final class WorkflowStressTest {
             .defaultWorkflowOptions(o -> o.concurrency(4)
                 .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(5)).attempts(50)))
             .handlers(
-                Workflow.forSpec(Parent.class)
-                    .transactVoid("count", (conn, run, _) -> {
-                        try (var ps = conn.prepareStatement("INSERT INTO done (id) VALUES (?)")) {
-                            ps.setString(1, run.businessKey());
-                            ps.executeUpdate();
-                        }
-                        fail();
-                    })
-                    .parallel("both",
-                        b -> b.child("call", Child.class, (run, _) -> run.input()),
-                        b -> b.await("go", Go.class, Duration.ofMinutes(5)))
-                    .step("sum", Integer.class, (run, ctx) -> {
-                        fail();
-                        return ctx.require(run, Integer.class) + ctx.require(run, Go.class).value();
-                    })
-                    .returns(Integer.class),
-                Workflow.forSpec(MethodParent.class).method((input, flow) -> {
+                Workflow.forSpec(Parent.class).method((input, flow) -> {
                     flow.transactVoid("count", conn -> {
                         try (var ps = conn.prepareStatement("INSERT INTO done (id) VALUES (?)")) {
                             ps.setString(1, flow.businessKey());
@@ -79,11 +61,10 @@ final class WorkflowStressTest {
                     });
                 }),
                 Workflow.forSpec(Child.class)
-                    .step("work", Integer.class, (run, _) -> {
+                    .method((input, flow) -> flow.step("work", () -> {
                         fail();
-                        return run.input() * 10;
-                    })
-                    .returns(Integer.class))
+                        return input * 10;
+                    })))
             .build();
     }
 
@@ -111,15 +92,6 @@ final class WorkflowStressTest {
 
     @Test
     void everyRunEndsWithTheRightResultAndItsSqlOnce() throws Exception {
-        everyRunEnds(Parent.class);
-    }
-
-    @Test
-    void everyRunOfAMethodEndsWithTheRightResultAndItsSqlOnce() throws Exception {
-        everyRunEnds(MethodParent.class);
-    }
-
-    private void everyRunEnds(Class<? extends WorkflowSpec<Integer, Integer>> workflow) throws Exception {
         try (var conn = ext.dataSource().getConnection(); var st = conn.createStatement()) {
             st.execute("DROP TABLE IF EXISTS done");
             st.execute("CREATE TABLE done (id text NOT NULL)");
@@ -133,7 +105,7 @@ final class WorkflowStressTest {
             node.start();
             List<RunHandle<Integer>> runs = new ArrayList<>();
             for (int i = 0; i < RUNS; i++) {
-                runs.add((i % 2 == 0 ? first : second).start(workflow, "k" + i, i));
+                runs.add((i % 2 == 0 ? first : second).start(Parent.class, "k" + i, i));
             }
             for (int i = 0; i < RUNS; i++) {
                 assertThat((i % 3 == 0 ? first : second).signal(runs.get(i).id(), new Go(1))).isEqualTo(SignalDelivery.DELIVERED);

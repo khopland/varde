@@ -17,9 +17,9 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
 /**
- * What a workflow that is written as a plain method does its work with: see {@link FlowHandler}. A run records what each call
- * gives. When it goes on after a wait, a retry or a crash, the method runs again from the top, and the calls that are
- * recorded give back what they gave the first time without doing anything.
+ * What the method of a workflow does its work with: see {@link WorkflowHandler}. A run records what each call gives. When it
+ * goes on after a wait, a retry or a crash, the method runs again from the top, and the calls that are recorded give back what
+ * they gave the first time without doing anything.
  *
  * <p>So the code between the calls runs again, and must make the same choices. It may use the input and what these calls
  * give, but must not read a clock, a random number, a database or a field that changes: do that in a {@link #step step}.

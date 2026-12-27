@@ -27,11 +27,11 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.workflow.RunHandle;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.VoidWorkflowHandler;
+import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -40,6 +40,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -271,10 +272,10 @@ class MicrometerPolishRegressionTest {
     }
 
     @VardeName("sample-wf")
-    static final class SampleWorkflow implements VoidWorkflowHandler<String> {
+    static final class SampleWorkflow implements WorkflowHandler<String, Void> {
         @Override
-        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
-            return steps.build();
+        public @Nullable Void run(String input, Flow flow) {
+            return null;
         }
     }
 

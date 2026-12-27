@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.FlowHandler;
+import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowSpec;
 
@@ -42,7 +42,7 @@ import org.springframework.aot.hint.annotation.Reflective;
  * called.
  *
  * <p>The options come from {@code varde.workflow.defaults.*} and {@code varde.workflow.workflows.<name>.*}. For options in
- * code, write a {@link FlowHandler} bean.
+ * code, write a {@link WorkflowHandler} bean.
  */
 @Documented
 @Experimental

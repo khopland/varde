@@ -55,11 +55,6 @@ public final class WorkflowAdmin {
         return workflows.definitions().keySet().stream().sorted().toList();
     }
 
-    /** The steps of a workflow that this node has registered. Empty for one that is a plain method. */
-    public Optional<List<StepDescriptor>> stepGraph(String workflowName) {
-        return Optional.ofNullable(workflows.definitions().get(workflowName)).map(known -> known.workflow().stepGraph());
-    }
-
     public Optional<RunInfo> run(UUID runId) {
         return Optional.ofNullable(store().find(runId)).map(Found::info);
     }
@@ -224,12 +219,12 @@ public final class WorkflowAdmin {
     }
 
     /**
-     * The names of the signals that the steps of a workflow wait for, if this node has the workflow. Of one that is a plain
-     * method, those that a run has waited for on this node, also in a {@link #replay}.
+     * The names of the signals that runs of a workflow have waited for on this node, also in a {@link #replay}. Empty if this
+     * node does not have the workflow.
      */
     public Optional<List<String>> signalNames(String workflowName) {
         return Optional.ofNullable(workflows.definitions().get(workflowName))
-            .map(definition -> List.copyOf(definition.workflow().signals().keySet()));
+            .map(definition -> List.copyOf(definition.signals().keySet()));
     }
 
     /**
@@ -247,10 +242,10 @@ public final class WorkflowAdmin {
             return SignalDelivery.NOT_FOUND;
         }
         WorkflowDefinition<?, ?> definition = workflows.definitions().get(run.workflowName());
-        if (definition != null && definition.workflow().method() != null) {
+        if (definition != null) {
             replay(runId); // which gets to what the run waits for
         }
-        Map<String, Class<?>> signals = definition == null ? Map.of() : definition.workflow().signals();
+        Map<String, Class<?>> signals = definition == null ? Map.of() : definition.signals();
         Class<Object> type = (Class<Object>) signals.get(signalName);
         if (type == null) {
             throw new IllegalArgumentException("No step of workflow '" + run.workflowName() + "' waits for signal '" + signalName
@@ -265,7 +260,7 @@ public final class WorkflowAdmin {
         return workflows.signal(runId, type, value, dedupKey == null || dedupKey.isBlank() ? null : dedupKey);
     }
 
-    /** A child has one path in the workflow, but several in the journal. */
+    /** A child has one path in the workflow, but several in the journal: two, and with 0.3 a third. */
     private static String shownPath(Entry entry, Map<String, String> starts) {
         String path = entry.kind() == EventKind.CHILD_DONE ? starts.getOrDefault(entry.path(), entry.path())
             : entry.kind() == EventKind.COMPENSATION ? entry.path().substring(1) : entry.path();
@@ -322,10 +317,8 @@ public final class WorkflowAdmin {
                         || gone.stream().anyMatch(path::startsWith))) {
                     ended.add(in);
                     gone.add(path + "/");
-                } else if (!undone.contains(Journal.stepOf(entry))) {
-                    kept.add(entry);
-                } else if (entry.source() != null) { // its place among the steps must stay
-                    kept.add(entry.with(StepStatus.PENDING, null, null));
+                } else { // the place of what was undone must stay
+                    kept.add(undone.contains(path) ? entry.with(StepStatus.PENDING, null, null) : entry);
                 }
             }
             return kept;
@@ -339,7 +332,7 @@ public final class WorkflowAdmin {
             Set<String> kept = new HashSet<>();
             List<Entry> all = run.journal().entries();
             for (Entry entry : all) {
-                String step = Journal.stepOf(entry);
+                String step = entry.path();
                 if (step.equals(stepPath) || step.startsWith(stepPath + "/") || step.startsWith(stepPath + "[")) {
                     return all.stream().filter(e -> e.isLoose() || kept.contains(e.path())).toList();
                 }
@@ -369,7 +362,7 @@ public final class WorkflowAdmin {
             // The result of a child that failed may have changed since, so the run must ask for it
             Set<String> failed = new HashSet<>();
             Set<String> caught = new HashSet<>(); // by a method, which must get the same again
-            kept.stream().filter(e -> e.kind() == EventKind.CHILD_START && e.source() != null)
+            kept.stream().filter(e -> e.kind() == EventKind.CHILD_START)
                 .forEach(e -> caught.add(Journal.childPath(e.text())));
             kept.removeIf(e -> e.kind() == EventKind.CHILD_DONE && e.status() == StepStatus.FAILED
                 && (Activation.UNCAUGHT.equals(e.ref()) || !caught.contains(e.path())) && failed.add(e.path()));
@@ -429,7 +422,7 @@ public final class WorkflowAdmin {
         @Nullable Instant expiresAt
     ) {}
 
-    /** {@code source} is the line of code that made the step, in a workflow that is a plain method. */
+    /** {@code source} is the line of code that made the step. */
     public record JournalEntry(
         String stepPath, EventKind kind, String name, StepStatus status, @Nullable String valueType,
         @Nullable String contentType, int payloadBytes, int durationMs, Instant createdAt, @Nullable String source

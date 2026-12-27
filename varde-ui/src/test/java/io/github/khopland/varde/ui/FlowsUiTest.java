@@ -10,7 +10,7 @@ import java.net.http.HttpResponse;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.workflow.KeyUniqueness;
 import io.github.khopland.varde.workflow.RunHandle;
@@ -39,11 +39,9 @@ class FlowsUiTest {
         }
 
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps
-                .step("validate", String.class, (run, _) -> "valid:" + run.input())
-                .await("go", Go.class)
-                .returns((run, ctx) -> ctx.probe(run, Go.class).map(Go::value).orElse(""));
+        public String run(String input, Flow flow) {
+            flow.step("validate", () -> "valid:" + input);
+            return flow.await("go", Go.class).value();
         }
     }
 

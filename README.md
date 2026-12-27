@@ -112,7 +112,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Compile-time linter](docs/compiler.md) | `javac` annotation processor catching workflow replay bugs and annotation mistakes (`varde-compiler`) |
 | [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
-| [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers, pipelines and workflows, and `suspend` handlers (`varde-kotlin`) |
+| [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers and pipelines, and `suspend` handlers and steps (`varde-kotlin`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |

@@ -103,7 +103,7 @@ class HandlerHintsTest {
 
         @Bean
         WorkflowHandler<Trip, Ticket> trips() {
-            return Workflow.forSpec(TripFlow.class).returns((_, _) -> new Ticket("1"));
+            return Workflow.forSpec(TripFlow.class).method((_, _) -> new Ticket("1"));
         }
 
         @Bean

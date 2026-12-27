@@ -2,8 +2,8 @@ package io.github.khopland.varde.workflow;
 
 import static java.util.stream.Collectors.joining;
 
-import io.github.khopland.varde.Task;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.engine.Db;
 import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.ExtensionStore;
@@ -315,7 +315,7 @@ final class RunStore {
     }
 
     Write prepare(Save save) {
-        // Another run may have written this one, in a step for several runs, so its own headers go before those of this thread
+        // An operator may write it on a thread with headers of its own, so those of the run go first
         return new Write(save, withHeaders(save.run().headers, () ->
             Stream.concat(save.messages().stream().map(Message::draft), save.pushes().stream()).map(store::prepare).toList()));
     }
@@ -382,7 +382,7 @@ final class RunStore {
         try (Connection connection = dataSource.getConnection()) {
             RunStore joined = join(connection);
             R result = ExtensionJdbc.<R, Exception>inTransactionChecked(connection, conn -> code.run(conn,
-                saves -> joined.saveAll(saves.stream().map(this::prepare).toList())));
+                save -> joined.saveAll(List.of(prepare(save)))));
             joined.committed();
             return result;
         }

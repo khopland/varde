@@ -38,47 +38,45 @@ final class WakeUpTest {
     private final AtomicReference<Runnable> whenClaimed = new AtomicReference<>();
     private final AtomicInteger attempts = new AtomicInteger();
 
-    private static final Workflow.Key<Integer> NUMBER = Workflow.Key.of("number", Integer.class);
-
     private final VardeWorkflows workflows = VardeWorkflows.of(
         Workflow.forSpec(TimeoutFlow.class)
-            .await("go", Go.class, Duration.ofHours(2))
-            .returns((run, ctx) -> ctx.probe(run, Go.class).map(Go::value).orElse("TIMED_OUT")),
+            .method((_, flow) -> flow.await("go", Go.class, Duration.ofHours(2)).value()),
         Workflow.forSpec(RaceFlow.class)
-            .await("go", Go.class).where(Go.class, (run, go) -> {
-                Runnable action = run.businessKey().equals("b") ? whenBLooks.getAndSet(null) : null;
-                if (action != null) {
-                    action.run();
-                }
-                return go != null && go.value().equals("yes");
-            })
-            .returns((run, ctx) -> ctx.require(run, Go.class).value()),
+            .method((_, flow) -> {
+                WaitResult go = flow.awaitAny("go", Wait.signalWhere(Go.class, signal -> {
+                    Runnable action = flow.businessKey().equals("b") ? whenBLooks.getAndSet(null) : null;
+                    if (action != null) {
+                        action.run();
+                    }
+                    return signal.value().equals("yes");
+                }));
+                return go instanceof WaitResult.Signalled signalled ? signalled.payload(Go.class).value() : "";
+            }),
         Workflow.forSpec(CountFlow.class)
-            .forEachParallel("all", (run, _) -> IntStream.range(0, run.input()).boxed().toList(), NUMBER,
-                b -> b.await("go", Go.class))
-            .returns((run, _) -> run.input()),
+            .method((count, flow) -> {
+                flow.forEachParallel("all", IntStream.range(0, count).boxed().toList(), (item, _) -> item.await("go", Go.class));
+                return count;
+            }),
         Workflow.forSpec(WindowFlow.class)
             .configure(o -> o.keyUniqueness(KeyUniqueness.forDuration(Duration.ofHours(1))))
-            .step("s", String.class, (run, _) -> run.input())
-            .returns(String.class),
+            .method((input, flow) -> flow.step("s", () -> input)),
         Workflow.forSpec(FailOnceFlow.class)
-            .doStep("first", (_, _) -> {})
-            .step("fails", String.class, (run, _) -> {
-                if (attempts.incrementAndGet() == 1) {
-                    throw new IllegalStateException("simulated");
-                }
-                return run.input();
-            })
-            .returns(String.class),
+            .method((input, flow) -> {
+                flow.step("first", () -> {});
+                return flow.step("fails", () -> failOnce(input));
+            }),
         Workflow.forSpec(FailAfterSignalFlow.class)
-            .await("go", Go.class)
-            .step("fails", String.class, (run, _) -> {
-                if (attempts.incrementAndGet() == 1) {
-                    throw new IllegalStateException("simulated");
-                }
-                return run.input();
-            })
-            .returns(String.class));
+            .method((input, flow) -> {
+                flow.await("go", Go.class);
+                return flow.step("fails", () -> failOnce(input));
+            }));
+
+    private String failOnce(String input) {
+        if (attempts.incrementAndGet() == 1) {
+            throw new IllegalStateException("simulated");
+        }
+        return input;
+    }
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()

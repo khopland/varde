@@ -36,8 +36,6 @@ final class WorkflowFailureTest {
 
     interface Expiring extends WorkflowSpec<String, String> {}
 
-    interface Recovering extends WorkflowSpec<String, String> {}
-
     interface Slow extends WorkflowSpec<String, String> {}
 
     interface Interrupted extends WorkflowSpec<String, String> {}
@@ -125,133 +123,129 @@ final class WorkflowFailureTest {
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
         .handlers(
             Workflow.forSpec(BadCode.class)
-                .forEachParallel("loop", (run, _) -> {
-                    failFor(run, "items");
-                    return List.of("a");
-                }, String.class, b -> b.doStep("each", (_, _) -> {}))
-                .when("branch", (run, _) -> {
-                    failFor(run, "condition");
-                    return true;
-                }, b -> b.doStep("then", (_, _) -> {}))
-                .sleep("nap", (run, _) -> {
-                    failFor(run, "duration");
-                    return Duration.ZERO;
-                })
-                .child("child", Child.class, (run, _) -> {
-                    failFor(run, "input");
-                    return "x";
-                })
-                .await("go", Go.class).where(Go.class, (run, _) -> {
-                    failFor(run, "filter");
-                    return true;
-                })
-                .returns((run, _) -> {
-                    failFor(run, "output");
+                .method((input, flow) -> {
+                    flow.step("work", () -> failFor(input, "step"));
+                    flow.awaitAny("go", Wait.signalWhere(Go.class, _ -> {
+                        failFor(input, "filter");
+                        return true;
+                    }));
+                    failFor(input, "method");
                     return "fine";
                 }),
             Workflow.forSpec(Expiring.class)
-                .await("go", Go.class, Duration.ofHours(1))
-                    .onTimeout((run, _) -> {
-                        if (run.input().equals("throws")) {
-                            throw new IllegalStateException("cannot expire");
-                        }
-                        return run.input().equals("ends") ? WorkflowDecision.complete("expired") : WorkflowDecision.continueWorkflow();
-                    })
-                .returns((run, ctx) -> ctx.probe(run, Go.class).map(Go::value).orElse("none")),
-            Workflow.forSpec(Recovering.class)
-                .step("fetch", String.class, (_, _) -> {
-                    call("fetch");
-                    throw new IllegalStateException("down");
-                }).onError((_, _, _) -> WorkflowDecision.continueWorkflow())
-                .sleep("nap", Duration.ofMinutes(1))
-                .returns((run, ctx) -> ctx.probe(run, String.class).orElse("without")),
+                .method((_, flow) -> goOr("none", flow, Duration.ofHours(1))),
             Workflow.forSpec(Observed.class)
-                .step("work", String.class, (run, _) -> {
+                .method((input, flow) -> flow.step("work", () -> {
                     call("observed");
-                    return run.input() + "!";
-                })
-                .returns((run, ctx) -> ctx.probe(run, String.class).orElseThrow()),
+                    return input + "!";
+                })),
             Workflow.forSpec(Slow.class)
-                .step("work", String.class, (_, _) -> {
+                .method((_, flow) -> flow.step("work", StepOptions.defaults().timeout(Duration.ofMillis(50)), () -> {
                     new CountDownLatch(1).await();
                     return "never";
-                }).timeout(Duration.ofMillis(50))
-                .returns(String.class),
+                })),
             Workflow.forSpec(Interrupted.class)
-                .step("work", String.class, (run, _) -> {
-                    Runnable action = during.getAndSet(null);
-                    if (action != null) {
-                        action.run();
-                    }
-                    call("work-" + run.businessKey());
-                    return "done";
-                })
-                .doStep("after", (run, _) -> call("after-" + run.businessKey()))
-                .returns(String.class),
+                .method((_, flow) -> {
+                    String done = flow.step("work", () -> {
+                        Runnable action = during.getAndSet(null);
+                        if (action != null) {
+                            action.run();
+                        }
+                        call("work-" + flow.businessKey());
+                        return "done";
+                    });
+                    flow.step("after", () -> call("after-" + flow.businessKey()));
+                    return done;
+                }),
             Workflow.forSpec(Undoing.class)
-                .doStep("book", (_, _) -> log.add("book")).compensate("unbook", (_, _) -> log.add("unbook"))
-                .parallel("both",
-                    b -> b.doStep("left", (_, _) -> log.add("left")).compensate("unleft", (_, _) -> log.add("unleft")),
-                    b -> b.sleep("wait", Duration.ofMinutes(1)))
-                .doStep("ship", (_, _) -> {
-                    if (broken.get() > 0) {
-                        throw new IllegalStateException("no ship");
-                    }
-                    log.add("ship");
-                })
-                .returns((_, _) -> "shipped"),
+                .method((_, flow) -> {
+                    flow.step("book", () -> log.add("book"));
+                    flow.compensate("unbook", () -> log.add("unbook"));
+                    Flow.Fork<Boolean> left = flow.fork("beside", branch -> {
+                        boolean added = branch.step("left", () -> log.add("left"));
+                        branch.compensate("unleft", () -> log.add("unleft"));
+                        return added;
+                    });
+                    flow.sleep("wait", Duration.ofMinutes(1));
+                    left.join();
+                    flow.step("ship", () -> {
+                        if (broken.get() > 0) {
+                            throw new IllegalStateException("no ship");
+                        }
+                        log.add("ship");
+                    });
+                    return "shipped";
+                }),
             Workflow.forSpec(Paying.class)
-                .transactVoid("pay", (conn, run, _) -> {
-                    try (PreparedStatement ps = conn.prepareStatement("INSERT INTO paid (id) VALUES (?)")) {
-                        ps.setString(1, run.businessKey());
-                        ps.executeUpdate();
-                    }
-                    Runnable action = during.getAndSet(null);
-                    if (action != null) {
-                        action.run();
-                    }
-                })
-                .returns((_, _) -> "paid"),
+                .method((_, flow) -> {
+                    flow.transactVoid("pay", conn -> {
+                        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO paid (id) VALUES (?)")) {
+                            ps.setString(1, flow.businessKey());
+                            ps.executeUpdate();
+                        }
+                        Runnable action = during.getAndSet(null);
+                        if (action != null) {
+                            action.run();
+                        }
+                    });
+                    return "paid";
+                }),
             Workflow.forSpec(Checked.class)
-                .transactVoid("insert", (conn, _, _) -> {
-                    call("insert");
-                    try (Statement st = conn.createStatement()) {
-                        st.execute("INSERT INTO checked VALUES (1)");
-                    }
-                }).retry(RetryPolicy.exponential(Duration.ofSeconds(10), Duration.ofMinutes(1)).attempts(3))
-                .returns((_, _) -> "inserted"),
+                .method((_, flow) -> {
+                    flow.transactVoid("insert", THREE_TIMES, conn -> {
+                        call("insert");
+                        try (Statement st = conn.createStatement()) {
+                            st.execute("INSERT INTO checked VALUES (1)");
+                        }
+                    });
+                    return "inserted";
+                }),
             Workflow.forSpec(Parent.class)
-                .child("call", Child.class, ChildOptions.defaults().businessKey("shared"), (run, _) -> run.input())
-                .returns(String.class),
+                .method((input, flow) ->
+                    flow.startChild("call", Child.class, ChildOptions.defaults().businessKey("shared"), input).join()),
             Workflow.forSpec(Twins.class)
-                .startChild("one", Child.class, ChildOptions.defaults().businessKey("twin"), (_, _) -> "first")
-                .startChild("two", Child.class, ChildOptions.defaults().businessKey("twin"), (_, _) -> "second")
-                .awaitChild("result", "two")
-                .returns(String.class),
+                .method((_, flow) -> {
+                    ChildOptions twin = ChildOptions.defaults().businessKey("twin");
+                    flow.startChild("one", Child.class, twin, "first");
+                    return flow.startChild("two", Child.class, twin, "second").join();
+                }),
             Workflow.forSpec(Child.class)
                 .configure(o -> o.keyUniqueness(KeyUniqueness.FOREVER))
-                .await("maybe", Go.class, Duration.ofMillis(1))
-                .step("work", String.class, (run, _) -> {
-                    if (run.input().equals("fails") && broken.get() > 0) {
-                        throw new IllegalStateException("child failed");
-                    }
-                    return "child:" + run.input();
-                })
-                .returns(String.class),
+                .method((input, flow) -> {
+                    goOr("", flow, Duration.ofMillis(1));
+                    return flow.step("work", () -> {
+                        if (input.equals("fails") && broken.get() > 0) {
+                            throw new IllegalStateException("child failed");
+                        }
+                        return "child:" + input;
+                    });
+                }),
             Workflow.forSpec(Flaky.class)
-                .publish(new Stage("TRYING"))
-                .step("work", String.class, (_, _) -> {
-                    if (call("flaky") < 3) {
-                        throw new IllegalStateException("not yet");
-                    }
-                    return "ok";
-                }).retry(RetryPolicy.exponential(Duration.ofSeconds(10), Duration.ofMinutes(1)).attempts(3))
-                .returns(String.class))
+                .method((_, flow) -> {
+                    flow.publish(new Stage("TRYING"));
+                    return flow.step("work", THREE_TIMES, () -> {
+                        if (call("flaky") < 3) {
+                            throw new IllegalStateException("not yet");
+                        }
+                        return "ok";
+                    });
+                }))
         .build();
 
-    private static void failFor(Workflow.Run<String> run, String what) {
-        if (run.input().equals(what)) {
+    private static final StepOptions THREE_TIMES = StepOptions.defaults()
+        .retry(RetryPolicy.exponential(Duration.ofSeconds(10), Duration.ofMinutes(1)).attempts(3));
+
+    private static void failFor(String input, String what) {
+        if (input.equals(what)) {
             throw new IllegalStateException("bad " + what);
+        }
+    }
+
+    private static String goOr(String other, Flow flow, Duration timeout) {
+        try {
+            return flow.await("go", Go.class, timeout).value();
+        } catch (AwaitTimeoutException _) {
+            return other;
         }
     }
 
@@ -269,7 +263,7 @@ final class WorkflowFailureTest {
 
     @Test
     void codeThatThrowsFailsOnlyItsOwnRun() {
-        List<String> inputs = List.of("items", "condition", "duration", "input", "filter", "output", "good");
+        List<String> inputs = List.of("step", "filter", "method", "good");
         List<RunHandle<String>> runs = inputs.stream().map(input -> workflows.start(BadCode.class, input, input)).toList();
         runs.forEach(run -> run.signal(new Go("x")));
         for (RunHandle<String> run : runs) {
@@ -281,23 +275,6 @@ final class WorkflowFailureTest {
                     failed -> assertThat(failed.error().message()).isEqualTo("bad " + run.businessKey()));
             }
         }
-    }
-
-    @Test
-    void aTimeoutHandlerDecidesHowTheRunGoesOn() {
-        assertThat(run(Expiring.class, "a", "ends")).isEqualTo(new RunOutcome.Completed<>("expired"));
-        assertThat(run(Expiring.class, "b", "continues")).isEqualTo(new RunOutcome.Completed<>("none"));
-        RunHandle<String> failed = workflows.start(Expiring.class, "c", "throws");
-        assertThat(tester().runToEnd(failed)).isInstanceOf(RunOutcome.Failed.class);
-        // The handler has not decided, so the wait has no result either
-        assertThat(workflows.admin().details(failed.id()).orElseThrow().journal()).extracting(WorkflowAdmin.JournalEntry::status)
-            .containsExactly(StepStatus.PENDING);
-    }
-
-    @Test
-    void aStepWhoseErrorHandlerContinuesIsNotTriedAgain() {
-        assertThat(run(Recovering.class, "k", "x")).isEqualTo(new RunOutcome.Completed<>("without"));
-        assertThat(calls.get("fetch")).hasValue(1);
     }
 
     @Test

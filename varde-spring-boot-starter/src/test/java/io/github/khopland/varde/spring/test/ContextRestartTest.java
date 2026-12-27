@@ -17,7 +17,7 @@ import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.ui.VardeUiServer;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -54,8 +54,9 @@ class ContextRestartTest {
 
     static class RestartWorkflow implements WorkflowHandler<String, String> {
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps.doStep("run", (_, _) -> RAN.add("workflow")).returns((run, _) -> run.input());
+        public String run(String input, Flow flow) {
+            flow.step("run", () -> RAN.add("workflow"));
+            return input;
         }
     }
 

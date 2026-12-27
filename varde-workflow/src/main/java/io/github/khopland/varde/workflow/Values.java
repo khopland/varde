@@ -81,8 +81,8 @@ final class Values {
         }
         if (value instanceof Collection<?> || value instanceof Map<?, ?> || value instanceof Optional<?>) {
             throw new CheckpointException(what + " is a " + value.getClass().getName() + ", which could not be read"
-                + " back without the type of its elements. Declare it with a key: Workflow.Key.of(\"items\", new"
-                + " TypeRef<List<Item>>() {})");
+                + " back without the type of its elements. Declare it with a TypeRef: new"
+                + " TypeRef<List<Item>>() {}");
         }
         Class<?> type = value instanceof Enum<?> e ? e.getDeclaringClass() : value.getClass();
         Stored stored = encodeExactly(what, value, type);

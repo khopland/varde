@@ -30,8 +30,6 @@ final class WorkflowHeadersTest {
 
     interface Child extends WorkflowSpec<String, String> {}
 
-    interface Bulk extends WorkflowSpec<String, String> {}
-
     @VardeName("headers-start")
     interface StartTopic extends TopicSpec<String> {}
 
@@ -56,16 +54,7 @@ final class WorkflowHeadersTest {
                 varde.get().push(EndTopic.class, "direct", "x");
                 return flow.header(HeaderKey.TENANT_ID).orElse("none");
             });
-        }),
-        Workflow.forSpec(Bulk.class).configure(options -> options.batchSize(10))
-            .stepBatch("bulk", String.class, (runs, _) -> {
-                varde.get().push(EndTopic.class, "bulk-" + runs.size(), "x");
-                Map<UUID, String> tenants = new HashMap<>();
-                runs.forEach(run -> tenants.put(run.id(), run.header(HeaderKey.TENANT_ID).orElseThrow()));
-                return tenants;
-            })
-            .push("own", (run, ctx) -> TaskDraft.of(EndTopic.class, "own-" + ctx.require(run, String.class), "x"))
-            .returns((run, ctx) -> ctx.require(run, String.class)));
+        }));
 
     private final Varde engine = Varde.builder(db.dataSource()).migrateSchema(false).configure(workflows)
         .propagateHeaders(HeaderKey.TENANT_ID, HeaderKey.ACTOR_ID)
@@ -112,22 +101,11 @@ final class WorkflowHeadersTest {
     }
 
     @Test
-    void aBatchStepPushesOnlyWithWhatItsRunsShare() {
-        List<RunHandle<String>> started = List.of(bulk("acme"), bulk("globex"));
-        runs.driveAll();
-        tester.drain(EndTopic.class);
-        assertThat(started).extracting(runs::runToEnd)
-            .containsExactly(new RunOutcome.Completed<>("acme"), new RunOutcome.Completed<>("globex"));
-        assertThat(seen).containsOnlyKeys("bulk-2", "own-acme", "own-globex");
-        assertThat(seen.get("bulk-2")).isEqualTo(Map.of("actor-id", "kari"));
-        assertThat(seen.get("own-acme")).isEqualTo(Map.of("actor-id", "kari", "tenant-id", "acme"));
-        assertThat(seen.get("own-globex")).isEqualTo(Map.of("actor-id", "kari", "tenant-id", "globex"));
-    }
-
-    private RunHandle<String> bulk(String tenant) {
-        // the header of the options wins over the one around it
-        return TopicScope.callWithHeaders(Map.of("tenant-id", "outer", "actor-id", "kari"), () -> workflows.start(
-            Bulk.class, tenant, "x", StartOptions.defaults().header(HeaderKey.TENANT_ID, tenant)));
+    void aHeaderOfTheOptionsWinsOverTheOneAroundIt() {
+        RunHandle<String> run = TopicScope.callWithHeaders(Map.of("tenant-id", "outer", "actor-id", "kari"), () ->
+            workflows.start(Child.class, "c", "x", StartOptions.defaults().header(HeaderKey.TENANT_ID, "acme")));
+        assertThat(runs.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("acme"));
+        assertThat(seen.get("child")).isEqualTo(Map.of("actor-id", "kari", "tenant-id", "acme"));
     }
 
     @Test

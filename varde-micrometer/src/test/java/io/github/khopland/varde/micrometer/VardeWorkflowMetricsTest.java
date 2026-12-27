@@ -7,7 +7,7 @@ import java.time.Duration;
 
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.workflow.RunHandle;
 import io.github.khopland.varde.workflow.VardeWorkflows;
@@ -30,10 +30,8 @@ class VardeWorkflowMetricsTest {
         }
 
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps
-                .step("say", String.class, (run, _) -> "hi " + run.input())
-                .returns(String.class);
+        public String run(String input, Flow flow) {
+            return flow.step("say", () -> "hi " + input);
         }
     }
 

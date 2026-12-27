@@ -200,22 +200,22 @@ public final class LabNode {
     static WorkflowHandler<?, ?>[] flow(String node) {
         return new WorkflowHandler<?, ?>[] {
             Workflow.forSpec(Flow.class)
-                .transactBatchVoid("first", (conn, runs, _) -> steps(conn, "flow-first", runs, node))
-                .step("work", String.class, (_, _) -> {
-                    work();
+                .method((input, flow) -> {
+                    flow.transactVoid("first", conn -> flowEffect(conn, "flow-first", flow.businessKey(), node));
+                    flow.step("work", () -> {
+                        work();
+                        return "worked";
+                    });
+                    flow.sleep("pause", LONG.equals(input) ? LONG_PAUSE : Duration.ofMillis(100));
+                    flow.transactVoid("second", conn -> flowEffect(conn, "flow-second", flow.businessKey(), node));
                     return "worked";
                 })
-                .sleep("pause", (run, _) -> LONG.equals(run.input()) ? LONG_PAUSE : Duration.ofMillis(100))
-                .transactBatchVoid("second", (conn, runs, _) -> steps(conn, "flow-second", runs, node))
-                .returns(String.class)
         };
     }
 
-    private static void steps(Connection conn, String step, List<? extends Workflow.Run<String>> runs, String node) throws SQLException {
-        for (Workflow.Run<String> run : runs) {
-            long number = Long.parseLong(run.businessKey());
-            effect(conn, step, number, run.businessKey(), number, node, LabClock.trueTime());
-        }
+    private static void flowEffect(Connection conn, String step, String key, String node) throws SQLException {
+        long number = Long.parseLong(key);
+        effect(conn, step, number, key, number, node, LabClock.trueTime());
     }
 
     private static void effect(

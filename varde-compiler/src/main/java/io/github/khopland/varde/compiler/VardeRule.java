@@ -25,7 +25,6 @@ public enum VardeRule {
     TRANSACTIONAL_WORKFLOW("transactional-workflow", Severity.ERROR),
     TASK_SIGNATURE("task-signature", Severity.ERROR),
     SCHEDULED_SIGNATURE("scheduled-signature", Severity.ERROR),
-    BUILDER_INVALID("builder-invalid", Severity.ERROR),
     MISSING_NAME("missing-name", Severity.WARN),
     DUPLICATE_NAME("duplicate-name", Severity.ERROR),
     RAW_TYPE_REF("raw-type-ref", Severity.ERROR),

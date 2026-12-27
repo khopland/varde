@@ -6,6 +6,8 @@ import io.github.khopland.varde.TypeRef
 import io.github.khopland.varde.workflow.Flow
 import io.github.khopland.varde.workflow.StepOptions
 import java.sql.Connection
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import org.jetbrains.annotations.ApiStatus.Experimental
 
 /**
@@ -18,6 +20,15 @@ public inline fun <reified R : Any> Flow.stepOf(
     options: StepOptions = StepOptions.defaults(),
     noinline code: () -> R,
 ): R = step(name, options, object : TypeRef<R>() {}, Flow.Code { code() })
+
+/** [stepOf] for code that suspends. It runs on a virtual thread of the run. */
+@Experimental
+public inline fun <reified R : Any> Flow.suspendStepOf(
+    name: String,
+    options: StepOptions = StepOptions.defaults(),
+    context: CoroutineContext = EmptyCoroutineContext,
+    noinline code: suspend () -> R,
+): R = step(name, options, object : TypeRef<R>() {}, Flow.Code { runSuspendingStep(context, code) })
 
 /** [stepOf] for SQL, in the transaction that records the step. */
 @Experimental

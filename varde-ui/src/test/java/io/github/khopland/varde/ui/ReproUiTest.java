@@ -12,7 +12,7 @@ import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.FlowHandler;
+import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.RunHandle;
 import io.github.khopland.varde.workflow.RunOutcome;
 import io.github.khopland.varde.workflow.VardeWorkflows;
@@ -35,7 +35,7 @@ class ReproUiTest {
     interface OrdersTopic extends TopicSpec<OrderPayload> {}
 
     @VardeName("checkout-repro")
-    static final class CheckoutFlow implements FlowHandler<OrderPayload, String> {
+    static final class CheckoutFlow implements WorkflowHandler<OrderPayload, String> {
         @Override
         public void configure(WorkflowOptions.Builder options) {
             options.retryPolicy(RetryPolicy.none());

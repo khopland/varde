@@ -46,14 +46,15 @@ class VardeWorkflowAdminControllerTest {
 
     private final VardeWorkflows flows = VardeWorkflows.builder()
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
-        .handlers((AdminOrdersWorkflow) steps -> steps
-            .step("check", String.class, (run, _) -> run.input().toUpperCase(java.util.Locale.ROOT))
-            .doStep("gate", (_, _) -> {
+        .handlers((AdminOrdersWorkflow) (input, flow) -> {
+            String checked = flow.step("check", () -> input.toUpperCase(java.util.Locale.ROOT));
+            flow.step("gate", () -> {
                 if (fail.get()) {
                     throw new IllegalStateException("warehouse offline");
                 }
-            })
-            .returns(String.class))
+            });
+            return checked;
+        })
         .build();
 
     @RegisterExtension

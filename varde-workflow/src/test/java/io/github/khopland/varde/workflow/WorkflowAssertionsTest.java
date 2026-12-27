@@ -22,36 +22,27 @@ final class WorkflowAssertionsTest {
 
     interface FailingFlow extends WorkflowSpec<String, String> {}
 
-    private static final class ImperativeFlow implements FlowHandler<String, String> {
-        @Override
-        public String run(String input, Flow flow) {
-            String v = flow.step("prep", () -> "p:" + input);
-            Approval a = flow.await("approval", Approval.class);
-            return v + ":" + a.approver();
-        }
-    }
-
     private final VardeWorkflows workflows = VardeWorkflows.builder()
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.none()))
         .handlers(
             Workflow.forSpec(OrderFlow.class)
-                .step("validate", String.class, (run, _) -> "ok:" + run.input())
-                .publish(new Stage("VALIDATED"))
-                .await("wait-approval", Approval.class)
-                .step("finalize", String.class, (run, ctx) -> {
-                    Approval approval = ctx.probe(run, Approval.class).orElseThrow();
-                    return run.input() + ":" + approval.approver();
-                })
-                .publish(new Stage("DONE"))
-                .returns(String.class),
+                .method((input, flow) -> {
+                    flow.step("validate", () -> "ok:" + input);
+                    flow.publish(new Stage("VALIDATED"));
+                    Approval approval = flow.await("wait-approval", Approval.class);
+                    String done = flow.step("finalize", () -> input + ":" + approval.approver());
+                    flow.publish(new Stage("DONE"));
+                    return done;
+                }),
             Workflow.forSpec(FailingFlow.class)
-                .doStep("book", (_, _) -> {})
-                .compensate("unbook", (_, _) -> {})
-                .doStep("ship", (_, _) -> {
-                    throw new IllegalStateException("no ship");
-                })
-                .returns((_, _) -> "done"),
-            new ImperativeFlow())
+                .method((_, flow) -> {
+                    flow.step("book", () -> {});
+                    flow.compensate("unbook", () -> {});
+                    flow.step("ship", () -> {
+                        throw new IllegalStateException("no ship");
+                    });
+                    return "done";
+                }))
         .build();
 
     @RegisterExtension
@@ -110,22 +101,6 @@ final class WorkflowAssertionsTest {
             .hasNoFailedRuns()
             .hasNoCompensationFailures()
             .hasRunCount(OrderFlow.class, RunStatus.COMPLETED, 1);
-    }
-
-    @Test
-    void assertsWaitingSignalsOnImperativeFlow() {
-        RunHandle<String> run = workflows.start(ImperativeFlow.class, "imp-1", "item");
-        tester().drive(run);
-
-        assertThat(run)
-            .isWaiting()
-            .isWaitingFor(Approval.class)
-            .executedSteps("prep");
-
-        run.signal(new Approval("bob"));
-        tester().runToEnd(run);
-
-        assertThat(run).completedWith("p:item:bob");
     }
 
     @Test

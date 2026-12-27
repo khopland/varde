@@ -42,7 +42,7 @@ class ActivationTest {
                 return Duration.ofDays(1);
             }
         };
-        Workflow<String, String> workflow = Workflow.forSpec(Splitting.class).returns((_, _) -> "done");
+        Workflow<String, String> workflow = Workflow.forSpec(Splitting.class).method((_, _) -> "done");
         assertThat(WorkflowDefinition.of(workflow, _ -> {}, Map.of()).topicOptions(debugged).batchDeadline())
             .isEqualTo(Duration.ofDays(1));
         assertThat(WorkflowDefinition.of(workflow, _ -> {}, Map.of()).topicOptions(_ -> {}).batchDeadline())
@@ -56,42 +56,50 @@ class ActivationTest {
     @Timeout(value = 30, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // a batch outlives an interrupt
     void whatABranchCouldNotSaveIsSavedWithTheNextOne() throws Exception {
         WorkflowDefinition<String, String> definition = WorkflowDefinition.of(Workflow.forSpec(Splitting.class)
-            .parallel("both",
-                a -> a.startChild("child", Child.class, (_, _) -> {
+            .method((_, flow) -> {
+                Flow.Fork<String> a = flow.fork("a", branch -> {
                     working.join(); // or else the other branch waits for the child to be saved before it does its work
-                    return "x";
-                }).doStep("after", (_, _) -> {}),
-                b -> b.doStep("work", (_, _) -> {
-                    working.complete(true);
-                    firstSave.join();
-                    otherBranch.complete(Thread.currentThread());
-                }).doStep("more", (_, _) -> {}))
-            .returns((_, _) -> "done"), _ -> {}, Map.of());
+                    branch.startChild("child", Child.class, "x");
+                    branch.step("after", () -> {});
+                    return "";
+                });
+                Flow.Fork<String> b = flow.fork("b", branch -> {
+                    branch.step("work", () -> {
+                        working.complete(true);
+                        firstSave.join();
+                        otherBranch.complete(Thread.currentThread());
+                    });
+                    branch.step("more", () -> {});
+                    return "";
+                });
+                flow.joinAll(List.of(a, b));
+                return "done";
+            }), _ -> {}, Map.of());
         Memory memory = new Memory();
         RunRow row = new RunRow(RunStore.newId(Instant.EPOCH), definition.name(), "k", null, null, 1, null,
             memory.values().encodeExactly("input", "x", String.class));
-        Batch<String> batch = new Batch<>(1, 16);
+        Batch batch = new Batch(16);
         AtomicReference<Decision> decision = new AtomicReference<>();
 
         batch.execute("test", List.of(() -> decision.set(
             new Activation<>(definition, row, memory, batch, Runnable::run).run(1, List::of))));
 
         assertThat(decision.get()).isInstanceOf(Decision.Retry.class);
-        assertThat(memory.saved).singleElement().satisfies(save -> {
-            assertThat(Journal.decode(save.chunk().bytes())).extracting(Entry::path).contains("both/0/child", "both/1/work");
+        assertThat(memory.saved.getLast()).satisfies(save -> {
+            assertThat(Journal.decode(save.chunk().bytes())).extracting(Entry::path).contains("a/child", "b/work");
             assertThat(save.children()).hasSize(1);
             assertThat(save.messages()).hasSize(1);
         });
     }
 
-    /** Fails to save once, when the other branch waits to do so as well. */
+    /** Fails to save the child once, when the other branch waits to do so as well. */
     private final class Memory implements Backend {
         private final List<Save> saved = new ArrayList<>();
         private final Values values = Values.live();
 
         @Override
         public void save(Save save) {
-            if (firstSave.complete(true)) {
+            if (!save.children().isEmpty() && firstSave.complete(true)) {
                 Thread other = otherBranch.join();
                 while (other.getState() != Thread.State.WAITING) {
                     Thread.yield(); // the other branch may need the only processor

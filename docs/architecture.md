@@ -164,21 +164,21 @@ run's row.
 
 | Class | Job |
 |---|---|
-| `Workflow` | The builder; compiles steps into `Node`s |
+| `WorkflowDefinition` | A handler with its name, types and options |
 | `WorkflowDriver` | Handles a batch of messages: loads the runs together, with everything else that waits for them |
 | `Activation` | Takes one run from where it was to where it waits, fails or finishes |
-| `Strand` | The `Flow` of a plain method or of one of its branches: checks each call against the journal |
-| `Batch` | Lets runs meet at batch steps |
+| `Strand` | The `Flow` of a workflow's method or of one of its branches: checks each call against the journal |
+| `Batch` | Runs that one thread each works on, with a common limit for their steps |
 | `Journal`, `RunRow` | A run in memory, and the format it is stored in |
 | `Flusher`, `RunStore` | Write everything that waits to be written, of all runs, in one round trip |
 | `RunWatcher` | Tells `await` callers that runs have finished |
 
-**Execute.** An activation goes through the steps from the first one. A step that the journal has only gives its value
-back; any other is executed and added. Before a step's code runs, all the run has done is saved, and with it go the
+**Execute.** An activation runs the method from the top. A step that the journal has only gives its value back; any other is
+executed and added. Before a step's code runs, all the run has done is saved, and with it go the
 children it starts, the messages and tasks it sends, and the messages it has taken. A run that does not wait therefore
 writes its last step and its end together, and branches that wait for their turn to save share one update.
 
-**Plain methods.** The method runs from the top in each activation. A `Strand` has the entries that the journal had under its path
+**Replay.** A `Strand` has the entries that the journal had under its path
 when the activation began, in the order they were made, and each call must match the next one in kind and path. A call that has
 to wait leaves the method with an `Error`, which code that catches exceptions lets through; if the method swallows it, its next
 call throws it again. An entry also holds the line of the call. To find what to undo, the method runs once more and stops at the

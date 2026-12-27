@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.UUID;
 
 import io.github.khopland.varde.workflow.RunStatus;
-import io.github.khopland.varde.workflow.StepDescriptor;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowAdmin;
 
@@ -62,12 +61,6 @@ public class VardeWorkflowAdminController {
     @GetMapping("/workflows")
     public List<String> workflows() {
         return admin().registeredWorkflows();
-    }
-
-    /** Static compiled step graph of {@code workflow}. */
-    @GetMapping("/workflows/{workflow}/graph")
-    public ResponseEntity<List<StepDescriptor>> graph(@PathVariable String workflow) {
-        return ResponseEntity.of(admin().stepGraph(workflow));
     }
 
     /** Runs per workflow and status. */

@@ -36,7 +36,7 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
             }
         }
         List<RunRow> runs = engine.store.load(definition.name(), List.copyOf(messages.keySet()));
-        Batch<I> batch = new Batch<>(runs.size(), definition.options().stepConcurrency());
+        Batch batch = new Batch(definition.options().stepConcurrency());
         List<Runnable> activations = new ArrayList<>();
         for (RunRow run : runs) {
             Task<byte[]> task = messages.get(run.id);
@@ -49,7 +49,7 @@ record WorkflowDriver<I, O>(WorkflowDefinition<I, O> definition, Supplier<Engine
         return decisions;
     }
 
-    private Decision activate(Engine engine, Batch<I> batch, RunRow run, Task<byte[]> task) {
+    private Decision activate(Engine engine, Batch batch, RunRow run, Task<byte[]> task) {
         Consumer<Runnable> context = code -> {
             try (VardeObserver.Scope _ = task.openScope();
                  MDC.MDCCloseable _ = MDC.putCloseable("varde.workflow", definition.name())) {

@@ -9,7 +9,7 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.workflow.KeyUniqueness;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowOptions;
@@ -31,8 +31,8 @@ class VardeWorkflowAutoConfigurationTest {
     /** Named {@code greet} by convention: the {@code Workflow} suffix is stripped. */
     static class GreetWorkflow implements WorkflowHandler<String, String> {
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps.returns((run, _) -> "hello " + run.input());
+        public String run(String input, Flow flow) {
+            return "hello " + input;
         }
     }
 

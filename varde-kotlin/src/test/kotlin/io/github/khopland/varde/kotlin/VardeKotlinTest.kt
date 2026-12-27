@@ -14,6 +14,7 @@ import io.github.khopland.varde.workflow.WorkflowSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
@@ -142,13 +143,10 @@ class VardeKotlinTest {
     }
 
     @Test
-    fun `a workflow built in Kotlin runs its steps`() {
-        val greeting = workflow(Greeting::class) {
-            configure { batchSize(5) }
-            suspendStep<String>("greet") { run, _ -> "hello ${run.input()}" }
-            doStep("log") { _, _ -> }
-            returns { run, ctx -> ctx.require(run, String::class.java).uppercase() }
-        }
+    fun `a step of a workflow can suspend`() {
+        val greeting = Workflow.forSpec(Greeting::class.java)
+            .configure { it.batchSize(5) }
+            .method { input, flow -> flow.suspendStepOf<String>("greet") { delay(1); "hello $input" }.uppercase() }
 
         WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-1", "ada"))
             .completedWith("HELLO ADA")
@@ -166,16 +164,6 @@ class VardeKotlinTest {
     }
 
     @Test
-    fun `a step after returns fails instead of being left out`() {
-        assertThatThrownBy {
-            workflow(Greeting::class) {
-                returns { run, _ -> run.input() }
-                doStep("lost") { _, _ -> }
-            }
-        }.isInstanceOf(IllegalStateException::class.java).hasMessageContaining("returns")
-    }
-
-    @Test
     fun `reified AssertJ extensions assert on topics, tasks, and workflow outcomes`() {
         ext.varde().push<Invoices>("i-10", "open")
         ext.varde().push<Invoices>("i-11", "paid")
@@ -190,11 +178,8 @@ class VardeKotlinTest {
             .and()
             .hasNoDeadLetters()
 
-        val greeting = workflow(Greeting::class) {
-            suspendStep<String>("greet") { run, _ -> "hello ${run.input()}" }
-            returns { run, ctx -> ctx.require(run, String::class.java).uppercase() }
-        }
+        val greeting = Workflow.forSpec(Greeting::class.java).method { input, flow -> flow.stepOf<String>("greet") { "hello $input" } }
         WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-2", "ada"))
-            .completedWith("HELLO ADA")
+            .completedWith("hello ada")
     }
 }

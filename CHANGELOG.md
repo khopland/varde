@@ -22,12 +22,6 @@ schema; the release's section says what changed and what to do about it.
   - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
 - `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on workflow runs that had an error to
   show, and on dead-letter groups and downloaded repro bundles. The types they are written with were not registered.
-- `varde-workflow`, `varde-kotlin`: plain-method workflows can do what so far only the builder could. `Flow.race` gives the result
-  of the first branch to end, `Flow.mapParallel` and `forEachParallel` run a branch for each item with a limit on how many at once,
-  and `Flow.joinAll` waits for several forks. `Flow.stepList("lines", Line.class, ...)` and `transactList` need no `TypeRef`, and
-  Kotlin has `flow.stepOf<List<Line>>("lines") { ... }`. The guide [compares the two styles](docs/workflows.md#the-two-styles-side-by-side).
-- `varde-workflow`: `WorkflowAdmin.retryFromFailure` tries all the steps again that made a plain method fail together, not only the
-  first, when their exceptions are suppressed ones of what the method threw.
 - `varde-junit`, `varde-workflow`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes) and
   [workflows](docs/workflows.md#crashes-and-failing-steps).
   - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
@@ -114,7 +108,7 @@ schema; the release's section says what changed and what to do about it.
   time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/
   `Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns
   without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & 
-  `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, and missing/duplicate `@VardeName`.
+  `@Transactional` checks, raw/type-variable `TypeRef`, and missing/duplicate `@VardeName`.
   See [compiler](docs/compiler.md).
 - `varde-core`, `varde-workflow`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
   with stable codes `VRD-E101`..`VRD-E605` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
@@ -144,18 +138,43 @@ schema; the release's section says what changed and what to do about it.
   is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
   [tasks](docs/tasks.md#recurring-schedules-varde-recurring).
 - `varde-ui`: **Run now** on the Schedules page pushes a schedule's task at once, like `VardeScheduler.triggerNow`.
-- `varde-workflow`: a workflow can be a plain method, with `if`, loops and variables between its steps. Implement
-  `FlowHandler<I, O>`, or give a lambda to `Workflow.forSpec(...).method(...)`, and do the work with the `Flow` that it gets:
-  `step`, `transact`, `sleep`, `await`, `fork`, `child`, `compensate` and more. When a run goes on, the method runs again and
-  gets back what its steps recorded. If it makes other calls than before, the run is `STUCK` before it does anything, and the
-  error says which step and lines differ; `replay` finds this in a test, as `CODE_CHANGED`. The builder stays, for one call that
-  serves many runs. See [workflows](docs/workflows.md#workflows-as-plain-methods).
+- **Breaking:** `varde-workflow`, `varde-kotlin`: **a workflow is now a plain method**, with `if`, loops and variables between its
+  steps, instead of a chain of steps in a builder. Implement `WorkflowHandler<I, O>`, whose method is now `run(input, flow)`, or give
+  a lambda to `Workflow.forSpec(...).method(...)`, and do the work with the `Flow` that it gets: `step`, `transact`, `sleep`,
+  `await`, `fork`, `race`, `mapParallel`, `child`, `compensate` and more. When a run goes on, the method runs again and gets back
+  what its steps recorded. If it makes other calls than before, the run is `STUCK` before it does anything, and the error says which
+  step and lines differ; `replay` finds this in a test, as `CODE_CHANGED`. See
+  [workflows](docs/workflows.md#workflows-as-plain-methods).
+  - **Before you deploy it, let the runs that the builder has started finish, or cancel them.** A plain method can seldom go on with
+    what they recorded, and then they are `STUCK`. Or give the new workflow another name, and keep nodes with the old release until
+    the old runs are done.
+  - Gone with the builder: `Workflow.Context`, `Key` and `Run`, `WorkflowDecision`, `VoidWorkflowHandler` (use
+    `WorkflowHandler<I, Void>`), `WorkflowAdmin.stepGraph` with `StepDescriptor` and the starter's
+    `/varde/admin/flows/workflows/{workflow}/graph`, `WorkflowRunner.runBatch`, and in Kotlin `workflow(...) { }`.
+  - Nothing replaces the steps that made one call for many runs (`stepBatch`, `transactBatch`, `prefetch` and others) and
+    `clearState`. For the first, use a [pipeline](docs/pipelines.md). The other steps have these counterparts:
+
+    | Builder | `Flow` |
+    |---|---|
+    | `doStep`, `sameKey` | `step`, `push` |
+    | `when`, `apply` | `if`, and a method that takes the `Flow` |
+    | `with` and `WorkflowDecision` | `return`, `throw` and `throw flow.continueAsNew(next)` |
+    | `parallel` | `fork` and `joinAll` |
+    | `awaitChild` | `join()` on what `startChild` returns |
+    | `where` | `awaitAny` with `Wait.signalWhere` |
+    | `onTimeout`, `onError` | Catch `AwaitTimeoutException`, `StepFailedException` |
+    | `retry`, `timeout` | `StepOptions` |
+
+  - A list needs no `TypeRef` with `Flow.stepList("lines", Line.class, ...)` and `transactList`, and Kotlin has
+    `flow.stepOf<List<Line>>("lines") { ... }` and `suspendStepOf`.
+  - `WorkflowAdmin.retryFromFailure` tries all the steps again that made the method fail together, not only the first, when their
+    exceptions are suppressed ones of what it threw.
 - `varde-spring-boot-starter`: `@VardeWorkflow(spec = OrderFlow.class)` makes a method of a Spring bean such a workflow, and
   `@VardeWorkflow("name")` does it without an interface.
 - `varde-workflow`: `Workflow.named(name, inputType, outputType)` builds a workflow without a class for it, and
   `workflows.start(name, key, input, Receipt.class)` and `workflows.run(name, key, Receipt.class)` start and find its runs.
-- **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step, if the
-  workflow is a plain method. The dashboard shows it. `CheckpointException` is no longer final.
+- **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step.
+  The dashboard shows it. `CheckpointException` is no longer final.
 - Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(perNode, cluster)`, the
   dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
   Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).

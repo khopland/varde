@@ -9,7 +9,6 @@ import {
   Layers,
   ListTodo,
   Moon,
-  Radio,
   RefreshCw,
   Search,
   Server,
@@ -78,7 +77,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       visible: true,
     },
     { to: '/dags', label: 'Task lineage', icon: GitBranch, visible: true },
-    { to: '/feeds', label: 'Feeds', icon: Radio, visible: capabilities?.feeds ?? false },
     { to: '/schedules', label: 'Schedules', icon: CalendarClock, visible: capabilities?.schedules ?? false },
     { to: '/batches', label: 'Batches', icon: Boxes, visible: true },
     {

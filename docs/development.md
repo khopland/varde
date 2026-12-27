@@ -167,7 +167,7 @@ A seed gives the same faults, but not the same run: what the nodes do meanwhile 
 ## Native images
 
 `scripts/native-image.sh` makes a [native image](configuration.md#native-images) of `examples/shop`, starts it with a real
-Postgres, and uses topics, a feed, a schedule, the dashboard and the metrics. The nightly job does the same. A build takes
+Postgres, and uses topics, a schedule, the dashboard and the metrics. The nightly job does the same. A build takes
 some minutes and about 6 GB of memory:
 
 ```bash

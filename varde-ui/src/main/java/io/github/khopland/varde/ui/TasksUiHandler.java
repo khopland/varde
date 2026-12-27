@@ -23,10 +23,9 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Everything but what only a running {@code VardeFeeds} can do: topics, tasks, batches, nodes, schedules, and
- * the feeds that are in the database.
+ * Everything the dashboard asks for: topics, tasks, batches, nodes and schedules.
  */
-final class TasksUiHandler implements UiEndpoint {
+final class TasksUiHandler {
 
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
@@ -36,26 +35,16 @@ final class TasksUiHandler implements UiEndpoint {
 
     private final Varde varde;
     private final DataSource dataSource;
-    private final UiFeeds feeds;
-    private final boolean feedAdmin;
     private final ReproRedactor reproRedactor;
     private final boolean allowUnredactedRepro;
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
-    private volatile @Nullable FoundTables foundTables;
+    private volatile @Nullable FoundSchedules foundSchedules;
 
-    /** The optional tables that are there. */
-    record Tables(boolean feed, boolean recurring) {}
+    private record FoundSchedules(boolean found, long readAtNanos) {}
 
-    private record FoundTables(Tables tables, long readAtNanos) {}
-
-    TasksUiHandler(
-        Varde varde, DataSource dataSource, boolean feedAdmin,
-        ReproRedactor reproRedactor, boolean allowUnredactedRepro
-    ) {
+    TasksUiHandler(Varde varde, DataSource dataSource, ReproRedactor reproRedactor, boolean allowUnredactedRepro) {
         this.varde = varde;
         this.dataSource = dataSource;
-        this.feeds = new UiFeeds(dataSource, varde);
-        this.feedAdmin = feedAdmin;
         this.reproRedactor = reproRedactor;
         this.allowUnredactedRepro = allowUnredactedRepro;
     }
@@ -64,24 +53,23 @@ final class TasksUiHandler implements UiEndpoint {
         return varde.admin().withQueryTimeout(VardeUiServer.ADMIN_QUERY_TIMEOUT);
     }
 
-    /** Which modules have tables. Those found stay; the missing ones are looked for again after a while. */
-    private Tables tables() {
-        FoundTables found = foundTables;
-        if (found != null && ((found.tables().feed() && found.tables().recurring())
-            || System.nanoTime() - found.readAtNanos() < CAPABILITIES_TTL.toNanos())) {
-            return found.tables();
+    /** Whether {@code varde-recurring} has its table. If not, it is looked for again after a while. */
+    private boolean hasSchedules() {
+        FoundSchedules last = foundSchedules;
+        if (last != null && (last.found() || System.nanoTime() - last.readAtNanos() < CAPABILITIES_TTL.toNanos())) {
+            return last.found();
         }
-        Tables read = UiQueries.findTables(dataSource, varde.schema());
-        foundTables = new FoundTables(read, System.nanoTime());
-        return read;
+        boolean found = UiQueries.hasSchedules(dataSource, varde.schema());
+        foundSchedules = new FoundSchedules(found, System.nanoTime());
+        return found;
     }
 
-    @Override
-    public @Nullable UiAnswer get(UiCall call) {
+    /** Null if there is nothing at that path. */
+    @Nullable UiAnswer get(UiCall call) {
         VardeAdmin admin = admin();
         return switch (call.route()) {
-            case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(tables().feed(), tables().recurring(),
-                feedAdmin, call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
+            case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(hasSchedules(),
+                call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
             case "health" -> UiAnswer.ok(UiJson.health(varde.health()));
             case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));
             case "history" -> history(admin.history(), call);
@@ -91,15 +79,13 @@ final class TasksUiHandler implements UiEndpoint {
             case "concurrencies" -> UiAnswer.ok(UiJson.write(admin.cluster().concurrencies()));
             case "rate-limits" -> UiAnswer.ok(UiJson.rateLimits(admin.cluster().rateLimits()));
             case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.cluster().nodes()));
-            case "schedules" -> UiAnswer.ok(tables().recurring() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
+            case "schedules" -> UiAnswer.ok(hasSchedules() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
             case "batches" -> {
                 String before = call.param("before");
                 yield UiAnswer.ok(UiJson.batches(admin.batches().list("true".equals(call.param("running")),
                     before == null ? null : Long.valueOf(before), call.limit(100))));
             }
             case "batches/*" -> found(admin.batches().get(call.id()).map(UiJson::batch));
-            case "feeds" -> UiAnswer.ok(tables().feed() ? feeds.list() : "[]");
-            case "feeds/*" -> found(tables().feed() ? Optional.ofNullable(feeds.detail(call.name())) : Optional.empty());
             case "tasks/*" -> call.name().equals("search") ? search(call) : found(admin.find(call.id())
                 .map(task -> UiJson.taskDetail(task, UiQueries.loadTaskPayload(dataSource, call.id()), call.user().seesPayloads())));
             case "tasks/*/lineage" -> UiAnswer.ok(UiJson.taskSummaries(admin.lineage(call.id(), call.limit(500))));
@@ -210,9 +196,11 @@ final class TasksUiHandler implements UiEndpoint {
         return asked.isBefore(earliest) ? earliest : asked;
     }
 
-    /** A bulk action changes at most 500 tasks for each request; the dashboard repeats it until none is left. */
-    @Override
-    public @Nullable UiAnswer post(UiCall call) {
+    /**
+     * Null if there is no such action. Only called for a user who may change things. A bulk action changes at most 500
+     * tasks for each request; the dashboard repeats it until none is left.
+     */
+    @Nullable UiAnswer post(UiCall call) {
         String by = call.user().name();
         VardeAdmin admin = admin().by(by);
         return switch (call.route()) {
@@ -241,7 +229,7 @@ final class TasksUiHandler implements UiEndpoint {
             case "schedules/*/pause" -> UiAnswer.done("paused", UiQueries.setSchedulePaused(dataSource, call.name(), true));
             case "schedules/*/resume" -> UiAnswer.done("resumed", UiQueries.setSchedulePaused(dataSource, call.name(), false));
             case "schedules/*/run-now" -> UiAnswer.done("fired", UiQueries.runScheduleNow(dataSource, varde, call.name()));
-            default -> pauseFeed(call);
+            default -> null;
         };
     }
 
@@ -315,15 +303,6 @@ final class TasksUiHandler implements UiEndpoint {
         }
         return UiAnswer.ok(UiJson.rateLimit(admin.topic(call.name()).setRateLimit(Integer.parseInt(permits),
             Duration.ofMillis(Long.parseLong(perMs)), Integer.parseInt(call.param("burst", permits)), call.user().name(), null)));
-    }
-
-    private @Nullable UiAnswer pauseFeed(UiCall call) {
-        FeedPath feed = FeedPath.of(call.path());
-        if (feed == null || !(feed.action().equals("pause") || feed.action().equals("resume"))) {
-            return null;
-        }
-        boolean pause = feed.action().equals("pause");
-        return UiAnswer.done(feed.action() + "d", feeds.pause(feed, pause, call.reason(), call.user().name()));
     }
 
     private static VardeAdmin.Selector selector(UiCall call, int defaultLimit) {

@@ -6,7 +6,6 @@ import java.util.Locale;
 import java.util.Map;
 
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -29,14 +28,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Auto-configures the Spring MVC {@link VardeAdminController} (when {@code varde.admin.enabled=true} and Spring MVC
- * is on the classpath), with {@link VardeFeedAdminController} when
- * {@code varde-feed} is active, the Spring Boot Actuator {@link VardeActuatorEndpoint}
+ * is on the classpath), the Spring Boot Actuator {@link VardeActuatorEndpoint}
  * (when Spring Boot Actuator is on the classpath and {@code management.endpoint.varde.enabled} is not {@code false}),
  * and {@link VardeInfoContributor} under {@code /actuator/info}.
  */
 @AutoConfiguration(after = {
     VardeAutoConfiguration.class,
-    VardeFeedAutoConfiguration.class,
     VardeRecurringAutoConfiguration.class,
     VardeUiAutoConfiguration.class
 })
@@ -54,20 +51,6 @@ public class VardeAdminAutoConfiguration {
         @ConditionalOnMissingBean
         public VardeAdminController vardeAdminController(Varde varde, VardeAdminProperties properties) {
             return new VardeAdminController(varde, properties.getQueryTimeout());
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({RestController.class, VardeFeeds.class})
-    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-    @ConditionalOnBean(VardeFeeds.class)
-    @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
-    static class MvcFeedAdminConfiguration {
-
-        @Bean
-        @ConditionalOnMissingBean
-        public VardeFeedAdminController vardeFeedAdminController(VardeFeeds feeds, VardeAdminProperties properties) {
-            return new VardeFeedAdminController(feeds, properties.getQueryTimeout());
         }
     }
 
@@ -127,31 +110,6 @@ public class VardeAdminAutoConfiguration {
                             .name().toLowerCase(Locale.ROOT));
                     }
                     return info;
-                }
-            };
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({Endpoint.class, VardeFeeds.class})
-    @ConditionalOnBean(VardeFeeds.class)
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class ActuatorFeedSectionConfiguration {
-
-        @Bean
-        VardeActuatorEndpoint.ActuatorSection vardeActuatorFeedSection(VardeFeeds feeds, VardeAdminProperties properties) {
-            return new VardeActuatorEndpoint.ActuatorSection() {
-                @Override
-                public String key() {
-                    return "feeds";
-                }
-
-                @Override
-                public Object read() {
-                    var feedAdmin = properties.getQueryTimeout().isZero()
-                        ? feeds.admin()
-                        : feeds.admin().withQueryTimeout(properties.getQueryTimeout());
-                    return feedAdmin.statuses();
                 }
             };
         }

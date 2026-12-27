@@ -152,9 +152,7 @@ class WrappedJdbcTest {
                 assertThat(PoolInfo.direct(either)).hasValue(new PoolInfo.Direct("jdbc:postgresql://db/app", all));
                 assertThat(PoolInfo.usage(either))
                     .hasValue("The pool has at most 7 connections, of which 0 are in use now while 0 callers wait");
-                assertThat(ExtensionJdbc.poolUse(either)).hasValue(new ExtensionJdbc.PoolUse(7, 0, 0));
             }
-            assertThat(ExtensionJdbc.poolUse(quiet)).as("without metrics").isEmpty();
             assertThat(PoolInfo.usage(quiet)).as("without metrics").hasValue("The pool has at most 7 connections");
             assertThat(PoolInfo.direct(quiet)).as("with a password that only Agroal can make").isEmpty();
         }

@@ -6,7 +6,6 @@ import { DiagnosisPage } from '@/pages/DiagnosisPage';
 import { TopicsPage } from '@/pages/TopicsPage';
 import { TasksPage } from '@/pages/TasksPage';
 import { DagsPage } from '@/pages/DagsPage';
-import { FeedsPage } from '@/pages/FeedsPage';
 import { SchedulesPage } from '@/pages/SchedulesPage';
 import { ClusterPage } from '@/pages/ClusterPage';
 import { BatchesPage } from '@/pages/BatchesPage';
@@ -49,12 +48,6 @@ const dagsRoute = createRoute({
   component: DagsPage,
 });
 
-const feedsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/feeds',
-  component: FeedsPage,
-});
-
 const schedulesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/schedules',
@@ -79,7 +72,6 @@ const routeTree = rootRoute.addChildren([
   topicsRoute,
   tasksRoute,
   dagsRoute,
-  feedsRoute,
   schedulesRoute,
   batchesRoute,
   clusterRoute,

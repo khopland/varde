@@ -90,7 +90,6 @@ from applications that don't know the new one, and older nodes go on running its
   topic moves once you resume it. Its empty row stays as `orders~12`, and you can delete it.
 - The admin API, the dashboard and metrics only know the new name. Until older nodes have stopped, they don't follow a
   [rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) that you set while running, but the one in their code.
-- Feeds have no aliases.
 
 **Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
 TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers

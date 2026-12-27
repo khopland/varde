@@ -15,7 +15,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 - **No connection held while a handler runs.** Every change to a running task is fenced, so a node that lost its lease
   can't complete work another node took over. [Guarantees](docs/guarantees.md) says exactly what you can rely on.
 - **Plain SQL.** The schema is tables and indexes, with no stored procedures, and `varde.task_view` shows every task.
-- **More on top.** Pipelines, feeds, cron schedules and rate limits are there when you need them.
+- **More on top.** Pipelines, cron schedules and rate limits are there when you need them.
 
 ## Quick start (Spring Boot)
 
@@ -107,7 +107,6 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
-| [Feeds](docs/feeds.md) | Reading Atom, HTTP, Kafka, RabbitMQ, SQS or SQL streams, and publishing your own (`varde-feed`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers and pipelines, and `suspend` handlers and steps (`varde-kotlin`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
@@ -128,8 +127,6 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
 | `varde-kotlin` | Reified pushes, builders and `suspend` handlers for Kotlin ([experimental](#experimental-modules)) |
-| `varde-feed` | Durable feed reading and publishing, with SQL sources built in ([experimental](#experimental-modules)) |
-| `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` | Feed sources, plus a Kafka sink and Atom and JSON Feed output; `varde-feed-test` has in-memory sources and test kits ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-resilience` | `RateLimit`, `CircuitBreaker`, `AdaptiveConcurrency`, `PrioritizingTaskLimiter` and `DeadLetterGuard` |
 | `varde-ui` | Admin HTTP API and web dashboard |
@@ -137,7 +134,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 ### Experimental modules
 
-The `varde-feed` modules, `varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
+`varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
 label. The [changelog](CHANGELOG.md) says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
 queue itself does not depend on them.
 

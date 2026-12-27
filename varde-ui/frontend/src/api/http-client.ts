@@ -8,9 +8,6 @@ import type {
   DeadLetterGroup,
   DecodeCheck,
   Diagnosis,
-  FeedDetail,
-  FeedPeekPage,
-  FeedSummary,
   IndexStats,
   LogLine,
   NodeSummary,
@@ -100,12 +97,6 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
-/** The path of a feed action, or of that action on one partition when `partition` is given. */
-function feedPath(name: string, action: string, partition?: string): string {
-  const feed = `/api/feeds/${encodeURIComponent(name)}`;
-  return partition ? `${feed}/partitions/${encodeURIComponent(partition)}/${action}` : `${feed}/${action}`;
-}
-
 interface RawTaskSummary {
   taskId: number;
   topic: string;
@@ -141,15 +132,11 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
 export const httpClient = {
   capabilities: async (): Promise<Capabilities> => {
     const raw = await request<{
-      feed: boolean;
-      feedAdmin?: boolean;
       recurring: boolean;
       writable: boolean;
       payloads: boolean;
     }>('/api/capabilities');
     return {
-      feeds: raw.feed,
-      feedAdmin: Boolean(raw.feedAdmin),
       schedules: raw.recurring,
       canMutate: raw.writable,
       seesPayloads: raw.payloads,
@@ -659,201 +646,6 @@ export const httpClient = {
       if (step < batchSize) break;
     }
     return { affected: total };
-  },
-
-  feeds: async (): Promise<FeedSummary[]> => {
-    const raw = await request<
-      Array<{
-        feedName: string;
-        paused: boolean;
-        partitionCount: number;
-        pausedPartitions: number;
-        failingPartitions: number;
-        itemsIngested: number;
-        updatedAt: string;
-      }>
-    >('/api/feeds');
-    return raw.map((f) => ({
-      name: f.feedName,
-      paused: f.paused,
-      partitionCount: f.partitionCount,
-      activeLeases: Math.max(0, f.partitionCount - f.pausedPartitions),
-      errorCount: f.failingPartitions,
-      totalProcessed: f.itemsIngested,
-      lastUpdatedAt: f.updatedAt,
-    }));
-  },
-
-  feedDetail: async (name: string): Promise<FeedDetail> => {
-    const raw = await request<{
-      summary: { feedName: string; paused: boolean };
-      partitions: Array<{
-        partitionName: string;
-        cursorValue: string | null;
-        paused: boolean;
-        itemsIngested: number;
-        failures: number;
-        lastError: string | null;
-        lastPolledAt: string | null;
-        lastMovedAt: string | null;
-      }>;
-      replays: Array<{
-        id: string;
-        partitionName: string;
-        fromCursor: string;
-        toCursor: string;
-        status: string;
-        itemsReplayed: number;
-        createdAt: string;
-        finishedAt: string | null;
-      }>;
-      history: Array<{
-        id: number;
-        partitionName: string | null;
-        action: string;
-        detail: string | null;
-        occurredAt: string;
-      }>;
-    }>(`/api/feeds/${encodeURIComponent(name)}`);
-    return {
-      name: raw.summary.feedName,
-      paused: raw.summary.paused,
-      partitions: raw.partitions.map((p) => ({
-        feedName: raw.summary.feedName,
-        partitionKey: p.partitionName,
-        cursor: p.cursorValue ?? '',
-        paused: p.paused,
-        consecutiveErrors: p.failures,
-        lastError: p.lastError,
-        nextPollAt: p.lastPolledAt,
-        itemsProcessed: p.itemsIngested,
-        updatedAt: p.lastMovedAt ?? p.lastPolledAt,
-      })),
-      replays: raw.replays.map((r) => ({
-        id: r.id,
-        feedName: raw.summary.feedName,
-        partitionKey: r.partitionName,
-        fromCursor: r.fromCursor,
-        toCursor: r.toCursor,
-        state: r.status,
-        itemsReplayed: r.itemsReplayed,
-        createdAt: r.createdAt,
-        completedAt: r.finishedAt,
-      })),
-      history: raw.history.map((h) => ({
-        id: h.id,
-        feedName: raw.summary.feedName,
-        partitionKey: h.partitionName ?? 'feed',
-        cursor: h.detail ? `${h.action}: ${h.detail}` : h.action,
-        recordedAt: h.occurredAt,
-      })),
-    };
-  },
-
-  pauseFeed: async (name: string): Promise<{ ok: boolean }> => {
-    await request(feedPath(name, 'pause'), 'POST');
-    return { ok: true };
-  },
-
-  resumeFeed: async (name: string): Promise<{ ok: boolean }> => {
-    await request(feedPath(name, 'resume'), 'POST');
-    return { ok: true };
-  },
-
-  pauseFeedPartition: async (name: string, partition: string): Promise<{ ok: boolean }> => {
-    await request(
-      feedPath(name, 'pause', partition),
-      'POST',
-    );
-    return { ok: true };
-  },
-
-  resumeFeedPartition: async (name: string, partition: string): Promise<{ ok: boolean }> => {
-    await request(
-      feedPath(name, 'resume', partition),
-      'POST',
-    );
-    return { ok: true };
-  },
-
-  pollFeedNow: async (name: string, partition?: string): Promise<{ triggered: boolean }> => {
-    const path = feedPath(name, 'poll-now', partition);
-    return request<{ triggered: boolean }>(path, 'POST');
-  },
-
-  resetFeed: async (name: string, partition?: string): Promise<{ reset: boolean }> => {
-    const path = feedPath(name, 'reset', partition);
-    return request<{ reset: boolean }>(path, 'POST');
-  },
-
-  completeFeed: async (name: string, partition?: string): Promise<{ completed: boolean }> => {
-    const path = feedPath(name, 'complete', partition);
-    return request<{ completed: boolean }>(path, 'POST');
-  },
-
-  skipFailingFeed: async (name: string, count = 1): Promise<{ skipped: number }> => {
-    return request<{ skipped: number }>(
-      `${feedPath(name, 'skip-failing')}${qs({ count })}`,
-      'POST',
-    );
-  },
-
-  clearFeedDedup: async (name: string, partition?: string): Promise<{ cleared: number }> => {
-    const path = feedPath(name, 'dedup/clear', partition);
-    return request<{ cleared: number }>(path, 'POST');
-  },
-
-  seekFeedPartition: async (
-    name: string,
-    partition: string,
-    target: { cursor?: string; time?: string; position?: 'beginning' | 'latest' },
-  ): Promise<{ sought: boolean }> => {
-    return request<{ sought: boolean }>(
-      `${feedPath(name, 'seek', partition)}${qs({
-        cursor: target.cursor?.trim() || undefined,
-        time: target.time?.trim() || undefined,
-        position: target.position,
-      })}`,
-      'POST',
-    );
-  },
-
-  startFeedReplay: async (
-    name: string,
-    params: { partition: string; fromCursor?: string; toCursor?: string; fromTime?: string; toTime?: string },
-  ): Promise<{ replayId: string }> => {
-    return request<{ replayId: string }>(
-      `${feedPath(name, 'replays')}${qs({
-        partition: params.partition,
-        fromCursor: params.fromCursor?.trim() || undefined,
-        toCursor: params.toCursor?.trim() || undefined,
-        fromTime: params.fromTime?.trim() || undefined,
-        toTime: params.toTime?.trim() || undefined,
-      })}`,
-      'POST',
-    );
-  },
-
-  cancelFeedReplay: async (name: string, replayId: string): Promise<{ cancelled: boolean }> => {
-    return request<{ cancelled: boolean }>(
-      feedPath(name, `replays/${encodeURIComponent(replayId)}/cancel`),
-      'POST',
-    );
-  },
-
-  peekFeedPartition: async (
-    name: string,
-    partition: string,
-    params: { from?: 'current' | 'beginning' | 'latest'; cursor?: string; backward?: boolean; limit?: number } = {},
-  ): Promise<FeedPeekPage> => {
-    return request<FeedPeekPage>(
-      `${feedPath(name, 'peek', partition)}${qs({
-        from: params.cursor ? undefined : params.from ?? 'current',
-        cursor: params.cursor?.trim() || undefined,
-        backward: params.backward ? 'true' : undefined,
-        limit: params.limit ?? 20,
-      })}`,
-    );
   },
 
   schedules: async (): Promise<ScheduleSummary[]> => {

@@ -28,13 +28,11 @@ cd "$(dirname "$0")/.."
 
 # About equally long each. A new module goes in the shortest
 if [ "$sql_only" = "true" ]; then
-  streams="varde-resilience,varde-feed,varde-recurring varde-feed-test"
-  more="varde-feed-web" # which varde-feed-test needs
+  streams="varde-resilience,varde-recurring"
 else
-  streams="varde-spring-boot-starter,varde-ui,varde-micrometer,varde-feed-kafka,varde-feed-rabbitmq,varde-feed-sqs
-    varde-resilience,varde-feed,varde-feed-web,varde-recurring
-    varde-feed-test,varde-opentelemetry,varde-kotlin"
-  more=""
+  streams="varde-spring-boot-starter,varde-ui,varde-micrometer
+    varde-resilience,varde-recurring
+    varde-opentelemetry,varde-kotlin"
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac
     if ! grep -qE "(^|[ ,])$module([ ,]|\$)" <<< "$streams"; then
@@ -82,7 +80,7 @@ start junit varde-junit -Dvarde.test.forks=2 -Dsurefire.runOrder=reversealphabet
 
 failed=false
 # shellcheck disable=SC2086 # one word for each stream
-rest="$(printf '%s,' $streams)$more"
+rest="$(printf '%s,' $streams)"
 if "$mvn" "${compile[@]}" -pl "${rest%,}"; then
   echo "Compiled the rest after $SECONDS s"
   for stream in $streams; do

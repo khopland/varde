@@ -22,7 +22,6 @@ curl localhost:8080/orders/<id>
 | Look at | Where |
 |---|---|
 | The dashboard: topics, tasks and which task pushed which | <http://localhost:8080/varde> |
-| The [feed](../../docs/feeds.md#publishing-a-feed) of shipped orders, for other systems | <http://localhost:8080/feeds/shipped-orders> |
 | Grafana with [Varde's dashboard](../../monitoring/grafana-dashboard.json) | <http://localhost:3000> |
 | Prometheus with [Varde's alerts](../../monitoring/prometheus-alerts.yml) | <http://localhost:9090/alerts> |
 
@@ -59,8 +58,6 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5433/shop SPRING_DATASOURCE_US
 - [`Checkout`](src/main/java/com/example/shop/Checkout.java): a call to someone else, with retries and a timeout, and what
   happens after it
 - [`Warehouse`](src/main/java/com/example/shop/Warehouse.java): a topic that works on one piece of each product at a time
-- [`ShippedOrders`](src/main/java/com/example/shop/ShippedOrders.java): a feed, and
-  [`ShippedOrdersConfiguration`](src/main/java/com/example/shop/ShippedOrdersConfiguration.java) for where it goes
 - [`SalesReport`](src/main/java/com/example/shop/SalesReport.java): a schedule
 - [`ShopTest`](src/test/java/com/example/shop/ShopTest.java): tests with a clock that they move themselves
 

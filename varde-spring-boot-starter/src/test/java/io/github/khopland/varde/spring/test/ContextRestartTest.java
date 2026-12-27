@@ -8,12 +8,6 @@ import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.ui.VardeUiServer;
 import java.net.URI;
@@ -21,7 +15,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
@@ -49,40 +42,6 @@ class ContextRestartTest {
     @VardeName("restart-task")
     interface RestartTopic extends TopicSpec<String> {}
 
-    /** Always has one more entry. */
-    @VardeName("restart-feed")
-    static class RestartFeed implements FeedHandler<Long> {
-        @Override
-        public FeedSource source() {
-            return new CursorSource<Long, Long>() {
-                @Override
-                public CursorCodec<Long> cursors() {
-                    return CursorCodec.number();
-                }
-
-                @Override
-                public Long beginning(String partition) {
-                    return 0L;
-                }
-
-                @Override
-                public Page<Long, Long> read(String partition, Long cursor, int max) {
-                    return Page.last(List.of(cursor + 1), cursor + 1);
-                }
-            };
-        }
-
-        @Override
-        public void configure(io.github.khopland.varde.feed.FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofMillis(100));
-        }
-
-        @Override
-        public void onEntry(Long entry, FeedContext ctx) {
-            RAN.add("feed");
-        }
-    }
-
     @SpringBootApplication
     static class App {
         @Bean
@@ -98,10 +57,6 @@ class ContextRestartTest {
             return RecurringSchedule.fixedRate("restart-schedule", RestartTopic.class, "scheduled", "schedule", Duration.ofMillis(200));
         }
 
-        @Bean
-        RestartFeed restartFeed() {
-            return new RestartFeed();
-        }
     }
 
     @Autowired Varde varde;
@@ -119,7 +74,7 @@ class ContextRestartTest {
             RAN.clear();
             varde.push(RestartTopic.class, "k" + run, "task");
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-            while (!RAN.containsAll(Set.of("task", "schedule", "feed"))) {
+            while (!RAN.containsAll(Set.of("task", "schedule"))) {
                 assertThat(System.nanoTime()).as("start %d: only %s ran", run, RAN).isLessThan(deadline);
                 Thread.sleep(10);
             }

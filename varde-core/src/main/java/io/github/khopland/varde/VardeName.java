@@ -9,11 +9,11 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Declares an explicit persisted name for a Varde topic or feed.
+ * Declares an explicit persisted name for a Varde topic.
  *
  * <p>When omitted, {@link SpecResolver} derives a deterministic kebab-case name from the class
- * name (stripping conventional suffixes such as {@code Handler}, {@code Topic}, or
- * {@code Feed}). Adding {@code @VardeName} pins the persisted name so renaming the Java class
+ * name (stripping conventional suffixes such as {@code Handler} or
+ * {@code Topic}). Adding {@code @VardeName} pins the persisted name so renaming the Java class
  * never changes the database identifier.
  */
 @Documented

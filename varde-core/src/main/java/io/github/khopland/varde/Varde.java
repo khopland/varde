@@ -288,7 +288,7 @@ public interface Varde extends AutoCloseable {
     }
 
     /**
-     * Internal/SPI hook for companion modules ({@code varde-feed}) to register
+     * Internal/SPI hook for companion modules to register
      * framework-managed topics before {@link #start()}.
      */
     <T> void registerInternal(InternalTopic<T> topic);
@@ -687,7 +687,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Applies a reusable module configurer (e.g. {@code VardeFeeds}) to this builder. */
+        /** Applies a reusable configurer to this builder. */
         public Builder configure(Consumer<? super Builder> configurer) {
             Objects.requireNonNull(configurer, "configurer").accept(this);
             return this;
@@ -753,7 +753,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Internal/SPI registration for companion modules ({@code varde-feed}). */
+        /** Internal/SPI registration for companion modules. */
         public Builder internalTopic(InternalTopic<?> topic) {
             Objects.requireNonNull(topic, "topic");
             topics.add(varde -> varde.registerInternal(topic));

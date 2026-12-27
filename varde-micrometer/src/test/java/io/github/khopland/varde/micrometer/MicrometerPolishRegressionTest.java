@@ -19,13 +19,6 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import io.micrometer.core.instrument.Gauge;
@@ -110,30 +103,22 @@ class MicrometerPolishRegressionTest {
     }
 
     @Test
-    void feedMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
+    void queueMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
         VardeExtension ext = VardeExtension.create();
-        VardeFeeds feeds = VardeFeeds.builder()
-            .handler(new SampleFeedHandler())
-            .build();
-        ext.configure(b -> b.configure(feeds));
         ext.beforeEach(null);
         try {
             SimpleMeterRegistry reg1 = new SimpleMeterRegistry();
             SimpleMeterRegistry reg2 = new SimpleMeterRegistry();
-
-            VardeFeedMetrics feedMetrics = new VardeFeedMetrics(feeds, Duration.ofSeconds(30));
-            feedMetrics.bindTo(reg1);
-            feedMetrics.bindTo(reg2);
-
-            feedMetrics.refreshNow();
-
-            assertThat(reg1.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
-            assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
+            VardeQueueMetrics metrics = new VardeQueueMetrics(ext.varde(), Duration.ofSeconds(30));
+            metrics.bindTo(reg1);
+            metrics.bindTo(reg2);
+            metrics.refreshNow();
 
             // Even after closing the underlying pool, scraping metrics must never throw and break /actuator/prometheus
             ext.varde().close();
-            feeds.close();
-            assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
+            metrics.refreshNow();
+            assertThat(reg1.get(VardeQueueMetrics.TOPICS).gauge().value()).isGreaterThanOrEqualTo(0.0);
+            assertThat(reg2.get(VardeQueueMetrics.TOPICS).gauge().value()).isGreaterThanOrEqualTo(0.0);
         } finally {
             ext.afterEach(null);
         }
@@ -246,31 +231,5 @@ class MicrometerPolishRegressionTest {
         } finally {
             ext.afterEach(null);
         }
-    }
-
-    @VardeName("sample-feed")
-    static final class SampleFeedHandler implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return new CursorSource<String, Long>() {
-                @Override
-                public CursorCodec<Long> cursors() {
-                    return CursorCodec.number();
-                }
-
-                @Override
-                public Long beginning(String partition) {
-                    return 0L;
-                }
-
-                @Override
-                public Page<String, Long> read(String partition, Long cursor, int max) {
-                    return Page.empty(cursor);
-                }
-            };
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {}
     }
 }

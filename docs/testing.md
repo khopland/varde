@@ -70,9 +70,7 @@ class OrderFlowTest {
 - **Faster defaults** apply (`varde.heartbeat-interval=200ms`, `varde.node-lease=2s`). They override `application.yml`,
   and test properties override them. In a [debugger](#breakpoints), the lease is an hour.
 - **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
-  topics, so tests share one Spring context. It also deletes feed positions and history (feeds then
-  start again from their configured state). It does not touch your own tables. Turn it
-  off with `resetAfterEach = false`.
+  topics, so tests share one Spring context. It does not touch your own tables. Turn it off with `resetAfterEach = false`.
 - **[Crash tests](#crashes) and [chaos](#chaos)** see the statements on your own `DataSource` beans too, through a proxy that keeps
   their class. `varde.test.observe-data-source=false` turns that off.
 
@@ -262,8 +260,6 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
   [steps that run once](tasks.md#steps-that-run-once).
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
-
-Custom feed sources have test kits in `varde-feed-test`.
 
 ## Production Repro Replay
 

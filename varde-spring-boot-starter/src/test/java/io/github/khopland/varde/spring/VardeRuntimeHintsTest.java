@@ -87,8 +87,6 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/engine/sql/task/push.sql",
             "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
             "io/github/khopland/varde/db/V002__varde_recurring.sql",
-            "io/github/khopland/varde/db/V003__varde_feed.sql",
-            "io/github/khopland/varde/feed/sql/advance.sql",
             "io/github/khopland/varde/db/V005__varde_resilience.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
@@ -118,22 +116,13 @@ class VardeRuntimeHintsTest {
         assertThat(RuntimeHintsPredicates.proxies().forInterfaces(Statement.class)).accepts(hints);
     }
 
-    @Test
-    void letsAFeedSeeTheMethodsOfVardesOwnHandler() throws ClassNotFoundException {
-        RuntimeHints hints = registerHints();
-
-        for (String name : List.of("io.github.khopland.varde.feed.FeedHandler", "io.github.khopland.varde.feed.RelayHandler")) {
-            assertThat(RuntimeHintsPredicates.reflection().onType(Class.forName(name))).accepts(hints);
-        }
-    }
-
     /** A renamed class would leave a dead hint and a broken native image. */
     @Test
     void namesOnlyClassesThatExist() {
         List<String> names = registerHints().reflection().typeHints().map(hint -> hint.getType().getName())
             .filter(name -> !name.startsWith("io.agroal.")).toList(); // Quarkus's pool, which isn't on the class path here
 
-        assertThat(names).hasSizeGreaterThan(90).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
+        assertThat(names).hasSizeGreaterThan(80).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
     }
 
     /** Quarkus turns off what GraalVM does for a {@link ServiceLoader}. */
@@ -143,21 +132,19 @@ class VardeRuntimeHintsTest {
         List<String> providers = ServiceLoader.load(SchemaScripts.class).stream().map(found -> found.type().getName()).toList();
 
         assertThat(RuntimeHintsPredicates.resource().forResource("META-INF/services/" + SchemaScripts.class.getName())).accepts(hints);
-        assertThat(providers).hasSize(4).allMatch(name -> RuntimeHintsPredicates.reflection().onType(TypeReference.of(name))
+        assertThat(providers).hasSize(3).allMatch(name -> RuntimeHintsPredicates.reflection().onType(TypeReference.of(name))
             .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS).test(hints));
     }
 
     /**
      * Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count, and
      * the records of the core that the dashboard server writes as they are, together with the records that they hold.
-     * Those of served feeds are listed.
      */
     @Test
-    void registersEveryJsonRecordOfTheAdminControllersTheDashboardAndServedFeeds() throws ClassNotFoundException {
+    void registersEveryJsonRecordOfTheAdminControllersAndTheDashboard() throws ClassNotFoundException {
         RuntimeHints hints = registerHints();
         List<Class<?>> owners = List.of(
             VardeAdminController.class,
-            VardeFeedAdminController.class,
             Class.forName("io.github.khopland.varde.ui.UiJson"),
             Class.forName("io.github.khopland.varde.ui.UiQueries"));
 
@@ -180,12 +167,8 @@ class VardeRuntimeHintsTest {
         assertThat(records).contains(
             BatchInfo.class.getName(),
             VardeAdminController.DiscardDeadLettersRequest.class.getName(),
-            VardeFeedAdminController.SeekRequest.class.getName(),
-            VardeFeedAdminController.ReplayRequest.class.getName(),
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities");
-        records.add("io.github.khopland.varde.feed.web.SequenceJsonFormat$Document");
-        records.add("io.github.khopland.varde.feed.web.PublishedEntry");
         // What the dashboard writes without a record of its own around it
         records.addAll(List.of("io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
             VardeAdmin.DeadLetterGroup.class.getName()));
@@ -226,7 +209,7 @@ class VardeRuntimeHintsTest {
         try {
             Resource[] files = new PathMatchingResourcePatternResolver(loader)
                 .getResources("classpath*:META-INF/native-image/io.github.khopland.varde/*/reachability-metadata.json");
-            assertThat(files).as("modules with metadata").hasSize(6);
+            assertThat(files).as("modules with metadata").hasSize(4);
             for (Resource file : files) {
                 add(JsonMapper.shared().readTree(file.getContentAsByteArray()), hints);
             }

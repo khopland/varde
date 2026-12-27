@@ -16,9 +16,9 @@ import java.util.List;
  */
 public interface SchemaScripts {
 
-    /** The module's name, such as {@code varde-feed}, which its scripts record too. */
+    /** The module's name, such as {@code varde-recurring}, which its scripts record too. */
     String module();
 
-    /** File names of this module's scripts, such as {@code V003__varde_feed.sql}, in version order. */
+    /** File names of this module's scripts, such as {@code V002__varde_recurring.sql}, in version order. */
     List<String> scriptNames();
 }

@@ -10,7 +10,6 @@ import {
   KeyRound,
   Layers,
   ListTodo,
-  Radio,
   Search,
   Server,
   Stethoscope,
@@ -117,15 +116,6 @@ export function CommandPalette() {
                 <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Task lineage</span>
               </Command.Item>
-              {capabilities?.feeds && (
-                <Command.Item
-                  onSelect={() => go('/feeds')}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-accent"
-                >
-                  <Radio className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Feeds</span>
-                </Command.Item>
-              )}
               {capabilities?.schedules && (
                 <Command.Item
                   onSelect={() => go('/schedules')}

@@ -14,12 +14,10 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
-import io.github.khopland.varde.micrometer.VardeFeedMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -66,8 +64,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 "varde.enabled",
                 "varde.schema",
                 "varde.auto-start",
-                "varde.topics",
-                "varde.feed.feeds"
+                "varde.topics"
             );
         }
     }
@@ -78,7 +75,6 @@ class VardePackagingAndAutoConfigPolishTest {
             .withConfiguration(AutoConfigurations.of(
                 VardeHeartbeatPoolAutoConfiguration.class,
                 VardeObservabilityAutoConfiguration.class,
-                VardeFeedAutoConfiguration.class,
                 VardeAutoConfiguration.class,
                 VardeMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
@@ -95,13 +91,11 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).hasNotFailed();
                 assertThat(ctx).doesNotHaveBean(Varde.class);
                 assertThat(ctx).doesNotHaveBean(VardeHeartbeatPool.class);
-                assertThat(ctx).doesNotHaveBean(VardeFeeds.class);
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
             });
     }
 
@@ -149,8 +143,7 @@ class VardePackagingAndAutoConfigPolishTest {
             .withClassLoader(new FilteredClassLoader(
                 MicrometerVardeObserver.class,
                 ObservationVardeObserver.class,
-                VardeQueueMetrics.class,
-                VardeFeedMetrics.class
+                VardeQueueMetrics.class
             ))
             .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
             .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
@@ -162,7 +155,6 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
             });
     }
 
@@ -177,10 +169,6 @@ class VardePackagingAndAutoConfigPolishTest {
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TopicQueueSnapshot.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TaskSummary.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.DeadLetterTask.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(
-            TypeReference.of("io.github.khopland.varde.feed.PeekPage"))).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(
-            TypeReference.of("io.github.khopland.varde.feed.FeedStatus"))).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(
             TypeReference.of("io.github.khopland.varde.spring.VardeAdminController$DryRunResponse"))).accepts(hints);
     }

@@ -7,10 +7,6 @@ import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.PublishedFeed;
-import io.github.khopland.varde.feed.source.FeedSource;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.generate.DefaultGenerationContext;
@@ -35,8 +31,6 @@ class HandlerHintsTest {
 
     record Mail(String to) {}
 
-    record Event(String what) {}
-
     static class OrderHandler implements TopicHandler<Order> {
         @Override
         public Decision handle(Task<Order> task) {
@@ -45,21 +39,6 @@ class HandlerHintsTest {
     }
 
     interface MailTopic extends TopicSpec<List<Mail>> {}
-
-    interface Events extends PublishedFeed<Event> {}
-
-    /** Has the methods that a feed looks for, of which its beans override nothing themselves. */
-    abstract static class ReaderBase implements FeedHandler<Event> {
-        @Override
-        public void onEntry(Event event, FeedContext ctx) {}
-    }
-
-    static class EventReader extends ReaderBase {
-        @Override
-        public FeedSource source() {
-            throw new UnsupportedOperationException();
-        }
-    }
 
     @Configuration
     static class Config {
@@ -77,31 +56,18 @@ class HandlerHintsTest {
         KeyTopicHandler nothingToRead() {
             return _ -> Decision.success();
         }
-
-        @Bean
-        EventReader events() {
-            return new EventReader();
-        }
     }
 
     @Test
     void registersThePayloadsOfHandlersThatAreBeans() {
         RuntimeHints hints = hintsOf(Config.class);
 
-        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class, Event.class)) {
+        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class)) {
             assertThat(RuntimeHintsPredicates.reflection().onConstructorInvocation(payload.getDeclaredConstructors()[0]))
                 .accepts(hints);
             assertThat(RuntimeHintsPredicates.reflection().onMethodInvocation(payload.getRecordComponents()[0].getAccessor()))
                 .accepts(hints);
         }
-    }
-
-    @Test
-    void letsAFeedSeeWhichMethodsItsHandlerHas() {
-        RuntimeHints hints = hintsOf(Config.class);
-
-        assertThat(List.of(EventReader.class, ReaderBase.class, FeedHandler.class))
-            .allSatisfy(type -> assertThat(RuntimeHintsPredicates.reflection().onType(type)).accepts(hints));
     }
 
     private static RuntimeHints hintsOf(Class<?> config) {
@@ -115,9 +81,7 @@ class HandlerHintsTest {
     }
 
     @Test
-    void findsWhatFeedsReadAndPublish() {
-        assertThat(HandlerHints.payloadsOf(ResolvableType.forClass(Events.class))).containsExactly(Event.class);
-        assertThat(HandlerHints.payloadsOf(ResolvableType.forClass(EventReader.class))).containsExactly(Event.class);
+    void findsNoPayloadsInOtherTypes() {
         assertThat(HandlerHints.payloadsOf(ResolvableType.forClass(String.class))).isEmpty();
     }
 }

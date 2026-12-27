@@ -20,9 +20,10 @@ transaction: send the mail, call the payment service, tell the next system.
 - **You only need a few cron jobs.** db-scheduler, or Spring's `@Scheduled` with a lock such as
   [ShedLock](https://github.com/lukas-krecan/ShedLock), is less to learn.
 - **Many services read the same events**, each at its own pace, or you keep events to read them again. That is a log, such as
-  Kafka. Varde hands each task to one handler. [Feeds](feeds.md) publish events, but not at Kafka's scale.
+  Kafka, or [Tidemark](https://github.com/khopland/tidemark), which has published feeds in Postgres,
+  but not at Kafka's scale. Varde hands each task to one handler.
 - **Producers and consumers must not share a database**, or are written in different languages. Use a broker such as RabbitMQ or
-  SQS, which Varde can [read from](feeds.md). If they can share a Postgres, [River](https://riverqueue.com) has clients for Go,
+  SQS. If they can share a Postgres, [River](https://riverqueue.com) has clients for Go,
   Java, Ruby, Rust and TypeScript that work on the same jobs.
 - **You run many more tasks than one Postgres can take.** The [benchmarks](benchmarks.md) show what a small one manages. Every
   task costs a few writes, so measure with your own payloads.

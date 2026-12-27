@@ -22,7 +22,7 @@ import javax.sql.DataSource;
 
 /**
  * Applies Varde's versioned DDL schema scripts (each at most once, tracked in {@code varde.schema_version}): the
- * core's, and those of the other Varde modules on the class path, such as {@code varde-recurring}, {@code varde-feed}
+ * core's, and those of the other Varde modules on the class path, such as {@code varde-recurring}
  * and {@code varde-resilience}.
  *
  * <p>Every module keeps its scripts in {@code io/github/khopland/varde/db/}, numbered across all modules, so one

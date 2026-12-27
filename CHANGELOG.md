@@ -17,8 +17,24 @@ schema; the release's section says what changed and what to do about it.
     topics. For long processes that wait for events, use a workflow engine; see [the comparison](docs/comparison.md).
   - The table `varde.workflow_run` stays until you drop it, and so do the topics called `workflow.<name>`, which the dashboard and
     `TopicAdmin.delete()` can delete.
-  - If Flyway runs Varde's scripts, it misses `V004__varde_workflow.sql` and fails. Add
+  - If Flyway runs Varde's scripts, it misses `V004__varde_workflow.sql` and `V003__varde_feed.sql`, and fails. Add
     `ignoreMigrationPatterns("versioned:missing")`; see [schema migration](docs/configuration.md#schema-migration).
+- **Breaking:** the feeds are gone from Varde. They are a library of their own now, [Tidemark](https://github.com/khopland/tidemark),
+  which works with and without Varde. Gone are `varde-feed`, `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` and `-test`, and all
+  that the other modules had for them: `VardeFeed*` in the starter and `varde-micrometer`, `varde.feed.*` properties and meters,
+  the dashboard's Feeds page, `/varde/admin/feeds`, the health indicator, and the feed alerts and panels in `monitoring`.
+  - **Tidemark can go on with the feeds you have.** Set its schema to Varde's, and it takes over the tables `feed`, `feed_seen_key` and
+    `feed_event` with their positions and events. It has web and Kafka sources, but not those for RabbitMQ and SQS, and nothing yet for
+    Spring, Micrometer or the dashboard. Its guide says
+    [what to change](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#coming-from-varde).
+  - A feed handler pushes tasks with `varde.on(ctx.connection()).push(...)`, and a task publishes an event with
+    `task.onCommit(conn -> orderEvents.on(conn).append(...))`. Both are still all or nothing. See
+    [Tidemark with Varde](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#with-varde).
+  - The topics called `feed.<name>` stay with the polls that wait in them. Cancel those and delete the topics, in the dashboard or
+    with `TopicAdmin.delete()`. If you have no more use for the three tables, drop them.
+  - A topic class whose name ends in `Feed` now keeps that part in the name that Varde makes from it. If you have one, give it
+    `@VardeName` with the old name.
+- `varde-core`: `InternalTopicRegistrar.defaultDeadline` is gone, since only the modules above used it.
 - **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
 - `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
   ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
@@ -80,7 +96,7 @@ schema; the release's section says what changed and what to do about it.
     existing Spring JDBC / Spring Data JDBC beans. They run inside Varde's completion transaction, without holding a
     connection while handlers run.
   - **DevTools & Actuator polish**: logs the clickable live `varde-ui` URL on `ApplicationReadyEvent` (embedded MVC and
-    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/feed/schedule
+    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/schedule
     sections, per-topic `info` + HTTP 404 on unknown topics, adds a zero-DB-query `VardeInfoContributor` for
     `/actuator/info`, applies fast local lifecycle defaults when Spring Boot DevTools is on the classpath
     (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
@@ -260,7 +276,7 @@ API is smaller, and the sections below say what replaces what is gone.
   works for every web source.
 - `varde-feed-web`: `HttpOption.transport(HttpTransport)` lets a web source send its requests with any HTTP client, such as
   one that signs them or gets tokens by itself. `varde-spring-boot-starter` has `RestClientTransport` for Spring's
-  `RestClient`. See [feeds](docs/feeds.md#using-your-own-http-client).
+  `RestClient`. See [feeds](https://github.com/khopland/varde/blob/v0.3.0/docs/feeds.md#using-your-own-http-client).
 - `FeedClient.partition(name)` narrows every action to one partition, and `peek` takes any `Position`.
 - `WorkflowAdmin.details(runId)` returns a run with its journal, signals and state.
 - `ChildOptions`, `StartOptions` and `WorkflowAdmin.RunQuery` are changed one part at a time:

@@ -17,7 +17,6 @@ import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
-import io.github.khopland.varde.extension.InternalTopicRegistrar;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
@@ -403,17 +402,8 @@ final class EngineLifecycle {
         Map<String, InternalTopic<?>> resolved = new LinkedHashMap<>();
         pending.values().forEach(topic -> resolved.put(topic.name(), resolveOptions(topic)));
         for (TopicExtension extension : engine.config.extensions()) {
-            extension.onBeforeStart(new InternalTopicRegistrar() {
-                @Override
-                public void register(InternalTopic<?> topic) {
-                    add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic")), "the extension " + extension.name());
-                }
-
-                @Override
-                public Duration defaultDeadline(Duration usual) {
-                    return engine.config.debugging() ? Debugger.DEADLINE : usual;
-                }
-            });
+            extension.onBeforeStart(topic -> add(resolved, resolveOptions(Objects.requireNonNull(topic, "topic")),
+                "the extension " + extension.name()));
         }
         engine.config.topicOverrides().forEach((name, overrides) -> {
             InternalTopic<?> topic = resolved.get(name);

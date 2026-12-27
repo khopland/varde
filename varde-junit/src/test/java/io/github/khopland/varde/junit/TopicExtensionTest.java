@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -17,24 +19,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.BatchInterceptor;
@@ -59,38 +58,54 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TopicExtensionTest {
 
-    @VardeName("ext-life-work")
-    interface ExtLifeWorkTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_LIFE_WORK_TOPIC = TopicRef.of("ext-life-work", String.class);
+    interface ExtLifeWorkTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_LIFE_WORK_TOPIC; }
+    }
 
-    @VardeName("ext-life-producer")
-    interface ExtLifeProducerTopic extends TopicSpec<String> {}
+    static final TopicRef<String> EXT_LIFE_PRODUCER_TOPIC = TopicRef.of("ext-life-producer", String.class);
 
-    @VardeName("ext-rate-limited")
-    interface ExtRateLimitedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_RATE_LIMITED_TOPIC = TopicRef.of("ext-rate-limited", String.class);
+    interface ExtRateLimitedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_RATE_LIMITED_TOPIC; }
+    }
 
-    @VardeName("ext-rate-ungated")
-    interface ExtRateUngatedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_RATE_UNGATED_TOPIC = TopicRef.of("ext-rate-ungated", String.class);
+    interface ExtRateUngatedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_RATE_UNGATED_TOPIC; }
+    }
 
-    @VardeName("ext-cb-payments")
-    interface ExtCbPaymentsTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_CB_PAYMENTS_TOPIC = TopicRef.of("ext-cb-payments", String.class);
+    interface ExtCbPaymentsTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_CB_PAYMENTS_TOPIC; }
+    }
 
-    @VardeName("ext-gate-compose")
-    interface ExtGateComposeTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_GATE_COMPOSE_TOPIC = TopicRef.of("ext-gate-compose", String.class);
+    interface ExtGateComposeTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_GATE_COMPOSE_TOPIC; }
+    }
 
-    @VardeName("ext-int-single")
-    interface ExtIntSingleTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_INT_SINGLE_TOPIC = TopicRef.of("ext-int-single", String.class);
+    interface ExtIntSingleTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_INT_SINGLE_TOPIC; }
+    }
 
-    @VardeName("ext-int-batch")
-    interface ExtIntBatchTopic extends BatchTopicHandler<String> {}
+    static final TopicRef<String> EXT_INT_BATCH_TOPIC = TopicRef.of("ext-int-batch", String.class);
+    interface ExtIntBatchTopic extends BatchTopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_INT_BATCH_TOPIC; }
+    }
 
-    @VardeName("ext-health")
-    interface ExtHealthTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_HEALTH_TOPIC = TopicRef.of("ext-health", String.class);
 
-    @VardeName("ext-fanin-branch")
-    interface ExtFaninBranchTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_FANIN_BRANCH_TOPIC = TopicRef.of("ext-fanin-branch", String.class);
+    interface ExtFaninBranchTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_FANIN_BRANCH_TOPIC; }
+    }
 
-    @VardeName("ext-fanin-join")
-    interface ExtFaninJoinTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_FANIN_JOIN_TOPIC = TopicRef.of("ext-fanin-join", String.class);
+    interface ExtFaninJoinTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_FANIN_JOIN_TOPIC; }
+    }
 
     @Test
     void lifecycleRunsInOrderDrainsBeforeCloseAndUnwindsOnStartupFailure() throws Exception {
@@ -141,7 +156,7 @@ class TopicExtensionTest {
                 .shutdownDrainTimeout(Duration.ofSeconds(5))
                 .extension(ext1)
                 .extension(ext2)
-                .producerTopic(ExtLifeProducerTopic.class)
+                .producerTopic(EXT_LIFE_PRODUCER_TOPIC)
                 .handler(new ExtLifeWorkTopic() {
                     @Override
                     public void configure(TopicOptions.Builder o) {
@@ -164,10 +179,10 @@ class TopicExtensionTest {
             assertThat(ctx).isNotNull();
             assertThat(ctx.dataSource()).isSameAs(db.dataSource());
             assertThat(ctx.nodeId()).isPositive();
-            assertThat(ctx.workerTopics()).containsOnlyKeys(SpecResolver.topicName(ExtLifeWorkTopic.class));
-            assertThat(ctx.admin().topic(ExtLifeWorkTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(ctx.workerTopics()).containsOnlyKeys(EXT_LIFE_WORK_TOPIC.name());
+            assertThat(ctx.admin().topic(EXT_LIFE_WORK_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
 
-            varde.push(TaskDraft.of(ExtLifeWorkTopic.class, "k1", "v1"));
+            varde.push(TaskDraft.of(EXT_LIFE_WORK_TOPIC, "k1", "v1"));
             assertThat(handlerEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             Thread closer = Thread.ofVirtual().start(varde::close);
@@ -274,7 +289,7 @@ class TopicExtensionTest {
     @Test
     void tokenBucketRateLimiterGatesClaimsRefundsUnusedPermitsAndDrainsOnVirtualClock() {
         TokenBucketExtension rateLimiter = new TokenBucketExtension(
-            SpecResolver.topicName(ExtRateLimitedTopic.class), 2, Duration.ofSeconds(10));
+            EXT_RATE_LIMITED_TOPIC.name(), 2, Duration.ofSeconds(10));
         List<String> handled = new CopyOnWriteArrayList<>();
         List<String> ungatedHandled = new CopyOnWriteArrayList<>();
 
@@ -307,12 +322,12 @@ class TopicExtensionTest {
 
             // Push 5 tasks: bucket capacity 2 / 10s -> batches of <= 2, last batch claims 1 of 2 and refunds 1 token
             for (int i = 1; i <= 5; i++) {
-                h.varde().push(TaskDraft.of(ExtRateLimitedTopic.class, "t-" + i, "p-" + i));
+                h.varde().push(TaskDraft.of(EXT_RATE_LIMITED_TOPIC, "t-" + i, "p-" + i));
             }
-            h.varde().push(TaskDraft.of(ExtRateUngatedTopic.class, "u-1", "fast"));
+            h.varde().push(TaskDraft.of(EXT_RATE_UNGATED_TOPIC, "u-1", "fast"));
 
             long t0 = System.nanoTime();
-            VardeAdmin.TopicStats stats = h.tester().drain(ExtRateLimitedTopic.class, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats stats = h.tester().drain(EXT_RATE_LIMITED_TOPIC, Duration.ofSeconds(10));
             h.tester().awaitIdle(Duration.ofSeconds(5));
             Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
@@ -329,7 +344,7 @@ class TopicExtensionTest {
 
     @Test
     void circuitBreakerOpensPausesClaimingProbesSingleTaskInHalfOpenAndRecovers() throws Exception {
-        String paymentsName = SpecResolver.topicName(ExtCbPaymentsTopic.class);
+        String paymentsName = EXT_CB_PAYMENTS_TOPIC.name();
         AtomicBoolean downstreamDown = new AtomicBoolean(true);
         List<String> succeeded = new CopyOnWriteArrayList<>();
 
@@ -363,13 +378,13 @@ class TopicExtensionTest {
 
             // Push 5 tasks while downstream is down: first 2 fail -> CB trips OPEN, leaving remaining tasks ready
             for (int i = 1; i <= 5; i++) {
-                h.varde().push(TaskDraft.of(ExtCbPaymentsTopic.class, "pay-" + i, "amt-" + i));
+                h.varde().push(TaskDraft.of(EXT_CB_PAYMENTS_TOPIC, "pay-" + i, "amt-" + i));
             }
 
             h.tester().awaitIdle(Duration.ofSeconds(5));
 
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.OPEN);
-            VardeAdmin.TopicStats openStats = h.varde().admin().topic(ExtCbPaymentsTopic.class).stats();
+            VardeAdmin.TopicStats openStats = h.varde().admin().topic(EXT_CB_PAYMENTS_TOPIC).stats();
             // With concurrency(2) and threshold(2), up to 3 tasks may be claimed before the 2nd failure trips OPEN
             assertThat(openStats.ready()).isGreaterThanOrEqualTo(2);
             assertThat(openStats.active()).isZero();
@@ -383,7 +398,7 @@ class TopicExtensionTest {
             // Incoming pushes while OPEN must NOT spam beforeClaim() (gate-defer ignores normal push wake-ups)
             int checksBeforePush = cb.beforeClaimCalls();
             for (int i = 6; i <= 10; i++) {
-                h.varde().push(TaskDraft.of(ExtCbPaymentsTopic.class, "pay-" + i, "amt-" + i));
+                h.varde().push(TaskDraft.of(EXT_CB_PAYMENTS_TOPIC, "pay-" + i, "amt-" + i));
             }
             Thread.sleep(100);
             assertThat(cb.beforeClaimCalls()).isEqualTo(checksBeforePush);
@@ -391,7 +406,7 @@ class TopicExtensionTest {
             // Downstream recovers -> drain() advances virtual clock past 30s open window,
             // probes with 1 task in HALF_OPEN, closes circuit, wakes workers, and completes all 10 tasks
             downstreamDown.set(false);
-            VardeAdmin.TopicStats finalStats = h.tester().drain(ExtCbPaymentsTopic.class, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats finalStats = h.tester().drain(EXT_CB_PAYMENTS_TOPIC, Duration.ofSeconds(10));
 
             assertThat(finalStats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.CLOSED);
@@ -477,11 +492,11 @@ class TopicExtensionTest {
             }))) {
 
             h.varde().pushAll(List.of(
-                TaskDraft.of(ExtGateComposeTopic.class, "a", "1"),
-                TaskDraft.of(ExtGateComposeTopic.class, "b", "2")
+                TaskDraft.of(EXT_GATE_COMPOSE_TOPIC, "a", "1"),
+                TaskDraft.of(EXT_GATE_COMPOSE_TOPIC, "b", "2")
             ));
 
-            VardeAdmin.TopicStats stats = h.tester().drain(ExtGateComposeTopic.class, Duration.ofSeconds(10));
+            VardeAdmin.TopicStats stats = h.tester().drain(EXT_GATE_COMPOSE_TOPIC, Duration.ofSeconds(10));
             assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(handled).containsExactlyInAnyOrder("a", "b");
 
@@ -626,14 +641,14 @@ class TopicExtensionTest {
                 }
             }))) {
 
-            h.varde().push(TaskDraft.of(ExtIntSingleTopic.class, "s-1", "hello"));
+            h.varde().push(TaskDraft.of(EXT_INT_SINGLE_TOPIC, "s-1", "hello"));
             h.varde().pushAll(List.of(
-                TaskDraft.of(ExtIntBatchTopic.class, "keep-me", "ok"),
-                TaskDraft.of(ExtIntBatchTopic.class, "filter-me", "skip")
+                TaskDraft.of(EXT_INT_BATCH_TOPIC, "keep-me", "ok"),
+                TaskDraft.of(EXT_INT_BATCH_TOPIC, "filter-me", "skip")
             ));
 
-            h.tester().drain(ExtIntSingleTopic.class, Duration.ofSeconds(10));
-            h.tester().drain(ExtIntBatchTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(EXT_INT_SINGLE_TOPIC, Duration.ofSeconds(10));
+            h.tester().drain(EXT_INT_BATCH_TOPIC, Duration.ofSeconds(10));
 
             assertThat(scopeSeenInInterceptor.get()).isEqualTo("trace-42");
             assertThat(failuresOnSecondRun.get()).isZero();
@@ -644,7 +659,7 @@ class TopicExtensionTest {
 
             assertThat(batchOrder).containsExactly("outer:before:2", "inner:before", "inner:after", "outer:after");
             VardeAssertions.assertThat(h.tester())
-                .topic(ExtIntBatchTopic.class)
+                .topic(EXT_INT_BATCH_TOPIC)
                     .task("filter-me").filteredWithReason("intercepted").andTopic()
                     .task("keep-me").succeeded();
         }
@@ -675,7 +690,7 @@ class TopicExtensionTest {
                     throw new RuntimeException("diagnostics exploded");
                 }
             })
-            .handler((ExtHealthTopic) _ -> Decision.success()))) {
+            .topic(EXT_HEALTH_TOPIC, _ -> Decision.success()))) {
 
             VardeHealth health = h.varde().health();
             assertThat(health.status()).isEqualTo(VardeHealth.Status.UP);
@@ -706,7 +721,7 @@ class TopicExtensionTest {
                             ps.setString(1, task.payload());
                             try (ResultSet rs = ps.executeQuery()) {
                                 if (rs.next() && rs.getInt(1) == 0) {
-                                    task.push(ExtFaninJoinTopic.class, task.payload(), "joined:" + task.payload());
+                                    task.push(EXT_FANIN_JOIN_TOPIC, task.payload(), "joined:" + task.payload());
                                 }
                             }
                         }
@@ -735,21 +750,21 @@ class TopicExtensionTest {
             }
 
             // Simulate pre-commit crash on every branch's first completion to verify rollback-safe hook pushes
-            h.tester().deliverTwice(ExtFaninBranchTopic.class);
+            h.tester().deliverTwice(EXT_FANIN_BRANCH_TOPIC);
 
             h.varde().pushAll(List.of(
-                TaskDraft.of(ExtFaninBranchTopic.class, "b-1", "flow-1"),
-                TaskDraft.of(ExtFaninBranchTopic.class, "b-2", "flow-1"),
-                TaskDraft.of(ExtFaninBranchTopic.class, "b-3", "flow-1")
+                TaskDraft.of(EXT_FANIN_BRANCH_TOPIC, "b-1", "flow-1"),
+                TaskDraft.of(EXT_FANIN_BRANCH_TOPIC, "b-2", "flow-1"),
+                TaskDraft.of(EXT_FANIN_BRANCH_TOPIC, "b-3", "flow-1")
             ));
 
-            h.tester().drain(ExtFaninBranchTopic.class, Duration.ofSeconds(10));
-            h.tester().drain(ExtFaninJoinTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(EXT_FANIN_BRANCH_TOPIC, Duration.ofSeconds(10));
+            h.tester().drain(EXT_FANIN_JOIN_TOPIC, Duration.ofSeconds(10));
 
             assertThat(joinedPayloads).containsExactly("joined:flow-1");
             assertThat(joinParentId.get()).isNotNull();
             assertThat(joinRootId.get()).isEqualTo(joinParentId.get());
-            VardeAssertions.assertThat(h.tester()).topic(ExtFaninJoinTopic.class).wasPushed(1);
+            VardeAssertions.assertThat(h.tester()).topic(EXT_FANIN_JOIN_TOPIC).wasPushed(1);
 
             try (var conn = h.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT remaining FROM public.fanin_barrier WHERE flow_id = 'flow-1'");
@@ -849,14 +864,14 @@ class TopicExtensionTest {
                 }
             })
         )) {
-            h.varde().push(ExtIntSingleTopic.class, "s-1", "hello");
+            h.varde().push(EXT_INT_SINGLE_TOPIC, "s-1", "hello");
             h.varde().pushAll(List.of(
-                TaskDraft.of(ExtIntBatchTopic.class, "b-1", "one"),
-                TaskDraft.of(ExtIntBatchTopic.class, "b-2", "two")
+                TaskDraft.of(EXT_INT_BATCH_TOPIC, "b-1", "one"),
+                TaskDraft.of(EXT_INT_BATCH_TOPIC, "b-2", "two")
             ));
 
-            h.tester().drain(ExtIntSingleTopic.class, Duration.ofSeconds(10));
-            h.tester().drain(ExtIntBatchTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(EXT_INT_SINGLE_TOPIC, Duration.ofSeconds(10));
+            h.tester().drain(EXT_INT_BATCH_TOPIC, Duration.ofSeconds(10));
 
             assertThat(singlePayloads).containsExactly("wrapped:hello");
             assertThat(singleHeaders).containsExactly("yes");
@@ -867,7 +882,7 @@ class TopicExtensionTest {
 
     @Test
     void extensionCanContributeObserverAndBatchContext() {
-        interface ExtTagContext extends BatchContext {
+        interface ExtTagContext extends ClaimContext {
             String tag();
         }
 
@@ -909,9 +924,9 @@ class TopicExtensionTest {
             }
 
             @Override
-            public BatchContextRegistration<?> batchContext(String topic, TopicOptions options) {
+            public ClaimContextRegistration<?> claimContext(String topic, TopicOptions options) {
                 String tag = this.nodeTag;
-                return BatchContextRegistration.of(ExtTagContext.class, (t, tasks) -> new ExtTagContext() {
+                return ClaimContextRegistration.of(ExtTagContext.class, (t, tasks) -> new ExtTagContext() {
                     @Override
                     public String tag() {
                         return tag + ":" + t;
@@ -957,12 +972,12 @@ class TopicExtensionTest {
                 }
             })
         )) {
-            h.varde().push(ExtRateLimitedTopic.class, "ok-1", "a");
-            h.varde().push(ExtRateLimitedTopic.class, "fail-me", "b");
-            h.varde().push(ExtRateUngatedTopic.class, "other-1", "c");
+            h.varde().push(EXT_RATE_LIMITED_TOPIC, "ok-1", "a");
+            h.varde().push(EXT_RATE_LIMITED_TOPIC, "fail-me", "b");
+            h.varde().push(EXT_RATE_UNGATED_TOPIC, "other-1", "c");
 
-            h.tester().drain(ExtRateLimitedTopic.class, Duration.ofSeconds(10));
-            h.tester().drain(ExtRateUngatedTopic.class, Duration.ofSeconds(10));
+            h.tester().drain(EXT_RATE_LIMITED_TOPIC, Duration.ofSeconds(10));
+            h.tester().drain(EXT_RATE_UNGATED_TOPIC, Duration.ofSeconds(10));
 
             assertThat(seenTag.get()).startsWith("node-").endsWith(":ext-rate-limited");
             assertThat(otherTopicHasContext).isFalse();

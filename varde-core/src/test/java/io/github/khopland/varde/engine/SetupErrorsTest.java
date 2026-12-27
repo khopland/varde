@@ -5,8 +5,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.Task;
 import java.net.ServerSocket;
@@ -24,27 +24,28 @@ class SetupErrorsTest {
 
     private static HikariDataSource ds;
 
-    @VardeName("mail")
+    static final TopicRef<String> MAIL = TopicRef.of("mail", String.class);
+
     static class MailHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return MAIL;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();
         }
     }
 
-    @VardeName("mail")
     static final class OtherMailHandler extends MailHandler {}
 
-    @VardeName("mail")
     static final class ChangedMailHandler extends MailHandler {
         @Override
         public void configure(TopicOptions.Builder options) {
             options.succeededRetentionDays(3);
         }
     }
-
-    /** A lambda of an interface like this one has a name and a type. */
-    interface NamedTopic extends TopicHandler<String> {}
 
     @BeforeAll
     static void createDatabase() throws Exception {
@@ -79,29 +80,18 @@ class SetupErrorsTest {
         VardeSetupException e = failure(() -> node().handler(new MailHandler()).handler(new OtherMailHandler()).build());
         assertThat(e.diagnostic().code()).isEqualTo("VRD-E301");
         assertThat(e.problem()).contains("mail", MailHandler.class.getName(), OtherMailHandler.class.getName());
-        assertThat(e.action()).contains("@VardeName");
+        assertThat(e.action()).contains("TopicRef");
     }
 
     @Test
     void twoProducersForOneTopic() {
         VardeSetupException e = failure(() -> {
             Varde varde = node().build();
-            varde.registerProducer(MailHandler.class);
-            varde.registerProducer(MailHandler.class, _ -> { });
+            varde.registerProducer(MAIL);
+            varde.registerProducer(MAIL, _ -> { });
         });
         assertThat(e.diagnostic().code()).isEqualTo("VRD-E301");
-        assertThat(e.problem()).contains("mail", "registerProducer(MailHandler.class)");
-    }
-
-    @Test
-    void aLambdaThatNamesNoTopic() {
-        TopicHandler<String> lambda = _ -> Decision.success();
-        VardeSetupException e = failure(() -> node().handler(lambda).build());
-        assertThat(e.diagnostic().code()).isEqualTo("VRD-E302");
-        assertThat(e.problem()).contains(getClass().getName(), "lambda");
-        assertThat(e.action()).contains("TopicHandler.forTopic(MyTopic.class, task -> ...)");
-
-        start(node().handler((NamedTopic) _ -> Decision.success()));
+        assertThat(e.problem()).contains("mail", "registerProducer(mail)");
     }
 
     @Test
@@ -114,7 +104,7 @@ class SetupErrorsTest {
 
     @Test
     void optionsForATopicThatIsOnlyPushedTo() {
-        VardeSetupException e = failure(() -> start(node().producerTopic(MailHandler.class).overrideTopicOptions("mail", o -> o)));
+        VardeSetupException e = failure(() -> start(node().producerTopic(MAIL).overrideTopicOptions("mail", o -> o)));
         assertThat(e.diagnostic().code()).isEqualTo("VRD-E203");
         assertThat(e.problem()).contains("\"mail\"", "only pushes");
     }

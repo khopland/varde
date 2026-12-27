@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,13 +10,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
- * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler},
+ * {@link TopicHandler}, {@link BatchTopicHandler},
  * and YAML defaults/overrides across topics.
  */
 @SpringBootTest(
@@ -66,15 +66,15 @@ class VardeBindingAutoConfigTest {
     @Test
     void autoDiscoversTopicKeyAndBatchHandlersWithoutCircularDependency() {
         repo.submitOrder("order-100");
-        tester.drain(OrderHandler.class);
-        tester.drain(AuditLogHandler.class);
+        tester.drain(ORDER_HANDLER_TOPIC);
+        tester.drain(AUDIT_LOG_HANDLER_TOPIC);
 
         assertThat(repo.processed()).contains("order-100");
         assertThat(auditLogHandler.events()).contains("order-100:done");
 
-        varde.push(TaskDraft.of(BatchReportHandler.class, "r1", "alpha"));
-        varde.push(TaskDraft.of(BatchReportHandler.class, "r2", "beta"));
-        tester.drain(BatchReportHandler.class);
+        varde.push(TaskDraft.of(BATCH_REPORT_HANDLER_TOPIC, "r1", "alpha"));
+        varde.push(TaskDraft.of(BATCH_REPORT_HANDLER_TOPIC, "r2", "beta"));
+        tester.drain(BATCH_REPORT_HANDLER_TOPIC);
 
         assertThat(batchReportHandler.handled()).contains("alpha", "beta");
     }
@@ -108,7 +108,7 @@ class VardeBindingAutoConfigTest {
         }
 
         void submitOrder(String orderId) {
-            varde.push(TaskDraft.of(OrderHandler.class, orderId));
+            varde.push(TaskDraft.of(ORDER_HANDLER_TOPIC, orderId));
         }
 
         void markProcessed(String orderId) {
@@ -121,8 +121,8 @@ class VardeBindingAutoConfigTest {
     }
 
     /** Key-only handler injecting BOTH {@link Varde} and {@link FakeRepo} with zero circular dependency. */
-    @VardeName("orders")
-    static final class OrderHandler implements KeyTopicHandler {
+    static final TopicRef<Void> ORDER_HANDLER_TOPIC = TopicRef.keyOnly("orders");
+    static final class OrderHandler implements TopicHandler<Void> {
         private final Varde varde;
         private final FakeRepo repo;
 
@@ -132,15 +132,21 @@ class VardeBindingAutoConfigTest {
         }
 
         @Override
-        public Decision handle(String identifier) {
-            repo.markProcessed(identifier);
-            varde.push(AuditLogHandler.class, identifier, identifier + ":done");
+        public TopicRef<Void> topic() {
+            return ORDER_HANDLER_TOPIC;
+        }
+
+        @Override
+        public Decision handle(Task<Void> task) {
+            repo.markProcessed(task.identifier());
+            varde.push(AUDIT_LOG_HANDLER_TOPIC, task.identifier(), task.identifier() + ":done");
             return Decision.success();
         }
     }
 
-    @VardeName("audit-log")
+    static final TopicRef<String> AUDIT_LOG_HANDLER_TOPIC = TopicRef.of("audit-log", String.class);
     static final class AuditLogHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return AUDIT_LOG_HANDLER_TOPIC; }
         private final List<String> events = new CopyOnWriteArrayList<>();
 
         @Override
@@ -160,8 +166,9 @@ class VardeBindingAutoConfigTest {
         }
     }
 
-    @VardeName("batch-report")
+    static final TopicRef<String> BATCH_REPORT_HANDLER_TOPIC = TopicRef.of("batch-report", String.class);
     static final class BatchReportHandler implements BatchTopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BATCH_REPORT_HANDLER_TOPIC; }
         private final List<String> handled = new CopyOnWriteArrayList<>();
 
         @Override

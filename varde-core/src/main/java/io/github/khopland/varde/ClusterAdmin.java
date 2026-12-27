@@ -7,7 +7,6 @@ import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.IndexStats;
 import io.github.khopland.varde.VardeAdmin.NodeInfo;
 import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
-import io.github.khopland.varde.VardeAdmin.RateLimitOverride;
 import io.github.khopland.varde.VardeAdmin.TopicInfo;
 import io.github.khopland.varde.VardeAdmin.TopicQueueSnapshot;
 
@@ -28,9 +27,6 @@ public interface ClusterAdmin {
      * Topics with no outcomes in the window are left out.
      */
     List<OutcomeCounts> outcomeCounts(Instant from, Instant to);
-
-    /** Every rate limit that is set in the database, by topic name. */
-    List<RateLimitOverride> rateLimits();
 
     /** Every concurrency that is set in the database, by topic name. */
     List<ConcurrencyOverride> concurrencies();

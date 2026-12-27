@@ -69,10 +69,6 @@ public record AdminAction(
         RESUME_TOPIC,
         /** {@link TopicAdmin#delete()}. */
         DELETE_TOPIC,
-        /** {@link TopicAdmin#setRateLimit(int, java.time.Duration, int)}. */
-        SET_RATE_LIMIT,
-        /** {@link TopicAdmin#clearRateLimit()}. */
-        CLEAR_RATE_LIMIT,
         /** {@link TopicAdmin#setConcurrency(int)}. */
         SET_CONCURRENCY,
         /** {@link TopicAdmin#clearConcurrency()}. */

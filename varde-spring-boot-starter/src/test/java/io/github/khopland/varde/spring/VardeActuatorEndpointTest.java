@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -12,9 +14,7 @@ import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.RateLimitOverride;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.jspecify.annotations.Nullable;
@@ -29,8 +29,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** What each action of {@code /actuator/varde/<topic>} does. */
 class VardeActuatorEndpointTest {
 
-    @VardeName("doomed")
+    static final TopicRef<String> DOOMED_HANDLER_TOPIC = TopicRef.of("doomed", String.class);
     static final class DoomedHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return DOOMED_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
@@ -55,7 +56,7 @@ class VardeActuatorEndpointTest {
                     Varde varde = ctx.getBean(Varde.class);
                     TopicAdmin topic = varde.admin().topic("doomed");
                     for (int i = 0; i < 4; i++) {
-                        varde.push(TaskDraft.of(DoomedHandler.class, "d" + i, "p"));
+                        varde.push(TaskDraft.of(DOOMED_HANDLER_TOPIC, "d" + i, "p"));
                     }
                     long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     while (topic.stats().deadLetter() < 4) {
@@ -76,12 +77,6 @@ class VardeActuatorEndpointTest {
                     assertThat(act(endpoint, "resume", null)).isEqualTo(Map.of("resumed", true));
                     assertThat(topic.resume()).as("It is no longer paused").isFalse();
 
-                    RateLimitOverride limit = (RateLimitOverride) limit(endpoint, 7, Duration.ofSeconds(1)).get("rateLimit");
-                    assertThat(limit.burst()).as("As many as the limit, unless it says otherwise").isEqualTo(7);
-                    assertThatThrownBy(() -> limit(endpoint, 7, null))
-                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("per");
-                    assertThatThrownBy(() -> limit(endpoint, null, Duration.ofSeconds(1)))
-                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("permits");
                     assertThatThrownBy(() -> act(endpoint, "explode", null))
                         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("explode");
                 });
@@ -90,9 +85,5 @@ class VardeActuatorEndpointTest {
 
     private static Map<String, Object> act(VardeActuatorEndpoint endpoint, String action, @Nullable Integer limit) {
         return endpoint.action("doomed", action, null, null, null, limit, null, null, SecurityContext.NONE);
-    }
-
-    private static Map<String, Object> limit(VardeActuatorEndpoint endpoint, @Nullable Integer permits, @Nullable Duration per) {
-        return endpoint.action("doomed", "rate-limit", permits, per, null, null, null, null, SecurityContext.NONE);
     }
 }

@@ -21,11 +21,10 @@ import java.util.function.IntFunction;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.extension.SpecResolver;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.EngineTestHooks;
@@ -41,18 +40,18 @@ import org.opentest4j.TestAbortedException;
  *
  * <ul>
  *   <li>{@link #awaitIdle()} waits until no unheld topic has ready or active work in flight.</li>
- *   <li>{@link #drain(Class)} loops {@code awaitIdle} and advances the simulated DB clock past
+ *   <li>{@link #drain(TopicRef)} loops {@code awaitIdle} and advances the simulated DB clock past
  *       delays and retry backoffs until nothing runnable remains on the topic.</li>
- *   <li>{@link #claimOnly(Class)} and {@link #drainOnly(Class)} hold back all other topics
+ *   <li>{@link #claimOnly(TopicRef)} and {@link #drainOnly(TopicRef)} hold back all other topics
  *       in memory so tests can verify one hop of a multi-topic pipeline in isolation.</li>
- *   <li>{@link #deliverTwice(Class)} simulates a pre-commit crash (rolling back completion,
+ *   <li>{@link #deliverTwice(TopicRef)} simulates a pre-commit crash (rolling back completion,
  *       {@code CommitHook}s, and staged pushes) to prove idempotency under at-least-once delivery;
- *       {@link #assertIdempotent(Class, String, Object, Executable)} does it for one task and checks its effects.</li>
+ *       {@link #assertIdempotent(TopicRef, String, Object, Executable)} does it for one task and checks its effects.</li>
  *   <li>{@link #assertSurvivesEveryCrash} crashes a task at every place where its node could die, and
  *       {@link #withChaos} runs a test with random duplicates, delays, lost leases and JDBC errors.</li>
- *   <li>{@link #pushed(Class)}, {@link #assertPushed(Class, int)}, and
- *       {@link #assertNothingPushed(Class)} assert on committed pushes (direct and staged).</li>
- *   <li>{@link #step(Class)} runs exactly one claimed batch; {@link #failNext} fails the next
+ *   <li>{@link #pushed(TopicRef)}, {@link #assertPushed(TopicRef, int)}, and
+ *       {@link #assertNothingPushed(TopicRef)} assert on committed pushes (direct and staged).</li>
+ *   <li>{@link #step(TopicRef)} runs exactly one claimed batch; {@link #failNext} fails the next
  *       executions without touching the handler.</li>
  *   <li>{@link #assertSucceeded}, {@link #assertDeadLettered}, {@link #assertFiltered},
  *       {@link #assertNoDeadLetters()} and {@link #lineage(long)} assert on where tasks ended up.</li>
@@ -152,8 +151,8 @@ public final class VardeTester implements AutoCloseable {
         return new VardeTester(concrete, clockAdvancer, clockResetter);
     }
 
-    private static String topicName(Class<? extends TopicSpec<?>> topic) {
-        return SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
+    private static String topicName(TopicRef<?> topic) {
+        return Objects.requireNonNull(topic, "topic").name();
     }
 
     VardeEngine primaryEngine() {
@@ -206,12 +205,12 @@ public final class VardeTester implements AutoCloseable {
      * delays and retry backoffs when attached to {@link VardeExtension}. Dead letters and paused
      * topics stay as they are.
      */
-    public VardeAdmin.TopicStats drain(Class<? extends TopicSpec<?>> topic) {
+    public VardeAdmin.TopicStats drain(TopicRef<?> topic) {
         return drain(topicName(topic), DEFAULT_TIMEOUT);
     }
 
-    /** Like {@link #drain(Class)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drain(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+    /** Like {@link #drain(TopicRef)} with a custom real-time timeout. */
+    public VardeAdmin.TopicStats drain(TopicRef<?> topic, Duration timeout) {
         return drain(topicName(topic), timeout);
     }
 
@@ -315,12 +314,12 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Drains only {@code topic}, holding all other topics back in memory so downstream pushes remain queued. */
-    public VardeAdmin.TopicStats drainOnly(Class<? extends TopicSpec<?>> topic) {
+    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic) {
         return drainOnly(topicName(topic), DEFAULT_TIMEOUT);
     }
 
-    /** Like {@link #drainOnly(Class)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drainOnly(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+    /** Like {@link #drainOnly(TopicRef)} with a custom real-time timeout. */
+    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic, Duration timeout) {
         return drainOnly(topicName(topic), timeout);
     }
 
@@ -352,7 +351,7 @@ public final class VardeTester implements AutoCloseable {
      * Holds back every topic's workers except {@code topic} in memory until the returned
      * {@link Hold} is closed. Downstream tasks pushed by {@code topic} stay queued for assertions.
      */
-    public Hold claimOnly(Class<? extends TopicSpec<?>> topic) {
+    public Hold claimOnly(TopicRef<?> topic) {
         return claimOnly(topicName(topic));
     }
 
@@ -367,7 +366,7 @@ public final class VardeTester implements AutoCloseable {
             System.nanoTime() + DEFAULT_TIMEOUT.toNanos(), DEFAULT_TIMEOUT);
     }
 
-    /** Handle releasing a {@link #claimOnly(Class)} hold when closed. */
+    /** Handle releasing a {@link #claimOnly(TopicRef)} hold when closed. */
     public static final class Hold implements AutoCloseable {
         private final Runnable release;
         private boolean closed;
@@ -430,7 +429,7 @@ public final class VardeTester implements AutoCloseable {
      * runs, {@code CommitHook}s and staged pushes execute, then the completion transaction is rolled
      * back and the task is immediately redelivered uncounted so the second execution commits.
      */
-    public void deliverTwice(Class<? extends TopicSpec<?>> topic) {
+    public void deliverTwice(TopicRef<?> topic) {
         deliverTwice(topicName(topic));
     }
 
@@ -445,8 +444,8 @@ public final class VardeTester implements AutoCloseable {
         updateLoseCommitPredicate();
     }
 
-    /** Stops delivering {@code topic}'s tasks twice; see {@link #deliverTwice(Class)}. */
-    public void deliverOnce(Class<? extends TopicSpec<?>> topic) {
+    /** Stops delivering {@code topic}'s tasks twice; see {@link #deliverTwice(TopicRef)}. */
+    public void deliverOnce(TopicRef<?> topic) {
         deliverOnce(topicName(topic));
     }
 
@@ -470,7 +469,7 @@ public final class VardeTester implements AutoCloseable {
 
     /**
      * Pushes task {@code identifier} on {@code topic}, crashes it just before its first commit and delivers it again, as
-     * {@link #deliverTwice(Class)} does for one task: the handler runs twice with the same {@link Task#idempotencyKey()},
+     * {@link #deliverTwice(TopicRef)} does for one task: the handler runs twice with the same {@link Task#idempotencyKey()},
      * and only the second run's commit, {@code onCommit} hooks and pushes take effect. Then it drains the topic, so check
      * your own side effects afterwards, or use {@link #assertIdempotent(TaskDraft, Executable)}.
      *
@@ -479,12 +478,12 @@ public final class VardeTester implements AutoCloseable {
      *     succeed in the end
      */
     public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(
-        Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload
+        TopicRef<T> topic, String identifier, @Nullable T payload
     ) {
         return runWithSimulatedCrashBeforeCommit(TaskDraft.of(topic, identifier, payload));
     }
 
-    /** Like {@link #runWithSimulatedCrashBeforeCommit(Class, String, Object)}, for a draft with options of its own. */
+    /** Like {@link #runWithSimulatedCrashBeforeCommit(TopicRef, String, Object)}, for a draft with options of its own. */
     public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(TaskDraft<T> draft) {
         Objects.requireNonNull(draft, "draft");
         String topic = draft.topicName();
@@ -513,7 +512,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /**
-     * Runs task {@code identifier} as {@link #runWithSimulatedCrashBeforeCommit(Class, String, Object)} does, and then
+     * Runs task {@code identifier} as {@link #runWithSimulatedCrashBeforeCommit(TopicRef, String, Object)} does, and then
      * {@code check}, which should assert that the task's effects happened once, for example that one row was written or
      * one email sent. A failure of {@code check} says that the handler is not idempotent.
      *
@@ -523,12 +522,12 @@ public final class VardeTester implements AutoCloseable {
      * }
      */
     public <T> VardeAdmin.TaskSummary assertIdempotent(
-        Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload, Executable check
+        TopicRef<T> topic, String identifier, @Nullable T payload, Executable check
     ) {
         return assertIdempotent(TaskDraft.of(topic, identifier, payload), check);
     }
 
-    /** Like {@link #assertIdempotent(Class, String, Object, Executable)}, for a draft with options of its own. */
+    /** Like {@link #assertIdempotent(TopicRef, String, Object, Executable)}, for a draft with options of its own. */
     public <T> VardeAdmin.TaskSummary assertIdempotent(TaskDraft<T> draft, Executable check) {
         Objects.requireNonNull(check, "check");
         VardeAdmin.TaskSummary task = runWithSimulatedCrashBeforeCommit(draft);
@@ -623,7 +622,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Committed push drafts targeting {@code topic}, in commit order. */
-    public <T> List<TaskDraft<T>> pushed(Class<? extends TopicSpec<T>> topic) {
+    public <T> List<TaskDraft<T>> pushed(TopicRef<T> topic) {
         return pushedTo(topicName(topic));
     }
 
@@ -650,7 +649,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Committed payloads pushed to {@code topic}, in commit order. */
-    public <T> List<@Nullable T> pushedPayloads(Class<? extends TopicSpec<T>> topic) {
+    public <T> List<@Nullable T> pushedPayloads(TopicRef<T> topic) {
         return payloads(pushed(topic));
     }
 
@@ -668,7 +667,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Committed identifiers pushed to {@code topic}, in commit order. */
-    public List<String> pushedIdentifiers(Class<? extends TopicSpec<?>> topic) {
+    public List<String> pushedIdentifiers(TopicRef<?> topic) {
         return pushedIdentifiers(topicName(topic));
     }
 
@@ -683,7 +682,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
-    public void assertPushed(Class<? extends TopicSpec<?>> topic, int expectedCount) {
+    public void assertPushed(TopicRef<?> topic, int expectedCount) {
         assertPushed(topicName(topic), expectedCount);
     }
 
@@ -702,7 +701,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that no committed push targeted {@code topic}. */
-    public void assertNothingPushed(Class<? extends TopicSpec<?>> topic) {
+    public void assertNothingPushed(TopicRef<?> topic) {
         assertPushed(topicName(topic), 0);
     }
 
@@ -729,12 +728,12 @@ public final class VardeTester implements AutoCloseable {
      * Fails the next {@code count} executions on {@code topic} with {@code failure}, as if the handler
      * had thrown it, without running the handler.
      */
-    public VardeTester failNext(Class<? extends TopicSpec<?>> topic, int count, Throwable failure) {
+    public VardeTester failNext(TopicRef<?> topic, int count, Throwable failure) {
         return failNext(topicName(topic), count, failure);
     }
 
-    /** {@link #failNext(Class, int, Throwable)} with a generic injected failure. */
-    public VardeTester failNext(Class<? extends TopicSpec<?>> topic, int count) {
+    /** {@link #failNext(TopicRef, int, Throwable)} with a generic injected failure. */
+    public VardeTester failNext(TopicRef<?> topic, int count) {
         return failNext(topicName(topic), count);
     }
 
@@ -768,7 +767,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Injected failures not used yet on {@code topic}. */
-    public int pendingInjectedFailures(Class<? extends TopicSpec<?>> topic) {
+    public int pendingInjectedFailures(TopicRef<?> topic) {
         return pendingInjectedFailures(topicName(topic));
     }
 
@@ -783,13 +782,13 @@ public final class VardeTester implements AutoCloseable {
         return queue == null ? 0 : queue.size();
     }
 
-    /** {@link #step(Class, Duration)} with a 30 s timeout. */
-    public int step(Class<? extends TopicSpec<?>> topic) {
+    /** {@link #step(TopicRef, Duration)} with a 30 s timeout. */
+    public int step(TopicRef<?> topic) {
         return step(topicName(topic), DEFAULT_TIMEOUT);
     }
 
     /** Claims and runs exactly one batch of ready tasks on {@code topic}, commits it, and returns claimed count. */
-    public int step(Class<? extends TopicSpec<?>> topic, Duration timeout) {
+    public int step(TopicRef<?> topic, Duration timeout) {
         return step(topicName(topic), timeout);
     }
 
@@ -863,7 +862,7 @@ public final class VardeTester implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /** The most recent task with this identifier on {@code topic}. */
-    public VardeAdmin.TaskSummary task(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary task(TopicRef<?> topic, String identifier) {
         return task(topicName(topic), identifier);
     }
 
@@ -883,8 +882,8 @@ public final class VardeTester implements AutoCloseable {
             "No task '" + identifier + "' on topic '" + topicName + "'"));
     }
 
-    /** Like {@link #task(Class, String)} but empty when there is no such task. */
-    public Optional<VardeAdmin.TaskSummary> findTask(Class<? extends TopicSpec<?>> topic, String identifier) {
+    /** Like {@link #task(TopicRef, String)} but empty when there is no such task. */
+    public Optional<VardeAdmin.TaskSummary> findTask(TopicRef<?> topic, String identifier) {
         return findTask(topicName(topic), identifier);
     }
 
@@ -906,7 +905,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary assertSucceeded(TopicRef<?> topic, String identifier) {
         return assertSucceeded(topicName(topic), identifier);
     }
 
@@ -921,7 +920,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier) {
         return assertDeadLettered(topicName(topic), identifier);
     }
 
@@ -936,7 +935,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
-    public VardeAdmin.TaskSummary assertDeadLettered(Class<? extends TopicSpec<?>> topic, String identifier, Predicate<String> error) {
+    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier, Predicate<String> error) {
         return assertDeadLettered(topicName(topic), identifier, error);
     }
 
@@ -958,7 +957,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier) {
         return assertFiltered(topicName(topic), identifier);
     }
 
@@ -973,7 +972,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with this reason. */
-    public VardeAdmin.TaskSummary assertFiltered(Class<? extends TopicSpec<?>> topic, String identifier, String reason) {
+    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier, String reason) {
         return assertFiltered(topicName(topic), identifier, reason);
     }
 
@@ -989,7 +988,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary assertCancelled(TopicRef<?> topic, String identifier) {
         return assertCancelled(topicName(topic), identifier);
     }
 
@@ -1004,7 +1003,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
-    public VardeAdmin.TaskSummary assertSuspended(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier) {
         return assertSuspended(topicName(topic), identifier);
     }
 
@@ -1019,7 +1018,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with this reason. */
-    public VardeAdmin.TaskSummary assertSuspended(Class<? extends TopicSpec<?>> topic, String identifier, String reason) {
+    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier, String reason) {
         return assertSuspended(topicName(topic), identifier, reason);
     }
 
@@ -1068,7 +1067,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Asserts that {@code topic} has no dead-lettered tasks. */
-    public void assertNoDeadLetters(Class<? extends TopicSpec<?>> topic) {
+    public void assertNoDeadLetters(TopicRef<?> topic) {
         assertNoDeadLetters(topicName(topic));
     }
 
@@ -1102,7 +1101,7 @@ public final class VardeTester implements AutoCloseable {
     }
 
     /** Convenience overload for {@link #lineage(long)} starting from the latest task {@code identifier} on {@code topic}. */
-    public List<VardeAdmin.TaskSummary> lineage(Class<? extends TopicSpec<?>> topic, String identifier) {
+    public List<VardeAdmin.TaskSummary> lineage(TopicRef<?> topic, String identifier) {
         return lineage(task(topic, identifier).taskId());
     }
 
@@ -1178,8 +1177,8 @@ public final class VardeTester implements AutoCloseable {
 
     /**
      * Switches manual processing on or off. In manual mode every topic is held, so workers never pick
-     * up tasks on their own: work only runs inside {@link #drain(Class)} (which then behaves like
-     * {@link #drainOnly(Class)}), {@link #drainOnly(Class)} or an open {@link #claimOnly(Class)}
+     * up tasks on their own: work only runs inside {@link #drain(TopicRef)} (which then behaves like
+     * {@link #drainOnly(TopicRef)}), {@link #drainOnly(TopicRef)} or an open {@link #claimOnly(TopicRef)}
      * hold, and every topic is held again when those return.
      */
     public VardeTester setManualProcessing(boolean enabled) {

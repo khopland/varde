@@ -1,5 +1,7 @@
 package io.github.khopland.varde.ui;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -10,8 +12,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -23,8 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class SchedulePauseTest {
 
-    @VardeName("ui-ticks")
-    interface TicksTopic extends TopicSpec<String> {}
+    static final TopicRef<String> TICKS_TOPIC = TopicRef.of("ui-ticks", String.class);
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing();
@@ -34,8 +33,8 @@ class SchedulePauseTest {
         try (VardeScheduler scheduler = new VardeScheduler(
                  ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO);
              Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            scheduler.register(RecurringSchedule.fixedRate("hourly", TicksTopic.class, "hourly", "x", Duration.ofHours(1)));
-            scheduler.register(RecurringSchedule.cron("yearly", TicksTopic.class, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC));
+            scheduler.register(RecurringSchedule.fixedRate("hourly", TICKS_TOPIC, "hourly", "x", Duration.ofHours(1)));
+            scheduler.register(RecurringSchedule.cron("yearly", TICKS_TOPIC, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC));
             Map<String, Instant> registered = nextFires();
             for (String name : registered.keySet()) {
                 assertThat(UiQueries.setSchedulePaused(ext.dataSource(), name, true)).isTrue();
@@ -70,7 +69,7 @@ class SchedulePauseTest {
         try (VardeScheduler scheduler = new VardeScheduler(
                  ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO);
              Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            scheduler.register(RecurringSchedule.fixedRate("hourly", TicksTopic.class, "hourly", "x", Duration.ofHours(1)));
+            scheduler.register(RecurringSchedule.fixedRate("hourly", TICKS_TOPIC, "hourly", "x", Duration.ofHours(1)));
             Instant registered = nextFires().get("hourly");
             // A failed firing: the slot it was due in, and a retry a bit later
             st.execute("UPDATE varde.schedule SET phase_at = next_fire_at - interval '2 hours', "

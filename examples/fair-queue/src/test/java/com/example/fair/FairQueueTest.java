@@ -68,7 +68,7 @@ class FairQueueTest {
         reports.order("big", 100);
         IntStream.rangeClosed(1, 4).forEach(i -> reports.order("small-" + i, 1));
 
-        varde.step(Reports.class); // one claim of 8 tasks
+        varde.step(Reports.TOPIC); // one claim of 8 tasks
 
         assertThat(ready()).containsAllEntriesOf(Map.of("small-1", 1, "small-2", 1, "small-3", 1, "small-4", 1));
         assertThat(ready().get("big")).isBetween(1, 4);
@@ -77,7 +77,7 @@ class FairQueueTest {
     @Test
     void aCustomerGetsAtMostFourAtOnce() {
         reports.order("big", 40);
-        varde.drain(Reports.class);
+        varde.drain(Reports.TOPIC);
 
         assertThat(ready()).containsEntry("big", 40);
         assertThat(renderer.most.get("big")).isBetween(1, 4);

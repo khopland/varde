@@ -6,7 +6,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.ratelimit.RateLimitAdmin;
+import io.github.khopland.varde.ratelimit.RateLimitOverride;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
@@ -17,9 +18,9 @@ import org.springframework.http.HttpHeaders;
  */
 final class RateLimitPreconditions {
 
-    private final VardeAdmin admin;
+    private final RateLimitAdmin admin;
 
-    RateLimitPreconditions(VardeAdmin admin) {
+    RateLimitPreconditions(RateLimitAdmin admin) {
         this.admin = admin;
     }
 
@@ -41,8 +42,8 @@ final class RateLimitPreconditions {
             if (expectedRevision != null) {
                 return expectedRevision;
             }
-            return admin.topic(topic).rateLimit()
-                .map(VardeAdmin.RateLimitOverride::revision)
+            return admin.get(topic)
+                .map(RateLimitOverride::revision)
                 .orElseThrow(() -> new VardeAdminController.PreconditionFailedException(
                     "No rate limit override exists for topic '" + topic + "'"));
         }
@@ -60,7 +61,7 @@ final class RateLimitPreconditions {
         if (expectedRevision != null && !strongRevisions.contains(expectedRevision)) {
             throw new IllegalArgumentException("If-Match header conflicts with expectedRevision");
         }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.topic(topic).rateLimit();
+        Optional<RateLimitOverride> current = admin.get(topic);
         if (current.isEmpty() || !strongRevisions.contains(current.get().revision())) {
             throw new VardeAdminController.PreconditionFailedException("Rate limit revision does not match If-Match header");
         }
@@ -83,7 +84,7 @@ final class RateLimitPreconditions {
             }
             return 0L;
         }
-        Optional<VardeAdmin.RateLimitOverride> current = admin.topic(topic).rateLimit();
+        Optional<RateLimitOverride> current = admin.get(topic);
         if (current.isPresent() && parsed.matchesWeak(current.get().revision())) {
             throw new VardeAdminController.PreconditionFailedException(
                 "Rate limit revision " + current.get().revision() + " matched If-None-Match");

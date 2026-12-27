@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,7 +15,6 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -51,8 +52,9 @@ class VardeAddonsAutoConfigTest {
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
     static final java.util.concurrent.atomic.AtomicBoolean UI_CONFIGURED = new java.util.concurrent.atomic.AtomicBoolean();
 
-    @VardeName("spring-tick")
+    static final TopicRef<String> TICK_HANDLER_TOPIC = TopicRef.of("spring-tick", String.class);
     static final class TickHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return TICK_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20));
@@ -194,7 +196,7 @@ class VardeAddonsAutoConfigTest {
 
         @Bean
         RecurringSchedule<String> fastSchedule() {
-            return RecurringSchedule.fixedRate("fast-tick", TickHandler.class, "tick-1", "tick", Duration.ofMillis(80));
+            return RecurringSchedule.fixedRate("fast-tick", TICK_HANDLER_TOPIC, "tick-1", "tick", Duration.ofMillis(80));
         }
 
         @Bean

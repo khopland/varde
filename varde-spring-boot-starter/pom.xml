@@ -42,8 +42,13 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-resilience</artifactId>
+      <artifactId>varde-ratelimit</artifactId>
       <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-pipeline</artifactId>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>

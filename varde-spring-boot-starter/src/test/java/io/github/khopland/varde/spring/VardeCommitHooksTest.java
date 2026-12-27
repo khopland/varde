@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.util.List;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
@@ -42,35 +44,34 @@ class VardeCommitHooksTest {
             this.commitTx = commitTx;
         }
 
-        @VardeTask(name = "hook-jdbc-client", maxAttempts = 1)
-        public void withJdbcClient(Task<String> task) {
+        public Decision withJdbcClient(Task<String> task) {
             task.onCommit(VardeCommitHooks.jdbcClient(jdbc ->
                 jdbc.sql("INSERT INTO commit_hook_log (kind, val) VALUES (:k, :v)")
                     .param("k", "jdbcClient")
                     .param("v", task.payload())
                     .update()
             ));
+            return Decision.success();
         }
 
-        @VardeTask(name = "hook-jdbc-template", maxAttempts = 1)
-        public void withJdbcTemplate(Task<String> task) {
+        public Decision withJdbcTemplate(Task<String> task) {
             task.onCommit(VardeCommitHooks.jdbcTemplate(jdbc ->
                 jdbc.update("INSERT INTO commit_hook_log (kind, val) VALUES (?, ?)", "jdbcTemplate", task.payload())
             ));
+            return Decision.success();
         }
 
-        @VardeTask(name = "hook-bound-tx", maxAttempts = 1)
-        public void withBoundTx(Task<String> task) {
+        public Decision withBoundTx(Task<String> task) {
             task.onCommit(commitTx.bind(() ->
                 injectedClient.sql("INSERT INTO commit_hook_log (kind, val) VALUES (:k, :v)")
                     .param("k", "boundTx")
                     .param("v", task.payload())
                     .update()
             ));
+            return Decision.success();
         }
 
-        @VardeTask(name = "hook-rollback", maxAttempts = 1)
-        public void withRollback(Task<String> task) {
+        public Decision withRollback(Task<String> task) {
             task.onCommit(VardeCommitHooks.jdbcClient(jdbc -> {
                 jdbc.sql("INSERT INTO commit_hook_log (kind, val) VALUES (:k, :v)")
                     .param("k", "shouldRollback")
@@ -78,6 +79,7 @@ class VardeCommitHooksTest {
                     .update();
                 throw new IllegalStateException("boom inside onCommit");
             }));
+            return Decision.success();
         }
     }
 
@@ -141,8 +143,13 @@ class VardeCommitHooksTest {
     @SpringBootApplication
     static class App {
         @Bean
-        Handlers handlers(JdbcClient jdbcClient, VardeCommitTransaction commitTx) {
-            return new Handlers(jdbcClient, commitTx);
+        VardeConfigurer handlers(JdbcClient jdbcClient, VardeCommitTransaction commitTx) {
+            Handlers h = new Handlers(jdbcClient, commitTx);
+            return varde -> varde
+                .topic(JDBC_CLIENT, opts -> opts.retryPolicy(RetryPolicy.none()), h::withJdbcClient)
+                .topic(JDBC_TEMPLATE, opts -> opts.retryPolicy(RetryPolicy.none()), h::withJdbcTemplate)
+                .topic(BOUND_TX, opts -> opts.retryPolicy(RetryPolicy.none()), h::withBoundTx)
+                .topic(ROLLBACK, opts -> opts.retryPolicy(RetryPolicy.none()), h::withRollback);
         }
     }
 }

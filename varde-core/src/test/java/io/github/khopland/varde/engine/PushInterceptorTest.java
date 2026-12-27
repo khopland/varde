@@ -1,5 +1,7 @@
 package io.github.khopland.varde.engine;
 
+
+import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -22,9 +24,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -92,15 +92,15 @@ class PushInterceptorTest {
 
     private static final ThreadLocal<String> TENANT = new ThreadLocal<>();
 
-    @VardeName("pi-parent") interface PiParent extends TopicSpec<String> {}
-    @VardeName("pi-child") interface PiChild extends TopicSpec<String> {}
-    @VardeName("pi-reject") interface PiReject extends TopicSpec<String> {}
-    @VardeName("pi-child-reject-parent") interface PiChildRejectParent extends TopicSpec<String> {}
-    @VardeName("pi-child-reject-child") interface PiChildRejectChild extends TopicSpec<String> {}
-    @VardeName("pi-order") interface PiOrder extends TopicSpec<String> {}
-    @VardeName("pi-order-other") interface PiOrderOther extends TopicSpec<String> {}
-    @VardeName("pi-foreign") interface PiForeign extends TopicSpec<String> {}
-    @VardeName("pi-push-only-lifecycle") interface PiPushOnlyLifecycle extends TopicSpec<String> {}
+    static final TopicRef<String> PI_PARENT = TopicRef.of("pi-parent", String.class);
+    static final TopicRef<String> PI_CHILD = TopicRef.of("pi-child", String.class);
+    static final TopicRef<String> PI_REJECT = TopicRef.of("pi-reject", String.class);
+    static final TopicRef<String> PI_CHILD_REJECT_PARENT = TopicRef.of("pi-child-reject-parent", String.class);
+    static final TopicRef<String> PI_CHILD_REJECT_CHILD = TopicRef.of("pi-child-reject-child", String.class);
+    static final TopicRef<String> PI_ORDER = TopicRef.of("pi-order", String.class);
+    static final TopicRef<String> PI_ORDER_OTHER = TopicRef.of("pi-order-other", String.class);
+    static final TopicRef<String> PI_FOREIGN = TopicRef.of("pi-foreign", String.class);
+    static final TopicRef<String> PI_PUSH_ONLY_LIFECYCLE = TopicRef.of("pi-push-only-lifecycle", String.class);
 
     @Test
     void stampsHeadersOnProducerAndChildPushesWithLineageContext() {
@@ -112,20 +112,22 @@ class PushInterceptorTest {
             String tenant = TENANT.get();
             return tenant == null ? draft : draft.toBuilder().header("tenant", tenant).build();
         };
-        class ParentHandler implements PiParent, TopicHandler<String> {
+        class ParentHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_PARENT; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) {
                 seenHeaders.put(t.identifier(), t.headers());
                 TENANT.set(t.headers().get("tenant"));
                 try {
-                    t.push(PiChild.class, "c-" + t.identifier(), "y");
+                    t.push(PI_CHILD, "c-" + t.identifier(), "y");
                 } finally {
                     TENANT.remove();
                 }
                 return Decision.success();
             }
         }
-        class ChildHandler implements PiChild, TopicHandler<String> {
+        class ChildHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_CHILD; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) {
                 seenHeaders.put(t.identifier(), t.headers());
@@ -141,7 +143,7 @@ class PushInterceptorTest {
             TENANT.set("acme");
             long parentId;
             try {
-                parentId = varde.push(TaskDraft.builder(PiParent.class, "p1").payload("x").header("keep", "me").build()).taskId();
+                parentId = varde.push(TaskDraft.builder(PI_PARENT, "p1").payload("x").header("keep", "me").build()).taskId();
             } finally {
                 TENANT.remove();
             }
@@ -168,7 +170,8 @@ class PushInterceptorTest {
             }
             return draft;
         };
-        class RejectHandler implements PiReject, TopicHandler<String> {
+        class RejectHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_REJECT; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) { return Decision.success(); }
         }
@@ -178,17 +181,17 @@ class PushInterceptorTest {
             .build()) {
             varde.start();
             assertThatThrownBy(() -> varde.pushAll(List.of(
-                TaskDraft.of(PiReject.class, "ok-1", "x"),
-                TaskDraft.of(PiReject.class, "bad-1", "x"))))
+                TaskDraft.of(PI_REJECT, "ok-1", "x"),
+                TaskDraft.of(PI_REJECT, "bad-1", "x"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("rejected bad-1");
             assertThat(countTasks("pi-reject")).isZero();
 
             try (Connection conn = ds.getConnection()) {
-                assertThatThrownBy(() -> varde.on(conn).push(TaskDraft.of(PiReject.class, "bad-2", "x")))
+                assertThatThrownBy(() -> varde.on(conn).push(TaskDraft.of(PI_REJECT, "bad-2", "x")))
                     .isInstanceOf(IllegalArgumentException.class);
             }
-            varde.push(PiReject.class, "ok-2", "x");
+            varde.push(PI_REJECT, "ok-2", "x");
             assertThat(countTasks("pi-reject")).isEqualTo(1);
         }
     }
@@ -202,18 +205,20 @@ class PushInterceptorTest {
             }
             return draft;
         };
-        class ParentHandler implements PiChildRejectParent, TopicHandler<String> {
+        class ParentHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_CHILD_REJECT_PARENT; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) {
                 try {
-                    t.push(PiChildRejectChild.class, "c", "y");
+                    t.push(PI_CHILD_REJECT_CHILD, "c", "y");
                 } catch (IllegalStateException e) {
                     caught.add(e);
                 }
                 return Decision.success();
             }
         }
-        class ChildHandler implements PiChildRejectChild, TopicHandler<String> {
+        class ChildHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_CHILD_REJECT_CHILD; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) { return Decision.success(); }
         }
@@ -223,17 +228,18 @@ class PushInterceptorTest {
             .handler(new ChildHandler())
             .build()) {
             varde.start();
-            long id = varde.push(PiChildRejectParent.class, "p", "x").taskId();
+            long id = varde.push(PI_CHILD_REJECT_PARENT, "p", "x").taskId();
             await(() -> varde.admin().find(id).isEmpty());
             assertThat(caught).singleElement().extracting(Throwable::getMessage).isEqualTo("child quota exceeded");
-            assertThat(varde.admin().topic(PiChildRejectChild.class).stats())
+            assertThat(varde.admin().topic(PI_CHILD_REJECT_CHILD).stats())
                 .satisfies(s -> assertThat(s.ready() + s.active() + s.scheduled()).isZero());
         }
     }
 
     @Test
     void interceptorsRunInRegistrationOrderAndMayNotChangeTheTopic() {
-        class OrderHandler implements PiOrder, TopicHandler<String> {
+        class OrderHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PI_ORDER; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) { return Decision.success(); }
         }
@@ -244,16 +250,16 @@ class PushInterceptorTest {
             .handler(new OrderHandler())
             .build()) {
             varde.start();
-            varde.push(PiOrder.class, "k", "x");
-            assertThat(varde.push(PiOrder.class, "k", "x").status().name()).isEqualTo("DEDUPLICATED");
+            varde.push(PI_ORDER, "k", "x");
+            assertThat(varde.push(PI_ORDER, "k", "x").status().name()).isEqualTo("DEDUPLICATED");
         }
 
         try (Varde varde = builder("pi-retarget-node").processingEnabled(false)
-            .extension(extension("retarget", (d, c) -> TaskDraft.of(PiOrderOther.class, d.identifier(), "x")))
+            .extension(extension("retarget", (d, c) -> TaskDraft.of(PI_ORDER_OTHER, d.identifier(), "x")))
             .handler(new OrderHandler())
             .build()) {
             varde.start();
-            assertThatThrownBy(() -> varde.push(PiOrder.class, "k2", "x"))
+            assertThatThrownBy(() -> varde.push(PI_ORDER, "k2", "x"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("must not change");
         }
@@ -276,8 +282,8 @@ class PushInterceptorTest {
         };
         try (Varde varde = builder("pi-foreign-node").processingEnabled(false).extension(ext).build()) {
             varde.start();
-            varde.push(PiForeign.class, "k", "x");
-            varde.push(PiForeign.class, "k2", "x");
+            varde.push(PI_FOREIGN, "k", "x");
+            varde.push(PI_FOREIGN, "k2", "x");
             assertThat(optionsWereNull).containsExactly(Map.entry("pi-foreign", true));
         }
     }
@@ -326,7 +332,7 @@ class PushInterceptorTest {
             assertThat(ctx.workerTopics()).isEmpty();
             assertThat(ctx.admin()).isNotNull();
 
-            long id = varde.push(PiPushOnlyLifecycle.class, "k", "x").taskId();
+            long id = varde.push(PI_PUSH_ONLY_LIFECYCLE, "k", "x").taskId();
             try (Connection conn = ds.getConnection();
                  PreparedStatement ps = conn.prepareStatement("SELECT headers->>'stamp' FROM varde.run_queue WHERE task_id = ?")) {
                 ps.setLong(1, id);

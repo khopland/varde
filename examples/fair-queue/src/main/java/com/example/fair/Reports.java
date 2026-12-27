@@ -8,14 +8,15 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.TopicRef;
 
 import org.springframework.stereotype.Component;
 
 /** Renders the reports of all customers. One that orders thousands doesn't make the others wait. */
 @Component
-@VardeName("reports")
 public class Reports implements TopicHandler<Reports.Report> {
+
+    public static final TopicRef<Report> TOPIC = TopicRef.of("reports", Report.class);
 
     public record Report(long id, String customer) {}
 
@@ -25,9 +26,14 @@ public class Reports implements TopicHandler<Reports.Report> {
         this.renderer = renderer;
     }
 
+    @Override
+    public TopicRef<Report> topic() {
+        return TOPIC;
+    }
+
     /** The customer is the key that workers are shared by. Without it, each report would be a key of its own. */
     static TaskDraft<Report> draft(long id, String customer) {
-        return TaskDraft.builder(Reports.class, "report-" + id)
+        return TaskDraft.builder(TOPIC, "report-" + id)
             .payload(new Report(id, customer))
             .fairnessKey(customer)
             .build();

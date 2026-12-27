@@ -7,38 +7,14 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.TestTask;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.MDC;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** {@link VardeObserver#mdc} around a batch: only values every task agrees on are restored. */
+/** {@link VardeObserver#composite} forwards batch scopes and closes them in reverse order. */
 class MdcBatchScopeTest {
 
-    private final VardeObserver mdc = VardeObserver.mdc(List.of("tenant", "correlationId"));
     private final List<Task<String>> tasks = List.of(TestTask.of("a", "x"), TestTask.of("b", "y"));
-
-    @AfterEach
-    void clear() {
-        MDC.clear();
-    }
-
-    @Test
-    void sharedValuesAreRestoredAndDifferingOnesCleared() {
-        MDC.put("correlationId", "outer");
-        List<Map<String, String>> metas = List.of(
-            Map.of("mdc.tenant", "acme", "mdc.correlationId", "c1"),
-            Map.of("mdc.tenant", "acme", "mdc.correlationId", "c2"));
-
-        try (VardeObserver.Scope _ = mdc.openBatchExecutionScope("t", tasks, metas)) {
-            assertThat(MDC.get("tenant")).isEqualTo("acme");
-            assertThat(MDC.get("correlationId")).isNull();
-        }
-
-        assertThat(MDC.get("tenant")).isNull();
-        assertThat(MDC.get("correlationId")).isEqualTo("outer");
-    }
 
     @Test
     void compositeForwardsBatchScopesAndClosesThemInReverse() {

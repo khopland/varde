@@ -1,6 +1,5 @@
 package io.github.khopland.varde;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -17,15 +16,13 @@ import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
 import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
 import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.RateLimitConflictException;
-import io.github.khopland.varde.VardeAdmin.RateLimitOverride;
 import io.github.khopland.varde.VardeAdmin.TopicInUseException;
 import io.github.khopland.varde.VardeAdmin.TopicStats;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * One topic as an operator sees it, from {@link VardeAdmin#topic(Class)} or {@link VardeAdmin#topic(String)}. A topic that
+ * One topic as an operator sees it, from {@link VardeAdmin#topic(TopicRef)} or {@link VardeAdmin#topic(String)}. A topic that
  * does not exist has no tasks, and nothing here creates it but {@link #pushRaw}.
  */
 public interface TopicAdmin {
@@ -107,36 +104,6 @@ public interface TopicAdmin {
 
     /** Pushes tasks without the Java class of their payload. Returns their ids. */
     List<Long> pushRaw(List<ManualTask> tasks);
-
-    /** The rate limit that is set for the topic in the database, if any. */
-    Optional<RateLimitOverride> rateLimit();
-
-    /** {@link #setRateLimit(int, Duration, int, String, Long)} without a name, whatever is set now. */
-    default RateLimitOverride setRateLimit(int permits, Duration per, int burst) {
-        return setRateLimit(permits, per, burst, null, null);
-    }
-
-    /**
-     * Sets a rate limit for the topic, or for a {@code RateLimit} that has this name and is shared by topics. Nodes that run a
-     * {@code RateLimit} with {@code syncFromDatabase()} follow it at once.
-     *
-     * @param updatedBy        who did it
-     * @param expectedRevision when given, the limit must have this revision, or 0 if there must be none
-     * @throws RateLimitConflictException if someone else changed it
-     */
-    RateLimitOverride setRateLimit(int permits, Duration per, int burst, @Nullable String updatedBy, @Nullable Long expectedRevision);
-
-    /** {@link #clearRateLimit(Long)}, whatever is set now. */
-    default boolean clearRateLimit() {
-        return clearRateLimit(null);
-    }
-
-    /**
-     * Removes the rate limit from the database, so that nodes go back to the one in their code. False if there was none.
-     *
-     * @throws RateLimitConflictException if {@code expectedRevision} is given and someone else changed it
-     */
-    boolean clearRateLimit(@Nullable Long expectedRevision);
 
     /** The concurrency that is set for the topic in the database, if any. */
     Optional<ConcurrencyOverride> concurrency();

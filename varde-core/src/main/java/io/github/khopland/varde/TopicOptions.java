@@ -1,5 +1,7 @@
 package io.github.khopland.varde;
 
+import io.github.khopland.varde.extension.ClaimContext;
+
 import java.time.Duration;
 import java.util.Objects;
 
@@ -15,7 +17,7 @@ import org.jspecify.annotations.Nullable;
  *       batch in parallel (one virtual thread per task), so a claim never fetches more than
  *       {@code concurrency} tasks. Tasks that finish together are committed together. A task that runs longer
  *       than the rest of its batch is committed on its own and does not keep the worker from claiming more,
- *       unless the topic uses a {@link BatchContext}, which always spans the whole batch.</li>
+ *       unless the topic uses a {@link ClaimContext}, which always spans the whole batch.</li>
  *   <li>{@code batchDeadline}: how long a handler execution may run before its virtual thread is interrupted
  *       and failed, unless extended with {@link Task#extendDeadline(Duration)}. A deadline over two seconds may
  *       be noticed up to a quarter of a second late.</li>

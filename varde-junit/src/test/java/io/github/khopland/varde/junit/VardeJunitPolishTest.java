@@ -5,8 +5,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeSetupException;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -23,8 +23,14 @@ class VardeJunitPolishTest {
 
     private final AtomicBoolean ran = new AtomicBoolean();
 
-    @VardeName("custom-schema-topic")
+    static final TopicRef<String> CUSTOM_SCHEMA_TOPIC = TopicRef.of("custom-schema-topic", String.class);
+
     final class CustomSchemaHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return CUSTOM_SCHEMA_TOPIC;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             ran.set(true);
@@ -55,8 +61,8 @@ class VardeJunitPolishTest {
     @Test
     void vardeExtensionMigratesCustomSchemaOnEmbeddedPostgres() {
         assertThat(customSchemaExt.varde().schema()).isEqualTo("junit_custom_schema");
-        customSchemaExt.varde().push(CustomSchemaHandler.class, "k1", "hello");
-        customSchemaExt.tester().drain(CustomSchemaHandler.class);
+        customSchemaExt.varde().push(CUSTOM_SCHEMA_TOPIC, "k1", "hello");
+        customSchemaExt.tester().drain(CUSTOM_SCHEMA_TOPIC);
         assertThat(ran).isTrue();
     }
 

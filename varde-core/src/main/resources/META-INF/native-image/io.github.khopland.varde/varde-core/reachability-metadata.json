@@ -33,7 +33,6 @@
     {"type": "io.github.khopland.varde.VardeAdmin$OutcomeCursor", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$OutcomeCounts", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$TaskSummary", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.VardeAdmin$RateLimitOverride", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$ConcurrencyOverride", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$SelectorScope", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$ManualTask", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

@@ -2,8 +2,8 @@ package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
-import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
-import io.github.khopland.varde.resilience.RateLimit;
+import io.github.khopland.varde.micrometer.VardeRateLimitMetrics;
+import io.github.khopland.varde.ratelimit.RateLimit;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -53,15 +53,15 @@ public class VardeMetricsAutoConfiguration {
         }
     }
 
-    @ConditionalOnClass({RateLimit.class, VardeResilienceMetrics.class})
-    static class Resilience {
+    @ConditionalOnClass({RateLimit.class, VardeRateLimitMetrics.class})
+    static class RateLimits {
         @Bean
-        @ConditionalOnMissingBean(VardeResilienceMetrics.class)
-        VardeResilienceMetrics vardeResilienceMetrics(
+        @ConditionalOnMissingBean(VardeRateLimitMetrics.class)
+        VardeRateLimitMetrics vardeRateLimitMetrics(
             ObjectProvider<RateLimit> rateLimits,
             MeterRegistry meterRegistry
         ) {
-            VardeResilienceMetrics metrics = new VardeResilienceMetrics(rateLimits.orderedStream().toList());
+            VardeRateLimitMetrics metrics = new VardeRateLimitMetrics(rateLimits.orderedStream().toList());
             metrics.bindTo(meterRegistry);
             return metrics;
         }

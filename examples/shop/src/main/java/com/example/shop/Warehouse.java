@@ -8,6 +8,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 
 import org.springframework.stereotype.Component;
 
@@ -15,8 +16,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class Warehouse implements TopicHandler<Order> {
 
+    public static final TopicRef<Order> TOPIC = TopicRef.of("warehouse", Order.class);
+
     static TaskDraft<Order> pack(Order order) {
-        return TaskDraft.of(Warehouse.class, order.product(), order);
+        return TaskDraft.of(TOPIC, order.product(), order);
+    }
+
+    @Override
+    public TopicRef<Order> topic() {
+        return TOPIC;
     }
 
     @Override
@@ -31,7 +39,7 @@ public class Warehouse implements TopicHandler<Order> {
         Thread.sleep(ThreadLocalRandom.current().nextInt(10, 50));
         // Shipped if and only if this task completes
         task.onCommit(conn -> Sql.update(conn, "UPDATE orders SET status = 'SHIPPED' WHERE id = ?", order.id()));
-        task.push(TaskDraft.of(CustomerMail.class, order.id(),
+        task.push(TaskDraft.of(CustomerMail.TOPIC, order.id(),
             new CustomerMail.Mail(order.email(), "Your parcel " + parcel + " is on its way")));
         return Decision.success();
     }

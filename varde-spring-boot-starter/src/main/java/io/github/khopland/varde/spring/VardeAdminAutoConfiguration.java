@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.ratelimit.RateLimitAdmin;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -51,6 +52,52 @@ public class VardeAdminAutoConfiguration {
         @ConditionalOnMissingBean
         public VardeAdminController vardeAdminController(Varde varde, VardeAdminProperties properties) {
             return new VardeAdminController(varde, properties.getQueryTimeout());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(RateLimitAdmin.class)
+    static class RateLimitAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public RateLimitAdmin rateLimitAdmin(Varde varde) {
+            return RateLimitAdmin.of(varde);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass({RestController.class, RateLimitAdmin.class})
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
+    static class MvcRateLimitAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public VardeRateLimitController vardeRateLimitController(RateLimitAdmin rateLimitAdmin) {
+            return new VardeRateLimitController(rateLimitAdmin);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass({Endpoint.class, RateLimitAdmin.class})
+    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+    static class ActuatorRateLimitSectionConfiguration {
+
+        @Bean
+        VardeActuatorEndpoint.ActuatorSection vardeActuatorRateLimitSection(ObjectProvider<RateLimitAdmin> rateLimits) {
+            return new VardeActuatorEndpoint.ActuatorSection() {
+                @Override
+                public String key() {
+                    return "rateLimits";
+                }
+
+                @Override
+                public @Nullable Object read() {
+                    RateLimitAdmin admin = rateLimits.getIfAvailable();
+                    return admin != null ? admin.list() : null;
+                }
+            };
         }
     }
 

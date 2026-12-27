@@ -1,5 +1,7 @@
 package io.github.khopland.varde.micrometer;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,9 +18,8 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.resilience.RateLimit;
+import io.github.khopland.varde.ratelimit.RateLimit;
 
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
@@ -38,8 +39,9 @@ class MonitoringFilesTest {
     /** What Prometheus adds to each series. */
     private static final Set<String> TARGET_LABELS = Set.of("job", "instance");
 
-    @VardeName("mail")
+    static final TopicRef<String> MAIL_HANDLER_TOPIC = TopicRef.of("mail", String.class);
     static final class MailHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return MAIL_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.retryPolicy(RetryPolicy.none());
@@ -62,14 +64,14 @@ class MonitoringFilesTest {
 
     @BeforeEach
     void recordEverything() {
-        ext.varde().push(MailHandler.class, "m-1", "hello");
-        ext.tester().drain(MailHandler.class);
+        ext.varde().push(MAIL_HANDLER_TOPIC, "m-1", "hello");
+        ext.tester().drain(MAIL_HANDLER_TOPIC);
         observer.onHeartbeat(false, Duration.ofMillis(1));
 
         MicrometerSchedulerObserver schedulerObserver = new MicrometerSchedulerObserver(registry);
         schedulerObserver.onFired("nightly", "mail", false, 1);
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
-        new VardeResilienceMetrics(List.of(RateLimit.builder(1, Duration.ofSeconds(1)).name("slow").build())).bindTo(registry);
+        new VardeRateLimitMetrics(List.of(RateLimit.builder(1, Duration.ofSeconds(1)).name("slow").build())).bindTo(registry);
 
         try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build()) {
             queue.bindTo(registry);

@@ -29,14 +29,14 @@ Checked with Quartz 2.5, with its tables in Postgres, and Spring Boot 4.
 
 | Quartz | Varde |
 |---|---|
-| [`Job`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-03.html) | A [`TopicHandler<T>`](tasks.md#handlers) with `@VardeName` |
+| [`Job`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-03.html) | A [`TopicRef<T>`](tasks.md#topics-and-handlers) and a [`TopicHandler<T>`](tasks.md#topics-and-handlers) |
 | `JobDataMap` | The payload, usually a record |
 | `JobKey` | The identifier. It is not unique: add `dedupKey(id)` if it has to be |
 | [Trigger](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-04.html) with a `startAt` | `varde.topic(...).draft(id, payload).runAt(instant).push()` |
 | [`CronTrigger`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/crontrigger.html) | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring); see [below](#cron-expressions) |
 | `SimpleTrigger` that repeats | `RecurringSchedule.fixedRate(...)` |
 | `triggerJob(key)` | `varde.push(...)`, `VardeScheduler.triggerNow(name)`, or **Run now** in the dashboard |
-| `unscheduleJob`, `deleteJob` | `varde.cancelPending(ReminderHandler.class, id)` |
+| `unscheduleJob`, `deleteJob` | `varde.cancelPending(REMINDER, id)` |
 | `JobExecutionException` that refires, or a job that reschedules itself | Throw, or return `Decision.retryAfter(delay, cause)` |
 | [`@DisallowConcurrentExecution`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-03.html) | `Ordering.SINGULAR`, one at a time for each identifier |
 | `@PersistJobDataAfterExecution` | Keep that in your own table, and write it with `task.onCommit(...)` |
@@ -99,11 +99,16 @@ public void placeOrder(Order order) throws SchedulerException {
 ```java
 // After
 record Reminder(String orderId, String email) {}
+static final TopicRef<Reminder> REMINDER = TopicRef.of("payment-reminder", Reminder.class);
 
 @Component
-@VardeName("payment-reminder")
 class ReminderHandler implements TopicHandler<Reminder> {
     // ...
+    @Override
+    public TopicRef<Reminder> topic() {
+        return REMINDER;
+    }
+
     @Override
     public Decision handle(Task<Reminder> task) {
         mails.sendReminder(task.payload());
@@ -114,7 +119,7 @@ class ReminderHandler implements TopicHandler<Reminder> {
 @Transactional
 public void placeOrder(Order order) {
     orders.save(order);
-    varde.topic(ReminderHandler.class)
+    varde.topic(REMINDER)
         .draft(order.id(), new Reminder(order.id(), order.email()))
         .delay(Duration.ofDays(3))
         .dedupKey(order.id())
@@ -141,12 +146,18 @@ Trigger nightlyReportTrigger(JobDetail nightlyReportJob) {
 
 ```java
 // After
+static final TopicRef<Void> NIGHTLY_REPORT = TopicRef.keyOnly("nightly-report");
+
 @Component
-@VardeName("nightly-report")
-class NightlyReportHandler implements KeyTopicHandler {
+class NightlyReportHandler implements TopicHandler<Void> {
     // ...
     @Override
-    public Decision handle(String identifier) {
+    public TopicRef<Void> topic() {
+        return NIGHTLY_REPORT;
+    }
+
+    @Override
+    public Decision handle(Task<Void> task) {
         reports.send();
         return Decision.success();
     }
@@ -154,7 +165,7 @@ class NightlyReportHandler implements KeyTopicHandler {
 
 @Bean
 RecurringSchedule<Void> nightlyReport() {
-    return RecurringSchedule.cron("nightly-report", NightlyReportHandler.class, "nightly-report",
+    return RecurringSchedule.cron("nightly-report", NIGHTLY_REPORT, "nightly-report",
         "0 3 * * *", ZoneId.of("Europe/Oslo"));
 }
 ```

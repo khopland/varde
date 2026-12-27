@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -8,24 +10,19 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopicHandler;
-import io.github.khopland.varde.KeyTopicSpec;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.Pipeline;
-import io.github.khopland.varde.PipelineHandler;
+import io.github.khopland.varde.pipeline.Pipeline;
+import io.github.khopland.varde.pipeline.PipelineHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicHandlers;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -75,8 +72,9 @@ class VardeSpringBootTest {
         void record(String customerId);
     }
 
-    @VardeName("invoices")
+    static final TopicRef<Invoice> INVOICE_HANDLER_TOPIC = TopicRef.of("invoices", Invoice.class);
     static class InvoiceHandler implements TopicHandler<Invoice> {
+        @Override public TopicRef<Invoice> topic() { return INVOICE_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(30));
@@ -97,13 +95,20 @@ class VardeSpringBootTest {
     static final List<String> GROUPED_KEY = new CopyOnWriteArrayList<>();
     static final List<String> GROUPED_BATCH = new CopyOnWriteArrayList<>();
 
-    interface AlertsTopic extends TopicSpec<String> {}
-    interface GroupedSingleTopic extends TopicSpec<String> {}
-    interface GroupedKeyTopic extends KeyTopicSpec {}
-    interface GroupedBatchTopic extends TopicSpec<String> {}
+    static final TopicRef<String> ALERTS_TOPIC = TopicRef.of("alerts", String.class);
+    static final TopicRef<String> GROUPED_SINGLE_TOPIC = TopicRef.of("grouped-single", String.class);
+    static final TopicRef<Void> GROUPED_KEY_TOPIC = TopicRef.keyOnly("grouped-key");
+    static final TopicRef<String> GROUPED_BATCH_TOPIC = TopicRef.of("grouped-batch", String.class);
+
+    static final TopicRef<String> REMINDERS_TOPIC = TopicRef.of("reminders", String.class);
 
     @Component
     static class RemindersHandler implements PipelineHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return REMINDERS_TOPIC;
+        }
+
         @Override
         public Pipeline<String> pipeline(Pipeline.Builder<String> steps) {
             return steps
@@ -115,8 +120,9 @@ class VardeSpringBootTest {
         }
     }
 
-    @VardeName(CUSTOM)
+    static final TopicRef<CustomPayload> CUSTOM_CODEC_HANDLER_TOPIC = TopicRef.of(CUSTOM, CustomPayload.class);
     static class CustomCodecHandler implements TopicHandler<CustomPayload> {
+        @Override public TopicRef<CustomPayload> topic() { return CUSTOM_CODEC_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(30));
@@ -189,11 +195,11 @@ class VardeSpringBootTest {
 
     @Test
     void pipelineHandlerBeansAreDiscovered() throws Exception {
-        varde.push(RemindersHandler.class, "r-1", "hello");
-        varde.push(AlertsTopic.class, "a-1", "ping");
-        varde.push(GroupedSingleTopic.class, "gs-1", "one");
-        varde.push(GroupedKeyTopic.class, "gk-1");
-        varde.push(GroupedBatchTopic.class, "gb-1", "batch-one");
+        varde.push(REMINDERS_TOPIC, "r-1", "hello");
+        varde.push(ALERTS_TOPIC, "a-1", "ping");
+        varde.push(GROUPED_SINGLE_TOPIC, "gs-1", "one");
+        varde.push(GROUPED_KEY_TOPIC, "gk-1");
+        varde.push(GROUPED_BATCH_TOPIC, "gb-1", "batch-one");
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline && (PIPELINED.isEmpty() || ALERTS.isEmpty()
             || GROUPED_SINGLE.isEmpty() || GROUPED_KEY.isEmpty() || GROUPED_BATCH.isEmpty()
@@ -213,7 +219,7 @@ class VardeSpringBootTest {
 
     @Test
     void multiplePayloadCodecsBeansAllRegisterWithoutDroppingJackson() throws Exception {
-        varde.push(TaskDraft.of(CustomCodecHandler.class, "c-1", new CustomPayload("hello")));
+        varde.push(TaskDraft.of(CUSTOM_CODEC_HANDLER_TOPIC, "c-1", new CustomPayload("hello")));
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && (PROCESSED_CUSTOM.isEmpty() || EXTENSION_ORDER.size() < 4)) {
             Thread.sleep(20);
@@ -361,8 +367,8 @@ class VardeSpringBootTest {
         }
 
         @Bean
-        BatchContextRegistration<?> invoiceAuditContext() {
-            final class Ctx implements InvoiceAudit, BatchContext {
+        ClaimContextRegistration<?> invoiceAuditContext() {
+            final class Ctx implements InvoiceAudit, ClaimContext {
                 private final List<String> staged = new CopyOnWriteArrayList<>();
 
                 @Override
@@ -372,15 +378,15 @@ class VardeSpringBootTest {
 
                 @Override
                 public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> decisions) {
-                    if (!BatchContext.succeeded(tasks, decisions).isEmpty()) {
+                    if (!ClaimContext.succeeded(tasks, decisions).isEmpty()) {
                         FLUSHED_INVOICES.addAll(staged);
                     }
                     return Map.of();
                 }
             }
-            return BatchContextRegistration.<Ctx>builder("invoice-audit", (topic, tasks) -> new Ctx())
+            return ClaimContextRegistration.<Ctx>builder("invoice-audit", (topic, tasks) -> new Ctx())
                 .bind(InvoiceAudit.class)
-                .topics(InvoiceHandler.class)
+                .topics(INVOICE_HANDLER_TOPIC)
                 .build();
         }
 
@@ -396,37 +402,31 @@ class VardeSpringBootTest {
 
         @Bean
         PipelineHandler<String> alertsPipeline() {
-            return Pipeline.forTopic(AlertsTopic.class)
+            return Pipeline.forTopic(ALERTS_TOPIC)
                 .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
                 .doEach((task, _) -> ALERTS.add(task.payload() + "!"))
                 .build();
         }
 
         @Bean
-        TopicHandlers groupedHandlers() {
-            return TopicHandlers.of(
-                TopicHandler.forTopic(GroupedSingleTopic.class)
-                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
-                    .handle(task -> {
-                        GROUPED_SINGLE.add(task.payload());
-                        return Decision.success();
-                    }),
-                KeyTopicHandler.forTopic(GroupedKeyTopic.class)
-                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
-                    .handle(id -> {
-                        GROUPED_KEY.add(id);
-                        return Decision.success();
-                    }),
-                BatchTopicHandler.forTopic(GroupedBatchTopic.class)
-                    .configure(opts -> opts.pollInterval(Duration.ofMillis(30)))
-                    .handle(batch -> {
-                        var out = new java.util.LinkedHashMap<Long, Decision>();
-                        for (Task<String> t : batch) {
-                            GROUPED_BATCH.add(t.payload());
-                            out.put(t.id(), Decision.success());
-                        }
-                        return out;
-                    }));
+        VardeConfigurer groupedHandlers() {
+            return builder -> builder
+                .topic(GROUPED_SINGLE_TOPIC, opts -> opts.pollInterval(Duration.ofMillis(30)), task -> {
+                    GROUPED_SINGLE.add(task.payload());
+                    return Decision.success();
+                })
+                .topic(GROUPED_KEY_TOPIC, opts -> opts.pollInterval(Duration.ofMillis(30)), task -> {
+                    GROUPED_KEY.add(task.identifier());
+                    return Decision.success();
+                })
+                .batchTopic(GROUPED_BATCH_TOPIC, opts -> opts.pollInterval(Duration.ofMillis(30)), batch -> {
+                    var out = new java.util.LinkedHashMap<Long, Decision>();
+                    for (Task<String> t : batch) {
+                        GROUPED_BATCH.add(t.payload());
+                        out.put(t.id(), Decision.success());
+                    }
+                    return out;
+                });
         }
     }
 
@@ -440,12 +440,12 @@ class VardeSpringBootTest {
 
         @Transactional
         public void submit(String customerId, int year) {
-            varde.push(InvoiceHandler.class, customerId, new Invoice(customerId, year));
+            varde.push(INVOICE_HANDLER_TOPIC, customerId, new Invoice(customerId, year));
         }
 
         @Transactional
         public void submitAndFail(String customerId, int year) {
-            varde.push(InvoiceHandler.class, customerId, new Invoice(customerId, year));
+            varde.push(INVOICE_HANDLER_TOPIC, customerId, new Invoice(customerId, year));
             throw new IllegalStateException("rollback!");
         }
     }

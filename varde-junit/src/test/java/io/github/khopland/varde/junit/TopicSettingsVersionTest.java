@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,7 +13,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
@@ -19,7 +20,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -33,10 +33,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TopicSettingsVersionTest {
 
-    @VardeName("versioned-orders")
-    interface VersionedOrdersTopic extends TopicHandler<String> {}
+    static final TopicRef<String> VERSIONED_ORDERS_TOPIC = TopicRef.of("versioned-orders", String.class);
+    interface VersionedOrdersTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return VERSIONED_ORDERS_TOPIC; }
+    }
 
-    private static final String ORDERS_NAME = SpecResolver.topicName(VersionedOrdersTopic.class);
+    private static final String ORDERS_NAME = VERSIONED_ORDERS_TOPIC.name();
 
     @Test
     void olderNodeDoesNotOverwriteHigherVersionAndReportsDegraded() throws Exception {
@@ -282,7 +284,7 @@ class TopicSettingsVersionTest {
                 .nodeName("producer-first")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .producerTopic(VersionedOrdersTopic.class)
+                .producerTopic(VERSIONED_ORDERS_TOPIC)
                 .build();
 
             List<String> handled = new CopyOnWriteArrayList<>();
@@ -308,7 +310,7 @@ class TopicSettingsVersionTest {
 
             producerFirst.start();
             try {
-                producerFirst.push(TaskDraft.of(VersionedOrdersTopic.class, "k-1", "from-producer"));
+                producerFirst.push(TaskDraft.of(VERSIONED_ORDERS_TOPIC, "k-1", "from-producer"));
                 assertThat(producerFirst.health().status()).isEqualTo(VardeHealth.Status.UP);
                 assertThat(producerFirst.health().topicConfigDrifts()).isEmpty();
 
@@ -330,7 +332,7 @@ class TopicSettingsVersionTest {
                         .nodeName("producer-after")
                         .migrateSchema(false)
                         .listenNotifications(false)
-                        .producerTopic(VersionedOrdersTopic.class)
+                        .producerTopic(VERSIONED_ORDERS_TOPIC)
                         .build();
                     producerAfter.start();
                     try {

@@ -1,16 +1,9 @@
 package io.github.khopland.varde;
 
-import io.github.khopland.varde.extension.SpecResolver;
-
-import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Proxy;
-import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.time.Duration;
-import java.time.Instant;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -25,25 +18,14 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Regression tests for public API validation, Topic draft builder parity, TopicScope cross-engine
- * isolation, and SpecResolver GenericArrayType / JDK dynamic proxy handling.
+ * Regression tests for public API validation, Topic draft builder parity, and TopicScope cross-engine
+ * isolation.
  */
 class PublicApiPolishTest {
 
-    interface DemoTopic extends TopicSpec<String> {}
-
-    interface ArrayBaseTopic<X> extends TopicSpec<X[]> {}
-
-    interface StringArrayTopic extends ArrayBaseTopic<String> {}
-
-    interface ListArrayBaseTopic<X> extends TopicSpec<List<X>[]> {}
-
-    interface StringListArrayTopic extends ListArrayBaseTopic<String> {}
-
-    interface ProxiedUserTopic extends TopicSpec<String> {}
+    static final TopicRef<String> DEMO_TOPIC = TopicRef.of("demo", String.class);
 
     @Test
     void retryPolicyRejectsNaNAndInfinityForMultiplierAndJitter() {
@@ -88,9 +70,9 @@ class PublicApiPolishTest {
         nullValue.put("k", null);
 
         assertThatNullPointerException().isThrownBy(() ->
-            TaskDraft.builder(DemoTopic.class, "id-1").headers(nullKey));
+            TaskDraft.builder(DEMO_TOPIC, "id-1").headers(nullKey));
         assertThatNullPointerException().isThrownBy(() ->
-            TaskDraft.builder(DemoTopic.class, "id-1").headers(nullValue));
+            TaskDraft.builder(DEMO_TOPIC, "id-1").headers(nullValue));
 
         assertThatIllegalArgumentException().isThrownBy(() ->
             new VardeAdmin.ManualTask("id-1", "json", null, nullKey, Insertion.APPEND, null, false, null));
@@ -132,9 +114,8 @@ class PublicApiPolishTest {
             (proxy, method, args) -> {
                 if ("topic".equals(method.getName())) {
                     @SuppressWarnings("unchecked")
-                    Class<? extends TopicSpec<String>> cls = (Class<? extends TopicSpec<String>>) args[0];
-                    SpecResolver.TopicDescriptor<String> d = SpecResolver.resolveTopic(cls);
-                    return new Topic<>((Varde) proxy, d.name(), d.payloadType());
+                    TopicRef<String> ref = (TopicRef<String>) args[0];
+                    return new Topic<>((Varde) proxy, ref.name(), ref.payloadType());
                 }
                 if ("on".equals(method.getName())) {
                     return Proxy.newProxyInstance(
@@ -148,7 +129,7 @@ class PublicApiPolishTest {
         Task<String> dummyTask = (Task<String>) Proxy.newProxyInstance(
             Task.class.getClassLoader(), new Class<?>[]{Task.class}, (_, _, _) -> null);
 
-        Topic<String> topic = dummyVarde.topic(DemoTopic.class);
+        Topic<String> topic = dummyVarde.topic(DEMO_TOPIC);
 
         TaskDraft<String> connSuspended = topic.on(dummyConn).draft("c1", "p").suspended().build();
         assertThat(connSuspended.suspended()).isTrue();
@@ -168,40 +149,6 @@ class PublicApiPolishTest {
     }
 
     @Test
-    void specResolverGenericArrayTypeImplementsValueEqualityAndJdkProxyHandling() {
-        Type t1 = SpecResolver.resolveTypeArgument(StringListArrayTopic.class, TopicSpec.class, 0);
-        Type t2 = SpecResolver.resolveTypeArgument(StringListArrayTopic.class, TopicSpec.class, 0);
-        assertThat(t1).isInstanceOf(GenericArrayType.class);
-        assertThat(t1).isEqualTo(t2);
-        assertThat(t1.hashCode()).isEqualTo(t2.hashCode());
-        assertThat(t1.toString()).endsWith("[]");
-
-        // Compare against a JDK-constructed GenericArrayType via TypeRef
-        Type jdkType = new TypeRef<List<String>[]>() {}.type();
-        assertThat(t1).isEqualTo(jdkType);
-        assertThat(t1.hashCode()).isEqualTo(jdkType.hashCode());
-
-        // JDK dynamic proxy implementing a user TopicSpec interface resolves cleanly
-        Object userProxy = Proxy.newProxyInstance(
-            ProxiedUserTopic.class.getClassLoader(),
-            new Class<?>[]{ProxiedUserTopic.class},
-            (_, _, _) -> null);
-        assertThat(SpecResolver.unwrapProxy(userProxy.getClass())).isEqualTo(userProxy.getClass());
-        SpecResolver.TopicDescriptor<?> desc = SpecResolver.resolveTopicRaw(userProxy.getClass());
-        assertThat(desc.name()).isEqualTo("proxied-user");
-        assertThat(desc.payloadType()).isEqualTo(TypeRef.of(String.class));
-
-        // JDK dynamic proxy implementing only raw TopicHandler (no named user spec) fails cleanly instead of "proxyN"
-        Object rawProxy = Proxy.newProxyInstance(
-            TopicHandler.class.getClassLoader(),
-            new Class<?>[]{TopicHandler.class},
-            (_, _, _) -> null);
-        assertThatThrownBy(() -> SpecResolver.resolveName(rawProxy.getClass(), TopicSpec.class, Collections.emptySet()))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("JDK dynamic proxy");
-    }
-
-    @Test
     void topicScopeDoesNotSilentlyStageCrossEnginePushes() throws Exception {
         try (EmbeddedPostgres pg = EmbeddedPostgres.builder()
             .setServerConfig("fsync", "off")
@@ -217,45 +164,36 @@ class PublicApiPolishTest {
                 AtomicReference<String> engineBReceived = new AtomicReference<>();
                 AtomicReference<Varde> engineBRef = new AtomicReference<>();
 
-                @VardeName("cross.target")
-                final class TargetHandler implements TopicHandler<String> {
-                    @Override
-                    public Decision handle(Task<String> task) {
-                        engineBReceived.set(task.payload());
-                        engineBDone.countDown();
-                        return Decision.success();
-                    }
-                }
-
-                @VardeName("cross.source")
-                final class SourceHandler implements TopicHandler<String> {
-                    @Override
-                    public Decision handle(Task<String> task) {
-                        // Inside engineA's handler, push through engineB.topic(...) -> must NOT stage onto engineA
-                        PushResult res = engineBRef.get().topic(TargetHandler.class).push("from-a", "hello-b");
-                        crossPushResult.set(res);
-                        sourceDone.countDown();
-                        return Decision.success();
-                    }
-                }
+                TopicRef<String> crossTarget = TopicRef.of("cross.target", String.class);
+                TopicRef<String> crossSource = TopicRef.of("cross.source", String.class);
 
                 try (Varde engineB = Varde.builder(ds)
                         .schema("engine_b")
                         .heartbeatInterval(Duration.ofMillis(200))
                         .nodeLease(Duration.ofSeconds(2))
-                        .handler(new TargetHandler())
+                        .topic(crossTarget, task -> {
+                            engineBReceived.set(task.payload());
+                            engineBDone.countDown();
+                            return Decision.success();
+                        })
                         .build();
                      Varde engineA = Varde.builder(ds)
                         .schema("engine_a")
                         .heartbeatInterval(Duration.ofMillis(200))
                         .nodeLease(Duration.ofSeconds(2))
-                        .handler(new SourceHandler())
+                        .topic(crossSource, task -> {
+                            // Inside engineA's handler, push through engineB.topic(...) -> must NOT stage onto engineA
+                            PushResult res = engineBRef.get().topic(crossTarget).push("from-a", "hello-b");
+                            crossPushResult.set(res);
+                            sourceDone.countDown();
+                            return Decision.success();
+                        })
                         .build()) {
                     engineBRef.set(engineB);
                     engineB.start();
                     engineA.start();
 
-                    engineA.topic(SourceHandler.class).push("src-1", "go");
+                    engineA.topic(crossSource).push("src-1", "go");
                     assertThat(engineBDone.await(5, TimeUnit.SECONDS)).isTrue();
                     assertThat(sourceDone.await(5, TimeUnit.SECONDS)).isTrue();
                     // Direct push onto engineB returned a real PushResult (not null staged result)

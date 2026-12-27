@@ -1,5 +1,7 @@
 package io.github.khopland.varde.recurring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -11,8 +13,6 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -23,13 +23,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class VardeSchedulerControlsTest {
 
-    @VardeName("ctrl-ticks")
-    interface CtrlTicksTopic extends TopicSpec<String> {}
+    static final TopicRef<String> CTRL_TICKS_TOPIC = TopicRef.of("ctrl-ticks", String.class);
 
     private final List<String> received = new CopyOnWriteArrayList<>();
     private final List<Instant> scheduledFor = new CopyOnWriteArrayList<>();
 
-    private final class CtrlTicksHandler implements CtrlTicksTopic, TopicHandler<String> {
+    private final class CtrlTicksHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return CTRL_TICKS_TOPIC; }
         @Override
         public Decision handle(Task<String> task) {
             received.add(task.payload());
@@ -72,8 +72,8 @@ class VardeSchedulerControlsTest {
         assertThat(scheduler.resume("missing")).isFalse();
         assertThat(scheduler.delete("missing")).isFalse();
 
-        scheduler.register(RecurringSchedule.fixedRate("alpha", CtrlTicksTopic.class, "k-a", "A", Duration.ofHours(1)));
-        scheduler.register(RecurringSchedule.fixedRate("beta", CtrlTicksTopic.class, "k-b", "B", Duration.ofMinutes(30)));
+        scheduler.register(RecurringSchedule.fixedRate("alpha", CTRL_TICKS_TOPIC, "k-a", "A", Duration.ofHours(1)));
+        scheduler.register(RecurringSchedule.fixedRate("beta", CTRL_TICKS_TOPIC, "k-b", "B", Duration.ofMinutes(30)));
 
         List<ScheduleInfo> listed = scheduler.list();
         assertThat(listed).extracting(ScheduleInfo::name).containsExactly("alpha", "beta");
@@ -96,7 +96,7 @@ class VardeSchedulerControlsTest {
         assertThat(afterTrigger.nextFireAt()).isEqualTo(originalNextFire);
         assertThat(observerEvents).containsExactly("fired:alpha:ctrl-ticks:true");
 
-        ext.tester().drain(CtrlTicksTopic.class);
+        ext.tester().drain(CTRL_TICKS_TOPIC);
         assertThat(received).containsExactly("A");
         assertThat(scheduledFor).containsExactly(afterTrigger.lastFiredAt());
 
@@ -145,7 +145,7 @@ class VardeSchedulerControlsTest {
     void aFailingObserverDoesNotFailTheTriggerItHearsOf() {
         CountDownLatch fired = new CountDownLatch(1);
         VardeScheduler observed = observedBy(new IllegalStateException("metrics are down"), fired);
-        observed.register(RecurringSchedule.fixedRate("alpha", CtrlTicksTopic.class, "k-a", "A", Duration.ofHours(1)));
+        observed.register(RecurringSchedule.fixedRate("alpha", CTRL_TICKS_TOPIC, "k-a", "A", Duration.ofHours(1)));
         assertThat(observed.triggerNow("alpha")).isTrue();
         assertThat(fired.getCount()).as("the next observer hears of it too").isZero();
         assertThat(observerEvents).isEmpty();
@@ -155,7 +155,7 @@ class VardeSchedulerControlsTest {
     void schedulesGoOnAfterAnErrorInAnObserver() throws Exception {
         CountDownLatch fired = new CountDownLatch(3);
         VardeScheduler observed = observedBy(new NoClassDefFoundError("com/example/Missing"), fired);
-        observed.register(RecurringSchedule.fixedRate("beta", CtrlTicksTopic.class, "k-b", "B", Duration.ofSeconds(1)));
+        observed.register(RecurringSchedule.fixedRate("beta", CTRL_TICKS_TOPIC, "k-b", "B", Duration.ofSeconds(1)));
         observed.start();
         try {
             assertThat(fired.await(30, TimeUnit.SECONDS)).isTrue();
@@ -166,7 +166,7 @@ class VardeSchedulerControlsTest {
 
     @Test
     void firesAgainAfterItWasClosedAndStarted() throws Exception {
-        scheduler.register(RecurringSchedule.fixedRate("often", CtrlTicksTopic.class, "k", "x", Duration.ofMillis(100)));
+        scheduler.register(RecurringSchedule.fixedRate("often", CTRL_TICKS_TOPIC, "k", "x", Duration.ofMillis(100)));
         for (int run = 0; run < 2; run++) {
             observerEvents.clear();
             scheduler.start();

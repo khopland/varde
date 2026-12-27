@@ -5,17 +5,23 @@ import java.sql.PreparedStatement;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.TopicRef;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-@VardeName("welcome-mail") // the name in the database, which stays when the class gets another one
 final class WelcomeMail implements TopicHandler<WelcomeMail.Mail> {
+
+    static final TopicRef<Mail> TOPIC = TopicRef.of("welcome-mail", Mail.class);
 
     record Mail(String subject) {}
 
     private static final Logger log = LoggerFactory.getLogger(WelcomeMail.class);
+
+    @Override
+    public TopicRef<Mail> topic() {
+        return TOPIC;
+    }
 
     @Override
     public Decision handle(Task<Mail> task) throws InterruptedException {

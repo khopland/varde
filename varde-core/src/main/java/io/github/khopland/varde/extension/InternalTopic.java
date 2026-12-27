@@ -12,8 +12,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Internal/SPI topic descriptor used by companion modules
- * and the core engine to register topics without a {@link io.github.khopland.varde.TopicSpec}
- * class.
+ * and the core engine to register topics.
  *
  * @param options    final options, used as they are
  * @param configurer applied on top of the engine's default options in {@code start()}; exclusive with {@code options}

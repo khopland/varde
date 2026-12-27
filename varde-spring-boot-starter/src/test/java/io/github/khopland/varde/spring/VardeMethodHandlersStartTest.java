@@ -1,13 +1,13 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
@@ -24,16 +24,12 @@ import org.springframework.context.annotation.Lazy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** What the start of an application makes of {@link VardeTask} and {@link VardeScheduled} methods and of schedules. */
+/** What the start of an application makes of {@link VardeScheduled} methods and of schedules. */
 class VardeMethodHandlersStartTest {
 
-    @VardeName("start-jobs")
-    interface Jobs extends TopicSpec<String> {}
+    static final TopicRef<String> JOBS = TopicRef.of("start-jobs", String.class);
 
     static class Handlers {
-        @VardeTask(Jobs.class)
-        public void run(String payload) {}
-
         @VardeScheduled(name = "start-tick", fixedRate = "1h")
         public void tick() {}
     }
@@ -77,7 +73,7 @@ class VardeMethodHandlersStartTest {
     private static void runsBothMethods(AssertableApplicationContext ctx) {
         assertThat(ctx).hasNotFailed();
         assertThat(ctx.getBean(Varde.class).admin().cluster().nodes()).flatExtracting(node -> node.topics())
-            .contains("start-jobs", "scheduled.start-tick");
+            .contains("scheduled.start-tick");
         assertThat(ctx.getBean(VardeScheduler.class).find("start-tick")).isPresent();
     }
 
@@ -99,7 +95,7 @@ class VardeMethodHandlersStartTest {
         run(runner -> runner.withBean(Handlers.class).withBean(SameName.class), ctx -> assertThat(ctx).getFailure()
             .hasStackTraceContaining("start-tick").hasStackTraceContaining(VardeSetupException.class.getName()));
         run(runner -> runner.withBean(Handlers.class).withBean("schedule", RecurringSchedule.class,
-            () -> RecurringSchedule.fixedRate("start-tick", Jobs.class, "x", "x", Duration.ofHours(3))),
+            () -> RecurringSchedule.fixedRate("start-tick", JOBS, "x", "x", Duration.ofHours(3))),
             ctx -> assertThat(ctx).getFailure().hasStackTraceContaining("start-tick")
                 .hasStackTraceContaining(VardeSetupException.class.getName()));
     }

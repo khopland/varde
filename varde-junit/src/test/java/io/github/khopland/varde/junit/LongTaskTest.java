@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -21,11 +23,9 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,18 +39,17 @@ class LongTaskTest {
 
     private static final int ROWS = 10;
 
-    @VardeName("long-import")
-    interface ImportTopic extends TopicSpec<String> {}
+    static final TopicRef<String> IMPORT_TOPIC = TopicRef.of("long-import", String.class);
 
-    @VardeName("long-follow-up")
-    interface FollowUpTopic extends TopicSpec<String> {}
+    static final TopicRef<String> FOLLOW_UP_TOPIC = TopicRef.of("long-follow-up", String.class);
 
     @FunctionalInterface
     private interface Body {
         Decision handle(Task<String> task) throws Exception;
     }
 
-    private record ImportHandler(AtomicReference<Body> body) implements ImportTopic, TopicHandler<String> {
+    private record ImportHandler(AtomicReference<Body> body) implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return IMPORT_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
@@ -63,7 +62,8 @@ class LongTaskTest {
         }
     }
 
-    private static final class FollowUpHandler implements FollowUpTopic, TopicHandler<String> {
+    private static final class FollowUpHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return FOLLOW_UP_TOPIC; }
         private final List<String> seen = new CopyOnWriteArrayList<>();
 
         @Override
@@ -97,7 +97,7 @@ class LongTaskTest {
     /** Stages what one row does: something in the database, and a follow-up. */
     private static void stage(Task<String> task, int row) {
         task.onCommit(conn -> insert(conn, row));
-        task.push(FollowUpTopic.class, "row-" + row, "x");
+        task.push(FOLLOW_UP_TOPIC, "row-" + row, "x");
     }
 
     private int start(Task<String> task) {
@@ -130,7 +130,7 @@ class LongTaskTest {
     }
 
     private long push() {
-        return ext.varde().push(TaskDraft.of(ImportTopic.class, "file", "x")).taskId();
+        return ext.varde().push(TaskDraft.of(IMPORT_TOPIC, "file", "x")).taskId();
     }
 
     @Test
@@ -169,13 +169,13 @@ class LongTaskTest {
             closing.countDown();
         }
 
-        VardeAdmin.QueuedTask waiting = ext.varde().admin().topic(ImportTopic.class)
+        VardeAdmin.QueuedTask waiting = ext.varde().admin().topic(IMPORT_TOPIC)
             .queuedTasks(VardeAdmin.QueueState.READY, 0, 10).getFirst();
         assertThat(waiting.failures()).isZero();
         assertThat(imported()).containsExactly(0, 1, 2);
 
-        ext.tester().drain(ImportTopic.class);
-        ext.tester().drain(FollowUpTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
+        ext.tester().drain(FOLLOW_UP_TOPIC);
         assertThat(started).containsExactly("null", "3");
         assertEachRowDoneOnce();
     }
@@ -195,8 +195,8 @@ class LongTaskTest {
             return Decision.success();
         });
         push();
-        ext.tester().drain(ImportTopic.class);
-        ext.tester().drain(FollowUpTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
+        ext.tester().drain(FOLLOW_UP_TOPIC);
 
         assertThat(started).containsExactly("null", "4");
         assertEachRowDoneOnce();
@@ -216,8 +216,8 @@ class LongTaskTest {
             return Decision.success();
         });
         push();
-        ext.tester().drain(ImportTopic.class);
-        ext.tester().drain(FollowUpTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
+        ext.tester().drain(FOLLOW_UP_TOPIC);
         assertEachRowDoneOnce();
     }
 
@@ -235,11 +235,11 @@ class LongTaskTest {
             }
             return Decision.deadLetter(new IllegalStateException("done looking"));
         }));
-        ext.tester().drain(ImportTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
 
         assertThat(thrown).singleElement().satisfies(e -> assertThat(e).hasMessageContaining("no longer owned"));
         assertThat(imported()).isEmpty();
-        ext.tester().drain(FollowUpTopic.class);
+        ext.tester().drain(FOLLOW_UP_TOPIC);
         assertThat(followUps.seen).isEmpty();
         assertThat(cursorOf(id)).isNull();
     }
@@ -263,7 +263,7 @@ class LongTaskTest {
             boolean[] fail = {true};
             stage(task, 0);
             task.onCommit(conn -> {
-                task.push(FollowUpTopic.class, "from-the-hook", "x");
+                task.push(FOLLOW_UP_TOPIC, "from-the-hook", "x");
                 if (fail[0]) {
                     throw new IllegalStateException("not now");
                 }
@@ -276,9 +276,9 @@ class LongTaskTest {
             return Decision.success();
         });
         push();
-        ext.tester().drain(ImportTopic.class);
-        ext.tester().drain(FollowUpTopic.class);
-        VardeAssertions.assertThat(ext).task(ImportTopic.class, "file").succeeded();
+        ext.tester().drain(IMPORT_TOPIC);
+        ext.tester().drain(FOLLOW_UP_TOPIC);
+        VardeAssertions.assertThat(ext).task(IMPORT_TOPIC, "file").succeeded();
         assertThat(imported()).containsExactly(0);
         assertThat(followUps.seen).containsExactlyInAnyOrder("row-0", "from-the-hook");
     }
@@ -305,8 +305,8 @@ class LongTaskTest {
             return Decision.success();
         });
         push();
-        ext.tester().drain(ImportTopic.class);
-        VardeAssertions.assertThat(ext).task(ImportTopic.class, "file").succeeded();
+        ext.tester().drain(IMPORT_TOPIC);
+        VardeAssertions.assertThat(ext).task(IMPORT_TOPIC, "file").succeeded();
         assertThat(thrown).hasSize(2).allSatisfy(e -> assertThat(e).hasMessageContaining("inside a task.onCommit hook"));
         assertThatThrownBy(() -> kept.get().saveCursor("late")).isInstanceOf(IllegalStateException.class);
     }
@@ -324,18 +324,18 @@ class LongTaskTest {
         });
         VardeAdmin admin = ext.varde().admin();
         long first = push();
-        ext.tester().drain(ImportTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
         admin.tasks(first).revive();
-        ext.tester().drain(ImportTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
         assertThat(started).containsExactly("null", "4");
 
-        long second = ext.tester().task(ImportTopic.class, "file").taskId();
-        long edited = admin.reviveWithPayload(ImportTopic.class, second, "ok").orElseThrow();
-        ext.tester().drain(ImportTopic.class);
+        long second = ext.tester().task(IMPORT_TOPIC, "file").taskId();
+        long edited = admin.reviveWithPayload(IMPORT_TOPIC, second, "ok").orElseThrow();
+        ext.tester().drain(IMPORT_TOPIC);
         assertThat(started).containsExactly("null", "4", "null");
 
         assertThat(admin.replay(edited)).isPresent();
-        ext.tester().drain(ImportTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
         assertThat(started).containsExactly("null", "4", "null", "null");
     }
 
@@ -353,7 +353,7 @@ class LongTaskTest {
             return Decision.success();
         });
         push();
-        ext.tester().drain(ImportTopic.class);
+        ext.tester().drain(IMPORT_TOPIC);
         assertThat(requeues).containsExactly(0, 4);
     }
 
@@ -367,7 +367,7 @@ class LongTaskTest {
 
     @Test
     void theTestTaskPlaysAlong() {
-        TestTask<String> task = TestTask.of(ImportTopic.class, "file", "x").withCursor("3").withBatchId(7L);
+        TestTask<String> task = TestTask.of(IMPORT_TOPIC, "file", "x").withCursor("3").withBatchId(7L);
         assertThat(task.cursor()).isEqualTo("3");
         VardeAssertions.assertThat(task).hasNoSavedCursor();
         assertThat(task.isShuttingDown()).isFalse();

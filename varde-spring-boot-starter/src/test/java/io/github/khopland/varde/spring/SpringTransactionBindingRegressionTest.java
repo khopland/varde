@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -21,7 +23,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 
@@ -64,8 +65,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class SpringTransactionBindingRegressionTest {
 
-    @VardeName("tx.demo")
+    static final TopicRef<String> TX_DEMO_TOPIC_TOPIC = TopicRef.of("tx.demo", String.class);
     static final class TxDemoTopic implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return TX_DEMO_TOPIC_TOPIC; }
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();
@@ -92,19 +94,18 @@ class SpringTransactionBindingRegressionTest {
                     assertThat(holder).isNotNull();
                     assertThat(holder.isOpen()).isFalse();
 
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "k1", "v1"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "k1", "v1"));
                     // ConnectionHolder referenceCount must be back to 0 (isOpen() == false) after push returns
                     assertThat(holder.isOpen()).isFalse();
 
-                    varde.cancelPending(TxDemoTopic.class, "k1");
+                    varde.cancelPending(TX_DEMO_TOPIC_TOPIC, "k1");
                     assertThat(holder.isOpen()).isFalse();
                 });
             }
         }
     }
 
-    @VardeName("tx.long")
-    interface LongTopic extends TopicHandler<String> {}
+    static final TopicRef<String> LONG_TOPIC = TopicRef.of("tx.long", String.class);
 
     @Test
     void aSavedCursorIsPartOfTheHandlersTransaction() throws Exception {
@@ -115,7 +116,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
             CompletableFuture<List<@Nullable String>> saved = new CompletableFuture<>();
             try (Varde varde = Varde.builder(ds).migrateSchema(false).transactionBinding(new SpringTransactionBinding(ds))
-                .handler((LongTopic) task -> {
+                .topic(LONG_TOPIC, task -> {
                     List<@Nullable String> cursors = new ArrayList<>();
                     String select = "SELECT system_meta ->> 'cursor' FROM varde.run_queue WHERE task_id = " + task.id();
                     try {
@@ -142,7 +143,7 @@ class SpringTransactionBindingRegressionTest {
                     return Decision.success();
                 }).build()) {
                 varde.start();
-                varde.push(TaskDraft.of(LongTopic.class, "k", "v"));
+                varde.push(TaskDraft.of(LONG_TOPIC, "k", "v"));
                 assertThat(saved.get(20, TimeUnit.SECONDS)).containsExactly(null, "2");
             }
             // The hook waited for the transaction that committed, and did not run again when the task succeeded
@@ -150,8 +151,7 @@ class SpringTransactionBindingRegressionTest {
         }
     }
 
-    @VardeName("tx.once")
-    interface OnceTopic extends TopicHandler<String> {}
+    static final TopicRef<String> ONCE_TOPIC = TopicRef.of("tx.once", String.class);
 
     @Test
     void theResultOfAStepIsForgottenWhenTheHandlersTransactionRollsBack() throws Exception {
@@ -160,7 +160,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
             CompletableFuture<List<String>> ran = new CompletableFuture<>();
             try (Varde varde = Varde.builder(ds).migrateSchema(false).transactionBinding(new SpringTransactionBinding(ds))
-                .handler((OnceTopic) task -> {
+                .topic(ONCE_TOPIC, task -> {
                     List<String> results = new ArrayList<>();
                     try {
                         for (String result : List.of("rolled back", "first", "second")) {
@@ -178,7 +178,7 @@ class SpringTransactionBindingRegressionTest {
                     return Decision.success();
                 }).build()) {
                 varde.start();
-                varde.push(TaskDraft.of(OnceTopic.class, "k", "v"));
+                varde.push(TaskDraft.of(ONCE_TOPIC, "k", "v"));
                 assertThat(ran.get(20, TimeUnit.SECONDS)).containsExactly("rolled back", "first", "first");
             }
         }
@@ -206,13 +206,13 @@ class SpringTransactionBindingRegressionTest {
 
                 // Rollback must discard the task (proving it truly joined the LazyConnectionDataSourceProxy tx)
                 lazyTx.executeWithoutResult(status -> {
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "lazy-rb", "v"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "lazy-rb", "v"));
                     status.setRollbackOnly();
                 });
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isZero();
 
                 // Commit must persist the task
-                lazyTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "lazy-ok", "v")));
+                lazyTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "lazy-ok", "v")));
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
             }
 
@@ -228,12 +228,12 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
 
                 rawTx.executeWithoutResult(status -> {
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "del-rb", "v"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "del-rb", "v"));
                     status.setRollbackOnly();
                 });
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
 
-                rawTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "del-ok", "v")));
+                rawTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "del-ok", "v")));
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(2L);
             }
 
@@ -247,7 +247,7 @@ class SpringTransactionBindingRegressionTest {
                 .build()) {
                 varde.start();
 
-                txAwareTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "txa-ok", "v")));
+                txAwareTx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "txa-ok", "v")));
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(3L);
             }
 
@@ -262,7 +262,7 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
 
                 assertThatThrownBy(() -> unrelatedTx.executeWithoutResult(_ ->
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "wrong-ds", "v"))))
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "wrong-ds", "v"))))
                     .isInstanceOf(VardeException.class)
                     .hasMessageContaining("VRD-E501")
                     .hasMessageContaining("different DataSource than Varde");
@@ -311,11 +311,11 @@ class SpringTransactionBindingRegressionTest {
                 .transactionBinding(new SpringTransactionBinding(vardes)).handler(new TxDemoTopic()).build()) {
                 varde.start();
                 tx.executeWithoutResult(status -> {
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "rolled-back", "v"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "rolled-back", "v"));
                     status.setRollbackOnly();
                 });
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isZero();
-                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "committed", "v")));
+                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "committed", "v")));
                 assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
             }
         }
@@ -390,11 +390,11 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
 
                 tx.executeWithoutResult(_ -> {
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "first", "v1"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "first", "v1"));
                     // Register an afterCommit action on the same SpringTransactionBinding that triggers another push
                     binding.current().orElseThrow().afterCommit(() -> {
                         if (followUpPushed.compareAndSet(false, true)) {
-                            vardeRef.get().push(TaskDraft.of(TxDemoTopic.class, "from-after-commit", "v2"));
+                            vardeRef.get().push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "from-after-commit", "v2"));
                         }
                     });
                 });
@@ -411,7 +411,7 @@ class SpringTransactionBindingRegressionTest {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                varde.push(TaskDraft.of(TxDemoTopic.class, identifier, "v"));
+                varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, identifier, "v"));
             }
         });
     }
@@ -446,12 +446,12 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
                 tx.executeWithoutResult(_ -> {
                     if (otherPush.equals("before")) {
-                        varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                        varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "other", "v"));
                     }
                     pushAfterCommit(varde, "outer");
                     inner.executeWithoutResult(_ -> pushAfterCommit(varde, "inner"));
                     if (otherPush.equals("after")) {
-                        varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                        varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "other", "v"));
                     }
                     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                         @Override
@@ -465,7 +465,7 @@ class SpringTransactionBindingRegressionTest {
 
                 tx.executeWithoutResult(status -> {
                     pushAfterCommit(varde, "rolled back");
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "other", "v"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "other", "v"));
                     status.setRollbackOnly();
                 });
                 assertThat(varde.admin().searchByIdentifier("rolled back", 10)).isEmpty();
@@ -509,7 +509,7 @@ class SpringTransactionBindingRegressionTest {
                 .handler(new TxDemoTopic())
                 .build()) {
                 varde.start();
-                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "k", "v")));
+                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "k", "v")));
                 assertThat(output).doesNotContain("SpringTransactionBinding.watch");
                 tx.executeWithoutResult(_ -> pushAfterCommit(varde, "late"));
                 assertThat(output).contains("SpringTransactionBinding.watch(transactionManager)");
@@ -549,7 +549,7 @@ class SpringTransactionBindingRegressionTest {
                 varde.start();
 
                 tx.executeWithoutResult(status -> {
-                    varde.push(TaskDraft.of(TxDemoTopic.class, "rb-obs", "v"));
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "rb-obs", "v"));
                     // Span must NOT have stopped before transaction finishes
                     assertThat(stopped).isEmpty();
                     status.setRollbackOnly();
@@ -558,7 +558,7 @@ class SpringTransactionBindingRegressionTest {
                 assertThat(stopped).hasSize(1);
                 assertThat(stopped.getFirst().getError()).isNotNull();
 
-                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TxDemoTopic.class, "ok-obs", "v")));
+                tx.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "ok-obs", "v")));
                 assertThat(stopped).hasSize(2);
                 assertThat(stopped.get(1).getError()).isNull();
             }

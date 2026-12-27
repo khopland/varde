@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -30,11 +31,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class VardeDevToolsAndActuatorPolishTest {
 
     static final TopicRef<String> DEMO = TopicRef.of("polish-demo", String.class);
-
-    static class DemoHandler {
-        @VardeTask(name = "polish-demo")
-        public void handle(String payload) {}
-    }
 
     @Autowired Varde varde;
     @Autowired VardeTester tester;
@@ -160,8 +156,8 @@ class VardeDevToolsAndActuatorPolishTest {
     @SpringBootApplication
     static class App {
         @Bean
-        DemoHandler demoHandler() {
-            return new DemoHandler();
+        VardeConfigurer demoHandler() {
+            return varde -> varde.topic(DEMO, _ -> Decision.success());
         }
     }
 }

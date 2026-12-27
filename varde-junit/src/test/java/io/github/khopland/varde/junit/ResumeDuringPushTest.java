@@ -1,10 +1,10 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -22,19 +22,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** A suspended task that is resumed while another transaction pushes a task for the same identifier with COALESCE. */
 final class ResumeDuringPushTest {
 
-    @VardeName("rdp-sync")
-    interface Sync extends TopicHandler<String> {}
+    static final TopicRef<String> SYNC = TopicRef.of("rdp-sync", String.class);
 
     private final List<String> handled = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.handler((Sync) task -> {
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.topic(SYNC, task -> {
         handled.add(String.valueOf(task.payload()));
         return Decision.success();
     }));
 
     private static TaskDraft<String> sync(String payload) {
-        return TaskDraft.builder(Sync.class, "customer-1").payload(payload).coalesce().build();
+        return TaskDraft.builder(SYNC, "customer-1").payload(payload).coalesce().build();
     }
 
     @Test
@@ -55,7 +54,7 @@ final class ResumeDuringPushTest {
         assertThat(resumed.get(20, TimeUnit.SECONDS)).isEqualTo(1);
 
         assertThat(ext.varde().push(sync("newest")).taskId()).as("joins the newer task").isNotEqualTo(old);
-        ext.tester().drain(Sync.class);
+        ext.tester().drain(SYNC);
         assertThat(handled).containsExactlyInAnyOrder("old", "newest"); // they run at the same time
     }
 

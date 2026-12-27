@@ -260,12 +260,11 @@ class WakeUpTest {
             });
             awaitIdle(varde);
             closed.set(true);
-            varde.admin().topic("mail").setRateLimit(1, HOUR, 1);
             varde.push(draft("mail", "no longer limited").build());
             TestDb.await(() -> varde.testHooks().claimGateDeferDelay("mail").isPresent());
             runs(varde, "no longer limited", () -> {
                 closed.set(false);
-                varde.admin().topic("mail").clearRateLimit();
+                varde.announceGate("mail");
             });
             context.get().wakeTopic("unknown"); // nothing to wake
         }

@@ -1,5 +1,7 @@
 package io.github.khopland.varde.recurring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -23,8 +25,6 @@ import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.Test;
@@ -35,13 +35,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeRecurringTest {
 
-    @VardeName("daily-digest")
-    interface DailyDigestTopic extends TopicSpec<String> {}
+    static final TopicRef<String> DAILY_DIGEST_TOPIC = TopicRef.of("daily-digest", String.class);
 
     private final List<String> handled = new CopyOnWriteArrayList<>();
     private final List<Map<String, String>> handledHeaders = new CopyOnWriteArrayList<>();
 
-    private final class DailyDigestHandler implements DailyDigestTopic, TopicHandler<String> {
+    private final class DailyDigestHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return DAILY_DIGEST_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20));
@@ -94,7 +94,7 @@ class VardeRecurringTest {
         // 5) Step overflow & sub-ms validation
         assertThatThrownBy(() -> CronExpression.parse("1/2147483647 * * * *"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> RecurringSchedule.fixedRate("bad", DailyDigestTopic.class, "k", "v", Duration.ofNanos(500)))
+        assertThatThrownBy(() -> RecurringSchedule.fixedRate("bad", DAILY_DIGEST_TOPIC, "k", "v", Duration.ofNanos(500)))
             .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -105,7 +105,7 @@ class VardeRecurringTest {
              VardeScheduler s3 = new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset)) {
 
             // Register schedule with custom headers
-            s1.register(RecurringSchedule.fixedRate("hourly-report", DailyDigestTopic.class, "report-key", "run-digest", Duration.ofHours(1))
+            s1.register(RecurringSchedule.fixedRate("hourly-report", DAILY_DIGEST_TOPIC, "report-key", "run-digest", Duration.ofHours(1))
                 .withHeaders(Map.of("tenant", "acme", "trace", "sched-1")));
             assertThat(s1.fireDueOnce()).isZero();
 
@@ -147,7 +147,7 @@ class VardeRecurringTest {
             }
             assertThat(totalFired.get()).isEqualTo(1);
 
-            ext.awaitIdle(DailyDigestTopic.class, Duration.ofSeconds(5));
+            ext.awaitIdle(DAILY_DIGEST_TOPIC, Duration.ofSeconds(5));
             assertThat(handled).containsExactly("run-digest");
             assertThat(handledHeaders).hasSize(1);
             assertThat(handledHeaders.getFirst()).containsEntry("tenant", "acme").containsEntry("trace", "sched-1");

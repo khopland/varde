@@ -8,6 +8,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
@@ -53,8 +54,17 @@ class CrashTestTest {
         }
     }
 
+    static final TopicRef<String> PAY = TopicRef.of("pay", String.class);
+    static final TopicRef<String> RECEIPT = TopicRef.of("receipt", String.class);
+    static final TopicRef<String> BULK = TopicRef.of("bulk", String.class);
+
     static final class PayTopic implements TopicHandler<String> {
         final AtomicReference<Code> code = new AtomicReference<>(_ -> Decision.success());
+
+        @Override
+        public TopicRef<String> topic() {
+            return PAY;
+        }
 
         @Override
         public Decision handle(Task<String> task) throws Exception {
@@ -66,6 +76,11 @@ class CrashTestTest {
         final AtomicReference<Code> code = new AtomicReference<>(_ -> Decision.success());
 
         @Override
+        public TopicRef<String> topic() {
+            return RECEIPT;
+        }
+
+        @Override
         public Decision handle(Task<String> task) throws Exception {
             return code.get().run(task);
         }
@@ -73,6 +88,11 @@ class CrashTestTest {
 
     static final class BulkTopic implements BatchTopicHandler<String> {
         final AtomicReference<Code> code = new AtomicReference<>(_ -> Decision.success());
+
+        @Override
+        public TopicRef<String> topic() {
+            return BULK;
+        }
 
         @Override
         public Map<Long, Decision> handle(List<Task<String>> tasks) throws Exception {
@@ -126,7 +146,7 @@ class CrashTestTest {
     }
 
     private static TaskDraft<String> draft(int run) {
-        return TaskDraft.of(PayTopic.class, "order-" + run, "order-" + run);
+        return TaskDraft.of(PAY, "order-" + run, "order-" + run);
     }
 
     private CrashReport crashPay() {
@@ -240,7 +260,7 @@ class CrashTestTest {
             }
             return Decision.success();
         });
-        ext.tester().assertIdempotent(PayTopic.class, "simple", "simple", () -> assertThat(payments("simple")).isEqualTo(1));
+        ext.tester().assertIdempotent(PAY, "simple", "simple", () -> assertThat(payments("simple")).isEqualTo(1));
 
         assertThatThrownBy(this::crashPay).hasMessageContainingAll("2 of 5 crashes", "point 2, after INSERT INTO once_payment",
             "point 3, before INSERT INTO payment");
@@ -325,7 +345,7 @@ class CrashTestTest {
             return Decision.success();
         });
 
-        assertThatThrownBy(() -> ext.tester().assertSurvivesEveryCrash(run -> TaskDraft.of(BulkTopic.class, "bulk-" + run, "x"),
+        assertThatThrownBy(() -> ext.tester().assertSurvivesEveryCrash(run -> TaskDraft.of(BULK, "bulk-" + run, "x"),
             run -> assertThat(payments("bulk-" + run)).isEqualTo(1))).hasMessageContaining("2 of 3 crashes");
     }
 
@@ -353,7 +373,7 @@ class CrashTestTest {
     @Test
     void aScenarioCrashesTheTasksOfAllTopics() {
         pay.code.set(task -> {
-            ext.varde().push(ReceiptTopic.class, task.identifier(), "x");
+            ext.varde().push(RECEIPT, task.identifier(), "x");
             return Decision.success();
         });
         receipt.code.set(task -> {
@@ -363,8 +383,8 @@ class CrashTestTest {
 
         assertThatThrownBy(() -> ext.tester().crashTest().assertScenario(run -> {
             ext.varde().push(draft(run));
-            ext.tester().drain(PayTopic.class);
-            ext.tester().drain(ReceiptTopic.class);
+            ext.tester().drain(PAY);
+            ext.tester().drain(RECEIPT);
         }, run -> assertThat(counting.of("order-" + run)).isEqualTo(1)))
             .hasMessageContainingAll("The scenario does not survive 2 of 4 crashes", "point 3, after Gateway.charge(…)");
     }
@@ -400,7 +420,7 @@ class CrashTestTest {
     void saysWhenTheTestIsBrokenWithoutACrash() {
         assertThatThrownBy(() -> ext.tester().assertSurvivesEveryCrash(CrashTestTest::draft, _ -> assertThat(1).isEqualTo(2)))
             .hasMessageContaining("The task fails without any crash");
-        assertThatThrownBy(() -> ext.tester().assertSurvivesEveryCrash(_ -> TaskDraft.of(PayTopic.class, "same", "x"), _ -> {}))
+        assertThatThrownBy(() -> ext.tester().assertSurvivesEveryCrash(_ -> TaskDraft.of(PAY, "same", "x"), _ -> {}))
             .hasMessageContaining("Make the identifier from the number of the run");
         assertThatThrownBy(() -> ext.tester().crashTest().only(9).assertTask(CrashTestTest::draft, _ -> {}))
             .hasMessageContaining("has only 1 points");
@@ -420,9 +440,9 @@ class CrashTestTest {
             gateway.charge(task.identifier());
             return Decision.success();
         });
-        ext.varde().push(PayTopic.class, "plain", "x");
-        ext.tester().drain(PayTopic.class);
-        ext.tester().assertSucceeded(PayTopic.class, "plain");
+        ext.varde().push(PAY, "plain", "x");
+        ext.tester().drain(PAY);
+        ext.tester().assertSucceeded(PAY, "plain");
         assertThat(counting.of("plain")).isEqualTo(1);
     }
 

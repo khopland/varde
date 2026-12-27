@@ -7,10 +7,9 @@ import java.util.Optional;
 
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.extension.SpecResolver;
 
 import org.assertj.core.api.AbstractAssert;
 import org.jspecify.annotations.Nullable;
@@ -43,9 +42,9 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     }
 
     /** Scopes assertions to {@code topic}. */
-    public <T> TopicAssert<T> topic(Class<? extends TopicSpec<T>> topic) {
-        String name = SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
-        return new TopicAssert<>(name, admin(), tester, this);
+    public <T> TopicAssert<T> topic(TopicRef<T> topic) {
+        Objects.requireNonNull(topic, "topic");
+        return new TopicAssert<>(topic.name(), admin(), tester, this);
     }
 
     /** Scopes assertions to the bound {@code topic}. */
@@ -61,9 +60,8 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     }
 
     /** Shortcut for {@code topic(topic).task(identifier)}. */
-    public TaskAssert task(Class<? extends TopicSpec<?>> topic, String identifier) {
-        String name = SpecResolver.topicName(Objects.requireNonNull(topic, "topic"));
-        return topic(name).task(identifier);
+    public TaskAssert task(TopicRef<?> topic, String identifier) {
+        return topic(topic).task(identifier);
     }
 
     /** Shortcut for {@code topic(topic).task(identifier)}. */
@@ -167,8 +165,8 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     }
 
     /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
-    public VardeAssert hasPushed(Class<? extends TopicSpec<?>> topic, int expectedCount) {
-        return hasPushed(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), expectedCount);
+    public VardeAssert hasPushed(TopicRef<?> topic, int expectedCount) {
+        return hasPushed(Objects.requireNonNull(topic, "topic").name(), expectedCount);
     }
 
     /** Asserts that exactly {@code expectedCount} committed pushes targeted {@code topic}. */
@@ -189,7 +187,7 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     }
 
     /** Asserts that no committed pushes targeted {@code topic}. */
-    public VardeAssert hasNothingPushed(Class<? extends TopicSpec<?>> topic) {
+    public VardeAssert hasNothingPushed(TopicRef<?> topic) {
         return hasPushed(topic, 0);
     }
 

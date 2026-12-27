@@ -51,7 +51,7 @@ and plain text in logs.
 |---|---|---|
 | `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.4 schema, `E106` missing DB privileges |
 | `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic |
-| `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E302` lambda without topic spec, `E303` invalid `TopicSpec`, `E304` `@VardeTask`/`@VardeScheduled` signature mismatch, `E307` late bean registration, `E308` missing `varde-recurring` |
+| `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E304` `@VardeScheduled` signature mismatch, `E307` late bean registration, `E308` missing `varde-recurring` |
 | `VRD-E401`–`VRD-E499` | Codecs & Payloads | `E401` no `PayloadCodec` registered, `E402` unreadable payload, `E403` payload exceeds `maxPayloadBytes` |
 | `VRD-E501`–`VRD-E599` | Transactions | `E501` active transaction bound to a different `DataSource` |
 | `VRD-W101`–`VRD-W599` | Runtime Health & Diagnosis | `W101` cleanup blocked, `W201` rolling-deploy topic drift, `W202` no node handles topic, `W501` `maxDbInFlight > maximumPoolSize`, `W502` connection pool waits, `W503` `LISTEN` notifications deaf |
@@ -94,7 +94,7 @@ admin.tasks(4711, 4712).cancel();
 that outcome finished at that time.
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
-`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-varde-resilience) built with
+`RateLimitAdmin.set` needs a [`RateLimit`](tasks.md#rate-limits-varde-ratelimit) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
 
 ### Change the concurrency
@@ -401,7 +401,7 @@ These lines contain the task's identifier and the exception's message. They have
 
 Tasks can wait on a topic that no running node has a handler for, usually because the
 handler was renamed. A node warns about that when it starts and while it runs, and `health()` reports it once the first of
-the tasks has waited for a minute. Give the handler its old name with `@VardeName`, start a node that has the handler, or
+the tasks has waited for a minute. Keep the old topic name in `TopicRef`, start a node that has the handler, or
 delete the topic. A paused topic is left out.
 
 ## Health
@@ -462,7 +462,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
-| `varde.resilience.rate_limit.*` | Claims that a rate limit put off, and its permits |
+| `varde.rate_limit.*` | Claims that a rate limit put off, and its permits |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks that keep

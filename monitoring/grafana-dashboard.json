@@ -1397,7 +1397,7 @@
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "sum by (limiter) (rate(varde_resilience_rate_limit_deferred_total{job=~\"$job\"}[$__rate_interval]))",
+              "expr": "sum by (limiter) (rate(varde_rate_limit_deferred_total{job=~\"$job\"}[$__rate_interval]))",
               "legendFormat": "{{limiter}}",
               "range": true
             }

@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.AdminAction.Kind;
 import io.github.khopland.varde.AdminHistory;
@@ -8,12 +10,10 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.VardeAdmin.Selector;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,19 +32,18 @@ import static org.assertj.core.api.Assertions.tuple;
 /** {@link VardeAdmin#history()}: everything done by hand is there, with who did it, and nothing else is. */
 class AdminHistoryTest {
 
-    @VardeName("hist-orders")
+    static final TopicRef<String> ORDERS = TopicRef.of("hist-orders", String.class);
     interface Orders extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return ORDERS; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.succeededRetentionDays(7);
         }
     }
 
-    @VardeName("hist-mail")
-    interface Mail extends TopicHandler<String> {}
+    static final TopicRef<String> MAIL = TopicRef.of("hist-mail", String.class);
 
-    @VardeName("hist-retired")
-    interface Retired extends TopicSpec<String> {}
+    static final TopicRef<String> RETIRED = TopicRef.of("hist-retired", String.class);
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(AdminHistoryTest::handlers);
@@ -53,7 +52,7 @@ class AdminHistoryTest {
         builder.nodeName("node-1")
             .handler((Orders) task -> "dead".equals(task.payload())
                 ? Decision.deadLetter(new IllegalStateException("refused")) : Decision.success())
-            .handler((Mail) _ -> Decision.success());
+            .topic(MAIL, _ -> Decision.success());
     }
 
     private VardeAdmin admin() {
@@ -74,12 +73,12 @@ class AdminHistoryTest {
     }
 
     private long later(String identifier) {
-        return ext.varde().push(TaskDraft.builder(Orders.class, identifier).payload("ok").delay(Duration.ofHours(1)).build()).taskId();
+        return ext.varde().push(TaskDraft.builder(ORDERS, identifier).payload("ok").delay(Duration.ofHours(1)).build()).taskId();
     }
 
     private long dead(String identifier) {
-        long id = ext.varde().push(TaskDraft.of(Orders.class, identifier, "dead")).taskId();
-        ext.tester().drain(Orders.class);
+        long id = ext.varde().push(TaskDraft.of(ORDERS, identifier, "dead")).taskId();
+        ext.tester().drain(ORDERS);
         return id;
     }
 
@@ -136,10 +135,10 @@ class AdminHistoryTest {
     @Test
     void repairsReplaysAndPushesByHandAreThere() {
         long task = dead("a");
-        long repaired = kari().reviveWithPayload(Orders.class, task, "ok").orElseThrow();
-        ext.tester().drain(Orders.class);
+        long repaired = kari().reviveWithPayload(ORDERS, task, "ok").orElseThrow();
+        ext.tester().drain(ORDERS);
         long again = kari().replay(repaired).orElseThrow();
-        long pushed = kari().topic(Orders.class).pushRaw(
+        long pushed = kari().topic(ORDERS).pushRaw(
             new ManualTask("by-hand", "json", null, Map.of(), Insertion.APPEND, null, true, null));
 
         assertThat(all()).extracting(AdminAction::kind, AdminAction::detail, AdminAction::taskIds, AdminAction::copyIds)
@@ -153,18 +152,14 @@ class AdminHistoryTest {
 
     @Test
     void changesToATopicAreThereAlsoWhenItIsDeleted() {
-        kari().topic(Orders.class).pause("the ERP is down", null);
-        kari().topic(Orders.class).resume();
-        kari().topic(Orders.class).setRateLimit(100, Duration.ofSeconds(90), 20);
-        kari().topic(Orders.class).clearRateLimit();
-        ext.varde().push(TaskDraft.of(Retired.class, "a", "x"));
+        kari().topic(ORDERS).pause("the ERP is down", null);
+        kari().topic(ORDERS).resume();
+        ext.varde().push(TaskDraft.of(RETIRED, "a", "x"));
         kari().topic("hist-retired").tasks(admin().searchByIdentifier("a", 1).getFirst().taskId()).cancel();
         assertThat(kari().topic("hist-retired").delete()).isPresent();
 
         assertThat(admin().history().ofTopic("hist-orders", null, 100))
             .extracting(AdminAction::kind, AdminAction::who, AdminAction::detail, AdminAction::tasks).containsExactly(
-                tuple(Kind.CLEAR_RATE_LIMIT, "kari", null, 0),
-                tuple(Kind.SET_RATE_LIMIT, "kari", "100 per 1m30s, burst 20", 0),
                 tuple(Kind.RESUME_TOPIC, "kari", null, 0),
                 tuple(Kind.PAUSE_TOPIC, "kari", "the ERP is down", 0));
         assertThat(admin().history().ofTopic("hist-retired", null, 100)).extracting(AdminAction::kind, AdminAction::tasks)
@@ -174,7 +169,7 @@ class AdminHistoryTest {
     @Test
     void theTasksOfACancelledBatchTellOfIt() {
         long batch = ext.varde().batches().pushAll("invoices",
-            List.of(TaskDraft.of(Orders.class, "a", "ok"), TaskDraft.of(Mail.class, "b", "ok")), TaskDraft.of(Mail.class, "done", "ok"))
+            List.of(TaskDraft.of(ORDERS, "a", "ok"), TaskDraft.of(MAIL, "b", "ok")), TaskDraft.of(MAIL, "done", "ok"))
             .batchId();
         long member = admin().searchByIdentifier("b", 1).getFirst().taskId();
         assertThat(kari().batches().cancel(batch)).isTrue();
@@ -194,19 +189,16 @@ class AdminHistoryTest {
     @Test
     void whoIsTheNameOfTheApiOrElseThatOfTheCall() {
         long dead = dead("a");
-        kari().topic(Orders.class).pause();
-        kari().topic(Mail.class).pause(null, "ola");
-        admin().topic(Mail.class).setRateLimit(1, Duration.ofSeconds(1), 1, "ola", null);
-        kari().topic(Orders.class).setRateLimit(1, Duration.ofSeconds(1), 1);
+        kari().topic(ORDERS).pause();
+        kari().topic(MAIL).pause(null, "ola");
         assertThat(kari().withQueryTimeout(Duration.ofSeconds(5)).tasks(dead).discard("useless", null)).isEqualTo(1);
-        admin().topic(Mail.class).resume();
+        admin().topic(MAIL).resume();
 
         assertThat(all()).extracting(AdminAction::kind, AdminAction::who).containsExactly(
-            tuple(Kind.RESUME_TOPIC, null), tuple(Kind.DISCARD, "kari"), tuple(Kind.SET_RATE_LIMIT, "kari"),
-            tuple(Kind.SET_RATE_LIMIT, "ola"), tuple(Kind.PAUSE_TOPIC, "kari"), tuple(Kind.PAUSE_TOPIC, "kari"));
-        assertThat(admin().cluster().rateLimits()).extracting(VardeAdmin.RateLimitOverride::updatedBy).containsExactly("ola", "kari");
+            tuple(Kind.RESUME_TOPIC, null), tuple(Kind.DISCARD, "kari"),
+            tuple(Kind.PAUSE_TOPIC, "kari"), tuple(Kind.PAUSE_TOPIC, "kari"));
         assertThat(admin().searchByIdentifier("a", 1).getFirst().discardedBy()).isEqualTo("kari");
-        kari().topic(Mail.class).pause(null, "ola");
+        kari().topic(MAIL).pause(null, "ola");
         assertThat(admin().cluster().topics()).filteredOn(topic -> topic.pausedAt() != null)
             .extracting(VardeAdmin.TopicInfo::name, VardeAdmin.TopicInfo::pausedBy)
             .containsExactlyInAnyOrder(tuple("hist-orders", "kari"), tuple("hist-mail", "ola"));
@@ -216,7 +208,7 @@ class AdminHistoryTest {
     @Test
     void oneCallIsOneActionForEachTopicAndListsTheFirstOfManyTasks() {
         long[] orders = LongStream.range(0, AdminAction.MAX_IDS + 5).map(i -> later("o" + i)).toArray();
-        long mail = ext.varde().push(TaskDraft.of(Mail.class, "m", "ok")).taskId();
+        long mail = ext.varde().push(TaskDraft.of(MAIL, "m", "ok")).taskId();
         assertThat(admin().tasks(LongStream.concat(LongStream.of(mail), LongStream.of(orders)).toArray()).cancel())
             .isEqualTo(orders.length + 1);
 
@@ -231,13 +223,12 @@ class AdminHistoryTest {
 
     @Test
     void nothingIsWrittenWhenNothingChangesOrNobodyDidIt() {
-        long done = ext.varde().push(TaskDraft.of(Orders.class, "a", "ok")).taskId();
+        long done = ext.varde().push(TaskDraft.of(ORDERS, "a", "ok")).taskId();
         long dead = dead("b");
         kari().tasks(done).cancel();
         kari().tasks(done).revive();
-        kari().tasks(Selector.builder(Orders.class).limit(10).build()).runNow();
-        kari().topic(Orders.class).resume();
-        kari().topic(Orders.class).clearRateLimit();
+        kari().tasks(Selector.builder(ORDERS).limit(10).build()).runNow();
+        kari().topic(ORDERS).resume();
         kari().topic("no-such-topic").pause();
         assertThat(kari().replay(dead)).isEmpty();
         assertThat(VardeEngine.unrecordedAdmin(ext.varde()).tasks(dead).revive()).isEqualTo(1);
@@ -247,12 +238,9 @@ class AdminHistoryTest {
     @Test
     void anActionThatFailsLeavesNothing() {
         long task = later("a");
-        assertThatThrownBy(() -> kari().topic(Orders.class).delete()).isInstanceOf(VardeAdmin.TopicInUseException.class);
+        assertThatThrownBy(() -> kari().topic(ORDERS).delete()).isInstanceOf(VardeAdmin.TopicInUseException.class);
         assertThatThrownBy(() -> kari().tasks(task).reprioritize(100_000)).isInstanceOf(IllegalArgumentException.class);
-        kari().topic(Orders.class).setRateLimit(1, Duration.ofSeconds(1), 1);
-        assertThatThrownBy(() -> kari().topic(Orders.class).setRateLimit(2, Duration.ofSeconds(1), 1, null, 7L))
-            .isInstanceOf(VardeAdmin.RateLimitConflictException.class);
-        assertThat(only().detail()).isEqualTo("1 per 1s, burst 1");
+        assertThat(all()).isEmpty();
     }
 
     @Test

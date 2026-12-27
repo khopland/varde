@@ -1,5 +1,7 @@
 package io.github.khopland.varde.ui;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -17,10 +19,8 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -35,8 +35,7 @@ class VardeUiTest {
     private static final String UI_TOPIC = "ui+orders";
     private static final TypeRef<String> STRING_TYPE = TypeRef.of(String.class);
 
-    @VardeName("ui-retired")
-    interface UiRetiredTopic extends TopicSpec<String> {}
+    static final TopicRef<String> UI_RETIRED_TOPIC = TopicRef.of("ui-retired", String.class);
 
     private final AtomicBoolean failOnce = new AtomicBoolean(true);
     private final List<String> handled = new CopyOnWriteArrayList<>();
@@ -340,7 +339,7 @@ class VardeUiTest {
             assertThat(registered.body()).contains("registered on this node");
 
             // A producer-only topic with a queued task is refused until the task is cancelled
-            PushResult queued = ext.varde().push(TaskDraft.of(UiRetiredTopic.class, "r-1", "x"));
+            PushResult queued = ext.varde().push(TaskDraft.of(UI_RETIRED_TOPIC, "r-1", "x"));
             assertThat(post(client, base + "/api/topics/ui-retired/delete").statusCode()).isEqualTo(409);
             assertThat(ext.varde().admin().tasks(queued.taskId()).cancel()).isEqualTo(1);
 

@@ -59,17 +59,120 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
+    record RateLimitRow(
+        String topic,
+        int permits,
+        long perMs,
+        int burst,
+        Instant updatedAt
+    ) {}
+
     static boolean hasSchedules(DataSource ds, String schema) {
+        return hasTable(ds, schema, "schedule");
+    }
+
+    static boolean hasRateLimits(DataSource ds, String schema) {
+        return hasTable(ds, schema, "rate_limit_override");
+    }
+
+    private static boolean hasTable(DataSource ds, String schema, String table) {
         try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(? || '.schedule') IS NOT NULL")) {
+             PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(? || '.' || ?) IS NOT NULL")) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setString(1, schema);
+            ps.setString(2, table);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() && rs.getBoolean(1);
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);
         }
+    }
+
+    static List<RateLimitRow> listRateLimits(DataSource ds) {
+        String sql = "SELECT topic_name, permits, per_ms, burst, updated_at FROM varde.rate_limit_override ORDER BY topic_name";
+        try (Connection conn = ds.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            List<RateLimitRow> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(readRateLimitRow(rs));
+                }
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new VardeException("Failed to list rate limits", e);
+        }
+    }
+
+    static RateLimitRow setRateLimit(
+        DataSource ds, Varde varde, String topic, int permits, long perMs, int burst, @Nullable String updatedBy
+    ) {
+        if (permits < 1) {
+            throw new IllegalArgumentException("permits must be >= 1");
+        }
+        if (perMs < 1) {
+            throw new IllegalArgumentException("perMs must be >= 1");
+        }
+        if (burst < 1) {
+            throw new IllegalArgumentException("burst must be >= 1");
+        }
+        String sql = """
+            INSERT INTO varde.rate_limit_override (topic_name, permits, per_ms, burst, updated_at, updated_by, revision)
+            VALUES (?, ?, ?, ?, now(), ?, 1)
+            ON CONFLICT (topic_name) DO UPDATE
+            SET permits    = EXCLUDED.permits,
+                per_ms     = EXCLUDED.per_ms,
+                burst      = EXCLUDED.burst,
+                updated_at = now(),
+                updated_by = EXCLUDED.updated_by,
+                revision   = varde.rate_limit_override.revision + 1
+            RETURNING topic_name, permits, per_ms, burst, updated_at
+            """;
+        RateLimitRow saved = ExtensionJdbc.inTransaction(ds, "Failed to set rate limit for '" + topic + "'", conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+                ps.setString(1, topic);
+                ps.setInt(2, permits);
+                ps.setLong(3, perMs);
+                ps.setInt(4, burst);
+                ps.setString(5, updatedBy);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    return readRateLimitRow(rs);
+                }
+            }
+        });
+        if (varde instanceof VardeEngine engine) {
+            engine.announceGate(topic);
+        }
+        return saved;
+    }
+
+    static boolean clearRateLimit(DataSource ds, Varde varde, String topic) {
+        String sql = "DELETE FROM varde.rate_limit_override WHERE topic_name = ?";
+        boolean cleared = ExtensionJdbc.inTransaction(ds, "Failed to clear rate limit for '" + topic + "'", conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+                ps.setString(1, topic);
+                return ps.executeUpdate() > 0;
+            }
+        });
+        if (cleared && varde instanceof VardeEngine engine) {
+            engine.announceGate(topic);
+        }
+        return cleared;
+    }
+
+    private static RateLimitRow readRateLimitRow(ResultSet rs) throws SQLException {
+        return new RateLimitRow(
+            rs.getString(1),
+            rs.getInt(2),
+            rs.getLong(3),
+            rs.getInt(4),
+            rs.getTimestamp(5).toInstant()
+        );
     }
 
     static @Nullable TaskPayload loadTaskPayload(DataSource ds, long taskId) {

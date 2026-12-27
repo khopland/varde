@@ -36,7 +36,7 @@ final class Signups {
                 }
             }
             Varde.Pusher tasks = varde.on(conn);
-            tasks.push(TaskDraft.of(WelcomeMail.class, email, new WelcomeMail.Mail("Welcome, " + email)));
+            tasks.push(TaskDraft.of(WelcomeMail.TOPIC, email, new WelcomeMail.Mail("Welcome, " + email)));
             conn.commit();
             tasks.afterCommit(); // wakes a worker at once. Without it, the mail waits for the next poll
             return true;

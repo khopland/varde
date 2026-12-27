@@ -36,20 +36,20 @@ class PlainJavaTest {
     void aCustomerIsWelcomedOnce() throws SQLException {
         assertThat(signups.signUp("ada@example.com")).isTrue();
         assertThat(signups.signUp("ada@example.com")).isFalse();
-        ext.tester().assertPushed(WelcomeMail.class, 1);
+        ext.tester().assertPushed(WelcomeMail.TOPIC, 1);
         assertThat(welcomed("ada@example.com")).isFalse();
 
-        ext.tester().drain(WelcomeMail.class);
+        ext.tester().drain(WelcomeMail.TOPIC);
         assertThat(welcomed("ada@example.com")).isTrue();
     }
 
     @Test
     void aMailThatFailsIsSentAgain() throws SQLException {
         signups.signUp("ada@example.com");
-        ext.tester().failNext(WelcomeMail.class, 2);
+        ext.tester().failNext(WelcomeMail.TOPIC, 2);
 
-        ext.tester().drain(WelcomeMail.class); // doesn't wait for the retries, but moves the clock
-        assertThat(ext.tester().assertSucceeded(WelcomeMail.class, "ada@example.com").failures()).isEqualTo(2);
+        ext.tester().drain(WelcomeMail.TOPIC); // doesn't wait for the retries, but moves the clock
+        assertThat(ext.tester().assertSucceeded(WelcomeMail.TOPIC, "ada@example.com").failures()).isEqualTo(2);
         assertThat(welcomed("ada@example.com")).isTrue();
     }
 
@@ -61,7 +61,7 @@ class PlainJavaTest {
         }
         assertThatThrownBy(() -> signups.signUp("ada@example.com")).isInstanceOf(SQLException.class);
 
-        assertThat(ext.varde().admin().topic(WelcomeMail.class).stats().ready()).isZero();
+        assertThat(ext.varde().admin().topic(WelcomeMail.TOPIC).stats().ready()).isZero();
     }
 
     private boolean welcomed(String email) throws SQLException {

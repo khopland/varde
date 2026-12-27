@@ -42,7 +42,7 @@ class VardeSchemaMigrationTest {
         assertThat(SchemaMigrator.scriptNames()).containsExactly(
             "V001__varde_schema.sql",
             "V002__varde_recurring.sql",
-            "V005__varde_resilience.sql");
+            "V005__varde_ratelimit.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply
@@ -53,7 +53,7 @@ class VardeSchemaMigrationTest {
                  WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
                  ORDER BY table_name""")).containsExactly(
                 "admin_action", "node",
-                "rate_limit_bucket", "run_queue", "schedule", "schema_version", "task_batch", "task_outcome", "topic");
+                "rate_limit_bucket", "rate_limit_override", "run_queue", "schedule", "schema_version", "task_batch", "task_outcome", "topic");
         }
     }
 

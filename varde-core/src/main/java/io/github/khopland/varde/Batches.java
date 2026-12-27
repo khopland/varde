@@ -80,12 +80,12 @@ public interface Batches {
         Builder onComplete(TaskDraft<?> draft);
 
         /** Same as {@link #onComplete(TaskDraft)} for {@code TaskDraft.of(topic, identifier, payload)}. */
-        default <C> Builder onComplete(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
+        default <C> Builder onComplete(TopicRef<C> topic, String identifier, @Nullable C payload) {
             return onComplete(TaskDraft.of(topic, identifier, payload));
         }
 
         /** Same as {@link #onComplete(TaskDraft)} for {@code TaskDraft.of(topic, identifier)}. */
-        default Builder onComplete(Class<? extends KeyTopicSpec> topic, String identifier) {
+        default Builder onComplete(TopicRef<Void> topic, String identifier) {
             return onComplete(TaskDraft.of(topic, identifier));
         }
 

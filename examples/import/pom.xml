@@ -48,6 +48,10 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-pipeline</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-ui</artifactId>
     </dependency>
     <dependency>

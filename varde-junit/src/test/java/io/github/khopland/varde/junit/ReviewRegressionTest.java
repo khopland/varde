@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -20,7 +22,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -34,26 +35,40 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ReviewRegressionTest {
 
-    @VardeName("rev-hook-rollback")
-    interface HookRollbackTopic extends TopicHandler<String> {}
+    static final TopicRef<String> HOOK_ROLLBACK_TOPIC = TopicRef.of("rev-hook-rollback", String.class);
+    interface HookRollbackTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return HOOK_ROLLBACK_TOPIC; }
+    }
 
-    @VardeName("rev-error-survive")
-    interface ErrorSurviveTopic extends TopicHandler<String> {}
+    static final TopicRef<String> ERROR_SURVIVE_TOPIC = TopicRef.of("rev-error-survive", String.class);
+    interface ErrorSurviveTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return ERROR_SURVIVE_TOPIC; }
+    }
 
-    @VardeName("rev-nul-error")
-    interface NulErrorTopic extends TopicHandler<String> {}
+    static final TopicRef<String> NUL_ERROR_TOPIC = TopicRef.of("rev-nul-error", String.class);
+    interface NulErrorTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return NUL_ERROR_TOPIC; }
+    }
 
-    @VardeName("rev-cancel-decision")
-    interface CancelDecisionTopic extends TopicHandler<String> {}
+    static final TopicRef<String> CANCEL_DECISION_TOPIC = TopicRef.of("rev-cancel-decision", String.class);
+    interface CancelDecisionTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return CANCEL_DECISION_TOPIC; }
+    }
 
-    @VardeName("rev-sof")
-    interface SofTopic extends TopicHandler<String> {}
+    static final TopicRef<String> SOF_TOPIC = TopicRef.of("rev-sof", String.class);
+    interface SofTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SOF_TOPIC; }
+    }
 
-    @VardeName("rev-fatal-batch")
-    interface FatalBatchTopic extends TopicHandler<String> {}
+    static final TopicRef<String> FATAL_BATCH_TOPIC = TopicRef.of("rev-fatal-batch", String.class);
+    interface FatalBatchTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return FATAL_BATCH_TOPIC; }
+    }
 
-    @VardeName("rev-drain")
-    interface DrainTopic extends TopicHandler<String> {}
+    static final TopicRef<String> DRAIN_TOPIC = TopicRef.of("rev-drain", String.class);
+    interface DrainTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DRAIN_TOPIC; }
+    }
 
     private final AtomicBoolean failHookOnce = new AtomicBoolean(true);
     private final AtomicInteger hookAttempts = new AtomicInteger();
@@ -180,14 +195,14 @@ class ReviewRegressionTest {
             st.execute("CREATE TABLE IF NOT EXISTS rev_hook_writes (id int)");
         }
 
-        ext.varde().push(TaskDraft.of(HookRollbackTopic.class, "hk-1", "v1"));
+        ext.varde().push(TaskDraft.of(HOOK_ROLLBACK_TOPIC, "hk-1", "v1"));
 
         // Attempt 1 throws in its CommitHook, so it is rolled back and counts as failed. Attempt 2 succeeds.
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && hookAttempts.get() < 2) {
             Thread.sleep(25);
         }
-        ext.awaitIdle(HookRollbackTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(HOOK_ROLLBACK_TOPIC, Duration.ofSeconds(5));
 
         assertThat(hookAttempts.get()).isEqualTo(2);
         // Only ONE row inserted into rev_hook_writes (attempt 1's INSERT rolled back completely!)
@@ -202,24 +217,24 @@ class ReviewRegressionTest {
     @Test
     void h1NulInErrorIsStripped() {
         // NUL characters in exception message must be stripped so Postgres dead_letter accepts it
-        ext.varde().push(TaskDraft.of(NulErrorTopic.class, "n-1", "p"));
-        ext.awaitIdle(NulErrorTopic.class, Duration.ofSeconds(5));
-        var dls = ext.varde().admin().topic(NulErrorTopic.class).deadLetters(5);
+        ext.varde().push(TaskDraft.of(NUL_ERROR_TOPIC, "n-1", "p"));
+        ext.awaitIdle(NUL_ERROR_TOPIC, Duration.ofSeconds(5));
+        var dls = ext.varde().admin().topic(NUL_ERROR_TOPIC).deadLetters(5);
         assertThat(dls).hasSize(1);
         assertThat(dls.getFirst().lastError()).contains("badnulmessage");
     }
 
     @Test
     void h2AssertionErrorInHandlerDoesNotKillWorkerSlot() throws Exception {
-        ext.varde().push(TaskDraft.of(ErrorSurviveTopic.class, "e-1", "boom"));
-        ext.varde().push(TaskDraft.of(ErrorSurviveTopic.class, "e-2", "after-boom"));
+        ext.varde().push(TaskDraft.of(ERROR_SURVIVE_TOPIC, "e-1", "boom"));
+        ext.varde().push(TaskDraft.of(ERROR_SURVIVE_TOPIC, "e-2", "after-boom"));
 
         // Wait for after-boom + the 10ms scheduled retry of boom to both finish
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && survivedPayloads.size() < 2) {
             Thread.sleep(20);
         }
-        ext.awaitIdle(ErrorSurviveTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(ERROR_SURVIVE_TOPIC, Duration.ofSeconds(5));
         assertThat(survivedPayloads).containsExactlyInAnyOrder("boom", "after-boom");
     }
 
@@ -250,7 +265,7 @@ class ReviewRegressionTest {
                 })
                 .build();
             engine.start();
-            engine.push(TaskDraft.of(DrainTopic.class, "d-1", "work"));
+            engine.push(TaskDraft.of(DRAIN_TOPIC, "d-1", "work"));
             assertThat(inHandler.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Trigger close() on a background thread while handler is mid-flight, then let handler finish
@@ -273,9 +288,9 @@ class ReviewRegressionTest {
 
     @Test
     void m4DecisionCancelledRecordsCancelledOutcome() {
-        ext.varde().push(TaskDraft.of(CancelDecisionTopic.class, "cd-1", "p"));
-        ext.awaitIdle(CancelDecisionTopic.class, Duration.ofSeconds(5));
-        var outcomes = ext.varde().admin().topic(CancelDecisionTopic.class).recentOutcomes(5);
+        ext.varde().push(TaskDraft.of(CANCEL_DECISION_TOPIC, "cd-1", "p"));
+        ext.awaitIdle(CANCEL_DECISION_TOPIC, Duration.ofSeconds(5));
+        var outcomes = ext.varde().admin().topic(CANCEL_DECISION_TOPIC).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.CANCELLED);
     }
@@ -286,29 +301,29 @@ class ReviewRegressionTest {
         // Task 1 throws InternalError (fatal) and kills that loop. Siblings keep their own decisions; any sibling
         // without one is retried (never silently SUCCEEDED). The surviving loop then runs task 1 again.
         ext.varde().pushAll(List.of(
-            TaskDraft.of(FatalBatchTopic.class, "fb-1", "fatal-first"),
-            TaskDraft.of(FatalBatchTopic.class, "fb-2", "sibling-2"),
-            TaskDraft.of(FatalBatchTopic.class, "fb-3", "sibling-3")
+            TaskDraft.of(FATAL_BATCH_TOPIC, "fb-1", "fatal-first"),
+            TaskDraft.of(FATAL_BATCH_TOPIC, "fb-2", "sibling-2"),
+            TaskDraft.of(FATAL_BATCH_TOPIC, "fb-3", "sibling-3")
         ));
 
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && fatalBatchHandled.size() < 3) {
             Thread.sleep(20);
         }
-        ext.awaitIdle(FatalBatchTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(FATAL_BATCH_TOPIC, Duration.ofSeconds(5));
         assertThat(fatalBatchHandled).containsExactlyInAnyOrder("fatal-first", "sibling-2", "sibling-3");
     }
 
     @Test
     void m11StackOverflowErrorRetriesTaskWithoutKillingSingleConcurrencyWorkerSlot() throws Exception {
-        ext.varde().push(TaskDraft.of(SofTopic.class, "s-1", "sof-1"));
-        ext.varde().push(TaskDraft.of(SofTopic.class, "s-2", "after-sof"));
+        ext.varde().push(TaskDraft.of(SOF_TOPIC, "s-1", "sof-1"));
+        ext.varde().push(TaskDraft.of(SOF_TOPIC, "s-2", "after-sof"));
 
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline && sofHandled.size() < 2) {
             Thread.sleep(20);
         }
-        ext.awaitIdle(SofTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(SOF_TOPIC, Duration.ofSeconds(5));
         assertThat(sofHandled).containsExactlyInAnyOrder("sof-1", "after-sof");
     }
 }

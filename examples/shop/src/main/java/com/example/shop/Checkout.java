@@ -7,6 +7,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 
 import org.springframework.stereotype.Component;
 
@@ -14,10 +15,17 @@ import org.springframework.stereotype.Component;
 @Component
 public class Checkout implements TopicHandler<Order> {
 
+    public static final TopicRef<Order> TOPIC = TopicRef.of("checkout", Order.class);
+
     private final Payments payments;
 
     public Checkout(Payments payments) {
         this.payments = payments;
+    }
+
+    @Override
+    public TopicRef<Order> topic() {
+        return TOPIC;
     }
 
     /** An order that still could not be charged after 20 attempts becomes a dead letter, which the dashboard can run again. */

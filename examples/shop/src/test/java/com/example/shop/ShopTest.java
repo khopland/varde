@@ -38,7 +38,7 @@ class ShopTest {
         String id = orders.place(new OrderController.Request("kettle", "ada@example.com", 4_900)).id();
 
         assertThat(finish(id)).isEqualTo("SHIPPED");
-        varde.assertPushed(CustomerMail.class, 1);
+        varde.assertPushed(CustomerMail.TOPIC, 1);
         assertThat(pieces("kettle")).isEqualTo(before - 1);
         assertThat(payments.charged()).isEqualTo(charged + 1);
     }
@@ -50,7 +50,7 @@ class ShopTest {
 
         assertThat(finish(id)).isEqualTo("REFUSED");
         assertThat(pieces("kettle")).isEqualTo(before);
-        varde.assertNothingPushed(CustomerMail.class);
+        varde.assertNothingPushed(CustomerMail.TOPIC);
     }
 
     @Test
@@ -64,8 +64,8 @@ class ShopTest {
 
     /** Lets the payments and then the warehouse do all they have. The clock moves by itself, so a retry is due at once. */
     private String finish(String order) {
-        varde.drain(Checkout.class);
-        varde.drain(Warehouse.class);
+        varde.drain(Checkout.TOPIC);
+        varde.drain(Warehouse.TOPIC);
         return status(order);
     }
 

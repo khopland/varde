@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -15,8 +17,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 
 import org.junit.jupiter.api.Test;
@@ -30,18 +30,17 @@ class ContextCaptureTest {
 
     private static final ThreadLocal<String> TRACE = ThreadLocal.withInitial(() -> "none");
 
-    @VardeName("capture-parent")
-    interface ParentTopic extends TopicSpec<String> {}
+    static final TopicRef<String> PARENT_TOPIC = TopicRef.of("capture-parent", String.class);
 
-    @VardeName("capture-child")
-    interface ChildTopic extends TopicSpec<String> {}
+    static final TopicRef<String> CHILD_TOPIC = TopicRef.of("capture-child", String.class);
 
     @FunctionalInterface
     private interface Body {
         Decision handle(Task<String> task) throws Exception;
     }
 
-    private record ParentHandler(AtomicReference<Body> body) implements ParentTopic, TopicHandler<String> {
+    private record ParentHandler(AtomicReference<Body> body) implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return PARENT_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
@@ -55,7 +54,8 @@ class ContextCaptureTest {
 
     private record Seen(String identifier, @org.jspecify.annotations.Nullable Long parent) {}
 
-    private static final class ChildHandler implements ChildTopic, TopicHandler<String> {
+    private static final class ChildHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return CHILD_TOPIC; }
         private final List<Seen> seen = new CopyOnWriteArrayList<>();
 
         @Override
@@ -91,9 +91,9 @@ class ContextCaptureTest {
         .configure(b -> b.handler(new ParentHandler(body)).handler(children).observer(TRACING));
 
     private long run() {
-        long id = ext.varde().push(ParentTopic.class, "p", "x").taskId();
-        ext.tester().drain(ParentTopic.class);
-        ext.tester().drain(ChildTopic.class);
+        long id = ext.varde().push(PARENT_TOPIC, "p", "x").taskId();
+        ext.tester().drain(PARENT_TOPIC);
+        ext.tester().drain(CHILD_TOPIC);
         return id;
     }
 
@@ -108,14 +108,14 @@ class ContextCaptureTest {
                     threads.submit(context.wrap(() -> {
                         traces.add(TRACE.get());
                         // stages on the task, so that nothing is pushed yet
-                        assertThat(ext.varde().push(ChildTopic.class, child, "x")).isNull();
+                        assertThat(ext.varde().push(CHILD_TOPIC, child, "x")).isNull();
                     })).get();
                 }
             }
             return Decision.success();
         });
         long parent = run();
-        VardeAssertions.assertThat(ext).task(ParentTopic.class, "p").succeeded();
+        VardeAssertions.assertThat(ext).task(PARENT_TOPIC, "p").succeeded();
         assertThat(children.seen).hasSize(20).allSatisfy(seen -> assertThat(seen.parent()).isEqualTo(parent));
         assertThat(traces).hasSize(20).containsOnly("p");
     }
@@ -154,7 +154,7 @@ class ContextCaptureTest {
                     throw new IllegalStateException(e);
                 }
                 try {
-                    ext.varde().push(ChildTopic.class, "late", "x");
+                    ext.varde().push(CHILD_TOPIC, "late", "x");
                 } catch (IllegalStateException e) {
                     push.set(e);
                 }
@@ -187,7 +187,7 @@ class ContextCaptureTest {
                     String name = "t" + t + "-";
                     threads.submit(context.wrap(() -> {
                         for (int i = 0; i < each; i++) {
-                            ext.varde().push(ChildTopic.class, name + i, "x");
+                            ext.varde().push(CHILD_TOPIC, name + i, "x");
                         }
                     }));
                 }
@@ -198,7 +198,7 @@ class ContextCaptureTest {
             return Decision.success();
         });
         run();
-        VardeAssertions.assertThat(ext).task(ParentTopic.class, "p").succeeded();
+        VardeAssertions.assertThat(ext).task(PARENT_TOPIC, "p").succeeded();
         assertThat(children.seen).hasSize(4 * each).extracting(Seen::identifier).doesNotHaveDuplicates();
     }
 

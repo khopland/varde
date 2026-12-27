@@ -7,9 +7,9 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -55,11 +55,22 @@ class VardeExtendedSpringFeaturesTest {
         }
     }
 
-    @VardeName(ITEMS)
-    static final class ItemsHandler extends SuccessHandler {}
+    static final TopicRef<String> ITEMS_TOPIC = TopicRef.of(ITEMS, String.class);
+    static final TopicRef<String> ADMIN_ITEMS_TOPIC = TopicRef.of(ADMIN_ITEMS, String.class);
 
-    @VardeName(ADMIN_ITEMS)
-    static final class AdminItemsHandler extends SuccessHandler {}
+    static final class ItemsHandler extends SuccessHandler {
+        @Override
+        public TopicRef<String> topic() {
+            return ITEMS_TOPIC;
+        }
+    }
+
+    static final class AdminItemsHandler extends SuccessHandler {
+        @Override
+        public TopicRef<String> topic() {
+            return ADMIN_ITEMS_TOPIC;
+        }
+    }
 
     private static EmbeddedPostgres pg;
     private static HikariDataSource primaryDs;
@@ -163,7 +174,8 @@ class VardeExtendedSpringFeaturesTest {
                 assertThat(ctx).hasSingleBean(VardeAdminController.class);
 
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(
-                    ctx.getBean(VardeAdminController.class)
+                    ctx.getBean(VardeAdminController.class),
+                    ctx.getBean(VardeRateLimitController.class)
                 ).build();
 
                 // 1) Pause with metadata

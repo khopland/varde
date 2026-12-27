@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,7 +16,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -26,11 +27,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardeMultiNodeTest {
 
-    @VardeName("cluster-singular")
-    interface ClusterSingularTopic extends TopicHandler<String> {}
+    static final TopicRef<String> CLUSTER_SINGULAR_TOPIC = TopicRef.of("cluster-singular", String.class);
+    interface ClusterSingularTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return CLUSTER_SINGULAR_TOPIC; }
+    }
 
-    @VardeName("cluster-drain")
-    interface ClusterDrainTopic extends TopicHandler<String> {}
+    static final TopicRef<String> CLUSTER_DRAIN_TOPIC = TopicRef.of("cluster-drain", String.class);
+    interface ClusterDrainTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return CLUSTER_DRAIN_TOPIC; }
+    }
 
     @Test
     void drainWakesTheWorkersOfEveryEngineNotOnlyTheFirst() throws Exception {
@@ -43,7 +48,7 @@ class VardeMultiNodeTest {
                 .nodeName("drain-producer")
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .producerTopic(ClusterDrainTopic.class)
+                .producerTopic(CLUSTER_DRAIN_TOPIC)
                 .build();
             Varde worker = Varde.builder(workerPool)
                 .nodeName("drain-worker")
@@ -66,7 +71,7 @@ class VardeMultiNodeTest {
             worker.start();
             try {
                 VardeTester tester = VardeTester.of(producer, worker);
-                producer.push(TaskDraft.of(ClusterDrainTopic.class, "k", "payload"));
+                producer.push(TaskDraft.of(CLUSTER_DRAIN_TOPIC, "k", "payload"));
 
                 tester.drain("cluster-drain", Duration.ofSeconds(20));
 
@@ -132,7 +137,7 @@ class VardeMultiNodeTest {
                 // Push 240 tasks across 40 distinct identifiers via node 1
                 List<TaskDraft<String>> batch = new ArrayList<>(240);
                 for (int i = 0; i < 240; i++) {
-                    batch.add(TaskDraft.of(ClusterSingularTopic.class, "customer-" + (i % 40), "payload-" + i));
+                    batch.add(TaskDraft.of(CLUSTER_SINGULAR_TOPIC, "customer-" + (i % 40), "payload-" + i));
                 }
                 nodes.getFirst().pushAll(batch);
 

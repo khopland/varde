@@ -4,7 +4,7 @@
 
 The core's schema is one script,
 [V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql): tables, indexes, a sequence
-and a view, with no functions. Companion modules (`varde-recurring`, `varde-resilience`) each add a script of their own
+and a view, with no functions. Companion modules (`varde-recurring`, `varde-ratelimit`) each add a script of their own
 to the same schema, which `SchemaMigrator` applies with the core's when the module is on the class path. A new script takes
 the next free number across all modules.
 
@@ -13,14 +13,14 @@ the next free number across all modules.
 | `run_queue` | Every waiting, running and suspended task, with its payload and latest 20 errors |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB) |
+| `topic` | Each topic's settings (`settings`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB) |
 | `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
 | `node` | One row per worker node, with its lease, the topics it runs, and what its running tasks last said about their progress |
 | `schema_version` | Which schema scripts have run, the modules' included |
 
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
-Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`)
+Companion module tables (only created when the module is on the class path): `rate_limit_bucket` and `rate_limit_override` (`varde-ratelimit`)
 and `schedule` (`varde-recurring`).
 
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or

@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Producer service demonstrating transactional push via {@link Varde#push(Class, String, Object)}:
+ * Producer service demonstrating transactional push via {@link Varde#push(io.github.khopland.varde.TopicRef, String, Object)}:
  * the domain write and Varde task enqueue share the exact same Spring {@code @Transactional}
  * Postgres connection.
  */
@@ -29,7 +29,7 @@ public class OrderService {
             orderId, customerEmail, amountCents
         );
         // Shares the active Spring @Transactional connection — rolls back atomically if the tx fails!
-        varde.push(OrderFulfillmentHandler.class, orderId, new Topics.OrderPlaced(orderId, customerEmail, amountCents));
+        varde.push(OrderFulfillmentHandler.TOPIC, orderId, new Topics.OrderPlaced(orderId, customerEmail, amountCents));
         if (simulateRollback) {
             throw new IllegalStateException("Simulated business failure after push");
         }

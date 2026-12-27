@@ -1,5 +1,7 @@
 package io.github.khopland.varde.engine;
 
+
+import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -25,9 +27,7 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -144,16 +144,17 @@ class SchemaIsolationTest {
         }
     }
 
-    @VardeName("iso-hook") interface IsoHook extends TopicSpec<String> {}
-    @VardeName("iso-restricted") interface IsoRestricted extends TopicSpec<String> {}
-    @VardeName("iso-fifo") interface IsoFifo extends TopicSpec<String> {}
-    @VardeName("iso-singular") interface IsoSingular extends TopicSpec<String> {}
-    @VardeName("iso-done") interface IsoDone extends TopicSpec<String> {}
+    static final TopicRef<String> ISO_HOOK = TopicRef.of("iso-hook", String.class);
+    static final TopicRef<String> ISO_RESTRICTED = TopicRef.of("iso-restricted", String.class);
+    static final TopicRef<String> ISO_FIFO = TopicRef.of("iso-fifo", String.class);
+    static final TopicRef<String> ISO_SINGULAR = TopicRef.of("iso-singular", String.class);
+    static final TopicRef<String> ISO_DONE = TopicRef.of("iso-done", String.class);
 
     @Test
     void commitHookReceivesUnwrappedConnectionSoUserSqlIsNotRewritten() {
         AtomicReference<String> hookLiteral = new AtomicReference<>();
-        class HookHandler implements IsoHook, TopicHandler<String> {
+        class HookHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ISO_HOOK; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> task) {
                 task.onCommit(conn -> {
@@ -172,7 +173,7 @@ class SchemaIsolationTest {
                 .handler(new HookHandler())
                 .build()) {
             varde.start();
-            varde.push(IsoHook.class, "k1", "hello");
+            varde.push(ISO_HOOK, "k1", "hello");
             await(() -> hookLiteral.get() != null);
             assertThat(hookLiteral.get()).isEqualTo("varde");
         }
@@ -194,7 +195,8 @@ class SchemaIsolationTest {
         cfg.setPassword("secret");
         cfg.setMaximumPoolSize(4);
         List<String> seen = new CopyOnWriteArrayList<>();
-        class RestrictedHandler implements IsoRestricted, TopicHandler<String> {
+        class RestrictedHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ISO_RESTRICTED; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> task) { return record(seen, task.topic(), task.payload()); }
         }
@@ -206,7 +208,7 @@ class SchemaIsolationTest {
                  .handler(new RestrictedHandler())
                  .build()) {
             varde.start();
-            varde.push(IsoRestricted.class, "k1", "ok");
+            varde.push(ISO_RESTRICTED, "k1", "ok");
             await(() -> seen.size() == 1);
             assertThat(seen).containsExactly("iso-restricted:ok");
         }
@@ -221,12 +223,12 @@ class SchemaIsolationTest {
             a.start();
             b.start();
             for (int i = 0; i < 20; i++) {
-                a.push(IsoFifo.class, "a-" + i, "a");
-                b.push(IsoFifo.class, "b-" + i, "b");
-                a.push(IsoSingular.class, "k" + (i % 3), "a");
-                b.push(IsoSingular.class, "k" + (i % 3), "b");
+                a.push(ISO_FIFO, "a-" + i, "a");
+                b.push(ISO_FIFO, "b-" + i, "b");
+                a.push(ISO_SINGULAR, "k" + (i % 3), "a");
+                b.push(ISO_SINGULAR, "k" + (i % 3), "b");
             }
-            a.push(IsoDone.class, "cb", "a");
+            a.push(ISO_DONE, "cb", "a");
 
             await(() -> seenA.size() == 41 && seenB.size() == 40);
             assertThat(seenA).allMatch(s -> s.endsWith(":a"));
@@ -245,15 +247,18 @@ class SchemaIsolationTest {
 
     private static Varde engine(String schema, List<String> seen) {
         Retention keepAll = Retention.allOutcomes(Duration.ofDays(7));
-        class FifoHandler implements IsoFifo, TopicHandler<String> {
+        class FifoHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ISO_FIFO; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).retention(keepAll); }
             @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
         }
-        class SingularHandler implements IsoSingular, TopicHandler<String> {
+        class SingularHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ISO_SINGULAR; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).ordering(Ordering.SINGULAR).retention(keepAll); }
             @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
         }
-        class DoneHandler implements IsoDone, TopicHandler<String> {
+        class DoneHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ISO_DONE; }
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)).retention(keepAll); }
             @Override public Decision handle(Task<String> t) { return record(seen, t.topic(), t.payload()); }
         }

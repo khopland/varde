@@ -1,13 +1,12 @@
 package io.github.khopland.varde.spring.test;
 
+
+import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicHandlers;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.ui.VardeUiServer;
 import java.net.URI;
@@ -39,22 +38,21 @@ class ContextRestartTest {
     /** What has run, by kind. */
     static final Set<String> RAN = ConcurrentHashMap.newKeySet();
 
-    @VardeName("restart-task")
-    interface RestartTopic extends TopicSpec<String> {}
+    static final TopicRef<String> RESTART_TOPIC = TopicRef.of("restart-task", String.class);
 
     @SpringBootApplication
     static class App {
         @Bean
-        TopicHandlers handlers() {
-            return TopicHandlers.of(TopicHandler.forTopic(RestartTopic.class, task -> {
+        TopicHandler<String> restartHandler() {
+            return TopicHandler.of(RESTART_TOPIC, task -> {
                 RAN.add(task.payload());
                 return Decision.success();
-            }));
+            });
         }
 
         @Bean
         RecurringSchedule<String> schedule() {
-            return RecurringSchedule.fixedRate("restart-schedule", RestartTopic.class, "scheduled", "schedule", Duration.ofMillis(200));
+            return RecurringSchedule.fixedRate("restart-schedule", RESTART_TOPIC, "scheduled", "schedule", Duration.ofMillis(200));
         }
 
     }
@@ -72,7 +70,7 @@ class ContextRestartTest {
                 context.start();
             }
             RAN.clear();
-            varde.push(RestartTopic.class, "k" + run, "task");
+            varde.push(RESTART_TOPIC, "k" + run, "task");
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
             while (!RAN.containsAll(Set.of("task", "schedule"))) {
                 assertThat(System.nanoTime()).as("start %d: only %s ran", run, RAN).isLessThan(deadline);

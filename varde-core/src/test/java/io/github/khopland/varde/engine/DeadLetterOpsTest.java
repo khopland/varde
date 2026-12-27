@@ -1,5 +1,7 @@
 package io.github.khopland.varde.engine;
 
+
+import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -7,12 +9,9 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import tools.jackson.databind.json.JsonMapper;
 import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
@@ -38,22 +37,16 @@ class DeadLetterOpsTest {
 
     record OrderPayload(String orderId, String currency, int amount) {}
 
-    @VardeName("orders")
-    interface OrderTopic extends TopicSpec<OrderPayload> {}
+    static final TopicRef<OrderPayload> ORDER_TOPIC = TopicRef.of("orders", OrderPayload.class);
 
-    @VardeName("singular-orders")
-    interface SingularTopic extends TopicSpec<String> {}
+    static final TopicRef<String> SINGULAR_TOPIC = TopicRef.of("singular-orders", String.class);
 
     private static Varde startVarde(DataSource ds, TaskHandler<OrderPayload> orderHandler, TaskHandler<String> singularHandler) {
         Varde varde = Varde.builder(ds)
             .migrateSchema(true)
             .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
-            .handler(TopicHandler.forTopic(OrderTopic.class)
-                .configure(opts -> opts.retryPolicy(RetryPolicy.none().deadLetterAt(UnreadablePayloadException.class)))
-                .handle(orderHandler))
-            .handler(TopicHandler.forTopic(SingularTopic.class)
-                .configure(opts -> opts.ordering(Ordering.SINGULAR).retryPolicy(RetryPolicy.none()))
-                .handle(singularHandler))
+            .topic(ORDER_TOPIC, opts -> opts.retryPolicy(RetryPolicy.none().deadLetterAt(UnreadablePayloadException.class)), orderHandler)
+            .topic(SINGULAR_TOPIC, opts -> opts.ordering(Ordering.SINGULAR).retryPolicy(RetryPolicy.none()), singularHandler)
             .build();
         varde.start();
         return varde;
@@ -78,21 +71,21 @@ class DeadLetterOpsTest {
              }, _ -> Decision.success())) {
 
             for (int i = 0; i < 3; i++) {
-                varde.push(OrderTopic.class, "conn-" + i, new OrderPayload("o" + i, "USD", 100));
+                varde.push(ORDER_TOPIC, "conn-" + i, new OrderPayload("o" + i, "USD", 100));
             }
             for (int i = 0; i < 2; i++) {
-                varde.push(OrderTopic.class, "bad-" + i, new OrderPayload("b" + i, "XXX", 50));
+                varde.push(ORDER_TOPIC, "bad-" + i, new OrderPayload("b" + i, "XXX", 50));
             }
             awaitDeadLetters(varde, "orders", 5);
 
-            List<DeadLetterGroup> groups = varde.admin().topic(OrderTopic.class).deadLetterGroups(10);
+            List<DeadLetterGroup> groups = varde.admin().topic(ORDER_TOPIC).deadLetterGroups(10);
             assertThat(groups).hasSize(2);
             assertThat(groups.get(0).count()).isEqualTo(3);
             assertThat(groups.get(0).signature()).startsWith(IllegalStateException.class.getName() + " @ ");
             assertThat(groups.get(1).count()).isEqualTo(2);
             assertThat(groups.get(1).signature()).startsWith(IllegalArgumentException.class.getName() + " @ ");
 
-            Selector badOnly = Selector.builder(OrderTopic.class)
+            Selector badOnly = Selector.builder(ORDER_TOPIC)
                 .errorSignature(groups.get(1).signature())
                 .limit(100)
                 .build();
@@ -103,7 +96,7 @@ class DeadLetterOpsTest {
 
             // Discarding only one signature leaves the other group intact
             assertThat(varde.admin().tasks(badOnly).discard("invalid currency", "ops")).isEqualTo(2);
-            assertThat(varde.admin().topic(OrderTopic.class).deadLetterGroups(10))
+            assertThat(varde.admin().topic(ORDER_TOPIC).deadLetterGroups(10))
                 .singleElement()
                 .satisfies(g -> assertThat(g.count()).isEqualTo(3));
         }
@@ -118,21 +111,21 @@ class DeadLetterOpsTest {
                  _ -> fail.get() ? Decision.deadLetter(new RuntimeException("singular-boom")) : Decision.success())) {
 
             for (int i = 0; i < 6; i++) {
-                varde.push(OrderTopic.class, "o-" + i, new OrderPayload("o" + i, "USD", 10));
+                varde.push(ORDER_TOPIC, "o-" + i, new OrderPayload("o" + i, "USD", 10));
             }
             for (int i = 0; i < 3; i++) {
-                varde.push(SingularTopic.class, "lane-a", "msg-" + i);
+                varde.push(SINGULAR_TOPIC, "lane-a", "msg-" + i);
             }
             awaitDeadLetters(varde, "orders", 6);
             awaitDeadLetters(varde, "singular-orders", 3);
 
-            varde.admin().topic(OrderTopic.class).pause("inspecting", "test");
-            varde.admin().topic(SingularTopic.class).pause("inspecting", "test");
+            varde.admin().topic(ORDER_TOPIC).pause("inspecting", "test");
+            varde.admin().topic(SINGULAR_TOPIC).pause("inspecting", "test");
             fail.set(false);
 
             // Page 1: 4 tasks at 2/sec (burst 2 -> 1s per tick: tasks 0,1 at T0; tasks 2,3 at T0+1s; nextRunAt = T0+2s)
             Instant startAt = Instant.now().truncatedTo(ChronoUnit.MICROS).plusSeconds(60);
-            Selector page1Sel = Selector.builder(OrderTopic.class).limit(4).build();
+            Selector page1Sel = Selector.builder(ORDER_TOPIC).limit(4).build();
             ReviveResult page1 = varde.admin().tasks(page1Sel).revive(ReviveOptions.atRate(2.0, 2).withStartAt(startAt));
             assertThat(page1.revived()).isEqualTo(4);
             assertThat(page1.nextRunAt()).isEqualTo(startAt.plusSeconds(2));
@@ -142,14 +135,14 @@ class DeadLetterOpsTest {
             assertThat(page2.revived()).isEqualTo(2);
             assertThat(page2.nextRunAt()).isEqualTo(startAt.plusSeconds(3));
 
-            List<QueuedTask> queued = varde.admin().topic(OrderTopic.class).queuedTasks(QueueState.SCHEDULED, 0, 20);
+            List<QueuedTask> queued = varde.admin().topic(ORDER_TOPIC).queuedTasks(QueueState.SCHEDULED, 0, 20);
             assertThat(queued).hasSize(6);
             assertThat(queued.get(0).runAt()).isEqualTo(queued.get(1).runAt());
             assertThat(Duration.between(queued.get(0).runAt(), queued.get(2).runAt())).isEqualTo(Duration.ofSeconds(1));
             assertThat(Duration.between(queued.get(0).runAt(), queued.get(4).runAt())).isEqualTo(Duration.ofSeconds(2));
 
             // SINGULAR paced revive sets lane_slot = -task_id on staged tasks
-            ReviveResult singularRes = varde.admin().tasks(Selector.builder(SingularTopic.class).limit(10).build())
+            ReviveResult singularRes = varde.admin().tasks(Selector.builder(SINGULAR_TOPIC).limit(10).build())
                 .revive(ReviveOptions.atRate(1.0).withStartAt(startAt));
             assertThat(singularRes.revived()).isEqualTo(3);
 

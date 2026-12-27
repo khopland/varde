@@ -35,6 +35,7 @@ final class TasksUiHandler {
     private final DataSource dataSource;
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
     private volatile @Nullable FoundSchedules foundSchedules;
+    private volatile @Nullable FoundSchedules foundRateLimits;
 
     private record FoundSchedules(boolean found, long readAtNanos) {}
 
@@ -58,6 +59,17 @@ final class TasksUiHandler {
         return found;
     }
 
+    /** Whether {@code varde-ratelimit} has its table. If not, it is looked for again after a while. */
+    private boolean hasRateLimits() {
+        FoundSchedules last = foundRateLimits;
+        if (last != null && (last.found() || System.nanoTime() - last.readAtNanos() < CAPABILITIES_TTL.toNanos())) {
+            return last.found();
+        }
+        boolean found = UiQueries.hasRateLimits(dataSource, varde.schema());
+        foundRateLimits = new FoundSchedules(found, System.nanoTime());
+        return found;
+    }
+
     /** Null if there is nothing at that path. */
     @Nullable UiAnswer get(UiCall call) {
         VardeAdmin admin = admin();
@@ -71,7 +83,7 @@ final class TasksUiHandler {
             case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.cluster().queueSnapshots()));
             case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.cluster().indexStats()));
             case "concurrencies" -> UiAnswer.ok(UiJson.write(admin.cluster().concurrencies()));
-            case "rate-limits" -> UiAnswer.ok(UiJson.rateLimits(admin.cluster().rateLimits()));
+            case "rate-limits" -> UiAnswer.ok(hasRateLimits() ? UiJson.rateLimits(UiQueries.listRateLimits(dataSource)) : "[]");
             case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.cluster().nodes()));
             case "schedules" -> UiAnswer.ok(hasSchedules() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
             case "batches" -> {
@@ -194,8 +206,10 @@ final class TasksUiHandler {
             case "topics/*/concurrency" -> UiAnswer.ok(UiJson.write(
                 admin.topic(call.name()).setConcurrency(Integer.parseInt(call.param("perNode", "")))));
             case "topics/*/concurrency/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearConcurrency());
-            case "topics/*/rate-limit" -> setRateLimit(admin, call);
-            case "topics/*/rate-limit/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearRateLimit());
+            case "topics/*/rate-limit" -> setRateLimit(call);
+            case "topics/*/rate-limit/clear" -> hasRateLimits()
+                ? UiAnswer.done("cleared", UiQueries.clearRateLimit(dataSource, varde, call.name()))
+                : UiAnswer.error(404, "rate_limits_unavailable");
             case "schedules/*/pause" -> UiAnswer.done("paused", UiQueries.setSchedulePaused(dataSource, call.name(), true));
             case "schedules/*/resume" -> UiAnswer.done("resumed", UiQueries.setSchedulePaused(dataSource, call.name(), false));
             case "schedules/*/run-now" -> UiAnswer.done("fired", UiQueries.runScheduleNow(dataSource, varde, call.name()));
@@ -260,14 +274,17 @@ final class TasksUiHandler {
         }
     }
 
-    private static UiAnswer setRateLimit(VardeAdmin admin, UiCall call) {
+    private UiAnswer setRateLimit(UiCall call) {
+        if (!hasRateLimits()) {
+            return UiAnswer.error(404, "rate_limits_unavailable");
+        }
         String permits = call.param("permits");
         String perMs = call.param("perMs");
         if (permits == null || perMs == null) {
             return UiAnswer.error(400, "missing permits or perMs");
         }
-        return UiAnswer.ok(UiJson.rateLimit(admin.topic(call.name()).setRateLimit(Integer.parseInt(permits),
-            Duration.ofMillis(Long.parseLong(perMs)), Integer.parseInt(call.param("burst", permits)), call.user().name(), null)));
+        return UiAnswer.ok(UiJson.rateLimit(UiQueries.setRateLimit(dataSource, varde, call.name(),
+            Integer.parseInt(permits), Long.parseLong(perMs), Integer.parseInt(call.param("burst", permits)), call.user().name())));
     }
 
     private static VardeAdmin.Selector selector(UiCall call, int defaultLimit) {

@@ -9,8 +9,8 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.Chaos;
 import io.github.khopland.varde.junit.CrashReport;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -35,8 +35,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @VardeTest
 class VardeTestCrashTest {
 
-    @VardeName("vt-crash-right")
+    static final TopicRef<String> RIGHT = TopicRef.of("vt-crash-right", String.class);
+    static final TopicRef<String> WRONG = TopicRef.of("vt-crash-wrong", String.class);
+
     record RightHandler() implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return RIGHT;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             task.onCommit(VardeCommitHooks.jdbcTemplate(jdbc ->
@@ -45,8 +52,12 @@ class VardeTestCrashTest {
         }
     }
 
-    @VardeName("vt-crash-wrong")
     record WrongHandler(JdbcTemplate jdbc, TransactionTemplate transaction) implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return WRONG;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             transaction.executeWithoutResult(_ ->
@@ -73,7 +84,7 @@ class VardeTestCrashTest {
     void seesCommitHooksThatUseSpring() {
         assertThat(pool.getMaximumPoolSize()).isEqualTo(12);
 
-        CrashReport report = tester.assertSurvivesEveryCrash(run -> TaskDraft.of(RightHandler.class, "right-" + run, "x"),
+        CrashReport report = tester.assertSurvivesEveryCrash(run -> TaskDraft.of(RIGHT, "right-" + run, "x"),
             run -> assertThat(payments("right-" + run)).isEqualTo(1));
 
         assertThat(report.points()).extracting(CrashReport.Point::place).containsExactly(
@@ -84,7 +95,7 @@ class VardeTestCrashTest {
 
     @Test
     void findsATransactionOfItsOwn() {
-        assertThatThrownBy(() -> tester.assertSurvivesEveryCrash(run -> TaskDraft.of(WrongHandler.class, "wrong-" + run, "x"),
+        assertThatThrownBy(() -> tester.assertSurvivesEveryCrash(run -> TaskDraft.of(WRONG, "wrong-" + run, "x"),
             run -> assertThat(payments("wrong-" + run)).isEqualTo(1)))
             .hasMessageContainingAll("does not survive 2 of 5 crashes", "point 4, after a commit, at VardeTestCrashTest.WrongHandler.handle(");
     }
@@ -92,8 +103,8 @@ class VardeTestCrashTest {
     @Test
     void chaosReachesSpringTransactions() {
         assertThat(tester.withChaos(Chaos.seeded(3).nothing().jdbcErrors(1), () -> {
-            varde.push(WrongHandler.class, "chaos", "x");
-            tester.drain(WrongHandler.class);
+            varde.push(WRONG, "chaos", "x");
+            tester.drain(WRONG);
             assertThat(payments("chaos")).isEqualTo(1);
         }).injected()).hasSize(2);
     }

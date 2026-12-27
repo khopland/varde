@@ -1,6 +1,6 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetentionPurgeCallback;
@@ -49,7 +49,7 @@ public record EngineConfig(
     List<RetentionPurgeCallback> globalPurgeCallbacks,
     Map<String, List<RetentionPurgeCallback>> topicPurgeCallbacks,
     List<TopicExtension> extensions,
-    List<BatchContextRegistration<?>> batchContexts,
+    List<ClaimContextRegistration<?>> claimContexts,
     PayloadCodecs codecs,
     PropagatedHeaders headers,
     Retention defaultRetention,
@@ -63,7 +63,7 @@ public record EngineConfig(
         globalPurgeCallbacks = List.copyOf(globalPurgeCallbacks);
         topicPurgeCallbacks = copy(topicPurgeCallbacks);
         extensions = List.copyOf(extensions);
-        batchContexts = List.copyOf(batchContexts);
+        claimContexts = List.copyOf(claimContexts);
     }
 
     /** How many database calls this node makes at once. */

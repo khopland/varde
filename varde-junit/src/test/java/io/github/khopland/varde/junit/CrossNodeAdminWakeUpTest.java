@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -15,7 +17,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -39,16 +40,18 @@ class CrossNodeAdminWakeUpTest {
     private static final String PAUSABLE_NAME = "xnode-pausable";
     private static final String GATED_NAME = "xnode-gated";
 
-    @VardeName(GATED_NAME)
+    static final TopicRef<String> GATED_TOPIC = TopicRef.of(GATED_NAME, String.class);
     interface GatedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return GATED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             slowPoll(o);
         }
     }
 
-    @VardeName(BLOCKED_NAME)
+    static final TopicRef<String> BLOCKED_TOPIC = TopicRef.of(BLOCKED_NAME, String.class);
     interface BlockedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return BLOCKED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             slowPoll(o);
@@ -56,32 +59,36 @@ class CrossNodeAdminWakeUpTest {
         }
     }
 
-    @VardeName("xnode-revivable")
+    static final TopicRef<String> REVIVABLE_TOPIC = TopicRef.of("xnode-revivable", String.class);
     interface RevivableTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return REVIVABLE_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             slowPoll(o);
         }
     }
 
-    @VardeName("xnode-delayed")
+    static final TopicRef<String> DELAYED_TOPIC = TopicRef.of("xnode-delayed", String.class);
     interface DelayedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DELAYED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             slowPoll(o);
         }
     }
 
-    @VardeName(PAUSABLE_NAME)
+    static final TopicRef<String> PAUSABLE_TOPIC = TopicRef.of(PAUSABLE_NAME, String.class);
     interface PausableTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return PAUSABLE_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             slowPoll(o);
         }
     }
 
-    @VardeName("xnode-ttl-singular")
+    static final TopicRef<String> TTL_SINGULAR_TOPIC = TopicRef.of("xnode-ttl-singular", String.class);
     interface TtlSingularTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return TTL_SINGULAR_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.concurrency(1)
@@ -197,9 +204,9 @@ class CrossNodeAdminWakeUpTest {
 
     @Test
     void discardOnAdminNodeRecordsDiscardedOutcome() {
-        PushResult poison = adminNode.push(TaskDraft.of(BlockedTopic.class, "lane-1", "poison"));
-        adminNode.push(TaskDraft.of(BlockedTopic.class, "lane-1", "after-poison"));
-        awaitTrue(() -> !worker.admin().topic(BlockedTopic.class).deadLetters(5).isEmpty());
+        PushResult poison = adminNode.push(TaskDraft.of(BLOCKED_TOPIC, "lane-1", "poison"));
+        adminNode.push(TaskDraft.of(BLOCKED_TOPIC, "lane-1", "after-poison"));
+        awaitTrue(() -> !worker.admin().topic(BLOCKED_TOPIC).deadLetters(5).isEmpty());
         awaitTrue(() -> blockedHandled.contains("after-poison"));
 
         assertThat(adminNode.admin().tasks(poison.taskId()).discard()).isEqualTo(1);
@@ -213,8 +220,8 @@ class CrossNodeAdminWakeUpTest {
 
     @Test
     void reviveAndReplayOnAdminNodeWakeWorkerNode() {
-        PushResult first = adminNode.push(TaskDraft.of(RevivableTopic.class, "r-1", "payload"));
-        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
+        PushResult first = adminNode.push(TaskDraft.of(REVIVABLE_TOPIC, "r-1", "payload"));
+        awaitTrue(() -> !worker.admin().topic(REVIVABLE_TOPIC).deadLetters(5).isEmpty());
         sleep(300);
 
         assertThat(adminNode.admin().tasks(first.taskId()).revive()).isEqualTo(1);
@@ -228,17 +235,17 @@ class CrossNodeAdminWakeUpTest {
 
     @Test
     void reviveWithPayloadOnAdminNodeWakesWorkerNode() {
-        PushResult first = adminNode.push(TaskDraft.of(RevivableTopic.class, "r-2", "original"));
-        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
+        PushResult first = adminNode.push(TaskDraft.of(REVIVABLE_TOPIC, "r-2", "original"));
+        awaitTrue(() -> !worker.admin().topic(REVIVABLE_TOPIC).deadLetters(5).isEmpty());
         sleep(300);
 
-        assertThat(adminNode.admin().reviveWithPayload(RevivableTopic.class, first.taskId(), "edited")).isPresent();
+        assertThat(adminNode.admin().reviveWithPayload(REVIVABLE_TOPIC, first.taskId(), "edited")).isPresent();
         awaitTrue(() -> revivableHandled.contains("edited"));
     }
 
     @Test
     void runNowOnAdminNodeWakesWorkerNode() {
-        PushResult delayed = adminNode.push(TaskDraft.builder(DelayedTopic.class, "d-1").payload("later").delay(Duration.ofHours(1)).build());
+        PushResult delayed = adminNode.push(TaskDraft.builder(DELAYED_TOPIC, "d-1").payload("later").delay(Duration.ofHours(1)).build());
         sleep(300);
         assertThat(delayedHandled).isEmpty();
 
@@ -248,23 +255,23 @@ class CrossNodeAdminWakeUpTest {
 
     @Test
     void bulkReviveOnAdminNodeWakesWorkerNode() {
-        adminNode.push(TaskDraft.of(RevivableTopic.class, "r-bulk", "bulk"));
-        awaitTrue(() -> !worker.admin().topic(RevivableTopic.class).deadLetters(5).isEmpty());
+        adminNode.push(TaskDraft.of(REVIVABLE_TOPIC, "r-bulk", "bulk"));
+        awaitTrue(() -> !worker.admin().topic(REVIVABLE_TOPIC).deadLetters(5).isEmpty());
         sleep(300);
 
-        VardeAdmin.Selector sel = VardeAdmin.Selector.builder(RevivableTopic.class).identifier("r-bulk").limit(10).build();
+        VardeAdmin.Selector sel = VardeAdmin.Selector.builder(REVIVABLE_TOPIC).identifier("r-bulk").limit(10).build();
         assertThat(adminNode.admin().tasks(sel).revive()).isEqualTo(1);
         awaitTrue(() -> revivableHandled.contains("bulk"));
     }
 
     @Test
     void bulkRunNowAndRescheduleOnAdminNodeWakeWorkerNode() {
-        adminNode.push(TaskDraft.builder(DelayedTopic.class, "d-bulk").payload("bulk-now").delay(Duration.ofHours(1)).build());
-        PushResult moved = adminNode.push(TaskDraft.builder(DelayedTopic.class, "d-moved").payload("moved").delay(Duration.ofHours(1)).build());
+        adminNode.push(TaskDraft.builder(DELAYED_TOPIC, "d-bulk").payload("bulk-now").delay(Duration.ofHours(1)).build());
+        PushResult moved = adminNode.push(TaskDraft.builder(DELAYED_TOPIC, "d-moved").payload("moved").delay(Duration.ofHours(1)).build());
         sleep(300);
         assertThat(delayedHandled).isEmpty();
 
-        assertThat(adminNode.admin().tasks(VardeAdmin.Selector.builder(DelayedTopic.class).identifier("d-bulk").limit(10).build()).runNow())
+        assertThat(adminNode.admin().tasks(VardeAdmin.Selector.builder(DELAYED_TOPIC).identifier("d-bulk").limit(10).build()).runNow())
             .isEqualTo(1);
         awaitTrue(() -> delayedHandled.contains("bulk-now"));
 
@@ -278,7 +285,7 @@ class CrossNodeAdminWakeUpTest {
         // so let the worker's startup polls finish first
         sleep(300);
         assertThat(adminNode.admin().topic(PAUSABLE_NAME).pause()).isTrue();
-        adminNode.push(TaskDraft.of(PausableTopic.class, "p-1", "held"));
+        adminNode.push(TaskDraft.of(PAUSABLE_TOPIC, "p-1", "held"));
         sleep(300);
         assertThat(pausableHandled).isEmpty();
 
@@ -310,14 +317,14 @@ class CrossNodeAdminWakeUpTest {
                 .build();
             localAdmin.start();
             try {
-                PushResult first = localAdmin.push(TaskDraft.builder(TtlSingularTopic.class, "lane-ttl")
+                PushResult first = localAdmin.push(TaskDraft.builder(TTL_SINGULAR_TOPIC, "lane-ttl")
                     .payload("expiring")
                     .ttl(Duration.ofHours(1))
                     .build());
-                localAdmin.push(TaskDraft.of(TtlSingularTopic.class, "lane-ttl", "unblocked-after-ttl"));
+                localAdmin.push(TaskDraft.of(TTL_SINGULAR_TOPIC, "lane-ttl", "unblocked-after-ttl"));
 
                 // Wait until the first task is in SCHEDULED (waiting retry), blocking the second task
-                awaitTrue(() -> localWorker.admin().topic(TtlSingularTopic.class).queuedTasks(VardeAdmin.QueueState.SCHEDULED, 0, 5)
+                awaitTrue(() -> localWorker.admin().topic(TTL_SINGULAR_TOPIC).queuedTasks(VardeAdmin.QueueState.SCHEDULED, 0, 5)
                     .stream().anyMatch(t -> t.taskId() == first.taskId()));
                 sleep(300);
                 assertThat(ttlHandled).isEmpty();
@@ -341,7 +348,7 @@ class CrossNodeAdminWakeUpTest {
     void announceReadyResolvesTopicsTheNodeHasNeverSeen() {
         sleep(300); // see resumeOnAdminNodeWakesWorkerNode
         assertThat(adminNode.admin().topic(PAUSABLE_NAME).pause()).isTrue();
-        adminNode.push(TaskDraft.of(PausableTopic.class, "p-2", "via-announce"));
+        adminNode.push(TaskDraft.of(PAUSABLE_TOPIC, "p-2", "via-announce"));
         sleep(300);
         // Resume directly in SQL so nothing announces it, then announce from a node that has no cached id
         try (var conn = db.dataSource().getConnection(); var st = conn.createStatement()) {
@@ -363,33 +370,24 @@ class CrossNodeAdminWakeUpTest {
     }
 
     @Test
-    void setRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
+    void announceGateOnAdminNodeWakesWorkerTheGateDeferred() {
         deferGatedTask("rate-set");
 
-        adminNode.admin().topic(GATED_NAME).setRateLimit(10, Duration.ofSeconds(1), 10);
+        ((io.github.khopland.varde.engine.VardeEngine) adminNode).announceGate(GATED_NAME);
         awaitTrue(() -> gatedHandled.contains("rate-set"));
     }
 
     @Test
-    void clearRateLimitOnAdminNodeWakesWorkerTheGateDeferred() {
-        adminNode.admin().topic(GATED_NAME).setRateLimit(1, Duration.ofHours(1), 1);
-        deferGatedTask("rate-cleared");
-
-        assertThat(adminNode.admin().topic(GATED_NAME).clearRateLimit()).isTrue();
-        awaitTrue(() -> gatedHandled.contains("rate-cleared"));
-    }
-
-    @Test
-    void setRateLimitOnTheWorkerNodeWakesItsOwnDeferredWorker() {
+    void announceGateOnTheWorkerNodeWakesItsOwnDeferredWorker() {
         deferGatedTask("rate-local");
 
-        worker.admin().topic(GATED_NAME).setRateLimit(10, Duration.ofSeconds(1), 10);
+        ((io.github.khopland.varde.engine.VardeEngine) worker).announceGate(GATED_NAME);
         awaitTrue(() -> gatedHandled.contains("rate-local"));
     }
 
     /** Pushes a task, waits until the closed gate deferred it for a day, then opens the gate without waking anyone. */
     private void deferGatedTask(String payload) {
-        adminNode.push(TaskDraft.of(GatedTopic.class, payload, payload));
+        adminNode.push(TaskDraft.of(GATED_TOPIC, payload, payload));
         // The worker's only slot asked the closed gate at least once, so it sleeps for a day, which a push won't cut
         awaitTrue(() -> gateDeferrals.get() > 0);
         gateOpen.set(true);
@@ -399,7 +397,7 @@ class CrossNodeAdminWakeUpTest {
     private VardeAdmin.CompletedTask awaitSucceeded() {
         long deadline = System.nanoTime() + WAKE_DEADLINE.toNanos();
         while (System.nanoTime() < deadline) {
-            for (VardeAdmin.CompletedTask t : worker.admin().topic(RevivableTopic.class).recentOutcomes(10)) {
+            for (VardeAdmin.CompletedTask t : worker.admin().topic(REVIVABLE_TOPIC).recentOutcomes(10)) {
                 if (t.outcome() == VardeAdmin.Outcome.SUCCEEDED) {
                     return t;
                 }

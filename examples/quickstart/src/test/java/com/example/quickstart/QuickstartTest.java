@@ -68,27 +68,27 @@ class QuickstartTest {
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM demo_orders WHERE id = 'ord-rollback'", Integer.class))
             .isZero();
-        varde.assertNothingPushed(OrderFulfillmentHandler.class);
+        varde.assertNothingPushed(OrderFulfillmentHandler.TOPIC);
     }
 
     @Test
     void committedOrderIsFulfilledAndChainsDownstreamTopicsAtomically() {
         orderService.placeOrder("ord-42", "ada@example.com", 4200, false);
-        varde.assertPushed(OrderFulfillmentHandler.class, 1);
+        varde.assertPushed(OrderFulfillmentHandler.TOPIC, 1);
 
-        varde.drain(OrderFulfillmentHandler.class);
-        varde.drain(OrderNotificationHandler.class);
+        varde.drain(OrderFulfillmentHandler.TOPIC);
+        varde.drain(OrderNotificationHandler.TOPIC);
 
         assertThat(jdbc.queryForObject("SELECT status FROM demo_orders WHERE id = 'ord-42'", String.class))
             .isEqualTo("FULFILLED");
         assertThat(notificationHandler.notificationsSent()).contains("ord-42");
-        assertThat(varde.lineage(OrderFulfillmentHandler.class, "ord-42")).hasSize(2);
+        assertThat(varde.lineage(OrderFulfillmentHandler.TOPIC, "ord-42")).hasSize(2);
     }
 
     @Test
     void recurringDigestFiresWhenTheClockMoves() {
         varde.advanceClock(Duration.ofMinutes(5).plusSeconds(1));
-        varde.drain(OrderDigestHandler.class);
+        varde.drain(OrderDigestHandler.TOPIC);
 
         assertThat(digestHandler.digestsSent()).contains("send-digest");
     }

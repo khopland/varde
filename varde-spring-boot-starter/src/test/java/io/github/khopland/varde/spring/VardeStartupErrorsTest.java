@@ -1,10 +1,11 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.junit.jupiter.api.Test;
@@ -25,8 +26,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ExtendWith(OutputCaptureExtension.class)
 class VardeStartupErrorsTest {
 
-    @VardeName("mail")
+    static final TopicRef<String> MAIL_HANDLER_TOPIC = TopicRef.of("mail", String.class);
     static class MailHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return MAIL_HANDLER_TOPIC; }
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();

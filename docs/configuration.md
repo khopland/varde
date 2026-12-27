@@ -18,7 +18,6 @@ run after the properties are applied, in `@Order`.
 | `varde.listen-url` | unset | JDBC URL for the `LISTEN` connection, [behind PgBouncer](#jdbc-settings) |
 | `varde.max-db-in-flight` | `16`, or the size of a smaller HikariCP or Agroal pool | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
-| `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
 | `varde.headers.propagate` | `[]` | Task headers that go along to follow-up tasks; see [tasks](tasks.md#headers-that-follow-the-work) |
 | `varde.headers.mdc.<header>` | unset | MDC key for one of those headers. `tenant-id`, `correlation-id` and `actor-id` have one already |
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |
@@ -156,7 +155,7 @@ The Spring Boot starter works in a GraalVM native image, which you build
 [`examples/shop`](../examples/shop) is built and tried as one every night.
 
 What Varde itself needs is in its jars, for any framework or none. The starter also registers the payloads that it can see
-in the types of your beans: those of a `TopicHandler<Order>` and its relatives, and the topics of `@VardeTask` methods,
+in the types of your beans: those of a `TopicHandler<Order>` and its relatives,
 which it lets Spring call. What only appears inside a method, you register yourself:
 
 ```java
@@ -165,17 +164,16 @@ which it lets Spring call. What only appears inside a method, you register yours
 class OrdersConfiguration { ... }
 ```
 
-These are the results of [steps that run once](tasks.md#steps-that-run-once), handlers in a `TopicHandlers.of(...)`, and payloads of topics that this
-application only pushes to.
+These are the results of [steps that run once](tasks.md#steps-that-run-once), handlers registered via
+`VardeConfigurer`, and payloads of topics that this application only pushes to.
 
 Without Spring, register all of these with your framework, or in
-[metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) of your own: payloads, results of steps, and
-the interfaces that extend `TopicSpec`. In Quarkus, that is `@RegisterForReflection`.
+[metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) of your own: payloads and results of steps. In Quarkus, that is `@RegisterForReflection`.
 
 ## Schema migration
 
 With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of
-`varde-recurring` and `varde-resilience` when they are on the class path. Each script runs once, and its
+`varde-recurring` and `varde-ratelimit` when they are on the class path. Each script runs once, and its
 version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
 `Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
 

@@ -7,6 +7,24 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** further core simplification:
+  - `varde-resilience` is renamed to `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), with its own
+    `varde.rate_limit_override` table and Liquibase changelog (`V005__varde_ratelimit.sql` / `.xml`). Live rate-limit
+    overrides move out of `varde.topic.rate_limit` and `VardeAdmin` into `RateLimitAdmin`, and `VardeResilienceMetrics` is
+    renamed to `VardeRateLimitMetrics` (`varde.rate_limit.deferred`, `varde.rate_limit.permits`).
+  - `Pipeline`, `PipelineHandler` and `PipelineRuntime` move out of `varde-core` into `varde-pipeline`
+    (`io.github.khopland.varde.pipeline`).
+  - `BatchContext`, `BatchContextRegistration` and `BatchSender` are renamed to `ClaimContext`,
+    `ClaimContextRegistration` and `ClaimSender` and moved to `io.github.khopland.varde.extension`
+    (`Varde.Builder.claimContext(...)`, `TopicExtension.claimContext(...)`).
+  - Headers and MDC propagation are unified onto `HeaderKey` (`HeaderKey.of(...)`, `Varde.Builder.propagateHeaders(...)`,
+    `varde.headers.propagate` / `varde.headers.mdc`). `VardeObserver.mdc(...)`, `MdcVardeObserver`, and `varde.mdc-headers`
+    are removed.
+  - **`TopicRef<T>` is now the single official topic API.** `TopicSpec`, `KeyTopicSpec`, `KeyHandler`, `KeyTopicHandler`,
+    `@VardeName`, `@VardeTask`, `TopicHandlers`, and `SpecResolver` are removed. Define topics as `TopicRef<T>` constants
+    (`TopicRef.of("name", Payload.class)` / `TopicRef.keyOnly("name")`) and register handlers either inline via
+    `Varde.Builder.topic(TopicRef, ...)` / `batchTopic(TopicRef, ...)` (or a `VardeConfigurer` bean in Spring) or as
+    `TopicHandler<T>` / `BatchTopicHandler<T>` beans implementing `TopicRef<T> topic()`.
 - **Breaking: Varde 0.4 cannot read the tables of 0.3** and refuses to start on them (`VRD-E105`). Let 0.3 finish its tasks, move
   the tables of feeds that you want to keep, then drop the schema or give 0.4 another schema name.
   [Upgrading](docs/configuration.md#upgrading) has the steps, also for Flyway and Liquibase. Each module now has one schema script,
@@ -183,7 +201,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - `@VardeTask(Topic.class)` makes a method of a Spring bean the handler of a topic, taking the payload, the `Task`, both or
   neither, and `@VardeScheduled(cron = ..., fixedRate = ...)` runs a method on a `varde-recurring` schedule, on a topic
   `scheduled.<name>` of its own. Both go through the bean's proxy and work in a native image. See
-  [tasks](docs/tasks.md#methods-as-handlers).
+  [tasks](https://github.com/khopland/varde/blob/v0.3.0/docs/tasks.md#methods-as-handlers).
 - `varde-opentelemetry` (experimental): `OpenTelemetryVardeObserver` traces pushes, tasks, batches and pipeline steps with
   nothing but `opentelemetry-api`, with the `messaging.*` attributes, and carries the W3C trace context from the push to the
   task. A task without one in its `system_meta` continues a `traceparent` header. The starter registers it when there is an

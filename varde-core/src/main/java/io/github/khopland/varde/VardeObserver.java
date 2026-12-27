@@ -1,7 +1,6 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -43,7 +42,7 @@ public interface VardeObserver {
     }
 
     /**
-     * Opens a scoped execution context around one named {@link Pipeline} step (for example a child
+     * Opens a scoped execution context around one named {@code Pipeline} step (for example a child
      * trace span, MDC {@code varde.step}, or per-step timer).
      */
     default Scope openStepScope(String topic, String stepName) {
@@ -124,15 +123,6 @@ public interface VardeObserver {
             Map<String, String> copy = Map.copyOf(systemMeta);
             return () -> copy;
         }
-    }
-
-    /**
-     * Returns an observer that captures the given SLF4J MDC keys at push time into
-     * {@code system_meta} (never mutating user {@link Task#headers()}) and restores them on the
-     * virtual thread running each task.
-     */
-    static VardeObserver mdc(Collection<String> keys) {
-        return new MdcVardeObserver(keys);
     }
 
     /** Passes everything on to all {@code observers}. When one throws, the others still get their turn. */

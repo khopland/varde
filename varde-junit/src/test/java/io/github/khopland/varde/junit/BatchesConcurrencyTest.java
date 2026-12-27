@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -15,9 +17,7 @@ import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -27,11 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Batches complete exactly once while workers finish members concurrently with pushes and seals. */
 class BatchesConcurrencyTest {
 
-    @VardeName("batch-conc-member")
-    interface MemberTopic extends TopicHandler<String> {}
+    static final TopicRef<String> MEMBER_TOPIC = TopicRef.of("batch-conc-member", String.class);
 
-    @VardeName("batch-conc-done")
-    interface DoneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> DONE_TOPIC = TopicRef.of("batch-conc-done", String.class);
 
     private final List<Task<String>> completions = new CopyOnWriteArrayList<>();
     private final CountDownLatch completed = new CountDownLatch(1);
@@ -39,8 +37,8 @@ class BatchesConcurrencyTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .defaultTopicOptions(o -> o.concurrency(8).batchSize(5))
-        .handler((MemberTopic) _ -> Decision.success())
-        .handler((DoneTopic) task -> {
+        .topic(MEMBER_TOPIC, _ -> Decision.success())
+        .topic(DONE_TOPIC, task -> {
             completions.add(task);
             completed.countDown();
             return Decision.success();
@@ -49,7 +47,7 @@ class BatchesConcurrencyTest {
     private static List<TaskDraft<String>> chunk(long batchId, String prefix, int size) {
         List<TaskDraft<String>> drafts = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            drafts.add(TaskDraft.builder(MemberTopic.class, prefix + "-" + i).payload("x").batch(batchId).build());
+            drafts.add(TaskDraft.builder(MEMBER_TOPIC, prefix + "-" + i).payload("x").batch(batchId).build());
         }
         return drafts;
     }
@@ -57,7 +55,7 @@ class BatchesConcurrencyTest {
     @Test
     void chunksPushedFromManyThreadsWhileWorkersRunCompleteOnceAfterTheSeal() throws Exception {
         Varde varde = ext.varde();
-        long batchId = varde.batches().create("conc").onComplete(DoneTopic.class, "conc-done", "p").open();
+        long batchId = varde.batches().create("conc").onComplete(DONE_TOPIC, "conc-done", "p").open();
 
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
@@ -106,7 +104,7 @@ class BatchesConcurrencyTest {
     @Test
     void membersFinishingConcurrentlyAfterTheSealCompleteOnce() throws Exception {
         Varde varde = ext.varde();
-        long batchId = varde.batches().create("burst").onComplete(DoneTopic.class, "burst-done", "p").open();
+        long batchId = varde.batches().create("burst").onComplete(DONE_TOPIC, "burst-done", "p").open();
         varde.pushAll(chunk(batchId, "burst", 400));
         assertThat(varde.batches().seal(batchId)).isTrue();
 
@@ -122,7 +120,7 @@ class BatchesConcurrencyTest {
         Varde varde = ext.varde();
         for (int round = 0; round < 5; round++) {
             long batchId = varde.batches().create("cancel-race-" + round)
-                .onComplete(DoneTopic.class, "cancel-done-" + round, "p").open();
+                .onComplete(DONE_TOPIC, "cancel-done-" + round, "p").open();
             varde.pushAll(chunk(batchId, "cr-" + round, 300));
             varde.batches().seal(batchId);
             // Cancel while workers are actively completing members of this batch

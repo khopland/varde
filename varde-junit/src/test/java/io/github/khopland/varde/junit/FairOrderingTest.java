@@ -1,5 +1,8 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,15 +22,12 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -40,13 +40,19 @@ class FairOrderingTest {
 
     private static final Duration WAIT = Duration.ofSeconds(30);
 
-    @VardeName("fair-tenants")
-    interface TenantTopic extends TopicHandler<String> {}
+    static final TopicRef<String> TENANT_TOPIC = TopicRef.of("fair-tenants", String.class);
 
-    private static final String TENANTS = SpecResolver.topicName(TenantTopic.class);
+    interface TenantTopic extends TopicHandler<String> {
+        @Override
+        default TopicRef<String> topic() {
+            return TENANT_TOPIC;
+        }
+    }
+
+    private static final String TENANTS = TENANT_TOPIC.name();
 
     private static TaskDraft<String> task(String identifier, String tenant) {
-        return TaskDraft.builder(TenantTopic.class, identifier).payload(tenant).fairnessKey(tenant).build();
+        return TaskDraft.builder(TENANT_TOPIC, identifier).payload(tenant).fairnessKey(tenant).build();
     }
 
     private static List<TaskDraft<String>> tasks(String tenant, int count) {
@@ -117,7 +123,7 @@ class FairOrderingTest {
         assertThatThrownBy(() -> TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(0).build())
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining(">= 1");
-        assertThatThrownBy(() -> TaskDraft.builder(TenantTopic.class, "a").fairnessKey(" "))
+        assertThatThrownBy(() -> TaskDraft.builder(TENANT_TOPIC, "a").fairnessKey(" "))
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(3).build()
             .toBuilder().build().maxConcurrencyPerKey()).isEqualTo(3);
@@ -146,7 +152,7 @@ class FairOrderingTest {
             varde.push(task("light-other", "light-other"));
             varde.push(task("another", "another"));
 
-            node.tester().drain(TenantTopic.class, Duration.ofMinutes(2));
+            node.tester().drain(TENANT_TOPIC, Duration.ofMinutes(2));
 
             assertThat(handled).hasSize(5002);
             // Each claim takes at most one heavy task per idle key ahead of them: both light tenants run in the
@@ -187,7 +193,7 @@ class FairOrderingTest {
             assertThat(varde.admin().topic(TENANTS).stats().ready()).isEqualTo(58);
 
             release.countDown();
-            node.tester().drain(TenantTopic.class, Duration.ofMinutes(1));
+            node.tester().drain(TENANT_TOPIC, Duration.ofMinutes(1));
             assertThat(heavyMax.get()).isEqualTo(2);
             assertThat(varde.admin().topic(TENANTS).stats().ready()).isZero();
         } finally {
@@ -237,7 +243,7 @@ class FairOrderingTest {
                 assertThat(heavyMax.get()).isEqualTo(3);
 
                 release.countDown();
-                VardeTester.of(nodes.toArray(Varde[]::new)).drain(TenantTopic.class, Duration.ofMinutes(1));
+                VardeTester.of(nodes.toArray(Varde[]::new)).drain(TENANT_TOPIC, Duration.ofMinutes(1));
                 assertThat(heavyMax.get()).isEqualTo(3);
                 assertThat(varde.admin().topic(TENANTS).stats().ready()).isZero();
             } finally {
@@ -369,7 +375,7 @@ class FairOrderingTest {
             Varde working = orderingNode(pool, Ordering.FAIR, 3, handled, true);
             working.start();
             try {
-                VardeTester.of(working).drain(TenantTopic.class);
+                VardeTester.of(working).drain(TENANT_TOPIC);
                 assertThat(handled).hasSize(6);
             } finally {
                 working.close();
@@ -422,15 +428,15 @@ class FairOrderingTest {
         })) {
             Varde varde = node.varde();
             varde.push(task("order-1", "tenant-a"));
-            node.tester().drain(TenantTopic.class);
+            node.tester().drain(TENANT_TOPIC);
             VardeAdmin admin = varde.admin();
             assertThat(admin.topic(TENANTS).stats().deadLetter()).isEqualTo(1);
 
             fail.set(false);
-            assertThat(admin.tasks(VardeAdmin.Selector.builder(TenantTopic.class).limit(10).build()).revive()).isEqualTo(1);
+            assertThat(admin.tasks(VardeAdmin.Selector.builder(TENANT_TOPIC).limit(10).build()).revive()).isEqualTo(1);
             assertThat(count(node.dataSource(),
                 "SELECT count(*) FROM varde.run_queue WHERE lane_key = 'tenant-a'")).isEqualTo(1);
-            node.tester().drain(TenantTopic.class);
+            node.tester().drain(TENANT_TOPIC);
             assertThat(handled).containsExactly("order-1");
         }
     }

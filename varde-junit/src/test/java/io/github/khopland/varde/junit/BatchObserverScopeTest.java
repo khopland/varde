@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -13,8 +15,6 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 
 import org.jspecify.annotations.Nullable;
@@ -29,16 +29,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class BatchObserverScopeTest {
 
-    @VardeName("scope-batch")
+    static final TopicRef<String> SCOPE_BATCH_TOPIC = TopicRef.of("scope-batch", String.class);
     interface ScopeBatchTopic extends BatchTopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SCOPE_BATCH_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.batchSize(10).pollInterval(Duration.ofMillis(20));
         }
     }
 
-    @VardeName("scope-pipeline")
+    static final TopicRef<String> SCOPE_PIPE_TOPIC = TopicRef.of("scope-pipeline", String.class);
     interface ScopePipeTopic extends BatchTopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SCOPE_PIPE_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.batchSize(10).pollInterval(Duration.ofMillis(20));
@@ -117,7 +119,7 @@ class BatchObserverScopeTest {
         })
         .handler(perTaskScopedBatch));
 
-    private void pushWithReqIds(Class<? extends TopicSpec<String>> topic, String... identifiers) {
+    private void pushWithReqIds(TopicRef<String> topic, String... identifiers) {
         for (String id : identifiers) {
             pushReqId.set("req-" + id);
             try {
@@ -130,9 +132,9 @@ class BatchObserverScopeTest {
 
     @Test
     void batchHandlerOfSeveralTasksRunsInsideOneBatchScopeWithEveryTasksSystemMeta() {
-        pushWithReqIds(ScopeBatchTopic.class, "a", "b", "c");
+        pushWithReqIds(SCOPE_BATCH_TOPIC, "a", "b", "c");
 
-        ext.tester().drain(ScopeBatchTopic.class);
+        ext.tester().drain(SCOPE_BATCH_TOPIC);
 
         assertThat(batchCalls).hasValue(1);
         assertThat(seenInBatchHandler).containsExactly("batch:3");
@@ -148,9 +150,9 @@ class BatchObserverScopeTest {
 
     @Test
     void batchOfOneGetsTheTaskScope() {
-        pushWithReqIds(ScopeBatchTopic.class, "solo");
+        pushWithReqIds(SCOPE_BATCH_TOPIC, "solo");
 
-        ext.tester().drain(ScopeBatchTopic.class);
+        ext.tester().drain(SCOPE_BATCH_TOPIC);
 
         assertThat(seenInBatchHandler).containsExactly("task:req-solo");
         assertThat(batchScopes).isEmpty();
@@ -159,9 +161,9 @@ class BatchObserverScopeTest {
 
     @Test
     void pipelineStepsRunInsideEachTasksOwnScope() {
-        pushWithReqIds(ScopePipeTopic.class, "p1", "p2", "p3");
+        pushWithReqIds(SCOPE_PIPE_TOPIC, "p1", "p2", "p3");
 
-        ext.tester().drain(ScopePipeTopic.class);
+        ext.tester().drain(SCOPE_PIPE_TOPIC);
 
         assertThat(batchScopes).hasSize(1);
         assertThat(seenInSteps).containsExactlyInAnyOrder(
@@ -173,9 +175,9 @@ class BatchObserverScopeTest {
 
     @Test
     void pipelineOverABatchOfOneDoesNotOpenTheTaskScopeTwice() {
-        pushWithReqIds(ScopePipeTopic.class, "only");
+        pushWithReqIds(SCOPE_PIPE_TOPIC, "only");
 
-        ext.tester().drain(ScopePipeTopic.class);
+        ext.tester().drain(SCOPE_PIPE_TOPIC);
 
         assertThat(seenInSteps).containsExactly("only=task:req-only", "only~task:req-only");
         assertThat(taskScopes).containsExactly("only");

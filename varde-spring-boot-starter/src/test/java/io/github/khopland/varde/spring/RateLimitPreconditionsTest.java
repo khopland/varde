@@ -1,11 +1,8 @@
 package io.github.khopland.varde.spring;
 
-import io.github.khopland.varde.TopicAdmin;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.VardeExtension;
+import io.github.khopland.varde.ratelimit.RateLimitAdmin;
 import io.github.khopland.varde.spring.VardeAdminController.PreconditionFailedException;
-import java.sql.Connection;
-import java.sql.Statement;
 import java.time.Duration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,14 +27,10 @@ final class RateLimitPreconditionsTest {
     private RateLimitPreconditions preconditions;
 
     @BeforeEach
-    void setTheLimitTwice() throws Exception {
-        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
-            st.execute("INSERT INTO varde.topic (name) VALUES ('limited'), ('free')");
-        }
-        VardeAdmin admin = ext.varde().admin();
-        TopicAdmin topic = admin.topic(LIMITED);
-        topic.setRateLimit(10, Duration.ofSeconds(1), 10);
-        assertThat(topic.setRateLimit(20, Duration.ofSeconds(1), 20).revision()).isEqualTo(2);
+    void setTheLimitTwice() {
+        RateLimitAdmin admin = RateLimitAdmin.of(ext.varde());
+        admin.set(LIMITED, 10, Duration.ofSeconds(1), 10);
+        assertThat(admin.set(LIMITED, 20, Duration.ofSeconds(1), 20).revision()).isEqualTo(2);
         preconditions = new RateLimitPreconditions(admin);
     }
 

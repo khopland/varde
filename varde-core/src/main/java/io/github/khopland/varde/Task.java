@@ -1,5 +1,8 @@
 package io.github.khopland.varde;
 
+import io.github.khopland.varde.extension.ClaimContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -239,46 +242,6 @@ public interface Task<T> {
     <C> void pushAll(List<TaskDraft<C>> drafts);
 
     /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND}. */
-    default <C> void push(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
-        push(TaskDraft.of(topic, identifier, payload));
-    }
-
-    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
-    default void push(Class<? extends KeyTopicSpec> topic, String identifier) {
-        push(TaskDraft.of(topic, identifier));
-    }
-
-    /** Stages a downstream task on {@code topic} with {@link Insertion#REPLACE}. */
-    default <C> void replace(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
-        push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
-    }
-
-    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
-    default void replace(Class<? extends KeyTopicSpec> topic, String identifier) {
-        push(TaskDraft.builder(topic, identifier).replace().build());
-    }
-
-    /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
-    default <C> void coalesce(Class<? extends TopicSpec<C>> topic, String identifier, @Nullable C payload) {
-        push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
-    }
-
-    /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
-    default void coalesce(Class<? extends KeyTopicSpec> topic, String identifier) {
-        push(TaskDraft.builder(topic, identifier).coalesce().build());
-    }
-
-    /** Stages a downstream task on {@code topic} reusing this task's {@link #identifier()}. */
-    default <C> void sameKey(Class<? extends TopicSpec<C>> topic, @Nullable C payload) {
-        push(TaskDraft.of(topic, identifier(), payload));
-    }
-
-    /** Stages a downstream key-only task on {@code topic} reusing this task's {@link #identifier()}. */
-    default void sameKey(Class<? extends KeyTopicSpec> topic) {
-        push(TaskDraft.of(topic, identifier()));
-    }
-
-    /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND}. */
     default <C> void push(TopicRef<C> topic, String identifier, @Nullable C payload) {
         push(TaskDraft.of(topic, identifier, payload));
     }
@@ -349,18 +312,18 @@ public interface Task<T> {
     }
 
     /**
-     * Returns the {@link BatchContext} bound to {@code type} for this task's claimed batch.
+     * Returns the {@link ClaimContext} bound to {@code type} for this task's claimed batch.
      *
-     * @throws IllegalStateException if no {@link BatchContextRegistration} bound {@code type} for this topic
+     * @throws IllegalStateException if no {@link ClaimContextRegistration} bound {@code type} for this topic
      */
     default <C> C context(Class<C> type) {
         Objects.requireNonNull(type, "type");
         return findContext(type).orElseThrow(() -> new IllegalStateException(
-            "No BatchContext bound for " + type.getName() + " on topic '" + topic() + "'"));
+            "No ClaimContext bound for " + type.getName() + " on topic '" + topic() + "'"));
     }
 
     /**
-     * Returns the {@link BatchContext} bound to {@code type} for this task's claimed batch, or
+     * Returns the {@link ClaimContext} bound to {@code type} for this task's claimed batch, or
      * empty if none is registered.
      */
     default <C> Optional<C> findContext(Class<C> type) {
@@ -382,7 +345,7 @@ public interface Task<T> {
     }
 
     /**
-     * Opens a scoped observer context for a named step (such as a {@link Pipeline} step) on the
+     * Opens a scoped observer context for a named step (such as a {@code Pipeline} step) on the
      * current thread. Close the scope on the thread that opened it.
      */
     default VardeObserver.Scope openStepScope(String stepName) {
@@ -392,7 +355,7 @@ public interface Task<T> {
 
     /**
      * Records the step name that produced this task's non-success outcome (for example a
-     * {@link Pipeline} step that filtered, suspended, or failed the task) so attempt error history
+     * {@code Pipeline} step that filtered, suspended, or failed the task) so attempt error history
      * and {@link TaskEvent.Outcome#step()} identify which step stopped the task.
      */
     default void recordOutcomeStep(String stepName) {

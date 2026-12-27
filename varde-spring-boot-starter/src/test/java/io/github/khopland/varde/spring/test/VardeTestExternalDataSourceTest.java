@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring.test;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -12,7 +14,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.VardeProperties;
@@ -36,8 +37,9 @@ class VardeTestExternalDataSourceTest {
 
     static final List<String> HANDLED = new CopyOnWriteArrayList<>();
 
-    @VardeName("vt-ext-jobs")
+    static final TopicRef<String> JOBS_HANDLER_TOPIC = TopicRef.of("vt-ext-jobs", String.class);
     static class JobsHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return JOBS_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20));
@@ -66,8 +68,8 @@ class VardeTestExternalDataSourceTest {
 
     @Test
     void drainsDelayedWorkWithTheMovableClock() {
-        varde.push(TaskDraft.builder(JobsHandler.class, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
-        assertThat(tester.drain(JobsHandler.class)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        varde.push(TaskDraft.builder(JOBS_HANDLER_TOPIC, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
+        assertThat(tester.drain(JOBS_HANDLER_TOPIC)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
         assertThat(HANDLED).contains("hello");
     }
 

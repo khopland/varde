@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -8,11 +10,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -25,8 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** {@code awaitIdle} looks with several queries, and a worker may claim between two of them. */
 class AwaitIdleRaceTest {
 
-    @VardeName("await-idle-race")
-    interface RaceTopic extends TopicHandler<String> {}
+    static final TopicRef<String> RACE_TOPIC = TopicRef.of("await-idle-race", String.class);
 
     private final CountDownLatch mayClaim = new CountDownLatch(1);
     private final CountDownLatch claimed = new CountDownLatch(1);
@@ -36,24 +34,16 @@ class AwaitIdleRaceTest {
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().configure(b -> b
         .extension(new StopsAroundTheClaim())
-        .handler(new RaceTopic() {
-            @Override
-            public void configure(TopicOptions.Builder options) {
-                options.concurrency(1).batchSize(1);
-            }
-
-            @Override
-            public Decision handle(Task<String> task) {
-                handled.add(task.identifier());
-                return Decision.success();
-            }
+        .topic(RACE_TOPIC, options -> options.concurrency(1).batchSize(1), task -> {
+            handled.add(task.identifier());
+            return Decision.success();
         }));
 
     @Test
     void waitsForATaskThatIsClaimedWhileItLooks() {
         Thread tester = Thread.currentThread();
         AtomicInteger asked = new AtomicInteger();
-        ext.varde().push(TaskDraft.of(RaceTopic.class, "claimed-meanwhile", "x"));
+        ext.varde().push(TaskDraft.of(RACE_TOPIC, "claimed-meanwhile", "x"));
         // The tester asks for holds before it reads the stats, and again before it looks for something to claim
         ((VardeEngine) ext.varde()).testHooks().setTopicHold(_ -> {
             if (Thread.currentThread() == tester) {

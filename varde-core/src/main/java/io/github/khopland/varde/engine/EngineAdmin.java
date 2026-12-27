@@ -13,16 +13,14 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.extension.InternalTopic;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicAdmin;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.ActionLog.Changed;
 import java.sql.Connection;
@@ -155,9 +153,6 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql TASK_BEFORE = Sql.load("admin/nearest_task", "side", "<=", "order", "DESC");
     private static final Sql TASK_AFTER = Sql.load("admin/nearest_task", "side", ">=", "order", "ASC");
     private static final Sql INDEX_STATS = Sql.load("admin/index_stats");
-    private static final Sql RATE_LIMITS = Sql.load("admin/rate_limits");
-    private static final Sql SET_RATE_LIMIT = Sql.load("admin/set_rate_limit");
-    private static final Sql CLEAR_RATE_LIMIT = Sql.load("admin/clear_rate_limit");
     private static final Sql CONCURRENCIES = Sql.load("admin/concurrencies");
     private static final Sql SET_CONCURRENCY = Sql.load("admin/set_concurrency");
     private static final Sql CLEAR_CONCURRENCY = Sql.load("admin/clear_concurrency");
@@ -165,7 +160,6 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql RESUME_TOPIC = Sql.load("topic/resume");
     private static final Sql IN_USE = Sql.load("topic/in_use");
     private static final Sql SCHEDULES = Sql.load("topic/schedules");
-    private static final Sql DELETE_BUCKETS = Sql.load("topic/delete_buckets");
     private static final Sql DELETE_TOPIC = Sql.load("topic/delete");
     static final Sql DELETE_HISTORY = Sql.load("topic/delete_history");
 
@@ -477,14 +471,14 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload) {
-        SpecResolver.TopicDescriptor<T> resolved = SpecResolver.resolveTopic(topic);
-        PayloadCodec<T> codec = engine.pushes.codec(resolved.name(), resolved.payloadType());
+    public <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload) {
+        Objects.requireNonNull(topic, "topic");
+        PayloadCodec<T> codec = engine.pushes.codec(topic.name(), topic.payloadType());
         byte[] payload = newPayload != null ? codec.encode(newPayload) : null;
         if (payload != null) {
             codec.decode(payload, codec.contentType()); // a payload that its handler cannot read would only die again
         }
-        return revive(resolved.name(), taskId, codec.contentType(), payload);
+        return revive(topic.name(), taskId, codec.contentType(), payload);
     }
 
     @Override
@@ -694,7 +688,7 @@ final class EngineAdmin implements VardeAdmin {
             case SUSPENDED -> "It is suspended" + because;
             case TOPIC_PAUSED -> "The topic is paused" + (node != null ? " by " + node : "") + because;
             case NO_NODE -> "No node that runs tasks is running";
-            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name with @VardeName. If "
+            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, keep the old topic name in its TopicRef. If "
                 + "the nodes that have it are told which topics to run, with includeTopics or excludeTopics, none of them runs this one";
             case SCHEDULED -> number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
                 : "It is due at " + at;
@@ -811,9 +805,9 @@ final class EngineAdmin implements VardeAdmin {
         if (topic == null) {
             return null;
         }
-        record InUse(boolean queued, boolean batches, boolean hasSchedules, boolean hasBuckets, @Nullable String handledBy) {}
+        record InUse(boolean queued, boolean batches, boolean hasSchedules, @Nullable String handledBy) {}
         InUse use = db.sql(IN_USE).set("topic", topic.id())
-            .list(conn, rs -> new InUse(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getBoolean(4), rs.getString(5)))
+            .list(conn, rs -> new InUse(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4)))
             .getFirst();
         if (use.handledBy != null) {
             throw new TopicInUseException("Topic '" + name + "' is handled by the running node " + use.handledBy
@@ -835,72 +829,8 @@ final class EngineAdmin implements VardeAdmin {
         }
         db.sql(DELETE_TOPIC).set("topic", topic.id()).update(conn);
         log.topic(conn, Kind.DELETE_TOPIC, name, null, null);
-        if (use.hasBuckets) {
-            db.sql(DELETE_BUCKETS).set("topic", name).update(conn);
-        }
+        engine.notifyTopicDeleted(conn, name);
         return topic.id();
-    }
-
-    // ---- rate limits ----
-
-    private static RateLimitOverride rateLimit(ResultSet rs) throws SQLException {
-        return new RateLimitOverride(rs.getString("name"), rs.getInt("permits"), Duration.ofMillis(rs.getLong("per_ms")),
-            rs.getInt("burst"), Db.time(rs, "updated_at"), rs.getString("updated_by"), rs.getLong("revision"));
-    }
-
-    private Optional<RateLimitOverride> rateLimit(String topic) {
-        return first(list(db.sql(RATE_LIMITS).set("topic", topic), EngineAdmin::rateLimit));
-    }
-
-    private RateLimitOverride setRateLimit(
-        String topic, int permits, Duration per, int burst, @Nullable String updatedBy, @Nullable Long expectedRevision
-    ) {
-        if (permits < 1) {
-            throw new IllegalArgumentException("permits must be >= 1");
-        }
-        if (Objects.requireNonNull(per, "per").compareTo(Duration.ofMillis(1)) < 0) {
-            throw new IllegalArgumentException("per must be >= 1ms");
-        }
-        if (per.compareTo(RateLimitOverride.MAX_PER) > 0) {
-            throw new IllegalArgumentException("per must be at most " + RateLimitOverride.MAX_PER);
-        }
-        if (burst < 1) {
-            throw new IllegalArgumentException("burst must be >= 1");
-        }
-        checkRevision(expectedRevision);
-        String by = named(updatedBy);
-        Db.Call set = db.sql(SET_RATE_LIMIT).set("topic", topic).set("permits", permits).set("per_ms", per.toMillis())
-            .set("burst", burst).set("updated_by", by).set("revision", expectedRevision);
-        List<RateLimitOverride> saved = tx.tx(conn -> {
-            List<RateLimitOverride> rows = set.list(conn, EngineAdmin::rateLimit);
-            if (!rows.isEmpty()) {
-                String every = Duration.ofMillis(per.toMillis()).toString().substring(2).toLowerCase(Locale.ROOT);
-                log.topic(conn, Kind.SET_RATE_LIMIT, topic, permits + " per " + every + ", burst " + burst, by);
-            }
-            return rows;
-        });
-        if (saved.isEmpty()) {
-            if (tx.<TopicStore.@Nullable Stored>auto(conn -> engine.topicStore.find(conn, topic)) == null) {
-                throw new IllegalArgumentException("Unknown topic: " + topic);
-            }
-            throw conflict(topic, rateLimit(topic).map(RateLimitOverride::revision).orElse(0L), expectedRevision);
-        }
-        engine.announceNamed(topic, true);
-        return saved.getFirst();
-    }
-
-    private boolean clearRateLimit(String topic, @Nullable Long expectedRevision) {
-        checkRevision(expectedRevision);
-        boolean cleared = changeTopic(Kind.CLEAR_RATE_LIMIT, topic, null, null,
-            db.sql(CLEAR_RATE_LIMIT).set("topic", topic).set("revision", expectedRevision));
-        if (!cleared) {
-            rateLimit(topic).filter(_ -> expectedRevision != null).ifPresent(current -> {
-                throw conflict(topic, current.revision(), expectedRevision);
-            });
-            return false;
-        }
-        engine.announceNamed(topic, true);
-        return true;
     }
 
     // ---- concurrency ----
@@ -936,17 +866,6 @@ final class EngineAdmin implements VardeAdmin {
             }
             return changed;
         });
-    }
-
-    private static void checkRevision(@Nullable Long expectedRevision) {
-        if (expectedRevision != null && expectedRevision < 0) {
-            throw new IllegalArgumentException("expectedRevision must be >= 0");
-        }
-    }
-
-    private static VardeException conflict(String topic, long revision, @Nullable Long expected) {
-        return new RateLimitConflictException(
-            "Rate limit for topic '" + topic + "' has revision " + revision + ", expected " + expected);
     }
 
     /** Some tasks, whose rows are looked up again by every call. */
@@ -1136,23 +1055,6 @@ final class EngineAdmin implements VardeAdmin {
         }
 
         @Override
-        public Optional<RateLimitOverride> rateLimit() {
-            return EngineAdmin.this.rateLimit(topic);
-        }
-
-        @Override
-        public RateLimitOverride setRateLimit(
-            int permits, Duration per, int burst, @Nullable String updatedBy, @Nullable Long expectedRevision
-        ) {
-            return EngineAdmin.this.setRateLimit(topic, permits, per, burst, updatedBy, expectedRevision);
-        }
-
-        @Override
-        public boolean clearRateLimit(@Nullable Long expectedRevision) {
-            return EngineAdmin.this.clearRateLimit(topic, expectedRevision);
-        }
-
-        @Override
         public Optional<ConcurrencyOverride> concurrency() {
             return first(list(db.sql(CONCURRENCIES).set("topic", topic), EngineAdmin::concurrency));
         }
@@ -1222,11 +1124,6 @@ final class EngineAdmin implements VardeAdmin {
         @Override
         public List<OutcomeCounts> outcomeCounts(Instant from, Instant to) {
             return counts(null, from, to);
-        }
-
-        @Override
-        public List<RateLimitOverride> rateLimits() {
-            return list(db.sql(RATE_LIMITS).set("topic", null), EngineAdmin::rateLimit);
         }
 
         @Override

@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -16,11 +18,9 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.jspecify.annotations.Nullable;
@@ -34,15 +34,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Steps of a task that do not run again once they have a result. */
 class OnceTest {
 
-    @VardeName("once-orders")
-    interface OrderTopic extends TopicSpec<String> {}
+    static final TopicRef<String> ORDER_TOPIC = TopicRef.of("once-orders", String.class);
 
     @FunctionalInterface
     private interface Body {
         Decision handle(Task<String> task) throws Exception;
     }
 
-    private record OrderHandler(AtomicReference<Body> body) implements OrderTopic, TopicHandler<String> {
+    private record OrderHandler(AtomicReference<Body> body) implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ORDER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
@@ -73,11 +73,11 @@ class OnceTest {
     }
 
     private long push() {
-        return ext.varde().push(OrderTopic.class, "order", "bad").taskId();
+        return ext.varde().push(ORDER_TOPIC, "order", "bad").taskId();
     }
 
     private void drain() {
-        ext.tester().drain(OrderTopic.class);
+        ext.tester().drain(ORDER_TOPIC);
     }
 
     @Test
@@ -96,7 +96,7 @@ class OnceTest {
         drain();
         ext.tester().advanceClock(Duration.ofSeconds(2));
         drain();
-        VardeAssertions.assertThat(ext).task(OrderTopic.class, "order").succeeded();
+        VardeAssertions.assertThat(ext).task(ORDER_TOPIC, "order").succeeded();
         assertThat(ran).containsExactly("charge", "nothing", "mail", "label");
         assertThat(seen).containsExactly("pay-1/null", "pay-1/null", "l-1");
     }
@@ -116,7 +116,7 @@ class OnceTest {
         drain();
         ext.tester().advanceClock(Duration.ofSeconds(2));
         drain();
-        VardeAssertions.assertThat(ext).task(OrderTopic.class, "order").succeeded();
+        VardeAssertions.assertThat(ext).task(ORDER_TOPIC, "order").succeeded();
         assertThat(ran).containsExactly("charge", "charge");
     }
 
@@ -133,8 +133,8 @@ class OnceTest {
         drain();
         assertThat(ran).containsExactly("charge");
 
-        long second = ext.tester().task(OrderTopic.class, "order").taskId();
-        long done = admin.reviveWithPayload(OrderTopic.class, second, "ok").orElseThrow();
+        long second = ext.tester().task(ORDER_TOPIC, "order").taskId();
+        long done = admin.reviveWithPayload(ORDER_TOPIC, second, "ok").orElseThrow();
         drain();
         assertThat(ran).containsExactly("charge", "charge");
 
@@ -160,7 +160,7 @@ class OnceTest {
         drain();
         ext.tester().advanceClock(Duration.ofSeconds(2));
         drain();
-        VardeAssertions.assertThat(ext).task(OrderTopic.class, "order").succeeded();
+        VardeAssertions.assertThat(ext).task(ORDER_TOPIC, "order").succeeded();
         assertThat(ran).hasSize(8).doesNotHaveDuplicates();
     }
 
@@ -191,7 +191,7 @@ class OnceTest {
         });
         push();
         drain();
-        VardeAssertions.assertThat(ext).task(OrderTopic.class, "order").succeeded();
+        VardeAssertions.assertThat(ext).task(ORDER_TOPIC, "order").succeeded();
         assertThat(inHook).singleElement().asString().contains("inside a task.onCommit hook");
         assertThatThrownBy(() -> step(kept.get(), "late", "x"))
             .isInstanceOf(IllegalStateException.class).hasMessageContaining("after the attempt has ended");

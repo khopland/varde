@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -12,12 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -37,40 +36,45 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CompleteAndClaimTest {
 
-    @VardeName("e1-hooked")
+    static final TopicRef<String> HOOKED_TOPIC = TopicRef.of("e1-hooked", String.class);
     interface HookedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return HOOKED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             oneSlot(o, 5);
         }
     }
 
-    @VardeName("e1-downstream")
+    static final TopicRef<String> DOWNSTREAM_TOPIC = TopicRef.of("e1-downstream", String.class);
     interface DownstreamTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DOWNSTREAM_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             oneSlot(o, 10);
         }
     }
 
-    @VardeName("e1-limited")
+    static final TopicRef<String> LIMITED_TOPIC = TopicRef.of("e1-limited", String.class);
     interface LimitedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return LIMITED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             oneSlot(o, 5);
         }
     }
 
-    @VardeName("e1-gated")
+    static final TopicRef<String> GATED_TOPIC = TopicRef.of("e1-gated", String.class);
     interface GatedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return GATED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             oneSlot(o, 5);
         }
     }
 
-    @VardeName("e1-failing")
+    static final TopicRef<String> FAILING_TOPIC = TopicRef.of("e1-failing", String.class);
     interface FailingTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return FAILING_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.batchSize(5).concurrency(5).pollInterval(Duration.ofMillis(20))
@@ -78,8 +82,9 @@ class CompleteAndClaimTest {
         }
     }
 
-    @VardeName("e1-plain")
+    static final TopicRef<String> PLAIN_TOPIC = TopicRef.of("e1-plain", String.class);
     interface PlainTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return PLAIN_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             oneSlot(o, 5);
@@ -171,7 +176,7 @@ class CompleteAndClaimTest {
                     ps.executeUpdate();
                 }
             });
-            task.push(DownstreamTopic.class, task.identifier(), task.payload());
+            task.push(DOWNSTREAM_TOPIC, task.identifier(), task.payload());
             return Decision.success();
         })
         .handler((DownstreamTopic) _ -> Decision.success())
@@ -195,8 +200,8 @@ class CompleteAndClaimTest {
         return (VardeEngine) ext.varde();
     }
 
-    private void push(Class<? extends TopicSpec<String>> topic, int count) {
-        String name = SpecResolver.topicName(topic);
+    private void push(TopicRef<String> topic, int count) {
+        String name = topic.name();
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             drafts.add(TaskDraft.of(topic, name + "-" + i, "p" + i));
@@ -206,11 +211,11 @@ class CompleteAndClaimTest {
 
     @Test
     void plainTopicPrefetchesEveryBatchAfterTheFirst() {
-        push(PlainTopic.class, 20);
+        push(PLAIN_TOPIC, 20);
 
-        ext.tester().drain(PlainTopic.class);
+        ext.tester().drain(PLAIN_TOPIC);
 
-        assertThat(ext.varde().admin().topic(PlainTopic.class).stats().ready()).isZero();
+        assertThat(ext.varde().admin().topic(PLAIN_TOPIC).stats().ready()).isZero();
     }
 
     @Test
@@ -218,36 +223,36 @@ class CompleteAndClaimTest {
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE hooked (identifier text PRIMARY KEY)");
         }
-        push(HookedTopic.class, 20);
+        push(HOOKED_TOPIC, 20);
 
-        ext.tester().drain(HookedTopic.class);
+        ext.tester().drain(HOOKED_TOPIC);
 
-        assertThat(ext.varde().admin().topic(DownstreamTopic.class).stats().ready()).isEqualTo(20);
+        assertThat(ext.varde().admin().topic(DOWNSTREAM_TOPIC).stats().ready()).isEqualTo(20);
         try (Connection conn = ext.dataSource().getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT count(*) FROM hooked")) {
             rs.next();
             assertThat(rs.getInt(1)).isEqualTo(20);
         }
-        assertThat(ext.varde().admin().topic(HookedTopic.class).stats().deadLetter()).isZero();
+        assertThat(ext.varde().admin().topic(HOOKED_TOPIC).stats().deadLetter()).isZero();
     }
 
     @Test
     void nodeTaskLimitStillCapsWorkWhilePrefetching() {
-        push(LimitedTopic.class, 20);
+        push(LIMITED_TOPIC, 20);
 
-        ext.tester().drain(LimitedTopic.class);
+        ext.tester().drain(LIMITED_TOPIC);
 
-        assertThat(ext.varde().admin().topic(LimitedTopic.class).stats().ready()).isZero();
+        assertThat(ext.varde().admin().topic(LIMITED_TOPIC).stats().ready()).isZero();
         assertThat(maxRunning.get()).isBetween(1, 3);
         assertThat(limitInUse.get()).isZero();
     }
 
     @Test
     void claimGatesAreAskedBeforeEveryPrefetchAndSeeWhatWasClaimed() {
-        push(GatedTopic.class, 10);
+        push(GATED_TOPIC, 10);
 
-        ext.tester().drain(GatedTopic.class);
+        ext.tester().drain(GATED_TOPIC);
 
         assertThat(gateOutstanding).hasValue(0);
         assertThat(gateLog.getFirst()).isEqualTo("4:4");
@@ -257,10 +262,10 @@ class CompleteAndClaimTest {
 
     @Test
     void batchesWithFailuresDoNotPrefetch() {
-        push(FailingTopic.class, 10);
+        push(FAILING_TOPIC, 10);
 
-        ext.tester().drain(FailingTopic.class);
+        ext.tester().drain(FAILING_TOPIC);
 
-        assertThat(ext.varde().admin().topic(FailingTopic.class).stats().deadLetter()).isEqualTo(10);
+        assertThat(ext.varde().admin().topic(FAILING_TOPIC).stats().deadLetter()).isEqualTo(10);
     }
 }

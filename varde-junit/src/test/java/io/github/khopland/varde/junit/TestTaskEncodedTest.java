@@ -13,7 +13,8 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.junit.jupiter.api.Test;
@@ -37,18 +38,22 @@ class TestTaskEncodedTest {
         }
     }
 
+    static final TopicRef<Order> ORDERS = TopicRef.of("orders", Order.class);
+    static final TopicRef<List<Order>> BATCH_ORDERS = TopicRef.of("batch-orders", new TypeRef<List<Order>>() {});
+    static final TopicRef<byte[]> RAW_BYTES = TopicRef.of("raw-bytes", byte[].class);
+    static final TopicRef<Unserializable> BROKEN = TopicRef.of("broken", Unserializable.class);
+
     static final class OrdersHandler implements TopicHandler<Order> {
+        @Override
+        public TopicRef<Order> topic() {
+            return ORDERS;
+        }
+
         @Override
         public Decision handle(Task<Order> task) {
             return Decision.success();
         }
     }
-
-    static final class BatchOrdersTopic implements TopicSpec<List<Order>> {}
-
-    static final class RawBytesTopic implements TopicSpec<byte[]> {}
-
-    static final class BrokenTopic implements TopicSpec<Unserializable> {}
 
     private static final PayloadCodecs JSON = new JacksonPayloadCodecs(JsonMapper.builder().build());
 
@@ -80,13 +85,13 @@ class TestTaskEncodedTest {
     @Test
     void roundTripsThroughTopicAndPayloadCodecsIncludingGenericTypes() {
         Order original = new Order("ord-1", 4200);
-        TestTask<Order> single = TestTask.encoded(OrdersHandler.class, JSON, "ord-1", original);
+        TestTask<Order> single = TestTask.encoded(ORDERS, JSON, "ord-1", original);
         assertThat(single.topic()).isEqualTo("orders");
         assertThat(single.payload()).isEqualTo(original);
         assertThat(single.payload()).isNotSameAs(original);
 
         List<Order> batch = List.of(new Order("a", 10), new Order("b", 20));
-        TestTask<List<Order>> listTask = TestTask.encoded(BatchOrdersTopic.class, JSON, "batch-1", batch);
+        TestTask<List<Order>> listTask = TestTask.encoded(BATCH_ORDERS, JSON, "batch-1", batch);
         assertThat(listTask.topic()).isEqualTo("batch-orders");
         assertThat(listTask.payload()).containsExactlyElementsOf(batch);
     }
@@ -94,22 +99,22 @@ class TestTaskEncodedTest {
     @Test
     void fallsBackToBuiltInCodecsAndPreservesNullPayloads() {
         byte[] raw = new byte[] { 1, 2, 3 };
-        TestTask<byte[]> bytesTask = TestTask.encoded(RawBytesTopic.class, JSON, "bin-1", raw);
+        TestTask<byte[]> bytesTask = TestTask.encoded(RAW_BYTES, JSON, "bin-1", raw);
         assertThat(bytesTask.payload()).containsExactly(1, 2, 3);
         assertThat(bytesTask.payload()).isNotSameAs(raw);
 
-        TestTask<Order> nullTask = TestTask.encoded(OrdersHandler.class, JSON, "ord-null", null);
+        TestTask<Order> nullTask = TestTask.encoded(ORDERS, JSON, "ord-null", null);
         assertThat(nullTask.payload()).isNull();
     }
 
     @Test
     void surfacesCodecFailuresAndMissingCodecs() {
-        assertThatThrownBy(() -> TestTask.encoded(BrokenTopic.class, JSON, "bad-1", new Unserializable("x")))
+        assertThatThrownBy(() -> TestTask.encoded(BROKEN, JSON, "bad-1", new Unserializable("x")))
             .isInstanceOf(RuntimeException.class);
 
         PayloadCodecs empty = type -> null;
         assertThatIllegalStateException()
-            .isThrownBy(() -> TestTask.encoded(OrdersHandler.class, empty, "ord-1", new Order("1", 1)))
+            .isThrownBy(() -> TestTask.encoded(ORDERS, empty, "ord-1", new Order("1", 1)))
             .withMessageContaining("No PayloadCodec registered");
     }
 

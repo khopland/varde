@@ -1,6 +1,6 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
@@ -74,7 +74,7 @@ final class TopicWorker<T> {
     private final @Nullable BatchHandler<T> batchHandler;
     private final PayloadCodec<T> codec;
     private final ClaimGateCoordinator gates;
-    private final List<BatchContextRegistration<?>> contexts;
+    private final List<ClaimContextRegistration<?>> contexts;
     private final Committer<T> committer;
     private final ThreadFactory taskThreads;
     private final List<Slot> slots = new ArrayList<>();
@@ -92,7 +92,7 @@ final class TopicWorker<T> {
     TopicWorker(
         VardeEngine engine, int topicId, String topic, TopicOptions options, @Nullable TaskHandler<T> handler,
         @Nullable BatchHandler<T> batchHandler, PayloadCodec<T> codec, List<ClaimGate> gates,
-        List<BatchContextRegistration<?>> contexts
+        List<ClaimContextRegistration<?>> contexts
     ) {
         this.engine = engine;
         this.topicId = topicId;
@@ -361,7 +361,7 @@ final class TopicWorker<T> {
 
         private final int index;
         /** The contexts of the batch that runs; only the slot's thread uses this. */
-        private @Nullable TaskContexts<T> batchContexts;
+        private @Nullable TaskContexts<T> claimContexts;
 
         // Guarded by lock
         private final Condition changed = lock.newCondition();
@@ -481,7 +481,7 @@ final class TopicWorker<T> {
             try {
                 List<ActiveTaskHandle<T>> ours = stillOurs(done, node);
                 if (limit > 0 || !ours.isEmpty()) {
-                    turn = committer.turn(ours, batchContexts, limit);
+                    turn = committer.turn(ours, claimContexts, limit);
                 }
             } finally {
                 if (grant != null) {
@@ -560,8 +560,8 @@ final class TopicWorker<T> {
             }
             inFlight.addAndGet(-done.size());
             completions.addAndGet(done.size());
-            TaskContexts<T> open = batchContexts;
-            batchContexts = null;
+            TaskContexts<T> open = claimContexts;
+            claimContexts = null;
             if (open != null) {
                 open.close();
             }
@@ -733,7 +733,7 @@ final class TopicWorker<T> {
                 return true;
             }
             TaskContexts<T> opened = new TaskContexts<>(topic, tasks);
-            batchContexts = opened;
+            claimContexts = opened;
             Thread current = Thread.currentThread();
             tasks.forEach(task -> task.attach(current, false));
             try {
@@ -748,7 +748,7 @@ final class TopicWorker<T> {
         }
 
         private void applyContexts(List<ActiveTaskHandle<T>> done) {
-            TaskContexts<T> open = batchContexts;
+            TaskContexts<T> open = claimContexts;
             if (open == null) {
                 return;
             }

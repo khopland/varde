@@ -1,8 +1,0 @@
-{
-  "reflection": [
-    {"type": "io.github.khopland.varde.resilience.ResilienceSchemaScripts", "methods": [{"name": "<init>", "parameterTypes": []}]}
-  ],
-  "resources": [
-    {"glob": "io/github/khopland/varde/resilience/sql/**"}
-  ]
-}

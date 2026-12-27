@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -20,7 +22,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.extension.InternalTopic;
 
@@ -43,8 +44,9 @@ class IdlePollingTest {
     private static final Duration POLL = Duration.ofMillis(50);
     private static final Duration WINDOW = Duration.ofSeconds(3);
 
-    @VardeName("burst-topic")
+    static final TopicRef<String> BURST_TOPIC = TopicRef.of("burst-topic", String.class);
     interface BurstTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return BURST_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.concurrency(HIGH_CONCURRENCY)
@@ -116,7 +118,7 @@ class IdlePollingTest {
 
                 // Pushing a burst of 8 tasks cascades across all 8 concurrent slots in parallel
                 for (int i = 0; i < HIGH_CONCURRENCY; i++) {
-                    worker.push(TaskDraft.of(BurstTopic.class, "k-" + i, "v-" + i));
+                    worker.push(TaskDraft.of(BURST_TOPIC, "k-" + i, "v-" + i));
                 }
                 assertThat(allActive.await(10, TimeUnit.SECONDS))
                     .as("all %d concurrent slots should activate via cascade wake", HIGH_CONCURRENCY)

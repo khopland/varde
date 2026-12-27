@@ -10,6 +10,8 @@ import java.sql.Statement;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,7 +51,7 @@ class SchemaCompatibilityTest {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
                 assertThat(e.diagnostic()).isNotNull();
                 assertThat(e.diagnostic().code()).isEqualTo("VRD-E104");
-                assertThat(e.problem()).contains("varde-core", "script 900", "up to script 8");
+                assertThat(e.problem()).contains("varde-core", "script 900", "up to script 1");
                 assertThat(e.action()).contains("Upgrade");
             });
             assertThat(varde.isRunning()).isFalse();
@@ -73,7 +75,7 @@ class SchemaCompatibilityTest {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
                 assertThat(e.diagnostic()).isNotNull();
                 assertThat(e.diagnostic().code()).isEqualTo("VRD-E103");
-                assertThat(e.problem()).contains("V001__varde_schema.sql", "V006__varde_topic_concurrency.sql", "V008__varde_dead_letter_signature.sql");
+                assertThat(e.problem()).contains("V001__varde_schema.sql");
                 assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
             });
 
@@ -91,8 +93,28 @@ class SchemaCompatibilityTest {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
                 assertThat(e.diagnostic()).isNotNull();
                 assertThat(e.diagnostic().code()).isEqualTo("VRD-E105");
-                assertThat(e.problem()).contains("Varde 0.2 or older");
+                assertThat(e.problem()).contains("Varde 0.3 or older");
             });
+        }
+    }
+
+    /** Its first script has the number of the one of today, so the versions that are recorded don't tell them apart. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void refusesTheTablesOfVersion03(boolean migrate) throws SQLException {
+        SchemaMigrator.migrate(ds);
+        run("ALTER TABLE varde.topic DROP COLUMN concurrency; ALTER TABLE varde.task_outcome DROP COLUMN error_signature");
+
+        try (Varde varde = varde(migrate)) {
+            assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
+                assertThat(e.problem()).contains("Varde 0.3 or older");
+                assertThat(e.action()).contains("drop the schema", "varde.schema=");
+            });
+        }
+        run("DROP SCHEMA varde CASCADE"); // what the message says to do
+        try (Varde varde = varde(true)) {
+            varde.start();
+            assertThat(varde.isRunning()).isTrue();
         }
     }
 

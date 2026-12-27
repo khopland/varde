@@ -4,10 +4,9 @@
 
 The core's schema is one script,
 [V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql): tables, indexes, a sequence
-and a view, with no functions. Companion modules (`varde-recurring`, `varde-resilience`) each add scripts of their own
+and a view, with no functions. Companion modules (`varde-recurring`, `varde-resilience`) each add a script of their own
 to the same schema, which `SchemaMigrator` applies with the core's when the module is on the class path. A new script takes
-the next free number across all modules. 3, 4 and 7 are taken: they belonged to `varde-feed` and `varde-workflow`, which are
-gone.
+the next free number across all modules.
 
 | Table | Holds |
 |---|---|

@@ -49,7 +49,7 @@ and plain text in logs.
 
 | Range | Subsystem | Examples |
 |---|---|---|
-| `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.3 schema, `E106` missing DB privileges |
+| `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.4 schema, `E106` missing DB privileges |
 | `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic |
 | `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E302` lambda without topic spec, `E303` invalid `TopicSpec`, `E304` `@VardeTask`/`@VardeScheduled` signature mismatch, `E307` late bean registration, `E308` missing `varde-recurring` |
 | `VRD-E401`–`VRD-E499` | Codecs & Payloads | `E401` no `PayloadCodec` registered, `E402` unreadable payload, `E403` payload exceeds `maxPayloadBytes` |

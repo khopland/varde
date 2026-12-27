@@ -211,17 +211,22 @@ public final class SchemaMigrator {
             .build(), cause);
     }
 
-    /** The schema before version 0.3 cannot be migrated. */
+    /**
+     * The schema before version 0.4 cannot be migrated. Before 0.3 it had a table for dead letters, and 0.3 had the first script of
+     * today without the column for the concurrency.
+     */
     private static void refuseOldSchema(Statement stmt, String schema) throws SQLException {
-        try (ResultSet rs = stmt.executeQuery("SELECT to_regclass('varde.dead_letter') IS NOT NULL")) {
+        try (ResultSet rs = stmt.executeQuery("""
+            SELECT to_regclass('varde.dead_letter') IS NOT NULL OR (to_regclass('varde.topic') IS NOT NULL AND NOT EXISTS (
+                SELECT FROM pg_attribute WHERE attrelid = to_regclass('varde.topic') AND attname = 'concurrency'))""")) {
             rs.next();
             if (rs.getBoolean(1)) {
-                throw new VardeSetupException(Diagnostic.error("VRD-E105", "schema \"" + schema + "\" belongs to Varde 0.2 or older")
+                throw new VardeSetupException(Diagnostic.error("VRD-E105", "schema \"" + schema + "\" belongs to Varde 0.3 or older")
                     .location(Diagnostic.Location.Kind.DATABASE, "schema \"" + schema + "\"")
-                    .note("The Varde 0.2 schema cannot be migrated in place to this version.")
-                    .fix("Drain remaining tasks with Varde 0.2, then drop the schema or configure a new schema name",
+                    .note("The schema of Varde 0.3 or older cannot be migrated to this version.")
+                    .fix("Let the old version finish its tasks, then drop the schema or configure a new schema name",
                         "varde.schema=varde_v2", "properties")
-                    .doc("docs/configuration.md#schema-migration")
+                    .doc("docs/configuration.md#upgrading")
                     .build());
             }
         }

@@ -175,8 +175,10 @@ mvn install -DskipTests
 GRAALVM_HOME=<a GraalVM for Java 25> scripts/native-image.sh
 ```
 
-What Varde itself needs is in `VardeRuntimeHints`, and `HandlerHints` finds what the application's handlers need. A new resource,
-proxy or JSON type goes in the first. `VardeRuntimeHintsTest` finds most that are forgotten.
+What a module needs is in its `reachability-metadata.json`, below `META-INF/native-image`, so that it works without Spring too. A new
+resource, proxy or JSON type goes there. `VardeRuntimeHints` has only the JSON types of the starter's own endpoints, and
+`HandlerHints` finds what the application's handlers need. `VardeRuntimeHintsTest` reads all of them, and finds most that are
+forgotten.
 
 ## The public API
 

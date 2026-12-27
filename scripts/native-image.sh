@@ -72,10 +72,10 @@ database="$(docker port "$postgres" 5432 | head -1)"
 until docker exec "$postgres" pg_isready -q -h 127.0.0.1 -U shop; do sleep 0.2; done
 
 web="http://127.0.0.1:${WEB_PORT:-18080}"
-ui="http://127.0.0.1:${UI_PORT:-18085}"
+ui="$web/varde"
 for schema in varde other_schema; do
   SPRING_DATASOURCE_URL="jdbc:postgresql://$database/shop" SPRING_DATASOURCE_USERNAME=shop SPRING_DATASOURCE_PASSWORD=shop \
-    "${shop[@]}" "--server.port=${web##*:}" "--varde.ui.port=${ui##*:}" "--varde.schema=$schema" > "$work/shop.log" 2>&1 &
+    "${shop[@]}" "--server.port=${web##*:}" "--varde.schema=$schema" > "$work/shop.log" 2>&1 &
   app=$!
   eventually "the application is healthy" curl -fsS "$web/actuator/health"
   echo "[$schema] $(grep -o 'Started .*' "$work/shop.log")"

@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
@@ -128,6 +130,16 @@ public final class ExtensionJdbc {
         } catch (IOException e) {
             throw new VardeException("Failed to read SQL resource: " + resource, e);
         }
+    }
+
+    /** How many connections a pool may have, how many of them are in use now, and how many callers wait for one. */
+    public record PoolUse(int most, long active, long waiting) {}
+
+    /** The use of a HikariCP or Agroal pool, also behind a wrapper; empty if it is another one or doesn't measure. */
+    public static Optional<PoolUse> poolUse(DataSource dataSource) {
+        OptionalInt most = PoolInfo.maximumSize(dataSource);
+        return most.isEmpty() ? Optional.empty()
+            : PoolInfo.use(dataSource).map(use -> new PoolUse(most.getAsInt(), use.active(), use.waiting()));
     }
 
     /** Encodes flat headers as the JSON object the {@code headers} columns hold ({@code {}} when empty). */

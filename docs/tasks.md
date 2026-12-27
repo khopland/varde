@@ -144,7 +144,8 @@ With the Spring starter, a push joins the active `@Transactional`. A push from a
 that, so it commits by itself. This works for every transaction manager that is a bean; for any other, call
 `SpringTransactionBinding.watch(transactionManager)` once, or such a push may be lost. Without Spring, use
 `varde.on(connection)` and call `afterCommit()` on it once you have committed. Without that call, workers find the tasks on
-their next poll.
+their next poll. A `TransactionBinding` lets pushes join the transactions of
+[another framework](configuration.md#other-frameworks).
 
 **Withdrawing work.** `varde.cancelPending(topic, identifier)` cancels every ready or scheduled task for the identifier
 that was never claimed, in your transaction, and returns how many. Tasks that ran before, including those waiting to
@@ -718,7 +719,7 @@ Each of them applies to every topic the node processes unless you narrow it with
 Three additional extensions in `varde-resilience` provide closed-loop autonomous protection:
 
 - **`PostgresLoadShedder`**: polls Postgres dead tuples on `varde.run_queue`, connection utilization, WAL replay lag
-  (falling back gracefully without `pg_monitor`), and HikariCP pool pressure with hysteresis. Under `ELEVATED` or
+  (falling back gracefully without `pg_monitor`), and pressure on a HikariCP or Agroal pool with hysteresis. Under `ELEVATED` or
   `CRITICAL` pressure it throttles or defers `FIFO` topics while leaving `SINGULAR` (and `.protect(...)`) topics
   untouched with zero claim-gate overhead.
 - **`CoordinatedBackoff`**: extracts downstream `429` / `Retry-After` durations from handler failures, optionally

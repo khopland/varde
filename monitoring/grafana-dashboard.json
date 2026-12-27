@@ -1,7 +1,7 @@
 {
   "title": "Varde",
   "uid": "varde",
-  "description": "Queue, workers and feeds of applications that use Varde, from the meters of varde-micrometer in Prometheus.",
+  "description": "Queue and workers of applications that use Varde, from the meters of varde-micrometer in Prometheus.",
   "tags": [
     "varde"
   ],
@@ -1301,326 +1301,13 @@
       }
     },
     {
-      "id": 20,
-      "type": "row",
-      "title": "Feeds",
-      "collapsed": true,
-      "gridPos": {
-        "x": 0,
-        "y": 42,
-        "w": 24,
-        "h": 1
-      },
-      "panels": [
-        {
-          "id": 21,
-          "type": "timeseries",
-          "title": "Entries behind",
-          "description": "How many entries of the source are not read yet, for sources that can tell.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "topk(10, max by (feed, partition) (varde_feed_lag{job=~\"$job\"}))",
-              "legendFormat": "{{feed}} {{partition}}",
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 1.5,
-                "fillOpacity": 0,
-                "showPoints": "never",
-                "spanNulls": false,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "gridPos": {
-            "x": 0,
-            "y": 43,
-            "w": 8,
-            "h": 8
-          }
-        },
-        {
-          "id": 22,
-          "type": "timeseries",
-          "title": "Polls, by outcome",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum by (outcome) (rate(varde_feed_polls_total{job=~\"$job\"}[$__rate_interval]))",
-              "legendFormat": "{{outcome}}",
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "min": 0,
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 1.5,
-                "fillOpacity": 25,
-                "showPoints": "never",
-                "spanNulls": false,
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "processed"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "green"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "empty"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "blue"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "failed"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "red"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "skipped"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "yellow"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "stopped"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "orange"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "gridPos": {
-            "x": 8,
-            "y": 43,
-            "w": 8,
-            "h": 8
-          }
-        },
-        {
-          "id": 23,
-          "type": "timeseries",
-          "title": "Partitions that fail or are paused",
-          "description": "A failing partition stays where it is and tries again. A paused one waits for someone to resume it.",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(max by (feed, partition) (varde_feed_failing{job=~\"$job\"}))",
-              "legendFormat": "failing",
-              "range": true
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "expr": "sum(max by (feed, partition) (varde_feed_paused{job=~\"$job\"}))",
-              "legendFormat": "paused",
-              "range": true
-            }
-          ],
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "min": 0,
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 1.5,
-                "fillOpacity": 0,
-                "showPoints": "never",
-                "spanNulls": false,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "failing"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "red"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "paused"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "yellow"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "gridPos": {
-            "x": 16,
-            "y": 43,
-            "w": 8,
-            "h": 8
-          }
-        }
-      ]
-    },
-    {
       "id": 28,
       "type": "row",
       "title": "Schedules and limits",
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 42,
         "w": 24,
         "h": 1
       },
@@ -1690,7 +1377,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 44,
+            "y": 43,
             "w": 8,
             "h": 8
           }
@@ -1751,7 +1438,7 @@
           },
           "gridPos": {
             "x": 8,
-            "y": 44,
+            "y": 43,
             "w": 8,
             "h": 8
           }
@@ -1821,7 +1508,7 @@
           },
           "gridPos": {
             "x": 16,
-            "y": 44,
+            "y": 43,
             "w": 8,
             "h": 8
           }

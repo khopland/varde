@@ -1,8 +1,6 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.micrometer.VardeFeedMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
 import io.github.khopland.varde.resilience.AdaptiveConcurrency;
@@ -21,14 +19,14 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 
 /**
- * Registers the gauges of {@code varde-micrometer} ({@code varde.metrics.*}): queue depths for the engine, and feed
- * gauges when {@code varde-feed} is in use. They refresh in the background.
+ * Registers the gauges of {@code varde-micrometer} ({@code varde.metrics.*}): queue depths for the engine.
+ * They refresh in the background.
  *
  * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
  * ahead of the auto-configurations whose beans they need.
  */
 @AutoConfiguration(
-    after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class},
+    after = VardeAutoConfiguration.class,
     afterName = {
         "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
         "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
@@ -54,25 +52,6 @@ public class VardeMetricsAutoConfiguration {
                 builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
             }
             VardeQueueMetrics metrics = builder.build();
-            metrics.bindTo(meterRegistry);
-            return metrics;
-        }
-    }
-
-    @ConditionalOnClass({VardeFeeds.class, VardeFeedMetrics.class})
-    static class Feeds {
-        @Bean
-        @ConditionalOnBean(VardeFeeds.class)
-        @ConditionalOnMissingBean(VardeFeedMetrics.class)
-        VardeFeedMetrics vardeFeedMetrics(VardeFeeds feeds, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
-            VardeFeedMetrics.Builder builder = VardeFeedMetrics.builder(feeds)
-                .refreshInterval(properties.getQueueRefreshInterval())
-                .queryTimeout(properties.getQueueQueryTimeout())
-                .backoffFactor(properties.getQueueBackoffFactor());
-            if (properties.getQueueMaxRefreshInterval() != null) {
-                builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
-            }
-            VardeFeedMetrics metrics = builder.build();
             metrics.bindTo(meterRegistry);
             return metrics;
         }

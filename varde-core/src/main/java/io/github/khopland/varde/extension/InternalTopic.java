@@ -11,7 +11,7 @@ import io.github.khopland.varde.TypeRef;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Internal/SPI topic descriptor used by companion modules ({@code varde-feed})
+ * Internal/SPI topic descriptor used by companion modules
  * and the core engine to register topics without a {@link io.github.khopland.varde.TopicSpec}
  * class.
  *

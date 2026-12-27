@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds examples/shop as a GraalVM native image, runs it against a real Postgres, and uses what needs reflection, proxies or
-# resources: topics, a feed, a schedule, the dashboard and metrics. It does so in the schema "varde", and in another one.
+# resources: topics, a schedule, the dashboard and metrics. It does so in the schema "varde", and in another one.
 #
 # Usage:
 #   mvn install -DskipTests            # the image is built from the modules in the local repository
@@ -86,13 +86,8 @@ for schema in varde other_schema; do
   # The card is declined, and the piece goes back
   eventually "the expensive order is refused" status_is "$(place 200000)" REFUSED
 
-  # It is in the feed that others read, and has been sent to the accounts
-  published() { curl -fsS "$web/feeds/shipped-orders" | jq -e --arg id "$order" '.events[] | select(.key == $id).payload.product == "kettle"'; }
-  eventually "the shipped order is in the feed" published
-  eventually "the accounts know the order" grep -q "To the accounts: 4900 cents for order $order" "$work/shop.log"
-
   # The dashboard, with a task that stays because its topic is paused
-  answers "capabilities" "$ui/api/capabilities" '.feed and .recurring'
+  answers "capabilities" "$ui/api/capabilities" '.recurring'
   curl -fsS "$ui/" -o "$work/index.html" || fail "the dashboard's page"
   script="$(grep -o 'assets/index-[^"]*\.js' "$work/index.html" | head -1)"
   curl -fsS "$ui/$script" -o /dev/null || fail "the dashboard's script"
@@ -112,12 +107,10 @@ for schema in varde other_schema; do
   answers "nodes" "$ui/api/nodes" '.[0].name'
   answers "schedules" "$ui/api/schedules" '.[0].name == "sales-report"'
   answers "snapshots" "$ui/api/snapshots" 'length > 0'
-  answers "feeds" "$ui/api/feeds" '.[0] | .feedName == "shipped-orders-to-accounts" and .itemsIngested >= 1'
-  answers "a feed" "$ui/api/feeds/shipped-orders-to-accounts" 'length > 0'
   answers "batches" "$ui/api/batches?running=false&limit=10" 'type == "array"'
 
   curl -fsS "$web/actuator/prometheus" -o "$work/metrics" || fail "metrics"
-  for metric in varde_task varde_feed hikaricp jvm_memory; do
+  for metric in varde_task hikaricp jvm_memory; do
     grep -q "^$metric" "$work/metrics" || fail "no metrics that start with $metric"
   done
 

@@ -42,16 +42,6 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed</artifactId>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-web</artifactId>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-resilience</artifactId>
       <optional>true</optional>
     </dependency>
@@ -140,28 +130,6 @@
       <groupId>org.springframework</groupId>
       <artifactId>spring-test</artifactId>
       <optional>true</optional>
-    </dependency>
-
-    <!-- Only so that PublicApiTest sees every module -->
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-kafka</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-rabbitmq</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-sqs</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-feed-test</artifactId>
-      <scope>test</scope>
     </dependency>
 
     <dependency>

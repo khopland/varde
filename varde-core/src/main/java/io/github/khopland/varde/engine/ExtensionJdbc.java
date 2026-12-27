@@ -6,8 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalInt;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.VardeException;
@@ -15,8 +13,8 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * JDBC helpers for Varde's own extension modules ({@code varde-feed}, {@code varde-recurring},
- * {@code varde-resilience}). Internal: not part of the public API.
+ * JDBC helpers for Varde's own extension modules ({@code varde-recurring}, {@code varde-resilience}). Internal: not part of
+ * the public API.
  *
  * <p>A transaction commits when its work returns and rolls back on any throwable, which is rethrown as it is; a
  * failure to roll back or to restore auto-commit is added to it as suppressed, or ignored, and never replaces it.
@@ -31,12 +29,6 @@ public final class ExtensionJdbc {
     @FunctionalInterface
     public interface SqlWork<R extends @Nullable Object> {
         R run(Connection conn) throws SQLException;
-    }
-
-    /** Work on a connection that may also throw a checked exception of its own, such as a feed handler's. */
-    @FunctionalInterface
-    public interface CheckedWork<R extends @Nullable Object, X extends Exception> {
-        R run(Connection conn) throws X;
     }
 
     /** Work on a connection that returns nothing. */
@@ -71,15 +63,6 @@ public final class ExtensionJdbc {
      * had.
      */
     public static <R extends @Nullable Object> R inTransaction(Connection conn, SqlWork<R> work) throws SQLException {
-        return inTransactionChecked(conn, work::run);
-    }
-
-    /**
-     * Runs {@code work} in one transaction on {@code conn}, as {@link #inTransaction(Connection, SqlWork)} does, for
-     * work that may also throw a checked exception of its own; whatever it throws is rethrown as it is.
-     */
-    public static <R extends @Nullable Object, X extends Exception> R inTransactionChecked(Connection conn, CheckedWork<R, X> work)
-        throws X, SQLException {
         boolean autoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {
@@ -132,16 +115,6 @@ public final class ExtensionJdbc {
         }
     }
 
-    /** How many connections a pool may have, how many of them are in use now, and how many callers wait for one. */
-    public record PoolUse(int most, long active, long waiting) {}
-
-    /** The use of a HikariCP or Agroal pool, also behind a wrapper; empty if it is another one or doesn't measure. */
-    public static Optional<PoolUse> poolUse(DataSource dataSource) {
-        OptionalInt most = PoolInfo.maximumSize(dataSource);
-        return most.isEmpty() ? Optional.empty()
-            : PoolInfo.use(dataSource).map(use -> new PoolUse(most.getAsInt(), use.active(), use.waiting()));
-    }
-
     /** Encodes flat headers as the JSON object the {@code headers} columns hold ({@code {}} when empty). */
     public static String headersJson(Map<String, String> headers) {
         return HeadersJson.encode(headers);
@@ -153,7 +126,7 @@ public final class ExtensionJdbc {
     }
 
     /** Rolls back after {@code primary} ended a transaction; a failure to roll back is added to it as suppressed. */
-    public static void rollbackQuietly(Connection conn, Throwable primary) {
+    private static void rollbackQuietly(Connection conn, Throwable primary) {
         try {
             conn.rollback();
         } catch (SQLException suppressed) {
@@ -162,7 +135,7 @@ public final class ExtensionJdbc {
     }
 
     /** For {@code finally} blocks: a broken connection must not replace the failure that broke it. */
-    public static void restoreAutoCommit(Connection conn, boolean autoCommit) {
+    private static void restoreAutoCommit(Connection conn, boolean autoCommit) {
         try {
             conn.setAutoCommit(autoCommit);
         } catch (SQLException ignored) {

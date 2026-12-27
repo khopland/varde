@@ -101,15 +101,4 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(EmbeddedVardePostgres.TestDatabase.class);
             });
     }
-
-    @Test
-    void testSupportLoadsWithoutVardeFeed() {
-        testSupportRunner
-            .withClassLoader(new FilteredClassLoader(io.github.khopland.varde.feed.VardeFeeds.class))
-            .run(ctx -> {
-                assertThat(ctx).hasNotFailed();
-                assertThat(ctx).hasSingleBean(VardeTester.class);
-                assertThat(ctx).doesNotHaveBean("vardeFeedsTestHook");
-            });
-    }
 }

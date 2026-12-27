@@ -16,14 +16,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.feed.Feed;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
@@ -38,8 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
- * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, {@link FeedHandler},
- * and YAML defaults/overrides across topics and feeds.
+ * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler},
+ * and YAML defaults/overrides across topics.
  */
 @SpringBootTest(
     classes = VardeBindingAutoConfigTest.TestApp.class,
@@ -50,8 +42,6 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.defaults.poll-interval=25ms",
         "varde.topics.audit-log.concurrency=1",
         "varde.topics.audit-log.batch-size=4",
-        "varde.feed.defaults.poll-interval=30s",
-        "varde.feed.feeds.spring-items.page-size=15"
     }
 )
 @VardeTest
@@ -60,9 +50,6 @@ class VardeBindingAutoConfigTest {
 
     @Autowired
     Varde varde;
-
-    @Autowired
-    VardeFeeds feeds;
 
     @Autowired
     FakeRepo repo;
@@ -93,19 +80,7 @@ class VardeBindingAutoConfigTest {
     }
 
     @Test
-    void autoDiscoversFeedHandler() throws Exception {
-        assertThat(feeds.isRegistered("spring-items")).isTrue();
-        // The feed polls at startup, and the per-test reset may have removed what it pushed: start over once it is done
-        tester.awaitIdle();
-        feeds.of(SpringItemsFeed.class).reset();
-        tester.awaitIdle();
-        tester.drain(OrderHandler.class);
-        tester.drain(AuditLogHandler.class);
-        assertThat(repo.processed()).contains("feed-item-1");
-    }
-
-    @Test
-    void appliesDefaultsAndPerTopicFeedYamlOverrides() {
+    void appliesDefaultsAndPerTopicYamlOverrides() {
         VardeEngine engine = (VardeEngine) varde;
 
         // OrderHandler inherits global varde.defaults.*
@@ -121,13 +96,6 @@ class VardeBindingAutoConfigTest {
         assertThat(auditOpts.batchSize()).isEqualTo(4);
         assertThat(auditOpts.pollInterval()).isEqualTo(Duration.ofMillis(25));
 
-        // Feed inherits varde.feed.defaults.poll-interval and applies varde.feed.feeds.spring-items.page-size
-        Feed<?> itemsFeed = feeds.feeds().stream()
-            .filter(f -> f.name().equals("spring-items"))
-            .findFirst()
-            .orElseThrow();
-        assertThat(itemsFeed.options().pollInterval()).isEqualTo(Duration.ofSeconds(30));
-        assertThat(itemsFeed.options().pageSize()).isEqualTo(15);
     }
 
     /** Producer repository depending on {@link Varde} — zero dependency on handler beans. */
@@ -211,37 +179,6 @@ class VardeBindingAutoConfigTest {
         }
     }
 
-    @VardeName("spring-items")
-    static final class SpringItemsFeed implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return new CursorSource<String, String>() {
-                @Override
-                public CursorCodec<String> cursors() {
-                    return CursorCodec.text();
-                }
-
-                @Override
-                public String beginning(String partition) {
-                    return "0";
-                }
-
-                @Override
-                public Page<String, String> read(String partition, String cursor, int max) {
-                    if ("0".equals(cursor)) {
-                        return Page.last(List.of("feed-item-1"), "1");
-                    }
-                    return Page.empty(cursor);
-                }
-            };
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext ctx) {
-            ctx.push(OrderHandler.class, entry);
-        }
-    }
-
     @SpringBootApplication
     static class TestApp {
 
@@ -263,11 +200,6 @@ class VardeBindingAutoConfigTest {
         @Bean
         BatchReportHandler batchReportHandler() {
             return new BatchReportHandler();
-        }
-
-        @Bean
-        SpringItemsFeed springItemsFeed() {
-            return new SpringItemsFeed();
         }
     }
 }

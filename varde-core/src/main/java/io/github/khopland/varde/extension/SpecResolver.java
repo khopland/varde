@@ -30,8 +30,8 @@ import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Resolves persisted names and generic type metadata from {@link TopicSpec} and
- * {@code FeedHandler} classes without requiring an instance.
+ * Resolves persisted names and generic type metadata from {@link TopicSpec}
+ * classes without requiring an instance.
  *
  * <p>Resolution unwraps framework proxies (Spring CGLIB, Quarkus CDI, Micronaut), prioritizes a
  * user-defined spec sub-interface when a handler implements one (supporting producer/consumer
@@ -46,7 +46,7 @@ public final class SpecResolver {
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$");
 
     private static final Pattern SUFFIX = Pattern.compile(
-        "(?<=.)(?:(?:BatchTopic|Pipeline|KeyTopic|Topic|Feed)?Handler|Topic|Feed)$");
+        "(?<=.)(?:(?:BatchTopic|Pipeline|KeyTopic|Topic)?Handler|Topic)$");
 
     /** Where a word starts: {@code orderPaid}, {@code v2Orders}, {@code HTTPServer}. */
     private static final Pattern WORD = Pattern.compile("(?<=[\\p{Ll}\\d])(?=\\p{Lu})|(?<=\\p{Lu})(?=\\p{Lu}\\p{Ll})|[_$]+");
@@ -310,7 +310,7 @@ public final class SpecResolver {
         return requireName(name, source.getName());
     }
 
-    /** Returns {@code name} if it may be stored as the name of a topic, feed or the like, which {@code what} says. */
+    /** Returns {@code name} if it may be stored as the name of a topic or the like, which {@code what} says. */
     public static String requireName(String name, String what) {
         if (!SAFE_NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(

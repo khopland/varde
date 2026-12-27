@@ -53,24 +53,6 @@ groups:
             It could not renew its lease in time, so its tasks ran again elsewhere. The cause is an outage of the database, a
             long pause of the JVM, or a connection pool without a connection to spare.
 
-      - alert: VardeFeedFailing
-        expr: max by (job, feed, partition) (varde_feed_failing) == 1
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Feed {{ $labels.feed }} does not get past an error in partition {{ $labels.partition }}'
-          description: It tries the same entries again until they work, or until someone skips them.
-
-      - alert: VardeFeedBehind
-        expr: max by (job, feed, partition) (varde_feed_lag) > 1000
-        for: 30m
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Feed {{ $labels.feed }} has been behind for half an hour'
-          description: '{{ $value }} entries of partition {{ $labels.partition }} are unread.'
-
       - alert: VardeScheduleFails
         expr: >-
           increase(varde_recurring_fire_failures_total[15m]) > 0

@@ -1,7 +1,6 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.VardeFeeds;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -11,12 +10,11 @@ import org.springframework.context.annotation.Bean;
 
 /**
  * Registers the Actuator health indicators: {@link VardeHealthIndicator} for the engine, and
- * {@link VardeFeedHealthIndicator} when {@code varde-feed} is in use.
  *
  * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
  * ahead of the auto-configurations whose beans they need.
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class})
+@AutoConfiguration(after = VardeAutoConfiguration.class)
 @ConditionalOnClass(AbstractHealthIndicator.class)
 public class VardeHealthAutoConfiguration {
 
@@ -26,16 +24,6 @@ public class VardeHealthAutoConfiguration {
         @ConditionalOnMissingBean(VardeHealthIndicator.class)
         VardeHealthIndicator vardeHealthIndicator(Varde varde) {
             return new VardeHealthIndicator(varde);
-        }
-    }
-
-    @ConditionalOnClass(VardeFeeds.class)
-    static class Feeds {
-        @Bean
-        @ConditionalOnBean(VardeFeeds.class)
-        @ConditionalOnMissingBean(VardeFeedHealthIndicator.class)
-        VardeFeedHealthIndicator vardeFeedHealthIndicator(VardeFeeds feeds) {
-            return new VardeFeedHealthIndicator(feeds);
         }
     }
 }

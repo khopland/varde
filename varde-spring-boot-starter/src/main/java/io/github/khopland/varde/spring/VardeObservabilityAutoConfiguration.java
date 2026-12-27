@@ -1,10 +1,7 @@
 package io.github.khopland.varde.spring;
 
-import io.github.khopland.varde.feed.FeedObserver;
-import io.github.khopland.varde.micrometer.MicrometerFeedObserver;
 import io.github.khopland.varde.micrometer.MicrometerSchedulerObserver;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
-import io.github.khopland.varde.micrometer.ObservationFeedObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 import io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver;
 import io.github.khopland.varde.recurring.SchedulerObserver;
@@ -20,10 +17,9 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 
 /**
- * Registers the {@code varde-micrometer} observers, so Varde and its feeds report to Micrometer metrics and
+ * Registers the {@code varde-micrometer} observers, so Varde reports to Micrometer metrics and
  * observations, and the {@code varde-opentelemetry} one, which traces with an {@code OpenTelemetry} bean. Each needs
- * its registry bean; the feed observers also need {@code varde-feed}. They are registered before Varde and its feeds are
- * built, which pick them up.
+ * its registry bean. They are registered before Varde is built, which picks them up.
  *
  * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
  * ahead of the auto-configurations whose beans they need.
@@ -31,7 +27,6 @@ import org.springframework.context.annotation.Bean;
 @AutoConfiguration(
     before = {
         VardeAutoConfiguration.class,
-        VardeFeedAutoConfiguration.class,
         VardeRecurringAutoConfiguration.class
     },
     afterName = {
@@ -65,30 +60,6 @@ public class VardeObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(ObservationVardeObserver.class)
         ObservationVardeObserver vardeObservationObserver(ObservationRegistry observationRegistry) {
             return new ObservationVardeObserver(observationRegistry);
-        }
-    }
-
-    /** Feed poll metrics from {@link MicrometerFeedObserver}. */
-    @ConditionalOnClass({MeterRegistry.class, FeedObserver.class, MicrometerFeedObserver.class})
-    @ConditionalOnProperty(prefix = "varde.feed", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class FeedMetrics {
-        @Bean
-        @ConditionalOnBean(MeterRegistry.class)
-        @ConditionalOnMissingBean(MicrometerFeedObserver.class)
-        MicrometerFeedObserver vardeMicrometerFeedObserver(MeterRegistry meterRegistry) {
-            return new MicrometerFeedObserver(meterRegistry);
-        }
-    }
-
-    /** Feed poll observations from {@link ObservationFeedObserver}. */
-    @ConditionalOnClass({ObservationRegistry.class, FeedObserver.class, ObservationFeedObserver.class})
-    @ConditionalOnProperty(prefix = "varde.feed", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class FeedObservations {
-        @Bean
-        @ConditionalOnBean(ObservationRegistry.class)
-        @ConditionalOnMissingBean(ObservationFeedObserver.class)
-        ObservationFeedObserver vardeObservationFeedObserver(ObservationRegistry observationRegistry) {
-            return new ObservationFeedObserver(observationRegistry);
         }
     }
 

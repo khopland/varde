@@ -6,9 +6,6 @@ import type {
   BulkPreview,
   Capabilities,
   DecodeCheck,
-  FeedDetail,
-  FeedPeekPage,
-  FeedSummary,
   Diagnosis,
   IndexStats,
   NodeSummary,
@@ -27,8 +24,6 @@ const now = Date.now();
 const iso = (offsetSec: number) => new Date(now + offsetSec * 1000).toISOString();
 
 export const fixtureCapabilities: Capabilities = {
-  feeds: true,
-  feedAdmin: true,
   schedules: true,
   canMutate: true,
   seesPayloads: true,
@@ -235,76 +230,6 @@ const fixtureRateLimits: RateLimitEntry[] = [
 let fixtureConcurrencies: ConcurrencyEntry[] = [
   { topic: 'payments.authorize', perNode: null, cluster: 12, updatedAt: iso(-30), updatedBy: 'ola' },
 ];
-
-const fixtureFeeds: Record<string, FeedDetail> = {
-  'customer-events': {
-    name: 'customer-events',
-    paused: false,
-    partitions: [
-      {
-        feedName: 'customer-events',
-        partitionKey: 'p-0',
-        cursor: 'seq:9841205',
-        paused: false,
-        consecutiveErrors: 0,
-        lastError: null,
-        nextPollAt: iso(2),
-        itemsProcessed: 482910,
-        updatedAt: iso(-1),
-      },
-      {
-        feedName: 'customer-events',
-        partitionKey: 'p-1',
-        cursor: 'seq:9840998',
-        paused: false,
-        consecutiveErrors: 2,
-        lastError: 'Upstream HTTP 429 Too Many Requests (Retry-After: 5s)',
-        nextPollAt: iso(5),
-        itemsProcessed: 481204,
-        updatedAt: iso(-6),
-      },
-    ],
-    replays: [
-      {
-        id: 'replay-0007',
-        feedName: 'customer-events',
-        partitionKey: 'p-0',
-        fromCursor: 'seq:9800000',
-        toCursor: 'seq:9810000',
-        state: 'DONE',
-        itemsReplayed: 10000,
-        createdAt: iso(-7200),
-        completedAt: iso(-7110),
-      },
-    ],
-    history: [
-      { id: 101, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841205', recordedAt: iso(-5) },
-      { id: 100, feedName: 'customer-events', partitionKey: 'p-1', cursor: 'seq:9840998', recordedAt: iso(-12) },
-      { id: 99, feedName: 'customer-events', partitionKey: 'p-0', cursor: 'seq:9841063', recordedAt: iso(-65) },
-    ],
-  },
-  'billing-updates': {
-    name: 'billing-updates',
-    paused: true,
-    partitions: [
-      {
-        feedName: 'billing-updates',
-        partitionKey: 'default',
-        cursor: '2026-04-20T09:15:00Z#441',
-        paused: true,
-        consecutiveErrors: 0,
-        lastError: null,
-        nextPollAt: null,
-        itemsProcessed: 12980,
-        updatedAt: iso(-310),
-      },
-    ],
-    replays: [],
-    history: [
-      { id: 88, feedName: 'billing-updates', partitionKey: 'default', cursor: '2026-04-20T09:15:00Z#441', recordedAt: iso(-310) },
-    ],
-  },
-};
 
 const fixtureSchedules: ScheduleSummary[] = [
   {
@@ -602,22 +527,6 @@ export function getFixtureRateLimits(): RateLimitEntry[] {
   return fixtureRateLimits;
 }
 
-export function getFixtureFeeds(): FeedSummary[] {
-  return Object.values(fixtureFeeds).map((f) => ({
-    name: f.name,
-    paused: f.paused,
-    partitionCount: f.partitions.length,
-    activeLeases: f.partitions.filter((p) => !p.paused).length,
-    errorCount: f.partitions.reduce((sum, p) => sum + p.consecutiveErrors, 0),
-    totalProcessed: f.partitions.reduce((sum, p) => sum + p.itemsProcessed, 0),
-    lastUpdatedAt: f.partitions[0]?.updatedAt ?? null,
-  }));
-}
-
-export function getFixtureFeedDetail(name: string): FeedDetail | null {
-  return fixtureFeeds[name] ?? null;
-}
-
 export function getFixtureSchedules(): ScheduleSummary[] {
   return fixtureSchedules;
 }
@@ -633,78 +542,6 @@ export function mutateFixtureTaskState(id: number, state: TaskState): boolean {
   task.state = state;
   task.updatedAt = new Date().toISOString();
   return true;
-}
-
-export function mutateFixtureFeedPause(name: string, paused: boolean): void {
-  const feed = fixtureFeeds[name];
-  if (feed) feed.paused = paused;
-}
-
-export function mutateFixtureFeedPartitionPause(name: string, partition: string, paused: boolean): void {
-  const p = fixtureFeeds[name]?.partitions.find((row) => row.partitionKey === partition);
-  if (p) p.paused = paused;
-}
-
-export function mutateFixtureFeedSeek(
-  name: string,
-  partition: string,
-  target: { cursor?: string; time?: string; position?: 'beginning' | 'latest' },
-): void {
-  const p = fixtureFeeds[name]?.partitions.find((row) => row.partitionKey === partition);
-  if (!p) return;
-  if (target.cursor) p.cursor = target.cursor;
-  else if (target.time) p.cursor = target.time;
-  else if (target.position === 'beginning') p.cursor = 'seq:0';
-  else if (target.position === 'latest') p.cursor = 'seq:latest';
-}
-
-export function mutateFixtureFeedReplayStart(
-  name: string,
-  params: { partition: string; fromCursor?: string; toCursor?: string; fromTime?: string; toTime?: string },
-): string {
-  const feed = fixtureFeeds[name];
-  const id = `replay-${Date.now()}`;
-  if (feed) {
-    feed.replays.unshift({
-      id,
-      feedName: name,
-      partitionKey: params.partition,
-      fromCursor: params.fromCursor ?? params.fromTime ?? '0',
-      toCursor: params.toCursor ?? params.toTime ?? null,
-      state: 'PENDING',
-      itemsReplayed: 0,
-      createdAt: new Date().toISOString(),
-      completedAt: null,
-    });
-  }
-  return id;
-}
-
-export function mutateFixtureFeedReplayCancel(name: string, replayId: string): boolean {
-  const r = fixtureFeeds[name]?.replays.find((row) => row.id === replayId);
-  if (!r) return false;
-  r.state = 'CANCELLED';
-  r.completedAt = new Date().toISOString();
-  return true;
-}
-
-export function getFixtureFeedPeek(
-  name: string,
-  partition: string,
-  params: { from?: 'current' | 'beginning' | 'latest'; cursor?: string; backward?: boolean; limit?: number },
-): FeedPeekPage {
-  const cursor = params.cursor ?? (params.from === 'beginning' ? 'seq:0' : 'seq:9841205');
-  return {
-    feed: name,
-    partition,
-    cursor,
-    entries: [
-      { id: 1, cursor, sample: true, note: 'fixture peek entry' },
-      { id: 2, cursor: `${cursor}+1`, sample: true, note: 'fixture peek entry' },
-    ],
-    nextCursor: `${cursor}+2`,
-    more: true,
-  };
 }
 
 export function mutateFixtureSchedulePause(name: string, paused: boolean): void {

@@ -13,12 +13,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedOptions;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.test.MemoryFeed;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -60,7 +54,6 @@ class DashboardBrowserTest {
         PAGES.put("Topics", "ship");
         PAGES.put("Tasks", "order-1");
         PAGES.put("Task lineage", "Recent trees:");
-        PAGES.put("Feeds", "1 partition(s)");
         PAGES.put("Schedules", "nightly-report");
         PAGES.put("Batches", "import-1");
         PAGES.put("Cluster", "Postgres health");
@@ -87,33 +80,12 @@ class DashboardBrowserTest {
         }
     }
 
-    @VardeName("bank")
-    private static final class BankFeed implements FeedHandler<String> {
-        private final MemoryFeed<String> payments = MemoryFeed.of();
-
-        @Override
-        public FeedSource source() {
-            return payments;
-        }
-
-        @Override
-        public void configure(FeedOptions.Builder options) {
-            options.pollInterval(Duration.ofHours(1));
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext context) {}
-    }
-
     private static Playwright playwright;
     private static Browser browser;
 
-    private final BankFeed bank = new BankFeed();
-    private final VardeFeeds feeds = VardeFeeds.builder().handler(bank).build();
-
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(feeds).handler(new ChargeHandler()).handler(new ShipHandler()));
+        .configure(b -> b.handler(new ChargeHandler()).handler(new ShipHandler()));
 
     private VardeUiServer server;
 
@@ -129,7 +101,7 @@ class DashboardBrowserTest {
         playwright.close();
     }
 
-    /** Something for every page: a dead letter, a queue that anna has paused, a batch, a feed and a schedule. */
+    /** Something for every page: a dead letter, a queue that anna has paused, a batch and a schedule. */
     @BeforeEach
     void startServer() throws Exception {
         ext.varde().push(ChargeHandler.class, "card-1", SECRET);
@@ -137,10 +109,6 @@ class DashboardBrowserTest {
         ext.varde().push(ShipHandler.class, "order-1", SECRET);
         long batch = ext.varde().batches().create("import-1").open();
         ext.varde().push(TaskDraft.of(ShipHandler.class, "order-2", SECRET).toBuilder().batch(batch).build());
-        bank.payments.append(SECRET);
-        try (var _ = ext.tester().claimOnly("feed.bank")) {
-            ext.tester().awaitIdle();
-        }
         try (VardeScheduler scheduler =
                  new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO)) {
             scheduler.register(RecurringSchedule.fixedRate("nightly-report", ShipHandler.class, "report", SECRET, Duration.ofDays(1)));
@@ -150,7 +118,7 @@ class DashboardBrowserTest {
             st.execute("UPDATE " + ext.varde().schema() + ".run_queue SET run_at = run_at - interval '5 minutes'");
         }
 
-        server = VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).feeds(feeds).users(request ->
+        server = VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).users(request ->
             switch (request.getRequestHeaders().getFirst("X-Forwarded-User")) {
                 case "kari" -> UiUser.operator("kari");
                 case "bob" -> UiUser.viewer("bob");
@@ -206,9 +174,6 @@ class DashboardBrowserTest {
             kari.open("Overview", "the card was refused").main().getByText("the card was refused").click();
             assertThat(kari.dialog()).containsText(SECRET);
             kari.closeDialog();
-            kari.open("Feeds", "1 partition(s)").button("Peek entries").click();
-            kari.button("Beginning").click();
-            assertThat(kari.dialog()).containsText(SECRET);
 
             assertThat(kari.complaints).isEmpty();
             assertThat(kari.calls).allMatch(call -> call.status() == 200);
@@ -299,8 +264,6 @@ class DashboardBrowserTest {
             assertThat(kari.page.getByText("Ran schedule nightly-report")).isVisible();
             kari.button("nightly-report", "Pause").click();
             assertThat(kari.button("nightly-report", "Resume")).isVisible();
-            kari.open("Feeds", "1 partition(s)").button("Pause").click();
-            assertThat(kari.button("Resume")).isVisible();
 
             kari.open("Topics", "ship").button("Who did what").click();
             assertThat(kari.dialog()).containsText("the ERP is down");
@@ -308,7 +271,7 @@ class DashboardBrowserTest {
             changes = changes(kari);
             assertThat(kari.complaints).isEmpty();
         }
-        assertThat(changes).hasSize(9).allMatch(call -> call.status() == 200);
+        assertThat(changes).hasSize(8).allMatch(call -> call.status() == 200);
 
         String before = database();
         try (Visitor bob = bob()) {

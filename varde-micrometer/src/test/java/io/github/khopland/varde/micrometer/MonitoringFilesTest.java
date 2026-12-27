@@ -17,15 +17,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.feed.FeedContext;
-import io.github.khopland.varde.feed.FeedHandler;
-import io.github.khopland.varde.feed.FeedObserver;
-import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.feed.source.CursorCodec;
-import io.github.khopland.varde.feed.source.CursorSource;
-import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.feed.source.Lag;
-import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
@@ -64,46 +55,12 @@ class MonitoringFilesTest {
         }
     }
 
-    @VardeName("numbers")
-    static final class NumbersFeed implements FeedHandler<String> {
-        @Override
-        public FeedSource source() {
-            return new NumbersSource();
-        }
-
-        @Override
-        public void onEntry(String entry, FeedContext context) {}
-    }
-
-    private static final class NumbersSource implements CursorSource<String, Long>, Lag<Long> {
-        @Override
-        public CursorCodec<Long> cursors() {
-            return CursorCodec.number();
-        }
-
-        @Override
-        public Long beginning(String partition) {
-            return 0L;
-        }
-
-        @Override
-        public Page<String, Long> read(String partition, Long cursor, int max) {
-            return Page.empty(cursor);
-        }
-
-        @Override
-        public long behind(String partition, Long cursor) {
-            return 7;
-        }
-    }
-
     private final PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
     private final MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);
-    private final VardeFeeds feeds = VardeFeeds.builder().autoStart(false).handler(new NumbersFeed()).build();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(feeds).handler(new MailHandler()).observer(observer));
+        .configure(b -> b.handler(new MailHandler()).observer(observer));
 
     private String scraped = "";
 
@@ -113,10 +70,6 @@ class MonitoringFilesTest {
         ext.tester().drain(MailHandler.class);
         observer.onHeartbeat(false, Duration.ofMillis(1));
 
-        MicrometerFeedObserver feedObserver = new MicrometerFeedObserver(registry);
-        for (FeedObserver.PollOutcome outcome : FeedObserver.PollOutcome.values()) {
-            feedObserver.onPollCompleted(new FeedObserver.Poll("numbers", "0", false, outcome, 1, 1, 1, 1, 1));
-        }
         MicrometerSchedulerObserver schedulerObserver = new MicrometerSchedulerObserver(registry);
         schedulerObserver.onFired("nightly", "mail", false, 1);
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
@@ -126,25 +79,21 @@ class MonitoringFilesTest {
             List.of(AdaptiveConcurrency.builder().targetLatency(Duration.ofSeconds(1)).build())).bindTo(registry);
         breaker.forceOpen("mail");
 
-        feeds.start();
-        try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build();
-             VardeFeedMetrics feed = new VardeFeedMetrics(feeds)) {
+        try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build()) {
             queue.bindTo(registry);
-            feed.bindTo(registry);
             queue.refreshNow();
-            feed.refreshNow();
             scraped = registry.scrape();
         }
     }
 
     @Test
     void theGrafanaDashboardOnlyAsksForWhatIsThere() throws IOException {
-        assertKnown("grafana-dashboard.json", 25);
+        assertKnown("grafana-dashboard.json", 22);
     }
 
     @Test
     void theAlertsOnlyAskForWhatIsThere() throws IOException {
-        assertKnown("prometheus-alerts.yml", 8);
+        assertKnown("prometheus-alerts.yml", 6);
     }
 
     @Test

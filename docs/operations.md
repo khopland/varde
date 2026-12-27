@@ -38,7 +38,7 @@ Postgres hides what the sessions of other users do from an ordinary user. If the
 been open, run `GRANT pg_read_all_stats TO <Varde's user>`.
 
 It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,000 tasks in 20 topics, and takes up to
-10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Feeds and schedules have pages of their own.
+10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Schedules have a page of their own.
 
 ### Diagnostic codes
 
@@ -156,7 +156,7 @@ the history has the name given with such a call, or none.
   revived or replayed task goes on under a new id, and both ids tell of it.
 
 A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as reviving dead letters
-automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing or running a schedule is only in the
+automatically. Pausing or running a schedule is only in the
 [dashboard's log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
 30 days). With zero, none are written.
 
@@ -269,10 +269,10 @@ and concurrency.
 With `varde-ui` on the classpath in a Spring Boot web application, the dashboard mounts inside your own server at `/varde`
 (`varde.ui.path`). It auto-enables in `dev` mode when `spring-boot-devtools` is on the classpath — which Spring Boot strips
 from packaged production JARs — and stays off otherwise unless you set `varde.ui.enabled=true`. It shows
-[what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, feeds, schedules, nodes and
+[what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, schedules, nodes and
 indexes, and how far running tasks have come ([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard,
 cancel, run, suspend and resume tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether
-dead letters' payloads still decode, pause topics, feeds and schedules, run a schedule now, cancel batches, set rate limits,
+dead letters' payloads still decode, pause topics and schedules, run a schedule now, cancel batches, set rate limits,
 change the concurrency and delete retired topics.
 
 In `dev` mode (local development, or test environments with `varde.ui.enabled=true` and `varde.ui.mode=dev`), anonymous
@@ -295,8 +295,7 @@ send its request on the standalone server, start the JVM with `-Dsun.net.httpser
 
 **Any other HTTP framework (Ktor, Javalin, Jakarta Servlet, Helidon, Quarkus, etc.):** Build a transport-agnostic `VardeUi`
 with `VardeUi.builder(varde, dataSource).basePath("/varde").build()`, pass requests through your framework's own auth
-middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`. Live feed actions need
-`.feeds(feeds)`, which the Spring starter passes when `varde-feed` is on the classpath.
+middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`.
 
 ### Who may do what
 
@@ -306,7 +305,7 @@ Shiro, Pac4j, custom JWT/session filters, or a reverse proxy) protects `/varde/*
 signed-in person may do:
 
 - `UiUser.operator(name)`: may change things and see payloads.
-- `UiUser.viewer(name)`: read-only, and task and feed payloads and the log lines of failed attempts are hidden
+- `UiUser.viewer(name)`: read-only, and payloads and the log lines of failed attempts are hidden
   (identifiers, headers and errors are still shown, so keep personal data out of those).
 - `null`: API requests are refused with HTTP 403.
 
@@ -351,20 +350,18 @@ the [history](#who-did-what), in the database.
 With the Spring starter:
 
 - `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
-  `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui`, `feeds` and `schedules`
+  `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui` and `schedules`
   sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics), and simple topic actions. Expose
   it like any other.
 - `/actuator/info` includes a zero-DB-query `varde` section (`version`, `schema`, `mode`, `running`, `healthy`,
   registered `topics`, and active `modules`), controlled by `management.info.varde.enabled`.
 - When `varde-ui` is enabled, Varde logs a single clickable `Varde UI available at http://...` line on
   `ApplicationReadyEvent` with the actual bound port.
-- `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
-  `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
-  reset, complete). It has no security of its own, so cover the path
-  with yours. `varde.admin.path` moves both, and `varde.admin.query-timeout` (default `10s`) bounds each of their
+- `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application. It has no security of its own, so
+  cover the path with yours. `varde.admin.path` moves it, and `varde.admin.query-timeout` (default `10s`) bounds each of its
   queries.
-  - Both answer an unknown task or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
-    action that does not apply now, such as feed actions before the feeds start, with `409 Conflict`.
+  - It answers an unknown task with `404 Not Found`, bad input with `400 Bad Request`, and an action that does not apply now
+    with `409 Conflict`.
   - The actions under `/varde/admin/topics/{topic}` that change tasks take either `taskIds` or filters (`identifier`,
     `headers`, `createdAfter`, `createdBefore`, `limit`). With `taskIds` they touch only those, so an empty list changes
     nothing. Without it they touch what matches the filters, at most 100 tasks unless `limit` says otherwise.
@@ -489,15 +486,6 @@ dead-lettered tasks against outcomes in `failureWindow`, once at least `minSampl
 global ceiling across all topics combined, set `Varde.Builder.maxTotalQueueSize(...)` (or
 `varde.health.max-total-queue-size`), which reports `IssueKind.TOTAL_QUEUE_SIZE` under topic `"*"`.
 
-With `varde-feed`, a `vardeFeed` indicator reports failing and paused feeds. Each feed configures how failures affect
-health via `healthOnError`, a `FeedHealthAction` (`DOWN` by default, `DEGRADED` to stay `UP` with `degraded: true`, or
-`IGNORE`) and `healthGracePeriod` to tolerate transient errors before changing status. `degraded` stays `true` while
-another feed is `DOWN`, and each status query is limited to 5 seconds, so a locked or slow database reports `DOWN`
-instead of hanging the health endpoint. The sources get 5 seconds together to tell how far behind they are, and the lags
-of those that don't answer are left out. To also surface paused feeds or
-non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
-`DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
-
 ## Metrics and tracing (`varde-micrometer`)
 
 With Spring, add `varde-micrometer` next to the starter and Micrometer, and these are registered for you. Without Spring:
@@ -516,15 +504,10 @@ queueMetrics.bindTo(registry);
 
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
-`maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
-gauges) works the same way, with the same `builder(...)` settings,
-`refreshNow()`, `lastRefreshDuration()`, `nextRefreshDelay()` and meter-name constants; close it on shutdown too.
-Under Spring the `varde.metrics.queue-*` properties apply to both. Like the queue's oldest-task ages,
-`varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was taken, not the JVM's.
+`maxRefreshInterval` and resets once a refresh succeeds. The ages of the oldest tasks are measured against the database's clock when
+the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.queue-*` properties set all of this.
 
-For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
-to `VardeFeeds.Builder.observer(...)`. For recurring schedules, pass
-`new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
+For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
 `new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters, deadLetterGuards)` to `registry`.
 
 | Meter | Watch it for |
@@ -537,13 +520,11 @@ to `VardeFeeds.Builder.observer(...)`. For recurring schedules, pass
 | `varde.heartbeat.duration` | Heartbeats, tagged `alive=false` when one failed |
 | `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
-| `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
-| `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
 | `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips`, `varde.resilience.adaptive.*` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, topics that a `DeadLetterGuard` paused, and the limits of `AdaptiveConcurrency` |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
-[monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks and feeds that keep
+[monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks that keep
 failing, new dead letters, failing schedules, and nodes that lose the database. Both are for Prometheus.
 Import the first in Grafana, add the second to `rule_files`, and set the limits to what your topics promise. The dashboard
 shows average times. For percentiles, turn histograms on for `varde.queue.wait` and `varde.task.duration`; with Spring that is
@@ -552,13 +533,12 @@ shows average times. For percentiles, turn histograms on for `varde.queue.wait` 
 Every node reports the whole queue, so take the highest value of a gauge over the nodes in queries of your own, and not the sum.
 
 `ObservationVardeObserver` carries a trace from the push to the handler. Its spans are called `push orders` and
-`process orders`, and have the `messaging.*` attributes that OpenTelemetry has for queues. `ObservationFeedObserver` creates a
-`varde.feed.poll` observation per poll.
+`process orders`, and have the `messaging.*` attributes that OpenTelemetry has for queues.
 
 An observer of your own can't disturb what it observes: what it throws is logged at debug level and otherwise ignored.
 
 `Varde.close()` can be followed by `start()`, and so can a Spring context's `stop()`, such as when CRaC takes a checkpoint: the
-node then starts again under a new id, with its feeds, schedules and dashboard.
+node then starts again under a new id, with its schedules and dashboard.
 
 ## Tracing with OpenTelemetry (`varde-opentelemetry`)
 

@@ -378,11 +378,10 @@ class VardeUiTest {
             assertThat(spaRoute.headers().firstValue("Content-Security-Policy")).isPresent()
                 .get().asString().contains("script-src 'self'");
 
-            // Capabilities reflect a core-only schema (no optional feed/schedule tables installed)
+            // Capabilities reflect a core-only schema (no optional schedule table installed)
             HttpResponse<String> caps = get(client, base + "/api/capabilities");
             assertThat(caps.statusCode()).isEqualTo(200);
             assertThat(caps.body())
-                .contains("\"feed\":false")
                 .contains("\"recurring\":false")
                 .contains("\"writable\":true");
 
@@ -424,7 +423,6 @@ class VardeUiTest {
             // Index stats, snapshots, and optional module lists return 200 JSON arrays
             assertThat(get(client, base + "/api/index-stats").statusCode()).isEqualTo(200);
             assertThat(get(client, base + "/api/snapshots").statusCode()).isEqualTo(200);
-            assertThat(get(client, base + "/api/feeds").body()).isEqualTo("[]");
             assertThat(get(client, base + "/api/schedules").body()).isEqualTo("[]");
         }
     }

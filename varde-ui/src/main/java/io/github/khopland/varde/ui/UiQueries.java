@@ -23,8 +23,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Read/admin SQL queries for {@link VardeUiServer} covering core inspection extras (payloads)
- * and optional modules ({@code varde-feed}, {@code varde-recurring}) without requiring
- * compile-time dependencies on those modules.
+ * and {@code varde-recurring}, without requiring a compile-time dependency on that module.
  */
 final class UiQueries {
 
@@ -34,8 +33,7 @@ final class UiQueries {
     private UiQueries() {}
 
     /** What there is to show, and what the user may do. */
-    record Capabilities(boolean feed, boolean recurring, boolean feedAdmin, boolean writable, boolean payloads,
-                        String user) {}
+    record Capabilities(boolean recurring, boolean writable, boolean payloads, String user) {}
 
     record TaskPayload(
         String contentType,
@@ -61,19 +59,13 @@ final class UiQueries {
         Instant updatedAt
     ) {}
 
-    static TasksUiHandler.Tables findTables(DataSource ds, String schema) {
-        String sql = """
-            SELECT
-              to_regclass(? || '.feed') IS NOT NULL AS has_feed,
-              to_regclass(? || '.schedule') IS NOT NULL AS has_recurring
-            """;
+    static boolean hasSchedules(DataSource ds, String schema) {
         try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+             PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(? || '.schedule') IS NOT NULL")) {
             ps.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             ps.setString(1, schema);
-            ps.setString(2, schema);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? new TasksUiHandler.Tables(rs.getBoolean(1), rs.getBoolean(2)) : new TasksUiHandler.Tables(false, false);
+                return rs.next() && rs.getBoolean(1);
             }
         } catch (SQLException e) {
             throw new VardeException("Failed to detect UI capabilities", e);

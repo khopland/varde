@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,7 +14,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.ReproRedactor;
@@ -63,7 +61,7 @@ public final class VardeUi implements AutoCloseable {
     private static final String STATIC_PREFIX = "/io/github/khopland/varde/ui/static";
     private static final Pattern SAFE_BASE_PATH = Pattern.compile("/[a-zA-Z0-9._~/-]+");
 
-    private final List<UiEndpoint> endpoints;
+    private final TasksUiHandler tasks;
     private final String basePath;
     private final Duration requestTimeout;
     private final Semaphore inFlightRequests;
@@ -102,9 +100,8 @@ public final class VardeUi implements AutoCloseable {
     }
 
     private VardeUi(Builder b) {
-        UiEndpoint tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
-            b.feeds != null, b.reproRedactor, b.allowUnredactedRepro);
-        this.endpoints = Stream.of(b.feeds, tasks).filter(Objects::nonNull).toList();
+        this.tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
+            b.reproRedactor, b.allowUnredactedRepro);
         this.basePath = b.basePath;
         this.requestTimeout = b.requestTimeout;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -253,19 +250,14 @@ public final class VardeUi implements AutoCloseable {
         if (!post && !"GET".equals(method)) {
             return UiAnswer.NOT_FOUND;
         }
-        for (UiEndpoint endpoint : endpoints) {
-            UiAnswer answer = post ? change(endpoint, call) : endpoint.get(call);
-            if (answer != null) {
-                return answer;
-            }
-        }
-        return UiAnswer.NOT_FOUND;
+        UiAnswer answer = post ? change(call) : tasks.get(call);
+        return answer == null ? UiAnswer.NOT_FOUND : answer;
     }
 
-    private static @Nullable UiAnswer change(UiEndpoint endpoint, UiCall call) {
+    private @Nullable UiAnswer change(UiCall call) {
         String asked = call.query() == null ? call.path() : call.path() + "?" + call.query();
         try {
-            UiAnswer answer = endpoint.post(call);
+            UiAnswer answer = tasks.post(call);
             if (answer != null) {
                 changes.info("{} did {}: {} {}", call.user().name(), asked, answer.status(), answer.json());
             }
@@ -351,7 +343,6 @@ public final class VardeUi implements AutoCloseable {
     public static final class Builder {
         private final Varde varde;
         private final DataSource dataSource;
-        private @Nullable UiEndpoint feeds;
         private String basePath = "";
         private int maxConcurrentRequests = 8;
         private Duration requestTimeout = Duration.ofSeconds(30);
@@ -398,13 +389,6 @@ public final class VardeUi implements AutoCloseable {
         /** Allows callers with {@link UiUser#seesPayloads()} to request {@code ?redact=none} on {@code /repro} exports. */
         public Builder allowUnredactedRepro(boolean allow) {
             this.allowUnredactedRepro = allow;
-            return this;
-        }
-
-        /** Mounts {@code /api/feeds/*} live feed admin endpoints backed by {@code feeds}. */
-        public Builder feeds(io.github.khopland.varde.feed.VardeFeeds feeds) {
-            Objects.requireNonNull(feeds, "feeds");
-            this.feeds = new FeedsUiHandler(feeds);
             return this;
         }
 

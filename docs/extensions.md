@@ -19,7 +19,7 @@ order matters).
 | `pushInterceptor(topic, options)` | Before a `TaskDraft` is encoded and inserted (producer and child pushes) | Header stamping (tenant, auth), validation, dedup-key normalization |
 | `batchContext(topic, options)` | Once per claimed batch, exposed via `Task.context(Class)` | Per-batch lookup caches, staged outbound calls |
 | `observer()` | Composed into the engine's `VardeObserver` | Post-commit `TaskEvent`s (`Completed`, `DeadLettered`, `LostClaim`), `system_meta` |
-| `onBeforeStart(registrar)` | Before topology freezes in `start()` | Registering internal driver topics (used by `varde-feed`) |
+| `onBeforeStart(registrar)` | Before topology freezes in `start()` | Registering topics of the extension's own |
 | `onStart(context)` / `onClose()` | Startup (before workers claim) and shutdown (after workers drain) | Creating state, background timers, accessing `dataSource()`, `clock()`, `varde()`, `admin()` |
 | `diagnostics()` | On `Varde.health()` | Informational key/value status under `VardeHealth.extensionDiagnostics()` |
 

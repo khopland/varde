@@ -5,13 +5,11 @@ import java.util.List;
 
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.junit.VardeTestClock;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.spring.VardeAutoConfiguration;
 import io.github.khopland.varde.spring.VardeConfigurer;
-import io.github.khopland.varde.spring.VardeFeedAutoConfiguration;
 import io.github.khopland.varde.spring.VardeRecurringAutoConfiguration;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -29,12 +27,10 @@ import org.springframework.core.env.Environment;
 /**
  * Test auto-configuration imported by {@link VardeTest}: a movable {@link VardeTestClock} wired into
  * the auto-configured {@link Varde} (and {@link VardeScheduler}), plus a {@link VardeTester} bean.
- * {@link VardeTester#reset()} also resets the companion modules that are present: feed state and published feed events.
  */
 @AutoConfiguration(after = {
     VardeAutoConfiguration.class,
     VardeRecurringAutoConfiguration.class,
-    VardeFeedAutoConfiguration.class
 })
 @ConditionalOnClass(VardeTester.class)
 @ConditionalOnBean(Varde.class)
@@ -80,7 +76,6 @@ public class VardeTestAutoConfiguration {
             clock::reset
         );
         hooks.forEach(hook -> tester.addResetHook(hook::onReset));
-        hooks.forEach(hook -> tester.addAfterResetHook(hook::afterReset));
         // Created before VardeLifecycle starts the engine, so no worker claims anything unasked
         VardeTest.Processing processing = environment.getProperty(
             VardeTestContextCustomizerFactory.PROCESSING_PROPERTY, VardeTest.Processing.class, VardeTest.Processing.AUTO);
@@ -113,25 +108,6 @@ public class VardeTestAutoConfiguration {
                     VardeScheduler s = scheduler.getIfAvailable();
                     if (s != null && s.isRunning()) {
                         s.resetScheduleState();
-                    }
-                }
-            };
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(VardeFeeds.class)
-    static class FeedTestConfiguration {
-
-        /** After the tasks are wiped, so the first polls it seeds survive the reset. */
-        @Bean
-        VardeTestHook vardeFeedsTestHook(ObjectProvider<VardeFeeds> feeds) {
-            return new VardeTestHook() {
-                @Override
-                public void afterReset() {
-                    VardeFeeds f = feeds.getIfAvailable();
-                    if (f != null && f.isRunning()) {
-                        f.resetForTests();
                     }
                 }
             };

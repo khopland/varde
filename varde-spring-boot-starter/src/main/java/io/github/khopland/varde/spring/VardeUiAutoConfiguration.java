@@ -6,7 +6,6 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -53,7 +52,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * {@code varde.ui.path} (default {@code /varde}) so the application's authentication and authorization stack covers it.
  * In non-web applications (or when {@code varde.ui.standalone=true}), it starts the standalone {@link VardeUiServer}.
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class})
+@AutoConfiguration(after = VardeAutoConfiguration.class)
 @ConditionalOnClass(VardeUi.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @Conditional(VardeUiAutoConfiguration.UiEnabledCondition.class)
@@ -167,8 +166,7 @@ public class VardeUiAutoConfiguration {
             ObjectProvider<DataSource> defaultDataSource,
             VardeProperties properties,
             VardeUiProperties ui,
-            ObjectProvider<ReproRedactor> reproRedactor,
-            ObjectProvider<UiModuleCustomizer> customizers
+            ObjectProvider<ReproRedactor> reproRedactor
         ) {
             DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
             VardeUi.Builder builder = VardeUi.builder(varde, dataSource)
@@ -177,7 +175,6 @@ public class VardeUiAutoConfiguration {
                 .maxConcurrentRequests(ui.getMaxConcurrentRequests())
                 .allowUnredactedRepro(ui.isAllowUnredactedRepro());
             reproRedactor.ifAvailable(builder::reproRedactor);
-            customizers.orderedStream().forEach(customizer -> customizer.customize(builder));
             return builder.build();
         }
 
@@ -290,7 +287,6 @@ public class VardeUiAutoConfiguration {
             VardeProperties properties,
             VardeUiProperties ui,
             ObjectProvider<ReproRedactor> reproRedactor,
-            ObjectProvider<UiModuleCustomizer> customizers,
             ObjectProvider<VardeUiConfigurer> configurers,
             ResourceLoader resourceLoader
         ) {
@@ -306,7 +302,6 @@ public class VardeUiAutoConfiguration {
             if (resolveMode(ui, resourceLoader.getClassLoader()) == VardeUiProperties.Mode.DEV) {
                 builder.users(_ -> UiUser.operator("dev"));
             }
-            customizers.orderedStream().forEach(customizer -> customizer.customize(builder));
             configurers.orderedStream().forEach(configurer -> configurer.configure(builder));
             return builder.build();
         }
@@ -331,34 +326,6 @@ public class VardeUiAutoConfiguration {
                 String host = normalizeHost(ui.getHost());
                 String modeLabel = resolveMode(ui, resourceLoader.getClassLoader()).name().toLowerCase(java.util.Locale.ROOT);
                 log.info("Varde UI (standalone) available at http://{}:{} (mode={})", host, port, modeLabel);
-            };
-        }
-    }
-
-    /** Adjusts the dashboard builder before it is built; used to keep optional modules optional. */
-    interface UiModuleCustomizer {
-        default void customize(VardeUi.Builder builder) {}
-
-        default void customize(VardeUiServer.Builder builder) {}
-    }
-
-    /** Mounts the live feed admin actions when {@code varde-feed} is present; without it the class is never loaded. */
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(VardeFeeds.class)
-    static class FeedsUiConfiguration {
-
-        @Bean
-        UiModuleCustomizer vardeUiFeedsCustomizer(ObjectProvider<VardeFeeds> feeds) {
-            return new UiModuleCustomizer() {
-                @Override
-                public void customize(VardeUi.Builder builder) {
-                    feeds.ifAvailable(builder::feeds);
-                }
-
-                @Override
-                public void customize(VardeUiServer.Builder builder) {
-                    feeds.ifAvailable(builder::feeds);
-                }
             };
         }
     }

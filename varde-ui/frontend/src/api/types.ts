@@ -3,8 +3,6 @@ export type TaskState = 'READY' | 'RUNNING' | 'RETRY' | 'SUSPENDED' | 'FAILED' |
 export type BulkAction = 'retry' | 'cancel' | 'delete' | 'suspend' | 'resume';
 
 export interface Capabilities {
-  feeds: boolean;
-  feedAdmin?: boolean;
   schedules: boolean;
   canMutate: boolean;
   /** Whether payloads are shown to this user. */
@@ -261,65 +259,6 @@ export interface ReproExport {
   redactionProfile: string;
   redactedPaths: string[];
   bundleJson: string;
-}
-
-export interface FeedSummary {
-  name: string;
-  paused: boolean;
-  partitionCount: number;
-  activeLeases: number;
-  errorCount: number;
-  totalProcessed: number;
-  lastUpdatedAt: string | null;
-}
-
-export interface FeedPartition {
-  feedName: string;
-  partitionKey: string;
-  cursor: string;
-  paused: boolean;
-  consecutiveErrors: number;
-  lastError: string | null;
-  nextPollAt: string | null;
-  itemsProcessed: number;
-  updatedAt: string | null;
-}
-
-export interface FeedReplay {
-  id: string;
-  feedName: string;
-  partitionKey: string;
-  fromCursor: string;
-  toCursor: string | null;
-  state: string;
-  itemsReplayed: number;
-  createdAt: string;
-  completedAt: string | null;
-}
-
-export interface FeedPeekPage {
-  feed: string;
-  partition: string;
-  cursor: string;
-  entries: unknown[];
-  nextCursor: string;
-  more: boolean;
-}
-
-export interface FeedHistoryEntry {
-  id: number;
-  feedName: string;
-  partitionKey: string;
-  cursor: string;
-  recordedAt: string;
-}
-
-export interface FeedDetail {
-  name: string;
-  paused: boolean;
-  partitions: FeedPartition[];
-  replays: FeedReplay[];
-  history: FeedHistoryEntry[];
 }
 
 export interface ScheduleSummary {

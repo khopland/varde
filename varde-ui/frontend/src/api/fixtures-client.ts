@@ -80,37 +80,6 @@ export const fixturesClient: ApiClient = {
     return { affected: fixtures.previewFixtureBulk(action, params).count };
   },
 
-  feeds: async () => fixtures.getFixtureFeeds(),
-  feedDetail: async (name) => found(fixtures.getFixtureFeedDetail(name), 'feed'),
-  pauseFeed: async (name) => {
-    fixtures.mutateFixtureFeedPause(name, true);
-    return { ok: true };
-  },
-  resumeFeed: async (name) => {
-    fixtures.mutateFixtureFeedPause(name, false);
-    return { ok: true };
-  },
-  pauseFeedPartition: async (name, partition) => {
-    fixtures.mutateFixtureFeedPartitionPause(name, partition, true);
-    return { ok: true };
-  },
-  resumeFeedPartition: async (name, partition) => {
-    fixtures.mutateFixtureFeedPartitionPause(name, partition, false);
-    return { ok: true };
-  },
-  pollFeedNow: async () => ({ triggered: true }),
-  resetFeed: async () => ({ reset: true }),
-  completeFeed: async () => ({ completed: true }),
-  skipFailingFeed: async (_name, count = 1) => ({ skipped: count }),
-  clearFeedDedup: async () => ({ cleared: 0 }),
-  seekFeedPartition: async (name, partition, target) => {
-    fixtures.mutateFixtureFeedSeek(name, partition, target);
-    return { sought: true };
-  },
-  startFeedReplay: async (name, params) => ({ replayId: fixtures.mutateFixtureFeedReplayStart(name, params) }),
-  cancelFeedReplay: async (name, replayId) => ({ cancelled: fixtures.mutateFixtureFeedReplayCancel(name, replayId) }),
-  peekFeedPartition: async (name, partition, params = {}) => fixtures.getFixtureFeedPeek(name, partition, params),
-
   schedules: async () => fixtures.getFixtureSchedules(),
   pauseSchedule: async (name) => {
     fixtures.mutateFixtureSchedulePause(name, true);

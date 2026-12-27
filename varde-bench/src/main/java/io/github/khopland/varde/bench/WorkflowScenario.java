@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,6 +22,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.TypeRef;
@@ -247,8 +247,8 @@ final class WorkflowScenario {
         return movedAt;
     }
 
-    private static List<String> items(Workflow.Run<Integer> run) {
-        return IntStream.range(0, run.input() == null ? 0 : run.input()).mapToObj(i -> "item-" + i).toList();
+    private static List<String> items(int count) {
+        return IntStream.range(0, count).mapToObj(i -> "item-" + i).toList();
     }
 
     /** About 2 kB of JSON, with ids that compress badly. */
@@ -259,66 +259,56 @@ final class WorkflowScenario {
 
     private static WorkflowHandler<?, ?>[] handlers() {
         return new WorkflowHandler<?, ?>[] {
-            Workflow.forSpec(Single.class)
-                .step("one", String.class, (run, _) -> "done")
-                .returns(String.class),
-            Workflow.forSpec(Steps.class)
-                .step("a", String.class, (run, _) -> "a")
-                .step("b", String.class, (run, _) -> "b")
-                .step("c", String.class, (run, _) -> "c")
-                .step("d", String.class, (run, _) -> "d")
-                .step("e", String.class, (run, _) -> "e")
-                .returns(String.class),
-            Workflow.forSpec(Documents.class)
-                .apply(b -> IntStream.range(0, 10).forEach(i ->
-                    b.step("s" + i, Workflow.Key.of("s" + i, Invoice.class), (run, _) -> invoice(run.idempotencyKey()))))
-                .returns((run, _) -> "done"),
-            Workflow.forSpec(OrderFlow.class)
-                .publish(new Stage("RESERVING"))
-                .stepBatch("reserve", String.class, (runs, _) -> {
-                    Map<UUID, String> out = new HashMap<>();
-                    for (Workflow.Run<Order> run : runs) {
-                        out.put(run.id(), "res-" + run.businessKey());
-                    }
-                    return out;
-                })
-                .step("charge", String.class, (run, _) -> "charge-" + run.businessKey())
-                .sameKey("ship", Shipping.class, (run, _) -> run.businessKey())
-                .transactBatchVoid("mark-paid", (conn, runs, _) -> {
+            Workflow.forSpec(Single.class).method((_, flow) -> flow.step("one", () -> "done")),
+            Workflow.forSpec(Steps.class).method((_, flow) -> {
+                flow.step("a", () -> "a");
+                flow.step("b", () -> "b");
+                flow.step("c", () -> "c");
+                flow.step("d", () -> "d");
+                return flow.step("e", () -> "e");
+            }),
+            Workflow.forSpec(Documents.class).method((_, flow) -> {
+                for (int i = 0; i < 10; i++) {
+                    flow.step("s" + i, () -> invoice(flow.idempotencyKey()));
+                }
+                return "done";
+            }),
+            Workflow.forSpec(OrderFlow.class).method((order, flow) -> {
+                flow.publish(new Stage("RESERVING"));
+                flow.step("reserve", () -> "res-" + order.id());
+                String charge = flow.step("charge", () -> "charge-" + order.id());
+                flow.push("ship", TaskDraft.of(Shipping.class, order.id(), order.id()));
+                flow.transactVoid("mark-paid", conn -> {
                     try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO public.bench_paid (order_id, cents) SELECT * FROM unnest(?::text[], ?::int[])")) {
-                        ps.setArray(1, conn.createArrayOf("text",
-                            runs.stream().map(Workflow.Run::businessKey).toArray()));
-                        ps.setArray(2, conn.createArrayOf("int",
-                            runs.stream().map(run -> run.input() == null ? 0 : run.input().cents()).toArray()));
+                        "INSERT INTO public.bench_paid (order_id, cents) VALUES (?, ?)")) {
+                        ps.setString(1, order.id());
+                        ps.setInt(2, order.cents());
                         ps.executeUpdate();
                     }
-                })
-                .publish(new Stage("DONE"))
-                .returns(String.class),
-            Workflow.forSpec(Signalled.class)
-                .step("ask", String.class, (run, _) -> "asked")
-                .await("approval", Approval.class)
-                .returns((run, ctx) -> String.valueOf(ctx.require(run, Approval.class).ok())),
-            Workflow.forSpec(Sleeper.class)
-                .step("before", String.class, (run, _) -> "before")
-                .sleep("nap", Duration.ofMillis(300))
-                .step("after", String.class, (run, _) -> "after")
-                .returns(String.class),
-            Workflow.forSpec(Parent.class)
-                .child("call", Child.class, LATER, (run, _) -> run.input())
-                .returns(String.class),
-            Workflow.forSpec(Child.class)
-                .step("work", String.class, (run, _) -> "worked")
-                .returns(String.class),
-            Workflow.forSpec(Gatherer.class)
-                .forEachParallel("all", (run, _) -> items(run), String.class, b -> b.child("call", Child.class, LATER,
-                    (run, ctx) -> ctx.require(run, String.class)))
-                .returns((run, _) -> "done"),
-            Workflow.forSpec(Fanout.class)
-                .forEachParallel("items", (run, _) -> items(run), String.class,
-                    b -> b.step("work", Workflow.Key.of("out", String.class), (run, ctx) -> ctx.require(run, String.class)))
-                .returns((run, _) -> "done")
+                });
+                flow.publish(new Stage("DONE"));
+                return charge;
+            }),
+            Workflow.forSpec(Signalled.class).method((_, flow) -> {
+                flow.step("ask", () -> "asked");
+                return String.valueOf(flow.await("approval", Approval.class).ok());
+            }),
+            Workflow.forSpec(Sleeper.class).method((_, flow) -> {
+                flow.step("before", () -> "before");
+                flow.sleep("nap", Duration.ofMillis(300));
+                return flow.step("after", () -> "after");
+            }),
+            Workflow.forSpec(Parent.class).method((input, flow) -> flow.startChild("call", Child.class, LATER, input).join()),
+            Workflow.forSpec(Child.class).method((_, flow) -> flow.step("work", () -> "worked")),
+            Workflow.forSpec(Gatherer.class).method((count, flow) -> {
+                flow.forEachParallel("all", items(count), (branch, item) ->
+                    branch.startChild("call", Child.class, LATER, item).join());
+                return "done";
+            }),
+            Workflow.forSpec(Fanout.class).method((count, flow) -> {
+                flow.forEachParallel("items", items(count), (branch, item) -> branch.step("work", () -> item));
+                return "done";
+            })
         };
     }
 }

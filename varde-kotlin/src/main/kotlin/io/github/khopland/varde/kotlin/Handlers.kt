@@ -79,3 +79,7 @@ public abstract class SuspendTopicHandler<T : Any> : TopicHandler<T> {
 
 /** Runs [block] on this thread, which is the virtual thread of a task, and gives back what it returns or throws. */
 internal fun <R> runSuspending(context: CoroutineContext, block: suspend () -> R): R = runBlocking(context) { block() }
+
+/** [runSuspending] for inline functions, which may only call what is public or published. */
+@PublishedApi
+internal fun <R> runSuspendingStep(context: CoroutineContext, block: suspend () -> R): R = runSuspending(context, block)

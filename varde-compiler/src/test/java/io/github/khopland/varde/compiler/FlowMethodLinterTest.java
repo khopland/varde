@@ -18,7 +18,7 @@ class FlowMethodLinterTest {
             import io.github.khopland.varde.TypeRef;
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Duration;
             import java.time.Instant;
             import java.util.LinkedHashMap;
@@ -26,7 +26,7 @@ class FlowMethodLinterTest {
             import java.util.UUID;
 
             @VardeName("good-workflow")
-            public final class GoodWorkflow implements FlowHandler<String, String> {
+            public final class GoodWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     Instant started = flow.now();
@@ -57,12 +57,12 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Instant;
             import java.util.UUID;
 
             @VardeName("nondet-workflow")
-            public final class NonDetWorkflow implements FlowHandler<String, String> {
+            public final class NonDetWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) throws Exception {
                     Instant now = Instant.now();
@@ -89,12 +89,12 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.util.HashMap;
             import java.util.Map;
 
             @VardeName("hashmap-workflow")
-            public final class HashMapWorkflow implements FlowHandler<String, String> {
+            public final class HashMapWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     HashMap<String, String> map = new HashMap<>();
@@ -120,11 +120,11 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Duration;
 
             @VardeName("flow-in-step")
-            public final class FlowInStepWorkflow implements FlowHandler<String, String> {
+            public final class FlowInStepWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     String bad = flow.idempotencyKey();
@@ -149,11 +149,11 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.util.concurrent.CompletableFuture;
 
             @VardeName("escape-workflow")
-            public final class EscapeWorkflow implements FlowHandler<String, String> {
+            public final class EscapeWorkflow implements WorkflowHandler<String, String> {
                 private Flow leaked;
 
                 @Override
@@ -177,12 +177,12 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Duration;
             import java.util.List;
 
             @VardeName("branch-workflow")
-            public final class BranchWorkflow implements FlowHandler<String, String> {
+            public final class BranchWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     List<String> lines = flow.stepList("lines", String.class, () -> List.of(input));
@@ -211,12 +211,12 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.util.HashSet;
             import java.util.List;
 
             @VardeName("wrong-branches")
-            public final class WrongBranches implements FlowHandler<String, String> {
+            public final class WrongBranches implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     HashSet<String> items = new HashSet<>(List.of(input));
@@ -242,11 +242,11 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.util.List;
 
             @VardeName("generic-step")
-            public final class GenericStepWorkflow implements FlowHandler<String, String> {
+            public final class GenericStepWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     List<String> lines = flow.step("lines", () -> List.of(input));
@@ -266,11 +266,11 @@ class FlowMethodLinterTest {
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Duration;
 
             @VardeName("misc-flow-errors")
-            public final class MiscFlowErrors implements FlowHandler<String, String> {
+            public final class MiscFlowErrors implements WorkflowHandler<String, String> {
                 @Override
                 public String run(String input, Flow flow) {
                     flow.sleep(Duration.ofSeconds(1));
@@ -289,17 +289,40 @@ class FlowMethodLinterTest {
     }
 
     @Test
+    void checksTheLambdaOfAWorkflowWithoutAClass() {
+        var result = compile(new SourceFile("com.acme.Lambdas", """
+            package com.acme;
+
+            import io.github.khopland.varde.workflow.Workflow;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
+            import io.github.khopland.varde.workflow.WorkflowSpec;
+            import java.time.Instant;
+
+            public final class Lambdas {
+                interface Greeting extends WorkflowSpec<String, String> {}
+
+                WorkflowHandler<String, String> greeting() {
+                    return Workflow.forSpec(Greeting.class)
+                        .configure(options -> options.batchSize(10))
+                        .method((input, flow) -> flow.step("greet", () -> "hi") + Instant.now());
+                }
+            }
+            """));
+        assertThat(result.errors()).singleElement().asString().contains("[varde:non-determinism]", "Instant.now()");
+    }
+
+    @Test
     void supportsSuppressWarningsAndSeverityOverrides() {
         var suppressed = compile(new SourceFile("com.acme.SuppressedWorkflow", """
             package com.acme;
 
             import io.github.khopland.varde.VardeName;
             import io.github.khopland.varde.workflow.Flow;
-            import io.github.khopland.varde.workflow.FlowHandler;
+            import io.github.khopland.varde.workflow.WorkflowHandler;
             import java.time.Instant;
 
             @VardeName("suppressed")
-            public final class SuppressedWorkflow implements FlowHandler<String, String> {
+            public final class SuppressedWorkflow implements WorkflowHandler<String, String> {
                 @Override
                 @SuppressWarnings("varde:non-determinism")
                 public String run(String input, Flow flow) {
@@ -316,11 +339,11 @@ class FlowMethodLinterTest {
 
                 import io.github.khopland.varde.VardeName;
                 import io.github.khopland.varde.workflow.Flow;
-                import io.github.khopland.varde.workflow.FlowHandler;
+                import io.github.khopland.varde.workflow.WorkflowHandler;
                 import java.time.Instant;
 
                 @VardeName("disabled")
-                public final class DisabledWorkflow implements FlowHandler<String, String> {
+                public final class DisabledWorkflow implements WorkflowHandler<String, String> {
                     @Override
                     public String run(String input, Flow flow) {
                         return Instant.now().toString();

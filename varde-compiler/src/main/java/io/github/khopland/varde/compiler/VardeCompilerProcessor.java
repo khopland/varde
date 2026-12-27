@@ -2,7 +2,6 @@ package io.github.khopland.varde.compiler;
 
 import com.sun.source.util.Trees;
 
-import io.github.khopland.varde.compiler.ast.BuilderChainAnalyzer;
 import io.github.khopland.varde.compiler.ast.CoreTypeAnalyzer;
 import io.github.khopland.varde.compiler.ast.FlowMethodAnalyzer;
 
@@ -37,7 +36,6 @@ public final class VardeCompilerProcessor extends AbstractProcessor {
     private @Nullable DiscoveredModel model;
     private @Nullable AnnotationValidator annotationValidator;
     private @Nullable FlowMethodAnalyzer flowMethodAnalyzer;
-    private @Nullable BuilderChainAnalyzer builderChainAnalyzer;
     private @Nullable CoreTypeAnalyzer coreTypeAnalyzer;
     private final Set<String> analyzedTypes = new HashSet<>();
 
@@ -60,7 +58,6 @@ public final class VardeCompilerProcessor extends AbstractProcessor {
         this.model = new DiscoveredModel();
         this.annotationValidator = new AnnotationValidator(vardeTypes, diagnostics, model);
         this.flowMethodAnalyzer = new FlowMethodAnalyzer(trees, vardeTypes, diagnostics, model);
-        this.builderChainAnalyzer = new BuilderChainAnalyzer(trees, vardeTypes, diagnostics);
         this.coreTypeAnalyzer = new CoreTypeAnalyzer(trees, vardeTypes, diagnostics);
     }
 
@@ -68,7 +65,7 @@ public final class VardeCompilerProcessor extends AbstractProcessor {
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if (vardeTypes == null || diagnostics == null || model == null
             || annotationValidator == null || flowMethodAnalyzer == null
-            || builderChainAnalyzer == null || coreTypeAnalyzer == null) {
+            || coreTypeAnalyzer == null) {
             return false;
         }
 
@@ -85,7 +82,6 @@ public final class VardeCompilerProcessor extends AbstractProcessor {
                     }
                     annotationValidator.validateType(typeElement);
                     flowMethodAnalyzer.analyzeType(typeElement);
-                    builderChainAnalyzer.analyzeType(typeElement);
                     coreTypeAnalyzer.analyzeType(typeElement);
                 }
             }

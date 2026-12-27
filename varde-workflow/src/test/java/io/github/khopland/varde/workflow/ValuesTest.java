@@ -85,7 +85,7 @@ final class ValuesTest {
             assertThatThrownBy(() -> JSON.encode("Step 'load'", value, Object.class))
                 .isInstanceOf(CheckpointException.class)
                 .hasMessageContaining("Step 'load' is a " + value.getClass().getName())
-                .hasMessageContaining("Workflow.Key.of(");
+                .hasMessageContaining("new TypeRef<");
         }
     }
 

@@ -4,7 +4,7 @@ import io.github.khopland.varde.Diagnostic;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
- * The method of a {@link Flow} makes other calls than the run has recorded. The message says which, and on which lines. The
+ * The method of a workflow makes other calls than the run has recorded. The message says which, and on which lines. The
  * run is {@link RunStatus#STUCK} until someone revives it.
  */
 @Experimental

@@ -4,7 +4,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowAdmin;
 import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.workflow.KeyUniqueness;
@@ -46,10 +46,9 @@ class VardeTestWorkflowResetTest {
         }
 
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps
-                .doStep("count", (_, _) -> RUNS.incrementAndGet())
-                .returns((run, _) -> "done " + run.input());
+        public String run(String input, Flow flow) {
+            flow.step("count", RUNS::incrementAndGet);
+            return "done " + input;
         }
     }
 

@@ -3,14 +3,8 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.workflow.Activation.Halt;
 import io.github.khopland.varde.workflow.Journal.Entry;
-import io.github.khopland.varde.workflow.Node.Await;
-import io.github.khopland.varde.workflow.Node.Body;
-import io.github.khopland.varde.workflow.Node.Call;
-import io.github.khopland.varde.workflow.Node.Child;
-import io.github.khopland.varde.workflow.Node.Expected;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.lang.StackWalker.StackFrame;
 import java.sql.Connection;
@@ -32,16 +26,16 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Follows a method, or one of its branches, through what the run has recorded and on from there. Each call of the method
  * must be the one that the run recorded at the same place; what the journal has beyond them, the method must get to.
  */
-final class Strand<I> implements Flow {
+final class Strand implements Flow {
 
     /** How a method or branch ended. */
     sealed interface Outcome<T extends @Nullable Object> {}
@@ -65,7 +59,7 @@ final class Strand<I> implements Flow {
     private static final TypeRef<Object> UNTYPED = TypeRef.of(Object.class);
     private static final StackWalker STACK = StackWalker.getInstance();
 
-    private final Activation<I, ?> activation;
+    private final Activation<?, ?> activation;
     /** What comes before the names of its steps. */
     private final String prefix;
     private final Scope scope;
@@ -85,7 +79,7 @@ final class Strand<I> implements Flow {
     private @Nullable String source;
     private @Nullable EventKind kind;
 
-    Strand(Activation<I, ?> activation, String prefix, Scope scope, Instant start) {
+    Strand(Activation<?, ?> activation, String prefix, Scope scope, Instant start) {
         this.activation = activation;
         this.prefix = prefix;
         this.scope = scope;
@@ -217,8 +211,7 @@ final class Strand<I> implements Flow {
     }
 
     private String numbered(String name) {
-        Checks.that(Node.checkedName(name).indexOf('#') < 0, "Step name '" + name + "' must not contain '#'");
-        int count = names.merge(name, 1, Integer::sum);
+        int count = names.merge(Step.checkedName(name), 1, Integer::sum);
         return prefix + name + (count == 1 ? "" : "#" + count);
     }
 
@@ -360,14 +353,9 @@ final class Strand<I> implements Flow {
     private <T extends @Nullable Object> T perform(
         String name, StepOptions options, @Nullable TypeRef<?> type, boolean sql, StepCode<T> code
     ) {
-        Workflow.Key<?> output = type == null ? null : Workflow.Key.of(type);
-        return call(name, sql ? EventKind.TRANSACT : EventKind.STEP, (at, line) -> {
-            Call<I> body = new Call<>((conn, _, _) -> checked(at, type, code.run(conn)), false, sql, false);
-            Node<I> node = node(name, sql ? "TRANSACT" : "STEP", body, output, line);
-            node.retry = options.retry();
-            node.timeout = options.timeout();
-            return result(at, node, own -> activation.call(node, body, at, own));
-        });
+        EventKind what = sql ? EventKind.TRANSACT : EventKind.STEP;
+        return call(name, what, (at, line) -> result(at, type, activation.step(
+            new Step(at, what, type, options, line, (conn, _) -> checked(at, type, code.run(conn))), scope)));
     }
 
     /** Refuses a result that could not be read back, before anything of the step is recorded. */
@@ -393,28 +381,20 @@ final class Strand<I> implements Flow {
         return value;
     }
 
-    private static <I> Node<I> node(
-        String name, String kind, Body<I> body, Workflow.@Nullable Key<?> output, String source
-    ) {
-        Node<I> node = new Node<>(name, kind, body, output, List.of());
-        node.source = source;
-        return node;
-    }
-
-    /** Lets the activation do a call, and returns what that gives. The method can't go on if there is nothing yet. */
+    /** What a call gives. The method can't go on if there is nothing yet, which {@code given} is null for. */
     @SuppressWarnings({"unchecked", "NullAway", "TypeParameterUnusedInFormals"}) // null if the code of the step returned null
-    private <T extends @Nullable Object> T result(String at, Node<I> node, Function<Scope, Boolean> call) {
-        Scope own = new Scope(scope);
-        if (!call.apply(own)) {
+    private <T extends @Nullable Object> T result(
+        String at, @Nullable TypeRef<?> type, @Nullable Supplier<@Nullable Object> given
+    ) {
+        if (given == null) {
             throw activation.waiting(at);
         }
-        Workflow.Key<?> output = node.output;
-        if (output == null) {
+        if (type == null) {
             return (T) null;
         }
         Entry entry = activation.row.journal().get(at);
         Stored value = entry == null ? null : entry.value();
-        if (value != null && UNTYPED.equals(output.type()) && value.type() == null && value.bytes().length > 0) {
+        if (value != null && UNTYPED.equals(type) && value.type() == null && value.bytes().length > 0) {
             throw new CheckpointException(Diagnostic.error("VRD-E603",
                     "step '" + at + "' was recorded with a TypeRef and cannot be read without it")
                 .location(Diagnostic.Location.Kind.SOURCE, source != null ? source : line(), workflowContext())
@@ -425,12 +405,12 @@ final class Strand<I> implements Flow {
                 .build());
         }
         try {
-            return (T) own.get(output);
+            return (T) given.get();
         } catch (CheckpointException e) {
             throw e;
         } catch (RuntimeException e) {
             throw new CheckpointException(Diagnostic.error("VRD-E603",
-                    "cannot decode recorded output of step '" + at + "' as " + output.type().type().getTypeName())
+                    "cannot decode recorded output of step '" + at + "' as " + type.type().getTypeName())
                 .location(Diagnostic.Location.Kind.SOURCE, source != null ? source : line(), workflowContext())
                 .summary(e.getMessage())
                 .fix("Ensure the return type of step '" + at + "' is compatible with the value recorded in the journal")
@@ -453,32 +433,29 @@ final class Strand<I> implements Flow {
                 .doc("docs/workflows.md#workflows-as-plain-methods")
                 .build());
         }
-        activation.undoable(new Node.Undo<>(name, (_, _) -> undo.run()), step, scope);
+        activation.undoable(name, undo, step, scope);
         kind = null; // it has one now
     }
 
     @Override
     public void push(String name, TaskDraft<?> draft) {
         Objects.requireNonNull(draft, "draft");
-        record(name, "PUSH", EventKind.PUSH, visit -> visit.push(draft));
+        record(name, EventKind.PUSH, attempt -> attempt.pushes.add(draft));
     }
 
     @Override
     public void publish(Object state) {
         Objects.requireNonNull(state, "state");
-        record("publish", "PUBLISH", EventKind.STATE, visit -> visit.publish(state.getClass(), state));
+        record("publish", EventKind.STATE, _ -> activation.publish(state));
     }
 
     /** Records something that is done when it is recorded, so nothing need be saved before it. */
-    private void record(String name, String nodeKind, EventKind event, Consumer<Visit<?>> code) {
-        this.<@Nullable Object>call(name, event, (at, line) -> {
-            Call<I> body = new Call<>((_, runs, _) -> {
-                code.accept(Visit.of(runs.getFirst()));
+    private void record(String name, EventKind what, Consumer<Step.Attempt> code) {
+        this.<@Nullable Object>call(name, what, (at, line) -> result(at, null, activation.step(
+            new Step(at, what, null, StepOptions.defaults(), line, (_, attempt) -> {
+                code.accept(attempt);
                 return null;
-            }, false, false, true);
-            Node<I> node = node(name, nodeKind, body, null, line);
-            return result(at, node, own -> activation.call(node, body, at, own));
-        });
+            }), scope)));
     }
 
     // ---- waiting ----
@@ -486,52 +463,53 @@ final class Strand<I> implements Flow {
     @Override
     public void sleep(String name, Duration duration) {
         Checks.notNegative(duration, "duration");
-        sleep(name, (run, _) -> run.now().plus(duration));
+        this.<@Nullable Object>await(name, EventKind.TIMER, List.of(), now -> now.plus(duration), null);
     }
 
     @Override
     public void sleepUntil(String name, Instant time) {
         Objects.requireNonNull(time, "time");
-        sleep(name, (_, _) -> time);
-    }
-
-    private void sleep(String name, Workflow.RunStep<I, Instant> end) {
-        this.<@Nullable Object>await(name, "SLEEP", EventKind.TIMER, new Await<>(List.of(), end), Void.class);
+        this.<@Nullable Object>await(name, EventKind.TIMER, List.of(), _ -> time, null);
     }
 
     @Override
     public <S> S await(String name, Class<S> signalType) {
-        return await(name, "AWAIT_SIGNAL", EventKind.SIGNAL, new Await<>(List.of(signal(signalType)), null), signalType);
+        return await(name, EventKind.SIGNAL, List.of(new Wait.Signal<>(signalType, null)), null, signalType);
     }
 
     @Override
     public <S> S await(String name, Class<S> signalType, Duration timeout) {
         Checks.notNegative(timeout, "timeout");
-        return await(name, "AWAIT_SIGNAL", EventKind.SIGNAL,
-            new Await<>(List.of(signal(signalType)), (run, _) -> run.now().plus(timeout)), signalType);
-    }
-
-    private static <I> Expected<I> signal(Class<?> type) {
-        return new Expected<>(SpecResolver.resolveName(type), type, (_, _) -> true);
+        return await(name, EventKind.SIGNAL, List.of(new Wait.Signal<>(signalType, null)), now -> now.plus(timeout), signalType);
     }
 
     @Override
     public WaitResult awaitAny(String name, Wait... waits) {
-        return await(name, "AWAIT_ANY", EventKind.WAIT_ANY, Await.any(waits), WaitResult.class);
+        Checks.that(waits.length > 0, "awaitAny requires at least one Wait");
+        List<Wait.Signal<?>> signals = new ArrayList<>();
+        List<UnaryOperator<Instant>> ends = new ArrayList<>();
+        for (Wait wait : waits) {
+            switch (wait) {
+                case Wait.Signal<?> signal -> signals.add(signal);
+                case Wait.Timer(UnaryOperator<Instant> end) -> ends.add(end);
+            }
+        }
+        return await(name, EventKind.WAIT_ANY, signals, ends.isEmpty() ? null
+            : now -> ends.stream().map(end -> end.apply(now)).min(Instant::compareTo).orElseThrow(), WaitResult.class);
     }
 
+    /** {@code type} is null for a wait that gives nothing. */
     @SuppressWarnings("TypeParameterUnusedInFormals")
     private <T extends @Nullable Object> T await(
-        String name, String nodeKind, EventKind event, Await<I> await, Class<?> type
+        String name, EventKind what, List<Wait.Signal<?>> signals, @Nullable UnaryOperator<Instant> deadline, @Nullable Class<?> type
     ) {
-        return call(name, event, (at, line) -> {
-            Node<I> node = node(name, nodeKind, await, event == EventKind.TIMER ? null : Workflow.Key.of(type), line);
-            await.signals().forEach(expected -> activation.expect(expected.signal(), expected.type()));
-            T result = result(at, node, own -> activation.await(node, await, at, own));
+        return call(name, what, (at, line) -> {
+            signals.forEach(signal -> activation.expect(signal.signalName(), signal.signalType()));
+            T result = result(at, type == null ? null : TypeRef.of(type), activation.await(at, what, signals, deadline, line, scope));
             Entry entry = activation.row.journal().get(at);
-            if (event == EventKind.SIGNAL && entry != null && entry.status() == StepStatus.TIMED_OUT) {
+            if (what == EventKind.SIGNAL && entry != null && entry.status() == StepStatus.TIMED_OUT) {
                 passed(entry.at());
-                throw new AwaitTimeoutException(at, await.signals().getFirst().signal(), entry.deadline());
+                throw new AwaitTimeoutException(at, signals.getFirst().signalName(), entry.deadline());
             }
             return result;
         });
@@ -541,10 +519,10 @@ final class Strand<I> implements Flow {
 
     private final class BranchFork<T extends @Nullable Object> implements Fork<T> {
         final CompletableFuture<Outcome<T>> outcome = new CompletableFuture<>();
-        private final Strand<I> strand;
+        private final Strand strand;
         boolean joined;
 
-        BranchFork(Strand<I> strand) {
+        BranchFork(Strand strand) {
             this.strand = strand;
         }
 
@@ -613,7 +591,7 @@ final class Strand<I> implements Flow {
                 entry = new Entry(at, EventKind.PARALLEL, StepStatus.OK, activation.now(), 0, line, null, null);
                 activation.stage(entry);
             }
-            BranchFork<T> fork = new BranchFork<>(new Strand<>(activation, at + "/", new Scope(scope),
+            BranchFork<T> fork = new BranchFork<>(new Strand(activation, at + "/", new Scope(scope),
                 entry.at().truncatedTo(ChronoUnit.MILLIS)));
             forks.add(fork);
             fork.start(branch);
@@ -641,8 +619,8 @@ final class Strand<I> implements Flow {
         activation.stage(entry.with(StepStatus.OK, Stored.text(String.valueOf(number)), entry.ref()));
     }
 
-    private Strand<I> branch(Entry entry, String prefix) {
-        return new Strand<>(activation, prefix, new Scope(scope), entry.at().truncatedTo(ChronoUnit.MILLIS));
+    private Strand branch(Entry entry, String prefix) {
+        return new Strand(activation, prefix, new Scope(scope), entry.at().truncatedTo(ChronoUnit.MILLIS));
     }
 
     @Override
@@ -651,7 +629,7 @@ final class Strand<I> implements Flow {
         Checks.that(all.size() > 1, "A race needs at least two branches");
         return this.<T>call(name, EventKind.PARALLEL, RACE, (at, line) -> {
             Entry entry = opened(at, line, RACE);
-            List<Strand<I>> strands = new ArrayList<>();
+            List<Strand> strands = new ArrayList<>();
             for (int i = 0; i < all.size(); i++) {
                 strands.add(branch(entry, at + "/" + i + "/"));
             }
@@ -677,13 +655,13 @@ final class Strand<I> implements Flow {
 
     /** Runs the branches of a race to where one of them has ended, and records which. */
     private <T extends @Nullable Object> T first(
-        String at, Entry entry, List<Branch<? extends T>> branches, List<Strand<I>> strands
+        String at, Entry entry, List<Branch<? extends T>> branches, List<Strand> strands
     ) {
         AtomicInteger first = new AtomicInteger(-1);
         List<CompletableFuture<Outcome<? extends T>>> running = new ArrayList<>();
         for (int i = 0; i < branches.size(); i++) {
             int number = i;
-            Strand<I> strand = strands.get(i);
+            Strand strand = strands.get(i);
             CompletableFuture<Outcome<? extends T>> outcome = new CompletableFuture<>();
             running.add(outcome);
             activation.beside(() -> {
@@ -759,7 +737,7 @@ final class Strand<I> implements Flow {
             Entry entry = opened(at, line, branches);
             boolean done = entry.isDone();
             Loop<T> loop = new Loop<>(done ? Integer.parseInt(entry.text()) : all.size(), atOnce, !done, i -> {
-                Strand<I> strand = branch(entry, at + "[" + i + "]/");
+                Strand strand = branch(entry, at + "[" + i + "]/");
                 Outcome<? extends T> outcome = strand.follow(flow -> code.run(flow, all.get(i)));
                 return new Ended<>(strand, outcome);
             });
@@ -863,15 +841,13 @@ final class Strand<I> implements Flow {
     ) {
         WorkflowDescriptor<CI, CO> descriptor = WorkflowDescriptor.resolve(workflow);
         return call(name, EventKind.CHILD_START, (at, line) -> {
-            Child<I> child = new Child<>(descriptor, (_, _) -> input, options, false);
-            Node<I> node = node(name, "START_CHILD", child, Workflow.Key.of(descriptor.outputType()), line);
-            if (!activation.child(node, child, at, scope)) {
+            if (!activation.start(at, descriptor, options, input, line, scope)) {
                 throw activation.waiting(at);
             }
             return new ChildFork<>(() -> {
                 enter();
                 return inside(() -> {
-                    CO result = result(at, node, own -> activation.join(node, at, at, own));
+                    CO result = result(at, descriptor.outputType(), activation.join(at, descriptor.outputType()));
                     passed(activation.childEnd(at));
                     return result;
                 });
@@ -912,7 +888,7 @@ final class Strand<I> implements Flow {
                 throw changed(recorded.get(next), "now continues as new", line);
             }
             throw activation.looking() ? activation.waiting(prefix + "continueAsNew")
-                : activation.decided(scope, WorkflowDecision.continueAsNew(nextInput));
+                : activation.startOver(scope, nextInput);
         });
     }
 

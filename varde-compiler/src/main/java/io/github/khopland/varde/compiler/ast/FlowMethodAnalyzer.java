@@ -46,7 +46,7 @@ import javax.lang.model.type.TypeMirror;
 import org.jspecify.annotations.Nullable;
 
 /**
- * AST analyzer for plain-method workflows ({@code @VardeWorkflow}, {@code FlowHandler#run}, and
+ * AST analyzer for workflows ({@code @VardeWorkflow}, {@code WorkflowHandler#run}, and
  * {@code Workflow.Builder#method} lambdas).
  */
 public final class FlowMethodAnalyzer {
@@ -113,8 +113,8 @@ public final class FlowMethodAnalyzer {
         if (method.getSimpleName().contentEquals("run")
             && method.getParameters().size() == 2
             && vardeTypes.isSameType(method.getParameters().get(1).asType(), VardeTypes.FLOW)
-            && vardeTypes.isSubtype(owner, VardeTypes.FLOW_HANDLER)) {
-            WorkflowTarget target = resolveFlowHandlerTarget(owner, method);
+            && vardeTypes.isSubtype(owner, VardeTypes.WORKFLOW_HANDLER)) {
+            WorkflowTarget target = resolveHandlerTarget(owner, method);
             analyzeWorkflowBody(owner, method, target);
         }
     }
@@ -141,7 +141,7 @@ public final class FlowMethodAnalyzer {
         return new WorkflowTarget(findNonFlowParamType(method), null);
     }
 
-    private WorkflowTarget resolveFlowHandlerTarget(TypeElement owner, ExecutableElement method) {
+    private WorkflowTarget resolveHandlerTarget(TypeElement owner, ExecutableElement method) {
         List<TypeMirror> args = vardeTypes.findSuperInterfaceTypeArguments(owner.asType(), VardeTypes.WORKFLOW_SPEC);
         TypeMirror input = (args != null && !args.isEmpty()) ? args.get(0) : findNonFlowParamType(method);
         TypeMirror output = (args != null && args.size() >= 2) ? args.get(1) : vardeTypes.boxed(method.getReturnType());

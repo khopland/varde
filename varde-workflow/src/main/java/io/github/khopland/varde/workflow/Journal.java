@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,7 +38,7 @@ final class Journal {
     private static final String STATES = "/state/";
     /** What a message has as its path that cancels a run. The reason is its value. */
     static final String CANCEL = "/cancel";
-    /** Separates the path of a step from the name of a value that it registered. */
+    /** Before the name of a value that a step registered beside its result, in the path of such an entry. Only 0.3 had those. */
     static final char VALUE = '\n';
     private static final int PLAIN = 1;
     private static final int DEFLATED = 2;
@@ -52,7 +51,7 @@ final class Journal {
     private static final byte[] NONE = {};
     private static final Base64.Encoder ID = Base64.getUrlEncoder().withoutPadding();
 
-    /** Begins the name of what a {@link Flow} records, which says where in the code that was. */
+    /** Begins the name of what a step records, which says where in the code that was. */
     static final char SOURCE = '@';
 
     /** {@code name} says more than the path, {@code ref} is the path of the signal that ended a wait, or its dedup key. */
@@ -80,7 +79,7 @@ final class Journal {
             return new Entry(path, kind, newStatus, at, durationMs, name, newValue, newRef);
         }
 
-        /** The line of code that made a {@link Flow} record this, or null if nothing did. */
+        /** The line of code that made this step, or null if it is not one. */
         @Nullable String source() {
             return name != null && !name.isEmpty() && name.charAt(0) == SOURCE && kind != EventKind.COMPENSATION && !isSignal()
                 ? name.substring(1) : null;
@@ -119,7 +118,6 @@ final class Journal {
     }
 
     private final Map<String, Entry> entries = new LinkedHashMap<>();
-    private final Map<String, List<Entry>> values = new HashMap<>();
     private final Map<String, Entry> signals = new LinkedHashMap<>();
     private final Set<String> used = new HashSet<>();
     private final List<Entry> unsaved = new ArrayList<>();
@@ -177,7 +175,7 @@ final class Journal {
     }
 
     /**
-     * What is left of {@code all}, where branches of a {@link Flow} that end together have not ended if they lost some of what
+     * What is left of {@code all}, where branches that end together have not ended if they lost some of what
      * they had done. A race can then have another winner, and a loop goes on with its other items.
      */
     static List<Entry> reopened(List<Entry> all, List<Entry> left) {
@@ -190,18 +188,8 @@ final class Journal {
                 ? entry.with(StepStatus.PENDING, null, entry.ref()) : entry).toList();
     }
 
-    /** The path of the step that an entry belongs to, where that is another one than its own. */
-    static String stepOf(Entry entry) {
-        int end = entry.path().indexOf(VALUE);
-        return end < 0 ? entry.path() : entry.path().substring(0, end);
-    }
-
     private void put(Entry entry) {
         entries.put(entry.path(), entry);
-        int step = entry.path().indexOf(VALUE);
-        if (step >= 0) {
-            values.computeIfAbsent(entry.path().substring(0, step), _ -> new ArrayList<>()).add(entry);
-        }
         if (entry.isSignal()) {
             signals.put(entry.path(), entry);
         } else if (entry.ref() != null) {
@@ -215,21 +203,13 @@ final class Journal {
     }
 
     /** Takes back a step that could not be saved. */
-    synchronized void remove(List<Entry> step) {
-        unsaved.removeAll(step);
-        step.forEach(entry -> {
-            entries.remove(entry.path());
-            values.remove(entry.path());
-        });
+    synchronized void remove(Entry step) {
+        unsaved.remove(step);
+        entries.remove(step.path());
     }
 
     synchronized @Nullable Entry get(String path) {
         return entries.get(path);
-    }
-
-    /** The values that a step registered besides its result. */
-    synchronized List<Entry> valuesOf(String path) {
-        return List.copyOf(values.getOrDefault(path, List.of()));
     }
 
     synchronized List<Entry> entries() {

@@ -19,14 +19,14 @@ final class Replay implements Backend {
     static <I, O> ReplayResult of(WorkflowDefinition<I, O> definition, Values values, RunSnapshot snapshot) {
         Checks.that(definition.name().equals(snapshot.workflowName()), "The snapshot is of workflow '"
             + snapshot.workflowName() + "', not '" + definition.name() + "'");
-        return new Activation<>(definition, snapshot.row(), new Replay(values), new Batch<>(1, 1), Runnable::run).replay();
+        return new Activation<>(definition, snapshot.row(), new Replay(values), new Batch(1), Runnable::run).replay();
     }
 
     /** Returns the names of signals currently awaited by a waiting run. */
     static <I, O> java.util.Set<String> awaitedSignals(WorkflowDefinition<I, O> definition, Values values, RunSnapshot snapshot) {
         Checks.that(definition.name().equals(snapshot.workflowName()), "The snapshot is of workflow '"
             + snapshot.workflowName() + "', not '" + definition.name() + "'");
-        return new Activation<>(definition, snapshot.row(), new Replay(values), new Batch<>(1, 1), Runnable::run).awaitedSignals();
+        return new Activation<>(definition, snapshot.row(), new Replay(values), new Batch(1), Runnable::run).awaitedSignals();
     }
 
     @Override

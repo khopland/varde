@@ -45,7 +45,7 @@ final class WorkflowPlanTest {
         ALL_DEAD
     }
 
-    interface Flow extends WorkflowSpec<String, String> {}
+    interface Plan extends WorkflowSpec<String, String> {}
 
     @FunctionalInterface
     private interface Work {
@@ -57,7 +57,7 @@ final class WorkflowPlanTest {
     private record Cost(long scans, long pages, long updated, long updatedInPlace) {}
 
     private final VardeWorkflows workflows = VardeWorkflows.of(
-        Workflow.forSpec(Flow.class).step("s", String.class, (run, _) -> run.input()).returns(String.class));
+        Workflow.forSpec(Plan.class).method((input, flow) -> flow.step("s", () -> input)));
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.configure(workflows));
@@ -67,7 +67,7 @@ final class WorkflowPlanTest {
     void statementsReadFewPages(Statistics statistics) throws Exception {
         Engine engine = workflows.engine();
         Instant now = engine.now();
-        workflows.start(Flow.class, "first", "x"); // creates the topic
+        workflows.start(Plan.class, "first", "x"); // creates the topic
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             st.execute("ALTER TABLE varde.workflow_run SET (autovacuum_enabled = false)");
             st.execute("ALTER TABLE varde.run_queue SET (autovacuum_enabled = false)");
@@ -81,9 +81,9 @@ final class WorkflowPlanTest {
             }
             List<UUID> open = IntStream.range(0, BATCH).mapToObj(i -> UUID.fromString("%08d-0000-7000-8000-000000000000"
                 .formatted(70_000 + i * 100))).toList();
-            List<RunRow> loaded = engine.store.load("flow", open);
+            List<RunRow> loaded = engine.store.load("plan", open);
             Map<String, Hot> statements = new LinkedHashMap<>();
-            statements.put("load with waiting messages", new Hot(110, store -> assertThat(store.load("flow", open)).hasSize(BATCH)
+            statements.put("load with waiting messages", new Hot(110, store -> assertThat(store.load("plan", open)).hasSize(BATCH)
                 .allSatisfy(run -> assertThat(run.waiting).hasSize(2))));
             statements.put("remove waiting messages", new Hot(90, _ -> remove(conn, loaded)));
             statements.put("save a step", new Hot(110, store -> save(store, open, now, false)));
@@ -92,16 +92,16 @@ final class WorkflowPlanTest {
             statements.put("start a run whose key is taken", new Hot(15, store ->
                 assertThat(store.insert(newRun(now, "k70000"), List.of())).isFalse()));
             statements.put("find the holder of a key", new Hot(20, store ->
-                assertThat(store.holder("flow", "k70000", now)).isNotNull()));
-            statements.put("find a run by its key", new Hot(15, store -> assertThat(store.find("flow", "k70000")).isNotNull()));
-            statements.put("send a signal", new Hot(30, store -> assertThat(store.send(Message.cancel("flow", open.getFirst(), null)))
+                assertThat(store.holder("plan", "k70000", now)).isNotNull()));
+            statements.put("find a run by its key", new Hot(15, store -> assertThat(store.find("plan", "k70000")).isNotNull()));
+            statements.put("send a signal", new Hot(30, store -> assertThat(store.send(Message.cancel("plan", open.getFirst(), null)))
                 .isNotNull()));
             statements.put("look for finished runs", new Hot(60, store -> assertThat(store.finished(open)).isEmpty()));
             statements.put("find children to cancel", new Hot(15, store -> assertThat(store.cancelChildren(
                 store.load(List.of(open.getFirst())).getFirst())).hasSize(3)));
             statements.put("list the newest runs", new Hot(15, store -> assertThat(store.list(RunQuery.all())).hasSize(50)));
             statements.put("list the open runs of a workflow", new Hot(15, store -> assertThat(store.list(RunQuery.all()
-                .workflowName("flow").statuses(Set.of(RunStatus.WAITING)))).hasSize(50)));
+                .workflowName("plan").statuses(Set.of(RunStatus.WAITING)))).hasSize(50)));
             statements.put("prune", new Hot(400, store -> assertThat(store.prune(now, 50)).isEqualTo(50)));
             conn.setAutoCommit(false);
             SoftAssertions soft = new SoftAssertions();
@@ -128,14 +128,14 @@ final class WorkflowPlanTest {
         String columns = "id, workflow_name, business_key, parent_run_id, cancel_with_parent, version, outcome, status, expires_at,"
             + " input_type, input, updated_at";
         st.execute("INSERT INTO varde.workflow_run (" + columns + ") SELECT " + id("i") + "::uuid,"
-            + " CASE WHEN i % 20 = 0 THEN 'other' ELSE 'flow' END, 'k' || i, NULL, false, 1, 3, 3,"
+            + " CASE WHEN i % 20 = 0 THEN 'other' ELSE 'plan' END, 'k' || i, NULL, false, 1, 3, 3,"
             + " now() + interval '1 minute' * (i - 2000), 'text', '\\x00', now() FROM generate_series(0, 69999) i");
-        st.execute("INSERT INTO varde.workflow_run (" + columns + ") SELECT " + id("i") + "::uuid, 'flow', 'k' || i,"
+        st.execute("INSERT INTO varde.workflow_run (" + columns + ") SELECT " + id("i") + "::uuid, 'plan', 'k' || i,"
             + " CASE WHEN i % 100 BETWEEN 1 AND 3 THEN " + id("i - i % 100") + "::uuid END, true, 1, NULL, 1, NULL,"
             + " 'text', '\\x00', now() FROM generate_series(70000, 79999) i");
         st.execute("INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, lane_key, stage, content_type, payload)"
             + " SELECT nextval('varde.task_id_seq'), t.id, now(), now(), " + id("i") + ", " + id("i") + ", 0, 'bin', ''"
-            + " FROM varde.topic t, generate_series(70000, 79999) i, generate_series(1, 2) WHERE t.name = 'workflow.flow'");
+            + " FROM varde.topic t, generate_series(70000, 79999) i, generate_series(1, 2) WHERE t.name = 'workflow.plan'");
     }
 
     private static String id(String number) {
@@ -143,7 +143,7 @@ final class WorkflowPlanTest {
     }
 
     private static NewRun newRun(Instant now, String key) {
-        return new NewRun(RunStore.newId(now), "flow", key, KeyUniqueness.FOREVER, null, null, false, 1, null, Stored.text("x"), now, Map.of());
+        return new NewRun(RunStore.newId(now), "plan", key, KeyUniqueness.FOREVER, null, null, false, 1, null, Stored.text("x"), now, Map.of());
     }
 
     private static void save(RunStore store, List<UUID> ids, Instant now, boolean finish) throws Exception {

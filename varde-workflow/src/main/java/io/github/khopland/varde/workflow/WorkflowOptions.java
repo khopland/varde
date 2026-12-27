@@ -11,10 +11,10 @@ import org.jspecify.annotations.Nullable;
  *
  * @param concurrency        how many batches of runs a node works on at the same time
  * @param batchSize          how many runs a batch holds at most
- * @param stepConcurrency    how many steps of a batch run at the same time
+ * @param stepConcurrency    how many steps of a batch, together, run at the same time
  * @param keyUniqueness      how long a run keeps its business key
  * @param retention          how long a finished run is kept
- * @param version            what new runs get as {@link Workflow.Run#workflowVersion()}
+ * @param version            what new runs get as {@link Flow#workflowVersion()}
  * @param activationDeadline how long a batch may take before it is interrupted
  * @param retryPolicy        for steps that have none of their own
  */

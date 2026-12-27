@@ -14,7 +14,6 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Runs a workflow again and again, and lets something else go wrong each time. Get one from {@link WorkflowTester#scenario}.
- * It works the same for a plain method and for a workflow from the builder.
  */
 @Experimental
 public final class WorkflowScenario<I, O> {
@@ -203,7 +202,7 @@ public final class WorkflowScenario<I, O> {
         }
         undone.addAll(here);
         entries.stream().filter(entry -> (entry.kind() == EventKind.STEP || entry.kind() == EventKind.TRANSACT)
-                && entry.status() == StepStatus.OK && entry.path().indexOf(Journal.VALUE) < 0 && !here.contains(entry.path()))
+                && entry.status() == StepStatus.OK && !here.contains(entry.path()))
             .map(Entry::path).forEach(kept::add);
     }
 
@@ -211,7 +210,7 @@ public final class WorkflowScenario<I, O> {
     private static boolean isDone(List<Entry> entries, Entry entry, String path) {
         if (entry.kind() == EventKind.CHILD_DONE) {
             return entries.stream().anyMatch(start -> start.kind() == EventKind.CHILD_START
-                && (start.path().equals(path) || start.path().equals(path + "/start"))
+                && start.path().equals(path)
                 && entry.path().equals(Journal.childPath(start.text())));
         }
         return entry.kind() != EventKind.CHILD_START && entry.path().equals(path);

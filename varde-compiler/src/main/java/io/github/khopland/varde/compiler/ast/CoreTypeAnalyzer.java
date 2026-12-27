@@ -61,6 +61,7 @@ public final class CoreTypeAnalyzer {
     }
 
     private void checkTypeRefInstantiation(NewClassTree node, TreePath path) {
+        Element _ = trees.getElement(path); // has javac find the types in this class, which it does not do for getTypeMirror
         Tree id = node.getIdentifier();
         TypeMirror idType = trees.getTypeMirror(new TreePath(path, id));
         if (!vardeTypes.isSubtype(idType, VardeTypes.TYPE_REF)) {

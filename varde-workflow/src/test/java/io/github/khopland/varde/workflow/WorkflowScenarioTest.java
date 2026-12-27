@@ -22,12 +22,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Crashes and failing steps in workflows of both styles, some of them wrong on purpose. */
+/** Crashes and failing steps in workflows, some of them wrong on purpose. */
 final class WorkflowScenarioTest {
 
-    interface Built extends WorkflowSpec<String, String> {}
+    interface Shipping extends WorkflowSpec<String, String> {}
 
-    interface Plain extends WorkflowSpec<String, String> {}
+    interface Given extends WorkflowSpec<String, String> {}
 
     interface Sub extends WorkflowSpec<String, String> {}
 
@@ -44,16 +44,20 @@ final class WorkflowScenarioTest {
     private final VardeWorkflows workflows = VardeWorkflows.builder()
         .defaultWorkflowOptions(o -> o.retryPolicy(RetryPolicy.standard().attempts(2)))
         .handlers(
-            Workflow.forSpec(Built.class)
-                .doStep("stock", (run, _) -> take("stock", run.input())).compensate("undo-stock", (run, _) -> giveBack("stock", run.input()))
-                .doStep("load", (_, _) -> {})
-                .transactVoid("pay", (_, run, _) -> take("pay", run.input()))
-                    .compensate("undo-pay", (run, _) -> giveBack("pay", run.input()))
-                .await("approval", Approval.class)
-                .doStep("ship", (run, _) -> take("ship", run.input())).compensate("undo-ship", (run, _) -> giveBack("ship", run.input()))
-                .doStep("notify", (_, _) -> {})
-                .returns((run, _) -> run.input()),
-            Workflow.forSpec(Plain.class).method((input, flow) -> method.get().run(input, flow)),
+            Workflow.forSpec(Shipping.class)
+                .method((input, flow) -> {
+                    flow.step("stock", () -> take("stock", input));
+                    flow.compensate("undo-stock", () -> giveBack("stock", input));
+                    flow.step("load", () -> {});
+                    flow.transactVoid("pay", _ -> take("pay", input));
+                    flow.compensate("undo-pay", () -> giveBack("pay", input));
+                    flow.await("approval", Approval.class);
+                    flow.step("ship", () -> take("ship", input));
+                    flow.compensate("undo-ship", () -> giveBack("ship", input));
+                    flow.step("notify", () -> {});
+                    return input;
+                }),
+            Workflow.forSpec(Given.class).method((input, flow) -> method.get().run(input, flow)),
             Workflow.forSpec(Sub.class).method((input, flow) -> {
                 flow.step("sub-stock", () -> take("sub-stock", input));
                 flow.compensate("undo", () -> giveBack("sub-stock", input));
@@ -93,8 +97,8 @@ final class WorkflowScenarioTest {
         return taken.keySet().stream().filter(key -> key.endsWith(" in-" + run)).sorted().toList();
     }
 
-    private WorkflowScenario<String, String> built() {
-        return tester.scenario(Built.class, run -> "in-" + run).whenStarted((run, _) -> run.signal(new Approval("bo")));
+    private WorkflowScenario<String, String> shipping() {
+        return tester.scenario(Shipping.class, run -> "in-" + run).whenStarted((run, _) -> run.signal(new Approval("bo")));
     }
 
     private static String ofBoth(String input, Flow flow, WorkflowScenarioTest test) {
@@ -115,8 +119,8 @@ final class WorkflowScenarioTest {
     // ---- crashes ----
 
     @Test
-    void aBuiltWorkflowSurvivesEveryCrash() {
-        CrashReport report = built().assertSurvivesEveryCrash(run ->
+    void aWorkflowSurvivesEveryCrash() {
+        CrashReport report = shipping().assertSurvivesEveryCrash(run ->
             assertThat(left(run)).containsExactly("pay in-" + run, "ship in-" + run, "stock in-" + run));
 
         assertThat(report.points()).extracting(CrashReport.Point::place).contains("before step 'stock'",
@@ -150,19 +154,19 @@ final class WorkflowScenarioTest {
     void aWorkflowWithARaceAndALoopSurvivesEveryCrashAndIsUndone() {
         method.set((input, flow) -> withBranches(input, flow, this));
 
-        CrashReport crashes = tester.assertSurvivesEveryCrash(Plain.class, run -> "in-" + run, run ->
+        CrashReport crashes = tester.assertSurvivesEveryCrash(Given.class, run -> "in-" + run, run ->
             assertThat(left(run)).containsExactly("a in-" + run, "b in-" + run, "c in-" + run, "hold in-" + run, "late in-" + run));
         assertThat(crashes.points()).hasSize(14);
 
-        CompensationReport undone = tester.assertCompensates(Plain.class, run -> "in-" + run, run -> assertThat(left(run)).isEmpty());
+        CompensationReport undone = tester.assertCompensates(Given.class, run -> "in-" + run, run -> assertThat(left(run)).isEmpty());
         assertThat(undone.failures()).extracting(CompensationReport.Failure::step).hasSize(6);
     }
 
     @Test
-    void aPlainWorkflowSurvivesEveryCrash() {
+    void aWorkflowWithAChildSurvivesEveryCrash() {
         method.set((input, flow) -> ofBoth(input, flow, this));
 
-        CrashReport report = tester.assertSurvivesEveryCrash(Plain.class, run -> "in-" + run, run ->
+        CrashReport report = tester.assertSurvivesEveryCrash(Given.class, run -> "in-" + run, run ->
             assertThat(left(run)).hasSize(5));
 
         assertThat(report.points()).extracting(CrashReport.Point::place)
@@ -177,7 +181,7 @@ final class WorkflowScenarioTest {
             throw new IllegalStateException("sold out");
         });
 
-        assertThat(tester.assertSurvivesEveryCrash(Plain.class, run -> "in-" + run, run -> assertThat(left(run)).isEmpty()).points())
+        assertThat(tester.assertSurvivesEveryCrash(Given.class, run -> "in-" + run, run -> assertThat(left(run)).isEmpty()).points())
             .extracting(CrashReport.Point::place)
             .contains("before undoing step 'stock'", "after undoing step 'stock', before that was saved");
     }
@@ -192,7 +196,7 @@ final class WorkflowScenarioTest {
             return input;
         });
 
-        assertThatThrownBy(() -> tester.assertSurvivesEveryCrash(Plain.class, run -> "in-" + run,
+        assertThatThrownBy(() -> tester.assertSurvivesEveryCrash(Given.class, run -> "in-" + run,
             run -> assertThat(calls.get("pay in-" + run)).isEqualTo(1)))
             .hasMessageContainingAll("does not survive 2 of ", "after the gateway, at WorkflowScenarioTest.",
                 "after the code of step 'pay', before its result was saved", "expected: 1");
@@ -201,8 +205,8 @@ final class WorkflowScenarioTest {
     // ---- compensations ----
 
     @Test
-    void aBuiltWorkflowIsUndoneFromEachStep() {
-        CompensationReport report = built().assertCompensates(run -> assertThat(left(run)).isEmpty());
+    void aWorkflowIsUndoneFromEachStep() {
+        CompensationReport report = shipping().assertCompensates(run -> assertThat(left(run)).isEmpty());
 
         assertThat(report.failures()).extracting(CompensationReport.Failure::undone).containsExactly(List.of(), List.of("stock"),
             List.of("stock"), List.of("pay", "stock"), List.of("ship", "pay", "stock"));
@@ -211,10 +215,10 @@ final class WorkflowScenarioTest {
     }
 
     @Test
-    void aPlainWorkflowIsUndoneFromEachStepAndThoseOfItsChild() {
+    void aWorkflowIsUndoneFromEachStepAndThoseOfItsChild() {
         method.set((input, flow) -> ofBoth(input, flow, this));
 
-        CompensationReport report = tester.assertCompensates(Plain.class, run -> "in-" + run, run ->
+        CompensationReport report = tester.assertCompensates(Given.class, run -> "in-" + run, run ->
             assertThat(left(run)).isSubsetOf("extra in-" + run, "sub-pay in-" + run, "sub-stock in-" + run));
 
         assertThat(report.failures()).extracting(CompensationReport.Failure::handled)
@@ -228,7 +232,7 @@ final class WorkflowScenarioTest {
     void findsACompensationThatThrows(String step) {
         wrong.set("throws " + step);
 
-        assertThatThrownBy(() -> built().assertCompensates(_ -> {})).isInstanceOf(AssertionError.class)
+        assertThatThrownBy(() -> shipping().assertCompensates(_ -> {})).isInstanceOf(AssertionError.class)
             .hasMessageContainingAll("The workflow is not undone when step ", "can't give back " + step, "use only(");
     }
 
@@ -236,21 +240,21 @@ final class WorkflowScenarioTest {
     void findsACompensationThatForgetsSomething() {
         wrong.set("forgets pay");
 
-        assertThatThrownBy(() -> built().assertCompensates(run -> assertThat(left(run)).as("left").isEmpty()))
+        assertThatThrownBy(() -> shipping().assertCompensates(run -> assertThat(left(run)).as("left").isEmpty()))
             .hasMessageContainingAll("when step 'ship' of ", "[left]", "pay in-", "only(4)");
-        assertThatThrownBy(() -> built().only(4).assertCompensates(run -> assertThat(left(run)).isEmpty())).hasMessageContaining("only(4)");
-        assertThat(built().only(3).assertCompensates(run -> assertThat(left(run)).isEmpty()).failures()).hasSize(1);
+        assertThatThrownBy(() -> shipping().only(4).assertCompensates(run -> assertThat(left(run)).isEmpty())).hasMessageContaining("only(4)");
+        assertThat(shipping().only(3).assertCompensates(run -> assertThat(left(run)).isEmpty()).failures()).hasSize(1);
     }
 
     @Test
     void saysWhenThereIsNothingToTest() {
         method.set((input, flow) -> flow.step("only", () -> input));
-        assertThatThrownBy(() -> tester.assertCompensates(Plain.class, run -> "in-" + run, _ -> {}))
+        assertThatThrownBy(() -> tester.assertCompensates(Given.class, run -> "in-" + run, _ -> {}))
             .hasMessageContaining("undo anything, so there is nothing to test");
         method.set((_, _) -> {
             throw new IllegalStateException("broken");
         });
-        assertThatThrownBy(() -> tester.assertCompensates(Plain.class, run -> "in-" + run, _ -> {}))
+        assertThatThrownBy(() -> tester.assertCompensates(Given.class, run -> "in-" + run, _ -> {}))
             .hasMessageContaining("does not complete without a failing step");
     }
 
@@ -264,7 +268,7 @@ final class WorkflowScenarioTest {
             }
             return input;
         });
-        assertThat(tester.scenario(Plain.class, run -> "in-" + run).maxPoints(3).assertCompensates(run -> assertThat(left(run)).isEmpty())
+        assertThat(tester.scenario(Given.class, run -> "in-" + run).maxPoints(3).assertCompensates(run -> assertThat(left(run)).isEmpty())
             .failures()).extracting(CompensationReport.Failure::number).hasSize(3);
     }
 
@@ -285,7 +289,7 @@ final class WorkflowScenarioTest {
         });
 
         assertThat(ext.tester().withChaos(Chaos.seeded(seed).lateStarts(0.5), () -> {
-            RunHandle<String> run = tester.start(Plain.class, "chaos", "in-0");
+            RunHandle<String> run = tester.start(Given.class, "chaos", "in-0");
             for (int i = 1; i <= 4; i++) {
                 run.signal(new Late(i));
             }

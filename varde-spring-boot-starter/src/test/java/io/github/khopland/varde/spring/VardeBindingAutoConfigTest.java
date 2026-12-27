@@ -24,14 +24,15 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.Workflow;
 import io.github.khopland.varde.workflow.RunHandle;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.VoidWorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -44,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
  * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, {@link FeedHandler},
- * {@link WorkflowHandler}, {@link VoidWorkflowHandler}, and YAML defaults/overrides across topics,
+ * {@link WorkflowHandler}, and YAML defaults/overrides across topics,
  * feeds, and workflows.
  */
 @SpringBootTest(
@@ -270,20 +271,19 @@ class VardeBindingAutoConfigTest {
     @VardeName("spring-greet")
     static final class SpringGreetWorkflow implements WorkflowHandler<String, String> {
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps.returns((run, _) -> "hello " + run.input());
+        public String run(String input, Flow flow) {
+            return "hello " + input;
         }
     }
 
     @VardeName("spring-notify")
-    static final class SpringNotifyWorkflow implements VoidWorkflowHandler<String> {
+    static final class SpringNotifyWorkflow implements WorkflowHandler<String, Void> {
         private final List<String> received = new CopyOnWriteArrayList<>();
 
         @Override
-        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
-            return steps
-                .doStep("record", (run, _) -> received.add(run.input()))
-                .build();
+        public @Nullable Void run(String input, Flow flow) {
+            flow.step("record", () -> received.add(input));
+            return null;
         }
 
         List<String> received() {

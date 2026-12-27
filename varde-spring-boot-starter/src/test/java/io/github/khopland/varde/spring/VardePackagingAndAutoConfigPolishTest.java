@@ -18,9 +18,9 @@ import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.VoidWorkflowHandler;
+import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowOptions;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
@@ -35,6 +35,7 @@ import io.github.khopland.varde.ui.VardeUiServer;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.aot.hint.RuntimeHints;
@@ -269,7 +270,7 @@ class VardePackagingAndAutoConfigPolishTest {
     }
 
     @VardeName("custom-retry-wf")
-    static final class CustomRetryWorkflow implements VoidWorkflowHandler<String> {
+    static final class CustomRetryWorkflow implements WorkflowHandler<String, Void> {
         @Override
         public void configure(WorkflowOptions.Builder options) {
             options.retryPolicy(RetryPolicy.standard()
@@ -278,8 +279,8 @@ class VardePackagingAndAutoConfigPolishTest {
         }
 
         @Override
-        public Workflow<String, Void> workflow(Workflow.Builder<String, Void> steps) {
-            return steps.build();
+        public @Nullable Void run(String input, Flow flow) {
+            return null;
         }
     }
 }

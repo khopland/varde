@@ -2,6 +2,7 @@ package io.github.khopland.varde.workflow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -29,10 +30,6 @@ final class NewReleaseTest {
 
     interface Pay extends WorkflowSpec<String, String> {}
 
-    private static final Workflow.Key<Payment> PAYMENT = Workflow.Key.of("payment", Payment.class);
-    private static final Workflow.Key<Card> CARD = Workflow.Key.of("payment", Card.class);
-    private static final Workflow.Key<Invoice> INVOICE = Workflow.Key.of("payment", Invoice.class);
-
     private final EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
     private final AtomicInteger chosen = new AtomicInteger();
 
@@ -55,21 +52,21 @@ final class NewReleaseTest {
         }
     }
 
-    private <P extends Payment> WorkflowHandler<String, String> pay(Workflow.Key<P> key, P payment) {
-        return Workflow.forSpec(Pay.class)
-            .step("choose", key, (_, _) -> {
+    private <P extends Payment> WorkflowHandler<String, String> pay(Class<P> type, P payment) {
+        return Workflow.forSpec(Pay.class).method((input, flow) -> {
+            P chosenPayment = flow.step("choose", TypeRef.of(type), () -> {
                 chosen.incrementAndGet();
                 return payment;
-            })
-            .await("go", Go.class)
-            .returns((run, ctx) -> run.input() + " paid with " + ctx.require(run, key) + " for "
-                + ctx.require(run, Go.class).who());
+            });
+            Go go = flow.await("go", Go.class);
+            return input + " paid with " + chosenPayment + " for " + go.who();
+        });
     }
 
     @Test
     void aRunWhoseStoredValueNoLongerFitsIsStuckUntilTheCodeIsFixed() {
         AtomicReference<UUID> started = new AtomicReference<>();
-        release(pay(PAYMENT, new Card("4242")), (_, tester) -> {
+        release(pay(Payment.class, new Card("4242")), (_, tester) -> {
             RunHandle<String> run = tester.start(Pay.class, "order-1", "anna");
             assertThat(tester.drive(run)).isEqualTo(RunStatus.WAITING);
             started.set(run.id());
@@ -77,7 +74,7 @@ final class NewReleaseTest {
         UUID id = started.get();
 
         // The next release thinks that every payment is an invoice
-        release(pay(INVOICE, new Invoice("Main Street")), (workflows, tester) -> {
+        release(pay(Invoice.class, new Invoice("Main Street")), (workflows, tester) -> {
             WorkflowAdmin admin = workflows.admin();
             workflows.signal(id, new Go("bo"));
             tester.driveAll();
@@ -95,7 +92,7 @@ final class NewReleaseTest {
             assertThat(admin.run(id).orElseThrow().status()).as("the same code again").isEqualTo(RunStatus.STUCK);
         });
 
-        release(pay(CARD, new Card("other")), (workflows, tester) -> {
+        release(pay(Card.class, new Card("other")), (workflows, tester) -> {
             assertThat(workflows.admin().revive(id)).isTrue();
             RunHandle<String> run = workflows.run(Pay.class, id).orElseThrow();
             tester.drive(run);
@@ -109,9 +106,11 @@ final class NewReleaseTest {
 
     private WorkflowHandler<String, String> waitFor(Wait wait) {
         return Workflow.forSpec(Pay.class)
-            .awaitAny("wait", wait, Wait.timer(Duration.ofDays(1)))
-            .await("go", Go.class)
-            .returns((run, ctx) -> String.valueOf(ctx.require(run, WaitResult.class)));
+            .method((_, flow) -> {
+                WaitResult result = flow.awaitAny("wait", wait, Wait.timer(Duration.ofDays(1)));
+                flow.await("go", Go.class);
+                return String.valueOf(result);
+            });
     }
 
     @Test

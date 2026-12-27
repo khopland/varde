@@ -8,13 +8,12 @@ import org.jetbrains.annotations.ApiStatus.Experimental;
 
 /**
  * What came of going through a run's journal with the code of a workflow, without executing a step. The code fits the run
- * if it reads all that the run has stored, has all the steps the run has done, and would not do a step before one that the
- * run has already done.
+ * if it reads all that the run has stored, and makes the calls that the run has recorded.
  *
  * @param recordedStatus the status the run had when its journal was taken
  * @param resumesAt the steps where the run would go on: one for each branch that has steps to do. Empty if the run has
  *     done all of them
- * @param patches what each {@code patched(...)} step has chosen, by its path: true if the run takes the new steps
+ * @param patches what each {@link Flow#patched} has said, by its path: true if the run takes the new code
  */
 @Experimental
 public record ReplayResult(
@@ -31,11 +30,7 @@ public record ReplayResult(
     public enum Kind {
         /** A value that the run has stored, or its input, cannot be read with this code. The run would be stuck. */
         UNREADABLE,
-        /** The code has a step before one that the run has done, which the run would do now. */
-        OUT_OF_ORDER,
-        /** The run has done a step that the code does not have, so what it has stored there is lost. */
-        UNKNOWN_STEP,
-        /** The method of a {@link Flow} makes other calls than the run has recorded. The run would be stuck. */
+        /** The code makes other calls than the run has recorded. The run would be stuck. */
         CODE_CHANGED
     }
 

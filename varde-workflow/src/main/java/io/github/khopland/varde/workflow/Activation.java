@@ -3,39 +3,25 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.RetryPolicy.FailureKind;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.workflow.Backend.Message;
 import io.github.khopland.varde.workflow.Backend.NewRun;
 import io.github.khopland.varde.workflow.Backend.Save;
 import io.github.khopland.varde.workflow.Journal.Chunk;
 import io.github.khopland.varde.workflow.Journal.Entry;
-import io.github.khopland.varde.workflow.Node.Await;
-import io.github.khopland.varde.workflow.Node.AwaitChild;
-import io.github.khopland.varde.workflow.Node.Call;
-import io.github.khopland.varde.workflow.Node.Child;
-import io.github.khopland.varde.workflow.Node.Expected;
-import io.github.khopland.varde.workflow.Node.Fork;
-import io.github.khopland.varde.workflow.Node.Items;
-import io.github.khopland.varde.workflow.Node.Patch;
-import io.github.khopland.varde.workflow.Node.When;
 import io.github.khopland.varde.workflow.Values.Stored;
-import io.github.khopland.varde.workflow.Workflow.Run;
 import io.github.khopland.varde.workflow.WorkflowObserver.ActivationOutcome;
 import io.github.khopland.varde.workflow.WorkflowObserver.StepOutcome;
 import java.lang.ScopedValue.CallableOp;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,21 +34,18 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Executes a run from a message that it got to where it must wait again, fails or finishes. It goes through the steps
- * from the first one: a step that the journal has only gives its values back.
+ * Executes a run from a message that it got to where it must wait again, fails or finishes. It runs the method of the
+ * workflow from the top: a step that the journal has only gives its value back.
  */
 final class Activation<I, O> {
 
@@ -70,10 +53,10 @@ final class Activation<I, O> {
     private static final Duration CHILD_POLL = Duration.ofSeconds(30);
     /** Marks a child that has another parent, so that nobody tells this run when it finishes. */
     static final String FOREIGN = "foreign";
-    /** Marks the failure of a step that made the method of a {@link Flow} fail, rather than one that it caught. */
+    /** Marks the failure of a step that made the method fail, rather than one that it caught. */
     static final String UNCAUGHT = "uncaught";
     private static final String REFUSAL =
-        "in workflow code: write on the connection of a transact(...) / transactBatch(...) step, which commits exactly once";
+        "in workflow code: write on the connection of a transact(...) step, which commits exactly once";
 
     /** How the activation ends. */
     sealed interface End {}
@@ -85,7 +68,12 @@ final class Activation<I, O> {
         RESTING
     }
 
-    private record Decided(WorkflowDecision decision) implements End {}
+    private record Completed(@Nullable Object output) implements End {}
+
+    /** What the run has done is undone first. */
+    private record Failing(WorkflowError error) implements End {}
+
+    private record StartingOver(@Nullable Object input) implements End {}
 
     private record Retry(Throwable cause, Duration delay, int failures) implements End {}
 
@@ -94,7 +82,7 @@ final class Activation<I, O> {
     /** Nothing more can be saved, so the message must be handled again. */
     private record Lost(Throwable cause, boolean fenced) implements End {}
 
-    /** Leaves the steps. An error, so that a method that catches exceptions around its steps lets it through. */
+    /** Leaves the method. An error, so that a method that catches exceptions around its steps lets it through. */
     @SuppressWarnings("serial")
     static final class Halt extends Error {
         private final End end;
@@ -113,12 +101,15 @@ final class Activation<I, O> {
         }
     }
 
-    private record Undoable<I>(Node.Undo<I> undo, String path, Scope scope) {}
+    private record Undoable(String name, Flow.Action undo, String path, Scope scope) {}
+
+    /** What a transaction was to save, to take it back if it is not committed. */
+    private record Unsure(Entry entry, Save save, int failures) {}
 
     final RunRow row;
     private final WorkflowDefinition<I, O> definition;
     private final Backend backend;
-    private final Batch<I> batch;
+    private final Batch batch;
     private final Consumer<Runnable> threadContext;
     private final Scope root;
     /** Complete unless a branch of the run writes the row. */
@@ -140,12 +131,12 @@ final class Activation<I, O> {
     private @Nullable Object input;
     private boolean inputRead;
     /** What can be undone, by the path of its entry. Null unless the activation only looks for that. */
-    private @Nullable Map<String, Undoable<I>> undoables;
+    private @Nullable Map<String, Undoable> undoables;
     private ActivationOutcome outcome = ActivationOutcome.SKIPPED;
     /** What a replay finds. Null unless the activation only goes through what the journal has, to check the code. */
     private @Nullable Replayed replay;
 
-    /** For a {@link Flow}: what the journal had when the activation began, by what comes before the names of the steps. */
+    /** What the journal had when the activation began, by what comes before the names of the steps. */
     private Map<String, List<Entry>> recorded = Map.of();
 
     /** What a replay has found so far. */
@@ -154,18 +145,10 @@ final class Activation<I, O> {
         final Map<String, Boolean> patches = new LinkedHashMap<>();
         final List<ReplayResult.Problem> problems = new ArrayList<>();
         final Set<String> awaitedSignals = new java.util.LinkedHashSet<>();
-
-        void read(String path, Supplier<@Nullable Object> value) {
-            try {
-                Object _ = value.get();
-            } catch (RuntimeException e) {
-                problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNREADABLE, path, String.valueOf(e.getMessage())));
-            }
-        }
     }
 
     /** {@code threadContext} runs code with the logging and tracing context of the activation. */
-    Activation(WorkflowDefinition<I, O> definition, RunRow row, Backend backend, Batch<I> batch, Consumer<Runnable> threadContext) {
+    Activation(WorkflowDefinition<I, O> definition, RunRow row, Backend backend, Batch batch, Consumer<Runnable> threadContext) {
         this.definition = definition;
         this.row = row;
         this.backend = backend;
@@ -201,7 +184,7 @@ final class Activation<I, O> {
     }
 
     /** Says which step of which run this is, the same each time. */
-    String pathInRun(String path) {
+    private String pathInRun(String path) {
         return row.id + (row.generation == 0 ? "/" : "/g" + row.generation + "/") + path;
     }
 
@@ -226,28 +209,19 @@ final class Activation<I, O> {
                 return Quiet.RESTING;
             }
             if (row.status == RunStatus.COMPENSATING) {
-                return new Decided(new WorkflowDecision.Fail(Objects.requireNonNullElse(row.error, WorkflowError.UNKNOWN)));
+                return new Failing(Objects.requireNonNullElse(row.error, WorkflowError.UNKNOWN));
             }
             if (row.cancelRequested) {
                 backend.cancelChildren(row).forEach(messages::add);
-                return new Decided(new WorkflowDecision.Fail(WorkflowError.UNKNOWN));
+                return new Failing(WorkflowError.UNKNOWN);
             }
             row.status = RunStatus.RUNNING;
-            if (definition.workflow().method() != null) {
-                return end(follow(root));
-            }
-            if (!walk(definition.workflow().nodes(), "", root, () -> false)) {
-                return Quiet.WAITING;
-            }
-            Visit<I> last = new Visit<>(this, "__return", root, true);
-            return new Decided(WorkflowDecision.complete(evaluate(last, () -> definition.workflow().output().run(last, batch.context))));
+            return end(follow(root));
         } catch (Halt halt) {
             End first = end;
             return first != null ? first : halt.end;
         } catch (CheckpointException e) {
             return new Stuck(e);
-        } finally {
-            batch.leave();
         }
     }
 
@@ -256,58 +230,35 @@ final class Activation<I, O> {
      * what in the journal this code cannot read or does not have.
      */
     ReplayResult replay() {
+        Replayed replayed = look();
+        return new ReplayResult(row.id, row.workflow, row.key, row.status, List.copyOf(replayed.resumesAt),
+            Collections.unmodifiableMap(replayed.patches), replayed.problems.stream().distinct().toList());
+    }
+
+    /** The signals that the run waits for, as far as this code can tell. */
+    Set<String> awaitedSignals() {
+        return Set.copyOf(look().awaitedSignals);
+    }
+
+    private Replayed look() {
         Replayed replayed = new Replayed();
         replay = replayed;
         try {
-            replayed.read("input", this::input);
-            if (definition.workflow().method() != null) {
-                if (replayed.problems.isEmpty()) {
-                    Strand.Outcome<@Nullable O> outcome = follow(root);
-                    if (outcome instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
-                        throw error;
-                    }
-                }
-            } else {
-                boolean _ = walk(definition.workflow().nodes(), "", root, () -> false);
+            try {
+                input();
+            } catch (RuntimeException e) {
+                replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNREADABLE, "input", String.valueOf(e.getMessage())));
+                return replayed;
+            }
+            if (follow(root) instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
+                throw error;
             }
         } catch (CheckpointException e) {
             replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNREADABLE, "", String.valueOf(e.getMessage())));
         } finally {
             replay = null;
         }
-        Workflow<I, O> workflow = definition.workflow();
-        for (Entry entry : row.journal().entries()) {
-            String path = entry.path();
-            if (workflow.method() == null && !path.startsWith("/") && entry.kind() != EventKind.BRANCH && !workflow.hasPath(Journal.stepOf(entry))) {
-                replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.UNKNOWN_STEP, Journal.stepOf(entry),
-                    "The run has done step '" + Journal.stepOf(entry) + "', which this code does not have"));
-            }
-        }
-        return new ReplayResult(row.id, row.workflow, row.key, row.status, List.copyOf(replayed.resumesAt),
-            Collections.unmodifiableMap(replayed.patches), replayed.problems.stream().distinct().toList());
-    }
-
-    Set<String> awaitedSignals() {
-        Replayed replayed = new Replayed();
-        replay = replayed;
-        try {
-            replayed.read("input", this::input);
-            if (definition.workflow().method() != null) {
-                if (replayed.problems.isEmpty()) {
-                    Strand.Outcome<@Nullable O> outcome = follow(root);
-                    if (outcome instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
-                        throw error;
-                    }
-                }
-            } else {
-                boolean _ = walk(definition.workflow().nodes(), "", root, () -> false);
-            }
-        } catch (CheckpointException _) {
-            // Best-effort inspection; return whatever signals were reached.
-        } finally {
-            replay = null;
-        }
-        return Set.copyOf(replayed.awaitedSignals);
+        return replayed;
     }
 
     private void receive(long messageId, Entry entry) {
@@ -361,15 +312,10 @@ final class Activation<I, O> {
                     row.error = WorkflowError.of(cause);
                     yield giveUp(RunStatus.STUCK, ActivationOutcome.STUCK, cause);
                 }
-                case Decided(WorkflowDecision decision) -> switch (decision) {
-                    case WorkflowDecision.Complete(Object output) -> finish(RunStatus.COMPLETED, backend.values().encodeExactly(
-                        "output of workflow '" + row.workflow + "'", output, definition.descriptor().outputType().type()));
-                    case WorkflowDecision.Fail(WorkflowError error) -> fail(error);
-                    case WorkflowDecision.ContinueAsNew(Object next) -> startOver(next);
-                    case WorkflowDecision.RetryAfter(Duration delay, String reason) -> conclude(new Retry(
-                        new VardeException(reason != null ? reason : "A step asked to be retried"), delay, row.failures));
-                    case WorkflowDecision.Continue _ -> throw new IllegalStateException("The run has no reason to end");
-                };
+                case Completed(Object output) -> finish(RunStatus.COMPLETED, backend.values().encodeExactly(
+                    "output of workflow '" + row.workflow + "'", output, definition.descriptor().outputType().type()));
+                case Failing(WorkflowError error) -> fail(error);
+                case StartingOver(Object next) -> startOver(next);
             };
         } catch (Halt halt) {
             return conclude(halt.end);
@@ -438,11 +384,11 @@ final class Activation<I, O> {
         return Decision.success();
     }
 
-    // ---- a plain method ----
+    // ---- the method ----
 
     /** Runs the method of the workflow, from what the journal has to where it ends or must wait. */
     private Strand.Outcome<@Nullable O> follow(Scope scope) {
-        Workflow.Method<I, O> method = Objects.requireNonNull(definition.workflow().method());
+        WorkflowHandler<I, O> handler = definition.handler();
         I input = input();
         Map<String, List<Entry>> all = new HashMap<>();
         for (Entry entry : row.journal().entries()) {
@@ -452,7 +398,7 @@ final class Activation<I, O> {
         }
         recorded = all;
         Instant created = Instant.ofEpochMilli(row.id.getMostSignificantBits() >>> 16);
-        return new Strand<>(this, "", scope, created).<@Nullable O>follow(flow -> method.run(input, flow));
+        return new Strand(this, "", scope, created).<@Nullable O>follow(flow -> handler.run(input, flow));
     }
 
     private End end(Strand.Outcome<@Nullable O> outcome) {
@@ -462,7 +408,7 @@ final class Activation<I, O> {
         }
         return switch (outcome) {
             case Strand.Halted<@Nullable O> halted -> halted.halt().end;
-            case Strand.Done<@Nullable O> done -> new Decided(WorkflowDecision.complete(done.value()));
+            case Strand.Done<@Nullable O> done -> new Completed(done.value());
             case Strand.Thrown<@Nullable O> thrown -> {
                 Throwable t = thrown.cause();
                 if (t instanceof Error) {
@@ -474,14 +420,14 @@ final class Activation<I, O> {
                         stage(entry.with(entry.status(), entry.value(), UNCAUGHT));
                     }
                 }
-                yield new Decided(new WorkflowDecision.Fail(t instanceof StepFailedException e ? e.error() : WorkflowError.of(t)));
+                yield new Failing(t instanceof StepFailedException e ? e.error() : WorkflowError.of(t));
             }
         };
     }
 
     /** The code or the node is broken, rather than that the method wants the run to fail. So nothing is undone. */
     private Halt broken(Throwable error) {
-        Halt again = again(new Visit<>(this, "__method", root, true), null, error);
+        Halt again = again(root, null, error);
         return again != null ? again : halt(root, new Stuck(error));
     }
 
@@ -553,8 +499,8 @@ final class Activation<I, O> {
         return new Halt(Quiet.WAITING);
     }
 
-    Halt decided(Scope scope, WorkflowDecision decision) {
-        return halt(scope, new Decided(decision));
+    Halt startOver(Scope scope, @Nullable Object nextInput) {
+        return halt(scope, new StartingOver(nextInput));
     }
 
     boolean patched(String path, boolean isNew) {
@@ -566,7 +512,7 @@ final class Activation<I, O> {
     }
 
     void expect(String signal, Class<?> type) {
-        definition.workflow().expect(signal, type);
+        definition.signals().put(signal, type);
     }
 
     /** When the child that a step started has ended. */
@@ -584,67 +530,53 @@ final class Activation<I, O> {
             progressed = true; // so that the failures of the undo steps are counted on their own
         }
         end = null;
-        for (Undoable<I> undoable : undoables()) {
+        for (Undoable undoable : undoables()) {
             row.status = RunStatus.COMPENSATING;
             save();
-            Visit<I> visit = new Visit<>(this, "comp/" + undoable.path(), undoable.scope(), false);
+            String path = "comp/" + undoable.path();
             long started = System.nanoTime();
             try {
                 backend.reached("before undoing step '%s'", undoable.path());
-                user(visit, true, null, () -> {
-                    undoable.undo().action().run(visit, batch.context);
+                this.<@Nullable Object>user(undoable.scope(), path, null, () -> {
+                    undoable.undo().run();
                     return null;
                 });
                 backend.reached("after undoing step '%s', before that was saved", undoable.path());
             } catch (Throwable t) {
-                Halt halt = failed(visit, null, t);
-                if (halt != null && halt.end instanceof Decided) {
-                    String name = undoable.undo().name();
-                    row.error = new WorkflowError(t.getClass().getName(), "Compensation '" + name + "' failed: " + t.getMessage()
-                        + (row.error == null ? "" : ". The run had failed with " + row.error), WorkflowError.of(t).stackTrace());
+                Halt halt = failed(undoable.scope(), t);
+                if (halt.end instanceof Failing) {
+                    row.error = new WorkflowError(t.getClass().getName(), "Compensation '" + undoable.name() + "' failed: "
+                        + t.getMessage() + (row.error == null ? "" : ". The run had failed with " + row.error),
+                        WorkflowError.of(t).stackTrace());
                     return giveUp(RunStatus.COMPENSATION_FAILED, ActivationOutcome.COMPENSATION_FAILED, t);
                 }
-                if (halt != null) {
-                    throw halt;
-                }
-                throw new IllegalStateException(t);
+                throw halt;
             }
-            stage(new Entry("/" + visit.path, EventKind.COMPENSATION, StepStatus.OK, now(), millisSince(started),
-                undoable.undo().name(), null, null));
+            stage(new Entry("/" + path, EventKind.COMPENSATION, StepStatus.OK, now(), millisSince(started),
+                undoable.name(), null, null));
             progressed = true;
         }
         return finish(row.cancelRequested ? RunStatus.CANCELLED : RunStatus.FAILED, null);
     }
 
-    /** Goes through the steps that the run has done, to find the ones that can be undone and the values they had. */
-    private List<Undoable<I>> undoables() {
-        Map<String, Undoable<I>> found = new HashMap<>();
+    /** Goes through what the run has done, to find what can be undone. */
+    private List<Undoable> undoables() {
+        Map<String, Undoable> found = new HashMap<>();
         undoables = found;
-        Scope scope = new Scope(batch.scope);
-        if (definition.workflow().method() != null) {
-            Strand.Outcome<@Nullable O> outcome = follow(scope);
-            if (end != null) {
-                throw stopped();
-            }
-            if (outcome instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
-                throw broken(error); // or it might leave out what comes later
-            }
-        } else {
-            walk(definition.workflow().nodes(), "", scope, () -> false);
+        Strand.Outcome<@Nullable O> outcome = follow(new Scope(batch.scope));
+        if (end != null) {
+            throw stopped();
+        }
+        if (outcome instanceof Strand.Thrown<@Nullable O> thrown && thrown.cause() instanceof Error error) {
+            throw broken(error); // or it might leave out what comes later
         }
         return row.journal().entries().reversed().stream().map(entry -> found.get(entry.path())).filter(Objects::nonNull)
             .filter(undoable -> row.journal().get("/comp/" + undoable.path()) == null).toList();
     }
 
-    void undoable(Node.Undo<I> undo, String path, Scope scope) {
+    void undoable(String name, Flow.Action undo, String path, Scope scope) {
         if (undoables != null) {
-            undoables.put(path, new Undoable<>(undo, path, scope));
-        }
-    }
-
-    private void undoable(Node<I> node, String entry, String path, Scope scope) {
-        if (undoables != null && node.undo != null) {
-            undoables.put(entry, new Undoable<>(node.undo, path, scope));
+            undoables.put(path, new Undoable(name, undo, path, scope));
         }
     }
 
@@ -654,8 +586,8 @@ final class Activation<I, O> {
         row.journal().add(entry);
     }
 
-    private synchronized void stage(Collection<Entry> entries, List<TaskDraft<?>> drafts) {
-        entries.forEach(row.journal()::add);
+    private synchronized void stage(Entry entry, List<TaskDraft<?>> drafts) {
+        row.journal().add(entry);
         pushes.addAll(drafts);
     }
 
@@ -666,13 +598,10 @@ final class Activation<I, O> {
         messages.add(Message.at(time, row.workflow, row.id));
     }
 
-    void publish(Class<?> type, @Nullable Object value, boolean pure) {
-        String name = SpecResolver.resolveName(type);
-        stage(new Entry(Journal.statePath(name), EventKind.STATE, value == null ? StepStatus.SKIPPED : StepStatus.OK, now(),
-            value == null ? null : backend.values().encodeExactly("state '" + name + "'", value, type)));
-        if (!pure) {
-            save();
-        }
+    void publish(Object state) {
+        String name = SpecResolver.resolveName(state.getClass());
+        stage(new Entry(Journal.statePath(name), EventKind.STATE, StepStatus.OK, now(),
+            backend.values().encodeExactly("state '" + name + "'", state, state.getClass())));
     }
 
     private void save() {
@@ -815,45 +744,6 @@ final class Activation<I, O> {
 
     // ---- steps ----
 
-    /**
-     * Executes nodes in order. Returns false if the run must wait before it can go on after them. {@code after} says whether
-     * the run has done anything that comes after them.
-     */
-    private boolean walk(List<Node<I>> nodes, String prefix, Scope scope, BooleanSupplier after) {
-        for (int i = 0; i < nodes.size(); i++) {
-            if (end != null || scope.isStopped()) {
-                throw stopped();
-            }
-            Node<I> node = nodes.get(i);
-            String path = prefix + node.name;
-            int resumes = replay == null ? 0 : replay.resumesAt.size();
-            boolean done = switch (node.body) {
-                case Call<I> call when call.pure() && call.batch() ->
-                    looking() || isDone(nodes, prefix) || call(node, call, path, scope);
-                case Call<I> call -> call(node, call, path, scope);
-                case Await<I> await -> await(node, await, path, scope);
-                case Child<I> child -> child(node, child, path, scope);
-                case AwaitChild<I>(String start) -> join(node, prefix + start, path, scope);
-                case When<I> when -> when(node, when, path, scope, later(nodes, i, prefix, after));
-                case Fork<I> fork -> fork(node, fork, path, scope, later(nodes, i, prefix, after));
-                case Patch<I> _ -> patch(node, path, prefix, scope, later(nodes, i, prefix, after));
-            };
-            Replayed replayed = replay;
-            if (replayed != null) {
-                if (!done && replayed.resumesAt.size() == resumes) {
-                    resumeAt(replayed, path, later(nodes, i, prefix, after).getAsBoolean());
-                } else if (done && node.output != null) {
-                    Workflow.Key<?> output = node.output;
-                    replayed.read(path, () -> scope.get(output));
-                }
-            }
-            if (!done) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /** Whether the activation only looks at what the journal has, and executes nothing. */
     boolean looking() {
         return undoables != null || replay != null;
@@ -868,59 +758,9 @@ final class Activation<I, O> {
         return definition.options().stepConcurrency();
     }
 
-    /** Says whether the run has done anything that comes after the node at {@code i}. */
-    private BooleanSupplier later(List<Node<I>> nodes, int i, String prefix, BooleanSupplier after) {
-        return () -> recorded(nodes.subList(i + 1, nodes.size()), prefix) || after.getAsBoolean();
-    }
-
-    /** Whether the journal has an entry of one of these nodes, or of a node in them. */
-    private boolean recorded(List<Node<I>> nodes, String prefix) {
-        List<String> paths = new ArrayList<>();
-        pathsOf(nodes, prefix, paths);
-        return !paths.isEmpty() && !row.journal().entries(entry -> {
-            String step = Journal.stepOf(entry);
-            return paths.stream().anyMatch(path -> step.equals(path) || step.startsWith(path + "/") || step.startsWith(path + "["));
-        }).isEmpty();
-    }
-
-    /** The paths of nodes, and of the nodes in their patches, which have the same prefix. */
-    private static <I> void pathsOf(List<Node<I>> nodes, String prefix, List<String> into) {
-        for (Node<I> node : nodes) {
-            into.add(prefix + node.name);
-            if (node.body instanceof Patch<I>) {
-                node.branches.forEach(branch -> pathsOf(branch, prefix, into));
-            }
-        }
-    }
-
-    /** A replay has got to a step that the run has not done. If it has done one after it, the code has changed before it. */
-    private static void resumeAt(Replayed replayed, String path, boolean later) {
-        replayed.resumesAt.add(path);
-        if (later) {
-            replayed.problems.add(new ReplayResult.Problem(ReplayResult.Kind.OUT_OF_ORDER, path, "The run has not done step '"
-                + path + "', but it has done steps after it: it would do this one now. If it is new, put it in patched(...)"));
-        }
-    }
-
     private Halt stopped() {
         End first = end;
         return new Halt(first != null ? first : new Lost(new InterruptedException("The activation was stopped"), false));
-    }
-
-    /** Whether a branch of the run has got to the end of its nodes. If that is hard to tell, it has not. */
-    private boolean isDone(List<Node<I>> nodes, String prefix) {
-        Entry last = row.journal().get(prefix + nodes.getLast().name);
-        return !prefix.isEmpty() && last != null && last.isDone()
-            && !(nodes.getLast().body instanceof When<I> || nodes.getLast().body instanceof Patch<I>);
-    }
-
-    private static int branch(Entry entry) {
-        return Integer.parseInt(entry.text());
-    }
-
-    private Scope.Encoded encoded(Entry entry) {
-        return key -> entry.value() == null ? null
-            : backend.values().decode("step '" + entry.path() + "' of run " + row.id, entry.value(), key.type().type());
     }
 
     private void observe(String path, StepOutcome what, long nanos) {
@@ -948,248 +788,168 @@ final class Activation<I, O> {
         return new Halt(how);
     }
 
-    boolean call(Node<I> node, Call<I> call, String path, Scope scope) {
+    private Supplier<@Nullable Object> recorded(Entry entry, @Nullable TypeRef<?> type) {
+        return () -> entry.value() == null || type == null ? null
+            : backend.values().decode("step '" + entry.path() + "' of run " + row.id, entry.value(), type.type());
+    }
+
+    /**
+     * Does a step, unless the run has recorded it. Returns what it gives, or null if this only looks and the run has not done
+     * the step.
+     */
+    @Nullable Supplier<@Nullable Object> step(Step step, Scope scope) {
+        String path = step.path();
         Entry entry = row.journal().get(path);
         if (entry != null && entry.status() == StepStatus.FAILED) {
             throw new StepFailedException(path, path, Objects.requireNonNullElse(WorkflowError.parse(entry.text()), WorkflowError.UNKNOWN));
         }
         if (entry != null && entry.isDone()) {
-            if (node.output != null && entry.value() != null) {
-                scope.put(node.output.slot(), encoded(entry));
-            }
-            row.journal().valuesOf(path).forEach(value -> scope.put(value.path().substring(path.length() + 1), encoded(value)));
-            if (entry.status() == StepStatus.OK) {
-                undoable(node, path, path, scope);
-            }
             observe(path, StepOutcome.SKIPPED, 0);
-            return true;
+            return recorded(entry, step.type());
         }
         if (looking()) {
-            return false;
+            return null;
         }
-        if (!call.pure()) {
+        if (!step.isPure()) {
             save(); // what the run has done must be safe before it does more
         }
-        Visit<I> visit = new Visit<>(this, path, scope, call.pure());
-        if (call.batch()) {
-            List<Visit<I>> group = batch.meet(node.order, visit);
-            if (!group.isEmpty()) {
-                try {
-                    execute(node, call, group.stream().filter(v -> !v.isStopped()).toList());
-                } finally {
-                    batch.done(group);
-                }
-            }
-        } else {
-            execute(node, call, List.of(visit));
-        }
-        settle(node, call, visit, scope);
-        return true;
+        Step.Attempt attempt = new Step.Attempt();
+        execute(step, scope, attempt);
+        settle(step, scope, attempt);
+        return () -> attempt.result;
     }
 
-    boolean isHalted() {
-        return end != null;
-    }
-
-    /** Runs the code of a step for some runs, and gives each its result or failure. */
-    private void execute(Node<I> node, Call<I> call, List<Visit<I>> visits) {
-        if (visits.isEmpty()) {
-            return;
-        }
+    /** Runs the code of a step, which gives the attempt a result or a failure. */
+    private void execute(Step step, Scope scope, Step.Attempt attempt) {
         long started = System.nanoTime();
         batch.permits.acquireUninterruptibly();
         try {
-            if (!call.pure()) {
-                visits.forEach(visit -> backend.beforeStep(visit.activation.row, visit.path));
-                backend.reached("before step '%s'", visits.getFirst().path);
+            if (!step.isPure()) {
+                backend.beforeStep(row, step.path());
+                backend.reached("before step '%s'", step.path());
             }
-            if (call.sql()) {
-                transact(node, call, visits);
-                backend.reached("after step '%s' was committed", visits.getFirst().path);
+            if (step.sql()) {
+                transact(step, scope, attempt);
+                backend.reached("after step '%s' was committed", step.path());
             } else {
-                invoke(node, call, null, visits);
+                invoke(step, scope, attempt, null);
             }
         } catch (Throwable t) {
-            visits.forEach(visit -> visit.failure = t);
+            attempt.failure = t;
         } finally {
             batch.permits.release();
-            visits.forEach(visit -> visit.durationMs = Math.max(visit.durationMs, millisSince(started)));
+            attempt.durationMs = Math.max(attempt.durationMs, millisSince(started));
         }
-        Visit<I> first = visits.getFirst();
-        if (call.sql() && visits.size() > 1 && first.failure != null) {
-            for (Visit<I> visit : visits) { // so that it fails only for the one that is to blame
-                visit.failure = null;
-                execute(node, call, List.of(visit));
-            }
-        } else if (first.failure instanceof NotSaved && RunStore.KEY_TAKEN.equals(RunStore.sqlState(first.failure))) {
+        if (attempt.failure instanceof NotSaved && RunStore.KEY_TAKEN.equals(RunStore.sqlState(attempt.failure))) {
             try {
-                first.activation.save(); // which takes over the runs that have the keys of its children
-                first.failure = null;
-                execute(node, call, visits);
+                save(); // which takes over the runs that have the keys of its children
+                attempt.failure = null;
+                execute(step, scope, attempt);
             } catch (Halt halt) {
-                first.failure = halt;
+                attempt.failure = halt;
             }
         }
     }
 
-    private void invoke(Node<I> node, Call<I> call, @Nullable Connection connection, List<Visit<I>> visits) throws Exception {
+    private void invoke(Step step, Scope scope, Step.Attempt attempt, @Nullable Connection connection) throws Exception {
         long started = System.nanoTime();
-        List<Run<I>> runs = List.copyOf(visits);
-        CallableOp<@Nullable Object, Exception> code = () -> call.code().run(connection, runs, batch.context);
-        CallableOp<@Nullable Object, Exception> shared =
-            () -> backend.<@Nullable Object, Exception>withHeaders(sharedHeaders(visits), code);
-        Object result = this.<@Nullable Object>user(visits.getFirst(), !call.batch(), node.timeout, call.batch() ? shared : code);
-        if (!call.pure()) {
-            backend.reached(call.sql() ? "after the code of step '%s', before its transaction was committed"
-                : "after the code of step '%s', before its result was saved", visits.getFirst().path);
+        attempt.result = this.<@Nullable Object>user(scope, step.path(), step.options().timeout(),
+            () -> step.code().run(connection, attempt));
+        if (!step.isPure()) {
+            backend.reached(step.sql() ? "after the code of step '%s', before its transaction was committed"
+                : "after the code of step '%s', before its result was saved", step.path());
         }
-        for (Visit<I> visit : visits) {
-            visit.result = call.batch() ? result == null ? null : ((Map<?, ?>) result).get(visit.id()) : result;
-            visit.executed = true;
-            visit.durationMs = millisSince(started);
-        }
+        attempt.durationMs = millisSince(started);
     }
 
-    /** The headers that have the same value for all runs. A step for several runs must not push with those of one of them. */
-    private Map<String, String> sharedHeaders(List<Visit<I>> visits) {
-        Map<String, String> shared = new HashMap<>(row.headers);
-        visits.forEach(visit -> shared.entrySet().removeIf(
-            header -> !header.getValue().equals(visit.activation.row.headers.get(header.getKey()))));
-        return shared;
-    }
-
-    /** Runs a step's SQL and records the step for its runs in one transaction. */
-    private void transact(Node<I> node, Call<I> call, List<Visit<I>> visits) throws Exception {
-        List<Visit<I>> sorted = visits.stream().sorted(Comparator.comparing(Visit::id)).toList();
-        List<Visit<I>> locked = new ArrayList<>();
-        List<List<Entry>> entries = new ArrayList<>();
-        List<Save> saves = new ArrayList<>();
-        List<Integer> failures = new ArrayList<>();
+    /** Runs a step's SQL and records the step in one transaction. */
+    private void transact(Step step, Scope scope, Step.Attempt attempt) throws Exception {
+        AtomicBoolean locked = new AtomicBoolean();
+        AtomicReference<@Nullable Unsure> unsure = new AtomicReference<>();
         try {
-            backend.transact((connection, save) -> {
-                invoke(node, call, connection, visits);
-                for (Visit<I> visit : sorted) {
-                    entries.add(visit.activation.entries(node, visit));
-                    visit.activation.lock(true);
-                    locked.add(visit);
-                    visit.activation.stage(entries.getLast(), visit.pushes);
-                    failures.add(visit.activation.row.failures);
-                    saves.add(visit.activation.take(null, null, true));
-                }
+            backend.<@Nullable Object>transact((connection, save) -> {
+                invoke(step, scope, attempt, connection);
+                Entry entry = entry(step, attempt);
+                locked.set(lock(true));
+                stage(entry, attempt.pushes);
+                int failures = row.failures;
+                Save all = take(null, null, true);
+                unsure.set(new Unsure(entry, all, failures));
                 try {
-                    save.accept(saves);
+                    save.accept(all);
                 } catch (VardeException e) {
                     throw new NotSaved(e);
                 }
                 return null;
             });
-            for (int i = 0; i < saves.size(); i++) {
-                sorted.get(i).activation.saved(saves.get(i));
-                sorted.get(i).recorded = true;
-            }
+            saved(Objects.requireNonNull(unsure.get()).save());
+            attempt.recorded = true;
         } catch (Throwable t) {
-            for (int i = 0; i < saves.size(); i++) {
-                sorted.get(i).activation.giveBack(saves.get(i));
-                sorted.get(i).activation.row.journal().remove(entries.get(i));
-                sorted.get(i).activation.row.failures = failures.get(i); // or a commit that fails would never use up the attempts
+            Unsure lost = unsure.get();
+            if (lost != null) {
+                giveBack(lost.save());
+                row.journal().remove(lost.entry());
+                row.failures = lost.failures(); // or a commit that fails would never use up the attempts
             }
             throw t;
         } finally {
-            locked.forEach(visit -> visit.activation.unlock());
+            if (locked.get()) {
+                unlock();
+            }
         }
     }
 
-    private List<Entry> entries(Node<I> node, Visit<I> visit) {
+    private Entry entry(Step step, Step.Attempt attempt) {
         Instant now = now();
-        String what = "step '" + visit.path + "' of workflow '" + row.workflow + "'";
-        List<Entry> entries = new ArrayList<>();
-        entries.add(new Entry(visit.path, node.event(), StepStatus.OK, now, visit.durationMs, node.source,
-            node.output == null || visit.result == null ? null
-                : backend.values().encode(what, visit.result, node.output.type().type()), null));
-        visit.registered.forEach((key, value) -> entries.add(new Entry(visit.path + Journal.VALUE + key.slot(), node.event(),
-            StepStatus.OK, now, backend.values().encode("'" + key + "' of " + what, value, key.type().type()))));
-        return entries;
+        return new Entry(step.path(), step.kind(), StepStatus.OK, now, attempt.durationMs, step.source(),
+            step.type() == null || attempt.result == null ? null : backend.values().encode(
+                "step '" + step.path() + "' of workflow '" + row.workflow + "'", attempt.result, step.type().type()), null);
     }
 
     /** Records a step, or decides what follows from its failure. */
-    private void settle(Node<I> node, Call<I> call, Visit<I> visit, Scope scope) {
-        if (visit.failure == null && !visit.executed) {
-            throw stopped();
-        }
-        if (visit.failure == null && !visit.recorded) {
+    private void settle(Step step, Scope scope, Step.Attempt attempt) {
+        if (attempt.failure == null && !attempt.recorded) {
             try {
-                if (node.output == null && visit.result instanceof WorkflowDecision decision
-                    && !(decision instanceof WorkflowDecision.Continue)) {
-                    if (decision instanceof WorkflowDecision.Complete) {
-                        stage(entries(node, visit), visit.pushes);
-                    }
-                    throw halt(scope, new Decided(decision));
-                }
-                if (!(call.pure() && call.batch())) {
-                    stage(entries(node, visit), visit.pushes);
-                    visit.recorded = true;
-                }
+                stage(entry(step, attempt), attempt.pushes);
             } catch (CheckpointException e) {
-                visit.failure = e;
+                attempt.failure = e;
             }
         }
-        if (visit.failure != null) {
-            observe(visit.path, StepOutcome.FAILED, visit.durationMs * 1_000_000L);
-            if (node.source != null) {
-                Halt again = again(visit, node, visit.failure);
-                if (again != null) {
-                    throw again;
-                }
-                WorkflowError error = WorkflowError.of(visit.failure);
-                stage(new Entry(visit.path, node.event(), StepStatus.FAILED, now(), visit.durationMs, node.source,
-                    Stored.text(error.json()), null));
-                progressed();
-                throw new StepFailedException(visit.path, visit.path, error);
+        long nanos = attempt.durationMs * 1_000_000L;
+        if (attempt.failure != null) {
+            observe(step.path(), StepOutcome.FAILED, nanos);
+            Halt again = again(scope, step.options().retry(), attempt.failure);
+            if (again != null) {
+                throw again;
             }
-            Halt halt = failed(visit, node, visit.failure);
-            if (halt != null) {
-                throw halt;
-            }
-            stage(new Entry(visit.path, node.event(), StepStatus.SKIPPED, now(), null));
+            WorkflowError error = WorkflowError.of(attempt.failure);
+            stage(new Entry(step.path(), step.kind(), StepStatus.FAILED, now(), attempt.durationMs, step.source(),
+                Stored.text(error.json()), null));
             progressed();
-            return;
+            throw new StepFailedException(step.path(), step.path(), error);
         }
-        if (node.output != null && visit.result != null) {
-            visit.scope.put(node.output.slot(), visit.result);
-        }
-        scope.putAll(visit.scope);
-        if (visit.recorded) {
-            observe(visit.path, StepOutcome.SUCCEEDED, visit.durationMs * 1_000_000L);
-            progressed();
-        }
+        observe(step.path(), StepOutcome.SUCCEEDED, nanos);
+        progressed();
     }
 
-    /** Runs a function of the workflow that may run again in the next activation. */
-    private <R> @Nullable R evaluate(Visit<I> visit, CallableOp<@Nullable R, Exception> code) {
+    /** Runs something for a step that may run again in the next activation. */
+    private <R extends @Nullable Object> R evaluate(Scope scope, String path, CallableOp<R, Exception> code) {
         try {
-            return user(visit, true, null, code);
+            return user(scope, path, null, code);
         } catch (Throwable t) {
-            Halt halt = failed(visit, null, t);
-            if (halt != null) {
-                throw halt;
-            }
-            throw new IllegalStateException(t);
+            throw failed(scope, t);
         }
     }
 
-    /** Runs code of the application on this thread. {@code alone} is code for one run, which can be stopped for it. */
-    private <R extends @Nullable Object> R user(Visit<I> visit, boolean alone, @Nullable Duration timeout, CallableOp<R, Exception> code)
+    /** Runs code of the application on this thread. */
+    private <R extends @Nullable Object> R user(Scope scope, String path, @Nullable Duration timeout, CallableOp<R, Exception> code)
         throws Exception {
-        CallableOp<R, Exception> guarded = () -> (alone ? visit.scope : batch.scope).running(
-            () -> TopicScope.callWithoutStaging(REFUSAL, () -> within(timeout, code)));
-        if (!alone) {
-            return guarded.call();
-        }
-        try (WorkflowObserver.Scope scope = backend.observer().openStepScope(row.workflow, row.id, visit.path)) {
+        try (WorkflowObserver.Scope observed = backend.observer().openStepScope(row.workflow, row.id, path)) {
             try {
-                return Workflow.withIdempotencyKey(visit.idempotencyKey(), guarded);
+                return Workflow.withIdempotencyKey(row.workflow + "/" + pathInRun(path), () -> scope.running(
+                    () -> TopicScope.callWithoutStaging(REFUSAL, () -> within(timeout, code))));
             } catch (Throwable t) {
-                scope.onError(t);
+                observed.onError(t);
                 throw t;
             }
         }
@@ -1227,52 +987,41 @@ final class Activation<I, O> {
         }
     }
 
-    /** Ends the activation for a failure that is not the last one of a step, or not one of the step's. Else returns null. */
-    private @Nullable Halt again(Visit<I> visit, @Nullable Node<I> node, Throwable error) {
+    /**
+     * Ends the activation for a failure that is not the last one of a step, or not one of the step's. Else returns null.
+     * {@code own} is the policy of the step, if it has one.
+     */
+    private @Nullable Halt again(Scope scope, @Nullable RetryPolicy own, Throwable error) {
         if (error instanceof Halt halt) {
             return halt;
         }
-        if (visit.scope.isStopped()) {
+        if (scope.isStopped()) {
             return stopped();
         }
         if (error instanceof NotSaved) {
-            return halt(visit.scope, lost(error));
+            return halt(scope, lost(error));
         }
         if (error instanceof CheckpointException) {
-            return halt(visit.scope, new Stuck(error));
+            return halt(scope, new Stuck(error));
         }
         if (error instanceof StepWatch.FailedOnPurpose) {
             return null;
         }
-        RetryPolicy policy = node != null && node.retry != null ? node.retry : definition.options().retryPolicy();
+        RetryPolicy policy = own != null ? own : definition.options().retryPolicy();
         FailureKind kind = policy.classify(error);
         int failures = progressed ? 0 : row.failures;
         if (backend.retries()
             && (kind == FailureKind.NOT_COUNTED || (kind == FailureKind.COUNTED && failures + 1 < policy.maxAttempts()))) {
-            return halt(visit.scope, new Retry(error, backoff(policy, failures + 1),
+            return halt(scope, new Retry(error, backoff(policy, failures + 1),
                 kind == FailureKind.COUNTED ? failures + 1 : failures));
         }
         return null;
     }
 
-    /** What follows from a failure. Returns null if the error handler of the step lets the run go on. */
-    private @Nullable Halt failed(Visit<I> visit, @Nullable Node<I> node, Throwable error) {
-        Halt again = again(visit, node, error);
-        if (again != null) {
-            return again;
-        }
-        WorkflowError what = WorkflowError.of(error);
-        WorkflowDecision decision = WorkflowDecision.fail(error);
-        if (node != null && node.errorHandler != null) {
-            Workflow.RunErrorHandler<I> handler = node.errorHandler;
-            try {
-                decision = user(visit, true, null, () -> handler.handle(visit, batch.context, what));
-            } catch (Throwable t) {
-                t.addSuppressed(error);
-                decision = WorkflowDecision.fail(t);
-            }
-        }
-        return decision instanceof WorkflowDecision.Continue ? null : halt(visit.scope, new Decided(decision));
+    /** What follows from a failure that the method can't catch. */
+    private Halt failed(Scope scope, Throwable error) {
+        Halt again = again(scope, null, error);
+        return again != null ? again : halt(scope, new Failing(WorkflowError.of(error)));
     }
 
     private static Duration backoff(RetryPolicy policy, int attempt) {
@@ -1283,148 +1032,122 @@ final class Activation<I, O> {
 
     // ---- waiting ----
 
-    boolean await(Node<I> node, Await<I> await, String path, Scope scope) {
+    /** Waits for the first of these signals, or until a time. Returns what came, or null if the run must wait. */
+    @Nullable Supplier<@Nullable Object> await(
+        String path, EventKind kind, List<Wait.Signal<?>> signals, @Nullable UnaryOperator<Instant> deadline, String source,
+        Scope scope
+    ) {
         Entry entry = row.journal().get(path);
-        if (entry == null || !entry.isDone()) {
-            if (looking()) {
-                Replayed replayed = replay;
-                if (replayed != null) {
-                    await.signals().forEach(expected -> replayed.awaitedSignals.add(expected.signal()));
-                }
-                return false;
-            }
-            Visit<I> visit = new Visit<>(this, path, scope, true);
-            entry = signalled(node, await, visit);
-            if (entry == null) {
-                Entry pending = row.journal().get(path);
-                Workflow.RunStep<I, Instant> deadline = await.deadline();
-                Instant due = pending != null ? pending.deadline() : deadline == null ? null
-                    : evaluate(visit, () -> Objects.requireNonNull(deadline.run(visit, batch.context), "deadline"));
-                if (due == null) {
-                    return false;
-                }
-                if (due.isAfter(now())) {
-                    if (pending == null) {
-                        wakeAt(path, node.event(), due, node.source);
-                    }
-                    return false;
-                }
-                entry = timedOut(node, await, visit, due);
-            }
-            stage(entry);
-            observe(path, StepOutcome.SUCCEEDED, 0);
-            progressed();
-        } else {
+        if (entry != null && entry.isDone()) {
             observe(path, StepOutcome.SKIPPED, 0);
+            return came(entry, signals);
         }
-        restore(node, await, entry, scope);
-        return true;
+        Replayed replayed = replay;
+        if (replayed != null) {
+            signals.forEach(signal -> replayed.awaitedSignals.add(signal.signalName()));
+        }
+        if (looking()) {
+            return null;
+        }
+        Entry signal = take(path, signals, scope);
+        Entry ended;
+        if (signal != null) {
+            ended = new Entry(path, kind, StepStatus.OK, now(), 0, source, null, signal.path());
+        } else {
+            Instant due = entry != null ? entry.deadline() : deadline == null ? null : deadline.apply(now());
+            if (due == null) {
+                return null;
+            }
+            if (due.isAfter(now())) {
+                if (entry == null) {
+                    wakeAt(path, kind, due, source);
+                }
+                return null;
+            }
+            ended = new Entry(path, kind, signals.isEmpty() ? StepStatus.OK : StepStatus.TIMED_OUT, now(), 0, source,
+                Stored.text(String.valueOf(due.toEpochMilli())), null);
+        }
+        stage(ended);
+        observe(path, StepOutcome.SUCCEEDED, 0);
+        progressed();
+        return came(ended, signals);
     }
 
     /** Takes the oldest signal that ends a wait. */
-    private @Nullable Entry signalled(Node<I> node, Await<I> await, Visit<I> visit) {
+    private @Nullable Entry take(String path, List<Wait.Signal<?>> signals, Scope scope) {
         for (Entry signal : row.journal().openSignals()) {
-            for (Expected<I> expected : await.signals()) {
-                if (expected.signal().equals(signal.name()) && Boolean.TRUE.equals(evaluate(visit,
-                        () -> expected.filter().test(visit, payload(signal, expected)))) && row.journal().take(signal)) {
-                    return new Entry(visit.path, node.event(), StepStatus.OK, now(), 0, node.source, null, signal.path());
+            for (Wait.Signal<?> wanted : signals) {
+                if (wanted.signalName().equals(signal.name())
+                    && evaluate(scope, path, () -> wanted.accepts(payload(signal, wanted))) && row.journal().take(signal)) {
+                    return signal;
                 }
             }
         }
         return null;
     }
 
-    private @Nullable Object payload(Entry signal, Expected<I> expected) {
+    private @Nullable Object payload(Entry signal, Wait.Signal<?> wanted) {
         return signal.value() == null ? null
-            : backend.values().decode("signal '" + expected.signal() + "' to run " + row.id, signal.value(), expected.type());
+            : backend.values().decode("signal '" + wanted.signalName() + "' to run " + row.id, signal.value(), wanted.signalType());
     }
 
-    private Entry timedOut(Node<I> node, Await<I> await, Visit<I> visit, Instant due) {
-        Workflow.RunStep<I, WorkflowDecision> handler = node.onTimeout;
-        if (handler != null) {
-            WorkflowDecision decision = evaluate(visit, () -> handler.run(visit, batch.context));
-            if (decision != null && !(decision instanceof WorkflowDecision.Continue)) {
-                throw halt(visit.scope, new Decided(decision));
-            }
-        }
-        return new Entry(visit.path, node.event(), await.signals().isEmpty() ? StepStatus.OK : StepStatus.TIMED_OUT, now(),
-            0, node.source, Stored.text(String.valueOf(due.toEpochMilli())), null);
-    }
-
-    private void restore(Node<I> node, Await<I> await, Entry entry, Scope scope) {
-        if (node.output == null) {
-            return;
-        }
+    /** What a wait that is over gives: a {@link WaitResult} if it was for any of several, or else the signal. */
+    private Supplier<@Nullable Object> came(Entry entry, List<Wait.Signal<?>> signals) {
         Entry signal = entry.ref() == null ? null : row.journal().get(entry.ref());
-        if (node.event() != EventKind.WAIT_ANY) {
-            if (signal != null && signal.value() != null) {
-                scope.put(node.output.slot(), encoded(signal));
-            }
-        } else if (signal == null) {
-            scope.put(node.output.slot(), new WaitResult.TimedOut(entry.deadline()));
-        } else {
-            Expected<I> expected = await.signals().stream().filter(e -> e.signal().equals(signal.name())).findFirst()
-                .orElseThrow(() -> new CheckpointException("The step '" + node.name + "' got the signal '" + signal.name()
-                    + "', which it no longer waits for. Add it back, or change the step under patched()."));
-            scope.put(node.output.slot(), (Scope.Encoded) _ -> new WaitResult.Signalled(expected.signal(), payload(signal, expected)));
+        if (signal == null) {
+            return () -> entry.kind() == EventKind.WAIT_ANY ? new WaitResult.TimedOut(entry.deadline()) : null;
         }
+        if (entry.kind() != EventKind.WAIT_ANY) {
+            return () -> payload(signal, signals.getFirst());
+        }
+        Wait.Signal<?> wanted = signals.stream().filter(one -> one.signalName().equals(signal.name())).findFirst()
+            .orElseThrow(() -> new CheckpointException("The step '" + entry.path() + "' got the signal '" + signal.name()
+                + "', which it no longer waits for. Add it back, or change the step under patched()."));
+        return () -> new WaitResult.Signalled(wanted.signalName(), payload(signal, wanted));
     }
 
     // ---- children ----
 
-    boolean child(Node<I> node, Child<I> child, String path, Scope scope) {
-        String startPath = child.awaited() ? path + "/start" : path;
-        Entry begun = row.journal().get(startPath);
-        if (begun == null || !begun.isDone()) {
-            if (looking()) {
-                return false;
-            }
-            Visit<I> visit = new Visit<>(this, path, scope, true);
-            ChildOptions options = child.options();
-            start(startPath, node.source, Objects.requireNonNull(evaluate(visit, () -> NewRun.of(backend, child.workflow(),
-                Objects.requireNonNullElseGet(options.businessKey(), () -> pathInRun(path)), options.startOptions(),
-                child.input().run(visit, batch.context), row, options.onParentCancel() == OnParentCancel.PROPAGATE))));
-            observe(startPath, StepOutcome.SUCCEEDED, 0);
-            progressed();
-        } else if (!child.awaited()) {
-            undoable(node, path, path, scope);
+    /** Starts a child run, unless the run has. Returns false if this only looks and it has not. */
+    boolean start(String path, WorkflowDescriptor<?, ?> workflow, ChildOptions options, @Nullable Object childInput, String source,
+                  Scope scope) {
+        Entry begun = row.journal().get(path);
+        if (begun != null && begun.isDone()) {
+            return true;
         }
-        return !child.awaited() || join(node, startPath, path, scope);
+        if (looking()) {
+            return false;
+        }
+        start(path, source, evaluate(scope, path, () -> NewRun.of(backend, workflow,
+            Objects.requireNonNullElseGet(options.businessKey(), () -> pathInRun(path)), options.startOptions(), childInput, row,
+            options.onParentCancel() == OnParentCancel.PROPAGATE)));
+        observe(path, StepOutcome.SUCCEEDED, 0);
+        progressed();
+        return true;
     }
 
-    private synchronized void start(String path, @Nullable String source, NewRun child) {
+    private synchronized void start(String path, String source, NewRun child) {
         children.add(child);
         messages.addAll(child.firstMessages(null));
-        row.journal().add(new Entry(path, EventKind.CHILD_START, StepStatus.OK, child.createdAt(), 0,
-            Objects.requireNonNullElse(source, child.workflow()),
+        row.journal().add(new Entry(path, EventKind.CHILD_START, StepStatus.OK, child.createdAt(), 0, source,
             Stored.text(Journal.shortId(child.id())), null));
     }
 
-    boolean join(Node<I> node, String startPath, String path, Scope scope) {
-        Entry start = row.journal().get(startPath);
-        if (start == null) {
-            return false;
-        }
+    /** The result of the child that the step at {@code path} has started, or null if it has none yet. */
+    @Nullable Supplier<@Nullable Object> join(String path, TypeRef<?> type) {
+        Entry start = Objects.requireNonNull(row.journal().get(path));
         Entry result = row.journal().get(Journal.childPath(start.text()));
         if (result == null && FOREIGN.equals(start.ref())) {
             result = lookUp(path, start.text());
         }
         if (result == null) {
-            return false;
+            return null;
         }
-        if (result.status() == StepStatus.OK) {
-            if (node.output != null) {
-                scope.put(node.output.slot(), encoded(result));
-            }
-            undoable(node, result.path(), path, scope);
-        } else if (node.source != null) {
+        if (result.status() != StepStatus.OK) {
             throw new StepFailedException(path, result.path(),
                 new WorkflowError(WorkflowFailedException.class.getName(), result.text(), null));
-        } else if (!looking()) {
-            throw halt(scope, new Decided(new WorkflowDecision.Fail(
-                new WorkflowError(WorkflowFailedException.class.getName(), result.text(), null))));
         }
-        return true;
+        return recorded(result, type);
     }
 
     private @Nullable Entry lookUp(String path, String child) {
@@ -1438,178 +1161,5 @@ final class Activation<I, O> {
             }
         }
         return result;
-    }
-
-    // ---- branches ----
-
-    private boolean when(Node<I> node, When<I> when, String path, Scope scope, BooleanSupplier after) {
-        Entry entry = row.journal().get(path);
-        if (entry == null) {
-            if (looking()) {
-                return false;
-            }
-            Visit<I> visit = new Visit<>(this, path, scope, true);
-            boolean holds = Boolean.TRUE.equals(evaluate(visit, () -> when.condition().run(visit, batch.context)));
-            entry = new Entry(path, EventKind.BRANCH, StepStatus.OK, now(), Stored.text(holds ? "0" : "1"));
-            stage(entry);
-        }
-        return walk(node.branches.get(branch(entry)), node.branchPrefix(path, branch(entry)), scope, after);
-    }
-
-    /**
-     * Takes the first branch if the run has done nothing that comes after the patch, and else the second: the run had gone
-     * past it before the code changed. The journal keeps the choice.
-     */
-    private boolean patch(Node<I> node, String path, String prefix, Scope scope, BooleanSupplier after) {
-        Entry entry = row.journal().get(path);
-        if (entry == null) {
-            if (undoables != null) {
-                return false;
-            }
-            boolean past = recorded(node.branches.get(0), prefix) || recorded(node.branches.get(1), prefix)
-                || after.getAsBoolean();
-            entry = new Entry(path, EventKind.BRANCH, StepStatus.OK, now(), Stored.text(past ? "1" : "0"));
-            stage(entry);
-        }
-        int branch = branch(entry);
-        if (replay != null) {
-            replay.patches.put(path, branch == 0);
-        }
-        return walk(node.branches.get(branch), prefix, scope, after);
-    }
-
-    private boolean fork(Node<I> node, Fork<I> fork, String path, Scope scope, BooleanSupplier after) {
-        Items<I> items = fork.items();
-        Entry entry = row.journal().get(path);
-        if (items != null && entry != null && !looking()) {
-            collect(items, path, branch(entry), scope);
-            return true;
-        }
-        List<?> values = items == null ? node.branches : items(items, path, scope);
-        if (values == null) {
-            return false;
-        }
-        int count = values.size();
-        List<Scope> scopes = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            Scope own = items == null && !fork.race() ? scope : new Scope(scope);
-            if (items != null && values.get(i) != null) {
-                own.put(items.item().slot(), values.get(i));
-            }
-            scopes.add(own);
-        }
-        IntPredicate branch = i -> walk(node.branches.get(items == null ? i : 0), node.branchPrefix(path, i), scopes.get(i), after);
-        int result;
-        if (entry == null && !looking()) {
-            int atOnce = items == null ? count
-                : Math.min(count, node.concurrency > 0 ? node.concurrency : definition.options().stepConcurrency());
-            result = count == 0 ? 0 : branches(branch, scopes, fork.race(), node.concurrency > 0, atOnce);
-            if (result < 0) {
-                return false;
-            }
-            stage(new Entry(path, EventKind.PARALLEL, StepStatus.OK, now(), Stored.text(String.valueOf(result))));
-        } else {
-            for (int i = 0; i < count; i++) {
-                // A branch that lost a race has nothing to give, but steps to undo. A replay leaves it: it stopped where it was
-                if (undoables != null || !fork.race() || entry == null || i == branch(entry)) {
-                    boolean _ = branch.test(i);
-                }
-            }
-            if (entry == null) {
-                return false;
-            }
-            result = branch(entry);
-        }
-        if (fork.race()) {
-            scope.putAll(scopes.get(result));
-        }
-        if (items != null) {
-            collect(items, path, result, scope);
-        }
-        return true;
-    }
-
-    /** The items of a loop, which stay the same once the loop has begun. */
-    private @Nullable List<?> items(Items<I> items, String path, Scope scope) {
-        String itemsPath = path + "/items";
-        Type listType = TypeRef.listOf(items.item().type().type()).type();
-        Entry entry = row.journal().get(itemsPath);
-        if (entry != null && entry.value() != null) {
-            return (List<?>) backend.values().decode("items of step '" + path + "' of run " + row.id, entry.value(), listType);
-        }
-        if (looking()) {
-            return null;
-        }
-        Visit<I> visit = new Visit<>(this, itemsPath, scope, true);
-        return evaluate(visit, () -> {
-            List<?> values = Objects.requireNonNullElse(items.items().run(visit, batch.context), List.of());
-            stage(new Entry(itemsPath, EventKind.STEP, StepStatus.OK, now(),
-                backend.values().encodeExactly("items of step '" + path + "'", values, listType)));
-            return values;
-        });
-    }
-
-    private void collect(Items<I> items, String path, int count, Scope scope) {
-        Workflow.Key<?> results = items.results();
-        if (results != null) {
-            Workflow.Key<?> element = Workflow.Key.of(Node.MAPPER,
-                TypeRef.ofType(((ParameterizedType) results.type().type()).getActualTypeArguments()[0]));
-            scope.put(results.slot(), (Scope.Encoded) _ -> IntStream.range(0, count).<@Nullable Object>mapToObj(i ->
-                encoded(Objects.requireNonNull(row.journal().get(path + "[" + i + "]/" + Node.MAPPER))).decode(element)).toList());
-        }
-    }
-
-    /**
-     * Executes branches at the same time, on threads that take the next one when they have completed one. Returns -1 if the
-     * run must wait, or else the branch that won the race or the number of branches. {@code limited} says that a branch
-     * that waits counts as one that executes.
-     */
-    private int branches(IntPredicate branch, List<Scope> scopes, boolean race, boolean limited, int threads) {
-        int count = scopes.size();
-        AtomicInteger next = new AtomicInteger();
-        AtomicInteger completed = new AtomicInteger();
-        AtomicInteger winner = new AtomicInteger(-1);
-        Runnable work = () -> {
-            for (int i = next.getAndIncrement(); i < count; i = next.getAndIncrement()) {
-                try {
-                    if (branch.test(i)) {
-                        completed.incrementAndGet();
-                        if (race && winner.compareAndSet(-1, i)) {
-                            Scope won = scopes.get(i);
-                            scopes.stream().filter(scope -> !scope.equals(won)).forEach(Scope::stop);
-                        }
-                    } else if (limited) {
-                        return;
-                    }
-                } catch (Halt _) {
-                    return;
-                } catch (CheckpointException e) {
-                    halt(scopes.get(i), new Stuck(e));
-                } catch (Throwable t) {
-                    halt(scopes.get(i), new Lost(t, false));
-                }
-            }
-        };
-        AtomicInteger working = new AtomicInteger(threads);
-        CompletableFuture<Boolean> done = new CompletableFuture<>();
-        batch.enter(threads - 1); // this thread waits for them, so it does not count
-        for (int i = 0; i < threads; i++) {
-            Thread.ofVirtual().name("varde-workflow-" + row.workflow).start(() -> {
-                try {
-                    threadContext.accept(work);
-                } finally {
-                    if (working.decrementAndGet() == 0) {
-                        done.complete(true); // the waiting thread moves on in the place of this one
-                    } else {
-                        batch.leave();
-                    }
-                }
-            });
-        }
-        done.join();
-        if (end != null || batch.scope.isStopped()) {
-            throw stopped();
-        }
-        return race ? winner.get() : completed.get() == count ? count : -1;
     }
 }

@@ -217,7 +217,7 @@ public final class WorkflowRepro<I, O> {
         preflightRow.status = RunStatus.RUNNING;
         preflightRow.replaceJournal(Journal.of(kept));
         ReplayResult preflight = new Activation<>(definition, preflightRow, new PreflightBackend(values, initialClock),
-            new Batch<>(1, 1), Runnable::run).replay();
+            new Batch(1), Runnable::run).replay();
 
         Set<String> baselineSteps = new HashSet<>();
         for (Entry e : kept) {
@@ -265,7 +265,7 @@ public final class WorkflowRepro<I, O> {
             }
         } else if (mode == Mode.FROM_STEP && fromStepPath != null) {
             for (Entry e : entries) {
-                if (Journal.stepOf(e).equals(fromStepPath)) {
+                if (e.path().equals(fromStepPath)) {
                     return e.at();
                 }
             }
@@ -284,7 +284,7 @@ public final class WorkflowRepro<I, O> {
     private static List<Entry> selectBeforeStep(List<Entry> all, String stepPath) {
         Set<String> keptPaths = new HashSet<>();
         for (Entry entry : all) {
-            String step = Journal.stepOf(entry);
+            String step = entry.path();
             if (step.equals(stepPath) || step.startsWith(stepPath + "/") || step.startsWith(stepPath + "[")) {
                 List<Entry> kept = new ArrayList<>();
                 for (Entry e : all) {
@@ -325,10 +325,8 @@ public final class WorkflowRepro<I, O> {
             if (failed) {
                 ended.add(in);
                 gone.add(path + "/");
-            } else if (!undone.contains(Journal.stepOf(entry))) {
-                kept.add(entry);
-            } else if (entry.source() != null) {
-                kept.add(entry.with(StepStatus.PENDING, null, null));
+            } else { // the place of what was undone must stay
+                kept.add(undone.contains(path) ? entry.with(StepStatus.PENDING, null, null) : entry);
             }
         }
         return kept;
@@ -438,7 +436,7 @@ public final class WorkflowRepro<I, O> {
                     return;
                 }
                 // Run synchronously on the calling thread so IDE breakpoints step directly into workflow code.
-                Batch<I> batch = new Batch<>(1, definition.options().stepConcurrency());
+                Batch batch = new Batch(definition.options().stepConcurrency());
                 Decision decision = new Activation<>(definition, run, this, batch, Runnable::run)
                     .run(0, () -> next.entry() == null ? List.of() : List.of(next.entry()));
                 if (unsupported != null) {

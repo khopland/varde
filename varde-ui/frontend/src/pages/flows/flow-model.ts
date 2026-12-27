@@ -93,11 +93,11 @@ export interface TimelineItem {
   durationMs?: number;
   payloadJson: string | null;
   createdAt: string | null;
-  /** The line of code that made the step, if the workflow is a plain method. */
+  /** The line of code that made the step. Missing for steps from before 0.4. */
   source: string | null;
   /** A step the run goes on at, which it has not done. */
   frontier: boolean;
-  /** What a race of a plain method came to. */
+  /** What a race came to. */
   note?: string;
   /** The run's error, on the step that it ended at. */
   error: string | null;
@@ -127,7 +127,7 @@ export function buildTimeline(detail: FlowRunDetail): TimelineItem[] {
     error: null,
     isCompensation: ev.kind === 'COMPENSATION',
   }));
-  // Only the branches of a race have a number between slashes in a plain method, and its entry has that of the winner
+  // Only the branches of a race have a number between slashes, and its entry has that of the winner
   for (const item of items) {
     const winner = `${item.stepPath}/${item.payloadJson}`;
     if (item.kind === 'PARALLEL' && item.source && /^\d+$/.test(item.payloadJson ?? '')

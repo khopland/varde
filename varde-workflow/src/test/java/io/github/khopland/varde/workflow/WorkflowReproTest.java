@@ -25,7 +25,7 @@ class WorkflowReproTest {
     record Customer(String id, boolean vip) {}
     record Receipt(String chargeId, Instant chargedAt) {}
 
-    static final class OrderFlow implements FlowHandler<OrderInput, Receipt> {
+    static final class OrderFlow implements WorkflowHandler<OrderInput, Receipt> {
         private final AtomicInteger loadCalls;
         private final AtomicInteger chargeCalls;
         private final AtomicInteger shipCalls;

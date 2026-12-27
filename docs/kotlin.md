@@ -92,27 +92,18 @@ With `varde-workflow` on the class path:
 ```kotlin
 interface Greeting : WorkflowSpec<String, String>
 
-val greeting = workflow(Greeting::class) {
-    configure { batchSize(50) }
-    step<Charge>("charge") { run, _ -> payments.charge(run.input()!!, run.idempotencyKey()) }
-    retry(RetryPolicy.standard().attempts(5))
-    sleep("cooldown", Duration.ofHours(1))
-    suspendStep<Receipt>("receipt") { run, ctx -> receipts.issue(ctx.require(run, Charge::class.java)) }
-    returns { run, ctx -> ctx.require(run, Receipt::class.java).text }
-}
+val greeting = Workflow.forSpec(Greeting::class.java)
+    .configure { it.batchSize(50) }
+    .method { name, flow ->
+        val lines = flow.stepOf<List<Line>>("lines") { orders.lines(name) }
+        val labels = flow.mapParallel("line", lines, 4) { branch, line -> branch.stepOf<Label>("label") { printer.label(line) } }
+        flow.sleep(Duration.ofHours(1))
+        flow.suspendStepOf<String>("greet") { mail.greet(name, labels) }
+    }
 ```
 
-`retry` and `timeout` apply to the step before them, as in Java. `returns` comes last, and a workflow without it
-returns nothing.
-`java { ... }` gives the Java `Workflow.Builder`. See [workflows](workflows.md).
-
-A [plain method](workflows.md#workflows-as-plain-methods) uses `Flow` as in Java. `stepOf` and `transactOf` take the type of the
-result from the type argument, so a list or a map needs no `TypeRef`:
-
-```kotlin
-val lines = flow.stepOf<List<Line>>("lines") { orders.lines(order.id) }
-val labels = flow.mapParallel("line", lines, 4) { branch, line -> branch.stepOf<Label>("label") { printer.label(line) } }
-```
+A [workflow](workflows.md) uses `Flow` as in Java. `stepOf` and `transactOf` take the type of the result from the type argument, so a
+list or a map needs no `TypeRef`. `suspendStepOf` is for code that suspends.
 
 ## Testing
 

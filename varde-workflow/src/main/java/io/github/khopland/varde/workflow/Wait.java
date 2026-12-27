@@ -3,12 +3,13 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.extension.SpecResolver;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import org.jetbrains.annotations.ApiStatus.Experimental;
 import org.jspecify.annotations.Nullable;
 
-/** One of the things that an {@code awaitAny} step waits for. */
+/** One of the things that {@link Flow#awaitAny} waits for. */
 @Experimental
 public sealed interface Wait {
 
@@ -26,6 +27,7 @@ public sealed interface Wait {
     }
 
     static Wait until(Instant deadline) {
+        Objects.requireNonNull(deadline, "deadline");
         return new Timer(_ -> deadline);
     }
 

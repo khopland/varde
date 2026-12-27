@@ -101,7 +101,7 @@ interface Backend {
 
     @FunctionalInterface
     interface SqlCode<R extends @Nullable Object> {
-        R run(Connection connection, Consumer<List<Save>> save) throws Exception;
+        R run(Connection connection, Consumer<Save> save) throws Exception;
     }
 
     Instant now();

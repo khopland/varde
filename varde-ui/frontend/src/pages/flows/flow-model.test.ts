@@ -54,14 +54,14 @@ describe('buildTimeline', () => {
     expect(items.filter((i) => i.error)).toHaveLength(1);
   });
 
-  it('says which branch won a race of a plain method', () => {
+  it('says which branch won a race', () => {
     const at = '2026-12-24T10:00:10Z';
     const race = { seq: 1, stepPath: 'first', branchPath: '', kind: 'PARALLEL', status: 'OK', stepName: 'first', payloadJson: '1', createdAt: at };
     const late = { seq: 2, stepPath: 'first/1/late', branchPath: 'first/1', kind: 'STEP', status: 'OK', stepName: 'late', payloadJson: null, createdAt: at };
     const note = (source?: string) =>
       buildTimeline({ ...detail('COMPLETED', []), events: [{ ...race, source }, late] })[0].note;
     expect(note('Orders.java:12')).toBe('branch first/1 won');
-    expect(note()).toBeUndefined(); // the builder has the number of branches there
+    expect(note()).toBeUndefined(); // steps from before 0.4 have the number of branches there
   });
 
   it('shows only the journal when the server has not gone through the run', () => {

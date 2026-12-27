@@ -39,15 +39,10 @@ public final class VardeTypes {
     public static final String VARDE_NAME = "io.github.khopland.varde.VardeName";
     public static final String VARDE_BUILDER = "io.github.khopland.varde.Varde.Builder";
 
-    public static final String WORKFLOW = "io.github.khopland.varde.workflow.Workflow";
     public static final String WORKFLOW_BUILDER = "io.github.khopland.varde.workflow.Workflow.Builder";
-    public static final String WORKFLOW_BRANCH_BUILDER = "io.github.khopland.varde.workflow.Workflow.BranchBuilder";
-    public static final String WORKFLOW_STEP_BUILDER = "io.github.khopland.varde.workflow.Workflow.StepBuilder";
     public static final String WORKFLOW_SPEC = "io.github.khopland.varde.workflow.WorkflowSpec";
     public static final String WORKFLOW_HANDLER = "io.github.khopland.varde.workflow.WorkflowHandler";
     public static final String FLOW = "io.github.khopland.varde.workflow.Flow";
-    public static final String FLOW_HANDLER = "io.github.khopland.varde.workflow.FlowHandler";
-    public static final String WORKFLOW_CONTEXT = "io.github.khopland.varde.workflow.Workflow.Context";
 
     public static final String VARDE_WORKFLOW = "io.github.khopland.varde.spring.VardeWorkflow";
     public static final String VARDE_TASK = "io.github.khopland.varde.spring.VardeTask";
@@ -66,8 +61,7 @@ public final class VardeTypes {
 
     public static final Set<String> CORE_WORKFLOW_SPI_BASES = Set.of(
         WORKFLOW_SPEC,
-        WORKFLOW_HANDLER,
-        FLOW_HANDLER
+        WORKFLOW_HANDLER
     );
 
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$");

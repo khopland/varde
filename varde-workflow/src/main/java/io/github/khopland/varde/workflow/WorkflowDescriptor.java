@@ -7,8 +7,7 @@ import java.util.Set;
 /** The name and types that a {@link WorkflowSpec} declares. */
 record WorkflowDescriptor<I, O>(String name, TypeRef<I> inputType, TypeRef<O> outputType) {
 
-    private static final Set<Class<?>> BASES = Set.of(WorkflowSpec.class, WorkflowHandler.class, VoidWorkflowHandler.class,
-        FlowHandler.class);
+    private static final Set<Class<?>> BASES = Set.of(WorkflowSpec.class, WorkflowHandler.class);
 
     private static final ClassValue<WorkflowDescriptor<?, ?>> CACHE = new ClassValue<>() {
         @Override

@@ -3,15 +3,14 @@ package io.github.khopland.varde.workflow;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.workflow.Journal.Entry;
 import io.github.khopland.varde.workflow.Values.Stored;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -99,26 +98,13 @@ public final class WorkflowRunner<I, O> {
     }
 
     public RunOutcome<O> run(String businessKey, @Nullable I input) {
-        Map<String, @Nullable I> inputs = new HashMap<>();
-        inputs.put(businessKey, input);
-        return Objects.requireNonNull(runBatch(inputs).get(businessKey));
-    }
-
-    /** Runs several runs as one batch and returns their outcomes by business key. */
-    public Map<String, RunOutcome<O>> runBatch(Map<String, @Nullable I> inputs) {
-        Memory memory = new Memory();
-        inputs.forEach((key, input) -> {
-            RunRow run = new RunRow(RunStore.newId(clock), definition.name(), key, null, null, definition.options().version(),
-                null, memory.values().encodeExactly("input", input, definition.descriptor().inputType().type()));
-            run.headers = Map.copyOf(headers);
-            signals.forEach(run.journal()::add);
-            memory.runs.put(run.id, run);
-            memory.messages.add(new Backend.Message(run.workflow, run.id, null));
-        });
-        memory.execute();
-        Map<String, RunOutcome<O>> outcomes = new LinkedHashMap<>();
-        memory.runs.values().forEach(run -> outcomes.put(run.key, outcome(run)));
-        return outcomes;
+        Values values = Values.live();
+        RunRow run = new RunRow(RunStore.newId(clock), definition.name(), businessKey, null, null, definition.options().version(),
+            null, values.encodeExactly("input", input, definition.descriptor().inputType().type()));
+        run.headers = Map.copyOf(headers);
+        signals.forEach(run.journal()::add);
+        new Memory(run, values).execute();
+        return outcome(run);
     }
 
     @SuppressWarnings("unchecked")
@@ -129,22 +115,27 @@ public final class WorkflowRunner<I, O> {
     }
 
     private final class Memory implements Backend {
-        private final Map<UUID, RunRow> runs = new LinkedHashMap<>();
+        private final RunRow run;
+        private final Values values;
         private final List<Message> messages = new ArrayList<>();
-        private final Values values = Values.live();
         private @Nullable UnsupportedOperationException unsupported;
 
-        /** Gives the runs their messages, one at a time as the queue does, until there are none left. */
+        Memory(RunRow run, Values values) {
+            this.run = run;
+            this.values = values;
+            messages.add(new Message(run.workflow, run.id, null));
+        }
+
+        /** Gives the run its messages, one at a time as the queue does, until there are none left. */
         void execute() {
+            Batch batch = new Batch(definition.options().stepConcurrency());
             for (int i = 0; i < MOST; i++) {
-                Map<UUID, Message> next = next();
-                if (next.isEmpty()) {
+                Message next = next();
+                if (next == null) {
                     return;
                 }
-                Batch<I> batch = new Batch<>(next.size(), definition.options().stepConcurrency());
                 try {
-                    batch.execute("varde-workflow-runner",
-                        next.values().stream().<Runnable>map(message -> () -> activate(batch, message)).toList());
+                    batch.execute("varde-workflow-runner", List.of(() -> activate(batch, next)));
                 } catch (InterruptedException e) {
                     throw new IllegalStateException("Interrupted", e);
                 }
@@ -155,8 +146,7 @@ public final class WorkflowRunner<I, O> {
             throw new IllegalStateException("The workflow did not end after " + MOST + " activations");
         }
 
-        private void activate(Batch<I> batch, Message message) {
-            RunRow run = Objects.requireNonNull(runs.get(message.run()));
+        private void activate(Batch batch, Message message) {
             Decision decision = new Activation<>(definition, run, this, batch, Runnable::run)
                 .run(0, () -> message.entry() == null ? List.of() : List.of(message.entry()));
             if (decision instanceof Decision.Retry(_, var delay, _)) {
@@ -166,20 +156,22 @@ public final class WorkflowRunner<I, O> {
             }
         }
 
-        /** The first message of each run that has one now, or at the earliest time that one has. */
-        private Map<UUID, Message> next() {
-            messages.removeIf(message -> !Objects.requireNonNull(runs.get(message.run())).status.isOpen());
+        /** The first message that the run has now, or at the earliest time that it has one. */
+        private @Nullable Message next() {
+            if (!run.status.isOpen()) {
+                return null;
+            }
             messages.stream().map(message -> Objects.requireNonNullElse(message.at(), clock)).min(Comparator.naturalOrder())
                 .filter(clock::isBefore).ifPresent(time -> clock = time);
-            Map<UUID, Message> next = new LinkedHashMap<>();
-            messages.removeIf(message -> (message.at() == null || !message.at().isAfter(clock))
-                && next.putIfAbsent(message.run(), message) == null);
+            Message next = messages.stream().filter(message -> message.at() == null || !message.at().isAfter(clock)).findFirst()
+                .orElse(null);
+            messages.remove(next);
             return next;
         }
 
         @Override
         public synchronized void save(Save save) {
-            messages.addAll(save.messages().stream().filter(message -> runs.containsKey(message.run())).toList());
+            messages.addAll(save.messages().stream().filter(message -> message.run().equals(run.id)).toList());
             pushed.addAll(save.pushes());
             save.children().forEach(child -> messages.add(new Message(save.run().workflow, save.run().id, call(child))));
             for (Entry state : save.run().journal().entries(Entry::isState)) {

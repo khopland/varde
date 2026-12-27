@@ -23,7 +23,7 @@ import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Workflow;
+import io.github.khopland.varde.workflow.Flow;
 import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.workflow.WorkflowOptions;
 import io.github.khopland.varde.workflow.WorkflowTester;
@@ -122,11 +122,10 @@ class DashboardBrowserTest {
         }
 
         @Override
-        public Workflow<String, String> workflow(Workflow.Builder<String, String> steps) {
-            return steps
-                .step("look up", String.class, (run, _) -> "card " + run.input())
-                .await("approval", Approved.class)
-                .returns((_, _) -> "done");
+        public String run(String input, Flow flow) {
+            flow.step("look up", () -> "card " + input);
+            flow.await("approval", Approved.class);
+            return "done";
         }
     }
 

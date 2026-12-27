@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
 import { getBasePath } from '@/api/shared';
+import { textParams } from '@/lib/search-params';
 import { AppShell } from '@/components/varde/AppShell';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { DiagnosisPage } from '@/pages/DiagnosisPage';
@@ -39,12 +40,14 @@ const topicsRoute = createRoute({
 const tasksRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/tasks',
+  validateSearch: textParams('topic', 'state', 'identifier'),
   component: TasksPage,
 });
 
 const dagsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/dags',
+  validateSearch: textParams('taskId'),
   component: DagsPage,
 });
 

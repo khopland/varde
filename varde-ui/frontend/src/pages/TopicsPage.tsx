@@ -7,7 +7,7 @@ import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
 import type { ConcurrencyEntry, RateLimitEntry } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
-import { formatNumber } from '@/lib/utils';
+import { formatNumber, formatRate } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -267,8 +267,8 @@ export function TopicsPage() {
                       <TableCell>
                         <LimitButton
                           name="Rate limit"
-                          value={rl ? `${rl.ratePerSec}/s (burst ${rl.burst})` : null}
-                          unset="Unlimited"
+                          value={rl ? `${formatRate(rl.ratePerSec)} (burst ${rl.burst})` : null}
+                          unset="From code"
                           icon={Gauge}
                           disabled={!canMutate}
                           onClick={() => openRateLimitDialog(t.topic)}
@@ -296,7 +296,11 @@ export function TopicsPage() {
                               className="h-7 w-7"
                               title="Delete retired topic"
                               disabled={!canMutate || deleteTopic.isPending}
-                              onClick={() => deleteTopic.mutate(t.topic)}
+                              onClick={() => {
+                                if (window.confirm(`Delete the topic ${t.topic}, and the history of its tasks?`)) {
+                                  deleteTopic.mutate(t.topic);
+                                }
+                              }}
                             >
                               <Trash2 className="h-3.5 w-3.5 text-red-500" />
                             </Button>
@@ -344,7 +348,8 @@ export function TopicsPage() {
           <DialogHeader>
             <DialogTitle className="font-mono">Rate limit · {editingTopic}</DialogTitle>
             <DialogDescription>
-              Configure Postgres token-bucket throttling for this topic.
+              How many tasks all nodes together start, instead of what the code says. Only holds for a topic whose nodes
+              have a RateLimit. They follow within seconds.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -365,7 +370,7 @@ export function TopicsPage() {
                 <Input
                   type="number"
                   step="any"
-                  min="0.1"
+                  min="0"
                   value={ratePerSec}
                   onChange={(e) => setRatePerSec(e.target.value)}
                   required
@@ -399,7 +404,7 @@ export function TopicsPage() {
               <Button type="button" variant="outline" onClick={() => setEditingTopic(null)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={saveRateLimit.isPending}>
+              <Button type="submit" disabled={saveRateLimit.isPending || !(Number(ratePerSec) > 0)}>
                 Save limit
               </Button>
             </DialogFooter>

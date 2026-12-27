@@ -1,4 +1,4 @@
-import type { Edge, Node } from '@xyflow/react';
+import { Position, type Edge, type Node } from '@xyflow/react';
 
 export type LayoutDirection = 'LR' | 'TB';
 
@@ -63,6 +63,9 @@ export async function layoutDag(
       nodes: nodes.map((n) => ({
         ...n,
         position: positions.get(n.id) ?? { x: 0, y: 0 },
+        // Edges leave a node on the side that its children are on
+        sourcePosition: direction === 'LR' ? Position.Right : Position.Bottom,
+        targetPosition: direction === 'LR' ? Position.Left : Position.Top,
       })),
       edges,
     };

@@ -174,6 +174,7 @@ final class UiOperationsTest {
     @Test
     void aRateLimitNeedsItsNumbers() throws Exception {
         assertThat(client.post("/api/topics/uo-mail/rate-limit?permits=5").statusCode()).isEqualTo(400);
+        assertThat(client.post("/api/topics/uo-mail/rate-limit?permits=5&perMs=" + Long.MAX_VALUE).statusCode()).isEqualTo(400);
         assertThat(post("topics/uo-mail/rate-limit?permits=5&perMs=1000")).contains("\"permits\":5", "\"burst\":5");
         assertThat(post("topics/uo-mail/rate-limit/clear")).isEqualTo("{\"cleared\":true}");
     }
@@ -183,7 +184,14 @@ final class UiOperationsTest {
         assertThat(get("tasks/" + raw("application/json", "{\"a\":1}".getBytes(StandardCharsets.UTF_8))))
             .contains("{\\\"a\\\":1}");
         assertThat(get("tasks/" + raw("application/x-own", "plain".getBytes(StandardCharsets.UTF_8)))).contains("\"plain\"");
-        assertThat(get("tasks/" + raw("application/x-own", new byte[] {1, 0, 2}))).contains("<binary 3 bytes>");
+        assertThat(get("tasks/" + raw("application/x-own", new byte[] {1, 0, 2})))
+            .contains("<binary 3 bytes>", "\"payloadBinary\":true");
+        // Not text whatever it is called: editing what it looks like as text would store something else
+        assertThat(get("tasks/" + raw("json+gzip", new byte[] {31, -117, 8})))
+            .contains("<binary 3 bytes>", "\"payloadBinary\":true");
+        // The preview ends in the middle of the last character
+        assertThat(get("tasks/" + raw("json", ("x" + "å".repeat(40_000)).getBytes(StandardCharsets.UTF_8))))
+            .contains("ååå", "\"payloadTruncated\":true", "\"payloadBinary\":false");
         assertThat(get("tasks/" + raw("application/json", new byte[0]))).contains("\"payloadText\":\"\"");
     }
 

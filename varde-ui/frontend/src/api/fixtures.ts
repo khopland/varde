@@ -11,9 +11,9 @@ import type {
   NodeSummary,
   Overview,
   ConcurrencyEntry,
+  QueueSample,
   RateLimitEntry,
   ScheduleSummary,
-  SnapshotPoint,
   TaskDetail,
   TaskReason,
   TaskState,
@@ -279,19 +279,6 @@ const fixtureIndexStats: IndexStats[] = [
   { indexName: 'run_queue_scheduled_idx', indexBytes: 9_216_000, estimatedBloat: 0, valid: true },
 ];
 
-const fixtureSnapshots: SnapshotPoint[] = Array.from({ length: 24 }, (_, i) => {
-  const offset = -(23 - i) * 150;
-  return {
-    capturedAt: iso(offset),
-    topic: 'orders.ingest',
-    ready: Math.max(0, Math.round(12 + Math.sin(i / 2.5) * 9)),
-    running: Math.max(1, Math.round(8 + Math.cos(i / 3) * 4)),
-    retry: i % 5 === 0 ? 3 : 1,
-    failed: i > 18 ? 2 : 1,
-    oldestReadyAgeMs: Math.round(450 + Math.abs(Math.sin(i / 2)) * 2100),
-  };
-});
-
 const pausedTopics = new Set<string>(['invoices.pdf']);
 
 export function getFixtureOverview(): Overview {
@@ -431,8 +418,14 @@ export function getFixtureNodes(): NodeSummary[] {
   return fixtureNodes;
 }
 
-export function getFixtureSnapshots(): SnapshotPoint[] {
-  return fixtureSnapshots;
+/** Rises and falls as time goes. */
+export function getFixtureQueueSample(): QueueSample {
+  const at = Date.now();
+  return {
+    at: new Date(at).toISOString(),
+    ready: Math.round(12 + Math.sin(at / 20_000) * 9),
+    oldestReadyAgeMs: Math.round(450 + Math.abs(Math.sin(at / 15_000)) * 2100),
+  };
 }
 
 export function getFixtureDiagnosis(): Diagnosis {
@@ -478,7 +471,7 @@ const fixtureHistory: AdminAction[] = [
   { kind: 'SUSPEND', topic: 'payments.authorize', who: 'kari', detail: 'wrong VAT number', tasks: 1, taskIds: [1005], minutes: 31 },
   { kind: 'REVIVE', topic: 'payments.authorize', who: 'ola', detail: null, tasks: 120, taskIds: [871, 872, 875], copyIds: [1001, 1002, 1003], minutes: 90 },
   { kind: 'REVIVE', topic: 'payments.authorize', who: 'ola', detail: null, tasks: 500, taskIds: [310, 311, 312], copyIds: [980, 981, 982], minutes: 90 },
-  { kind: 'SET_RATE_LIMIT', topic: 'payments.authorize', who: 'ola', detail: '25 per 1s, burst 50', tasks: 0, taskIds: [], minutes: 95 },
+  { kind: 'SET_CONCURRENCY', topic: 'payments.authorize', who: 'ola', detail: '12 per node', tasks: 0, taskIds: [], minutes: 95 },
   { kind: 'CANCEL_BATCH', topic: null, batchId: 39, who: 'kari', detail: 'nightly-import-2026-12-19', tasks: 412, taskIds: [], minutes: 1_500 },
   { kind: 'RUN_NOW', topic: 'inventory.reserve', who: null, detail: null, tasks: 3, taskIds: [1002, 1004, 1006], minutes: 2_900 },
 ].map(({ minutes, ...action }, i) => ({
@@ -548,7 +541,7 @@ export function mutateFixtureScheduleRun(name: string): boolean {
 
 export function previewFixtureBulk(
   action: BulkAction,
-  params: { topic?: string; state?: string },
+  params: { topic?: string; state?: string; identifier?: string },
 ): BulkPreview {
   const effectiveState =
     action === 'retry' || action === 'delete'
@@ -565,7 +558,7 @@ export function previewFixtureBulk(
     suspend: ['READY', 'RETRY'],
     resume: ['SUSPENDED'],
   };
-  const matched = getFixtureTasks({ topic: params.topic, state: effectiveState }).filter((t) =>
+  const matched = getFixtureTasks({ topic: params.topic, state: effectiveState, identifier: params.identifier }).filter((t) =>
     targets[action].includes(t.state),
   );
   return { count: matched.length, ids: matched.map((t) => t.id) };

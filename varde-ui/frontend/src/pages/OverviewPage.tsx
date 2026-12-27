@@ -4,7 +4,9 @@ import { AlertTriangle, Clock, Pause, Play, RotateCcw, Server, Zap } from 'lucid
 import { toast } from 'sonner';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
+import type { QueueSample } from '@/api/types';
 import { useAppContext } from '@/lib/app-context';
+import { addSample } from '@/lib/queue-trend';
 import { formatDurationMs, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -26,9 +28,10 @@ export function OverviewPage() {
     refetchInterval: refreshMs > 0 ? refreshMs : false,
   });
 
-  const { data: snapshots = [] } = useQuery({
-    queryKey: ['snapshots'],
-    queryFn: () => api.snapshots(undefined, 40),
+  const { data: samples = [] } = useQuery({
+    queryKey: ['queue-trend'],
+    queryFn: async () => addSample(queryClient.getQueryData<QueueSample[]>(['queue-trend']), await api.queueSample()),
+    gcTime: Infinity,
     refetchInterval: refreshMs > 0 ? Math.max(refreshMs * 2, 6000) : false,
   });
 
@@ -48,8 +51,7 @@ export function OverviewPage() {
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const orderedSnapshots = [...snapshots].reverse();
-  const latestSnapshot = orderedSnapshots[orderedSnapshots.length - 1];
+  const latest = samples.at(-1);
 
   const goTasks = (search: Record<string, string>) => {
     void navigate({ to: '/tasks', search: search as never });
@@ -118,14 +120,14 @@ export function OverviewPage() {
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div>
               <CardTitle>Ready queue trend</CardTitle>
-              <CardDescription>Recent snapshots from varde_queue_snapshot</CardDescription>
+              <CardDescription>All topics, since you opened the dashboard</CardDescription>
             </div>
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {latestSnapshot ? `${formatNumber(latestSnapshot.ready)} ready` : '—'}
+              {latest ? `${formatNumber(latest.ready)} ready` : '—'}
             </span>
           </CardHeader>
           <CardContent>
-            <SparklineChart points={orderedSnapshots} metric="ready" stroke="var(--status-ready)" />
+            <SparklineChart points={samples} metric="ready" stroke="var(--status-ready)" />
           </CardContent>
         </Card>
 
@@ -133,14 +135,14 @@ export function OverviewPage() {
           <CardHeader className="flex-row items-center justify-between space-y-0">
             <div>
               <CardTitle>Oldest ready age</CardTitle>
-              <CardDescription>Queue lag across sampled snapshots</CardDescription>
+              <CardDescription>How long the longest waiting ready task has waited</CardDescription>
             </div>
             <span className="font-mono text-xs text-muted-foreground tabular-nums">
-              {latestSnapshot ? formatDurationMs(latestSnapshot.oldestReadyAgeMs) : '—'}
+              {latest ? formatDurationMs(latest.oldestReadyAgeMs) : '—'}
             </span>
           </CardHeader>
           <CardContent>
-            <SparklineChart points={orderedSnapshots} metric="oldestReadyAgeMs" stroke="var(--status-retry)" />
+            <SparklineChart points={samples} metric="oldestReadyAgeMs" stroke="var(--status-retry)" />
           </CardContent>
         </Card>
       </div>

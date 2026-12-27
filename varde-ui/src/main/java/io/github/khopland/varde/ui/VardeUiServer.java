@@ -143,7 +143,7 @@ public final class VardeUiServer implements AutoCloseable {
                 UiHttp.sendJson(ex, 400, "{\"error\":\"bad_request\"}");
             }
         } catch (RuntimeException | IOException e) {
-            log.warn("Varde UI request failed: {}", e.getMessage());
+            log.warn("Varde UI request failed", e);
             if (ex.getResponseCode() == -1) {
                 UiHttp.sendJson(ex, 500, "{\"error\":\"internal_error\"}");
             }
@@ -159,8 +159,7 @@ public final class VardeUiServer implements AutoCloseable {
             UiHttp.sendJson(ex, 403, "{\"error\":\"forbidden_origin\"}");
             return;
         }
-        // Only an edited payload or a signal's comes as a body, and a short one: refuse one that would take long to
-        // read or drain
+        // Only an edited payload comes as a body, and a short one: refuse one that would take long to read or drain
         if (ex.getRequestHeaders().containsKey("Transfer-Encoding")) {
             UiHttp.sendJson(ex, 411, "{\"error\":\"length_required\"}");
             return;

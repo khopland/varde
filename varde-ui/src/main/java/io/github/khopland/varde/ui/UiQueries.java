@@ -1,5 +1,7 @@
 package io.github.khopland.varde.ui;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -29,6 +31,8 @@ final class UiQueries {
 
     private static final int QUERY_TIMEOUT_SECONDS = 5;
     private static final int MAX_PAYLOAD_PREVIEW_BYTES = 64 * 1024;
+    /** As {@code RateLimitOverride.MAX_PER}. */
+    private static final long MAX_PER_MS = Duration.ofNanos(Long.MAX_VALUE).toMillis();
 
     private UiQueries() {}
 
@@ -40,6 +44,7 @@ final class UiQueries {
         @Nullable String payloadText,
         int payloadBytes,
         boolean payloadTruncated,
+        boolean payloadBinary,
         String headersJson,
         @Nullable Integer priority,
         @Nullable Instant runAt,
@@ -114,6 +119,9 @@ final class UiQueries {
         }
         if (perMs < 1) {
             throw new IllegalArgumentException("perMs must be >= 1");
+        }
+        if (perMs > MAX_PER_MS) { // the nodes would ignore it
+            throw new IllegalArgumentException("perMs must be at most " + MAX_PER_MS);
         }
         if (burst < 1) {
             throw new IllegalArgumentException("burst must be >= 1");
@@ -211,12 +219,14 @@ final class UiQueries {
                 Instant runAt = rawRunAt != null ? rawRunAt.toInstant() : null;
                 String lockedBy = rs.getString(7);
                 boolean truncated = totalBytes > MAX_PAYLOAD_PREVIEW_BYTES;
-                String text = decodeTextPreview(slice, contentType);
+                boolean binary = slice != null && !isText(slice, truncated);
                 return new TaskPayload(
                     contentType,
-                    text,
+                    slice == null ? null
+                        : binary ? "<binary " + totalBytes + " bytes>" : new String(slice, StandardCharsets.UTF_8),
                     totalBytes,
                     truncated,
+                    binary,
                     headersJson != null ? headersJson : "{}",
                     priority,
                     runAt,
@@ -329,24 +339,18 @@ final class UiQueries {
         return topic != null;
     }
 
-    static @Nullable String decodeTextPreview(byte @Nullable [] bytes, @Nullable String contentType) {
-        if (bytes == null) {
-            return null;
-        }
-        if (bytes.length == 0) {
-            return "";
-        }
-        if (contentType != null && (contentType.contains("json") || contentType.contains("text")
-            || contentType.contains("xml") || contentType.equals("string"))) {
-            return new String(bytes, StandardCharsets.UTF_8);
-        }
-        // Heuristic: check for NUL bytes to avoid dumping binary blobs
+    /**
+     * Whether all of these bytes are text, so that what is shown can be edited and stored again without changing the rest.
+     * If they are {@code cut} off, a character may lack its end.
+     */
+    static boolean isText(byte[] bytes, boolean cut) {
         for (byte b : bytes) {
             if (b == 0) {
-                return "<binary " + bytes.length + " bytes>";
+                return false;
             }
         }
-        return new String(bytes, StandardCharsets.UTF_8);
+        return StandardCharsets.UTF_8.newDecoder()
+            .decode(ByteBuffer.wrap(bytes), CharBuffer.allocate(bytes.length), !cut).isUnderflow();
     }
 
     /** Metadata-only dead-letter query for the UI (skips detoasting/transferring bytea payloads and jsonb headers). */

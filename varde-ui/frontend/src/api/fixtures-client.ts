@@ -13,7 +13,7 @@ const affected = (changed: boolean) => ({ affected: changed ? 1 : 0 });
 export const fixturesClient: ApiClient = {
   capabilities: async () => fixtures.fixtureCapabilities,
   overview: async () => fixtures.getFixtureOverview(),
-  snapshots: async () => fixtures.getFixtureSnapshots(),
+  queueSample: async () => fixtures.getFixtureQueueSample(),
   nodes: async () => fixtures.getFixtureNodes(),
   batches: async (runningOnly = false) =>
     fixtures.getFixtureBatches().filter((b) => !runningOnly || b.state === 'OPEN' || b.state === 'SEALED'),

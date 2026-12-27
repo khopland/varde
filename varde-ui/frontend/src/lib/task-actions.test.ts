@@ -34,6 +34,7 @@ describe('editPayloadBlocker', () => {
     expect(editPayloadBlocker({ state: 'FAILED' }, { canMutate: false, seesPayloads: true })).toMatch(/look/);
     expect(editPayloadBlocker({ state: 'FAILED' }, { canMutate: true, seesPayloads: false })).toMatch(/not shown/);
     expect(editPayloadBlocker({ state: 'FAILED', payloadTruncated: true }, editor)).toMatch(/too large/);
+    expect(editPayloadBlocker({ state: 'FAILED', payloadBinary: true }, editor)).toMatch(/not text/);
     expect(editPayloadBlocker({ state: 'RUNNING' }, editor)).toMatch(/dead letters/);
     expect(editPayloadBlocker({ state: 'FAILED' }, undefined)).not.toBeNull();
   });

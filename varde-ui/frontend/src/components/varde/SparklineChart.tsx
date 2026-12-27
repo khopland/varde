@@ -1,4 +1,4 @@
-import type { SnapshotPoint } from '@/api/types';
+import type { QueueSample } from '@/api/types';
 
 export function SparklineChart({
   points,
@@ -6,8 +6,8 @@ export function SparklineChart({
   stroke = 'var(--status-ready)',
   height = 84,
 }: {
-  points: SnapshotPoint[];
-  metric: 'ready' | 'running' | 'failed' | 'oldestReadyAgeMs';
+  points: QueueSample[];
+  metric: 'ready' | 'oldestReadyAgeMs';
   stroke?: string;
   height?: number;
 }) {
@@ -17,7 +17,7 @@ export function SparklineChart({
         className="flex items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground"
         style={{ height }}
       >
-        Waiting for snapshot samples
+        Waiting for the next refresh
       </div>
     );
   }

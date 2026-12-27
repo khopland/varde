@@ -13,13 +13,25 @@ import type {
   Overview,
   ConcurrencyEntry,
   RateLimitEntry,
+  QueueSample,
   ScheduleSummary,
-  SnapshotPoint,
   TaskDetail,
   TaskReason,
   TaskSummary,
 } from './types';
-import { ApiError, getBasePath, getXsrfCookie, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './shared';
+import {
+  ApiError,
+  getBasePath,
+  getXsrfCookie,
+  mapBackendState,
+  QUEUE_STATES,
+  rateToPermitsPerMs,
+  resolveBulkTarget,
+  toQueueStateParam,
+} from './shared';
+
+/** The most that the server lists in one answer. */
+const MOST_ROWS = 500;
 
 /** The server outcomes (`VardeAdmin.Outcome`) each finished dashboard state stands for. */
 const OUTCOMES_BY_STATE = {
@@ -178,31 +190,15 @@ export const httpClient = {
     };
   },
 
-  snapshots: async (topic?: string, _limit = 60): Promise<SnapshotPoint[]> => {
-    const raw = await request<
-      Array<{
-        topic: string;
-        ready: number;
-        active: number;
-        scheduled: number;
-        deadLetter: number;
-        failing: number;
-        oldestReadyAt: string | null;
-        takenAt: string;
-      }>
-    >('/api/snapshots');
-    const filtered = topic ? raw.filter((s) => s.topic === topic) : raw;
-    return filtered.map((s) => ({
-      capturedAt: s.takenAt,
-      topic: s.topic,
-      ready: s.ready,
-      running: s.active,
-      retry: s.scheduled,
-      failed: s.deadLetter,
-      oldestReadyAgeMs: s.oldestReadyAt
-        ? Math.max(0, new Date(s.takenAt).getTime() - new Date(s.oldestReadyAt).getTime())
-        : 0,
-    }));
+  /** All topics together, as they are now. */
+  queueSample: async (): Promise<QueueSample> => {
+    const topics = await request<Array<{ ready: number; oldestReadyAt: string | null; takenAt: string }>>('/api/snapshots');
+    const ages = topics.map((t) => (t.oldestReadyAt ? Date.parse(t.takenAt) - Date.parse(t.oldestReadyAt) : 0));
+    return {
+      at: topics[0]?.takenAt ?? new Date().toISOString(),
+      ready: topics.reduce((sum, t) => sum + t.ready, 0),
+      oldestReadyAgeMs: Math.max(0, ...ages),
+    };
   },
 
   nodes: async (): Promise<NodeSummary[]> => {
@@ -263,9 +259,12 @@ export const httpClient = {
   }): Promise<TaskSummary[]> => {
     if (params.identifier) {
       const found = await request<RawTaskSummary[]>(
-        `/api/tasks/search${qs({ identifier: params.identifier, limit: params.limit ?? 50 })}`,
+        `/api/tasks/search${qs({ identifier: params.identifier, limit: MOST_ROWS })}`,
       );
-      return found.map(adaptTaskSummary);
+      return found
+        .map(adaptTaskSummary)
+        .filter((t) => (!params.topic || t.topic === params.topic) && (!params.state || t.state === params.state))
+        .slice(0, params.limit ?? 50);
     }
     const topicsToQuery = params.topic
       ? [params.topic]
@@ -292,7 +291,6 @@ export const httpClient = {
           .map((t) => t.name);
 
     const limit = params.limit ?? 50;
-    const perTopicLimit = params.topic ? limit : Math.max(10, Math.ceil(limit / Math.max(topicsToQuery.length, 1)));
     const afterParam = params.topic && params.after && params.after > 0 ? params.after : undefined;
 
     const batches = await mapWithConcurrency(topicsToQuery, 6, async (topicName) => {
@@ -301,7 +299,7 @@ export const httpClient = {
       if (params.state === 'FAILED') {
         const dls = await request<
           Array<{ taskId: number; identifier: string; failures: number; deadAt: string; lastError: string | null }>
-        >(`/api/topics/${enc}/dead-letters${qs({ limit: perTopicLimit, errorSignature: params.errorSignature })}`);
+        >(`/api/topics/${enc}/dead-letters${qs({ limit, errorSignature: params.errorSignature })}`);
         for (const d of dls) {
           rows.push({
             id: d.taskId,
@@ -332,13 +330,13 @@ export const httpClient = {
                 completedAt: string;
                 lastError: string | null;
               }>
-            >(`/api/topics/${enc}/outcomes${qs({ outcome, limit: perTopicLimit })}`),
+            >(`/api/topics/${enc}/outcomes${qs({ outcome, limit })}`),
           ),
         );
         const outs = pages
           .flat()
           .sort((a, b) => b.completedAt.localeCompare(a.completedAt) || b.taskId - a.taskId)
-          .slice(0, perTopicLimit);
+          .slice(0, limit);
         for (const o of outs) {
           const mapped = mapBackendState(o.outcome);
           rows.push({
@@ -373,7 +371,7 @@ export const httpClient = {
             progressDetail?: string | null;
             progressAt?: string | null;
           }>
-        >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit: perTopicLimit })}`);
+        >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit })}`);
         for (const q of queued) {
           rows.push({
             id: q.taskId,
@@ -398,7 +396,13 @@ export const httpClient = {
       }
       return rows;
     });
-    return batches.flat().slice(0, limit);
+    if (params.topic) return batches[0];
+    // In the order that the server gives for one topic: what ended last comes first, and what is queued goes by its id
+    const ended = Boolean(params.state) && !QUEUE_STATES.includes(params.state!);
+    return batches
+      .flat()
+      .sort((a, b) => (ended ? Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id : a.id - b.id))
+      .slice(0, limit);
   },
 
   taskDetail: async (id: number): Promise<TaskDetail> => {
@@ -408,6 +412,7 @@ export const httpClient = {
         contentType: string;
         payloadText: string | null;
         payloadTruncated: boolean;
+        payloadBinary: boolean;
         headers: unknown;
         priority: number | null;
         runAt: string | null;
@@ -423,6 +428,7 @@ export const httpClient = {
       payload: raw.payload?.payloadText ?? null,
       contentType: raw.payload?.contentType ?? null,
       payloadTruncated: raw.payload?.payloadTruncated ?? false,
+      payloadBinary: raw.payload?.payloadBinary ?? false,
       headers: raw.payload?.headers != null ? JSON.stringify(raw.payload.headers) : null,
       completedAt: raw.summary.completedAt,
     };
@@ -526,7 +532,7 @@ export const httpClient = {
     >('/api/rate-limits');
     return raw.map((r) => ({
       topic: r.topic,
-      ratePerSec: r.perMs > 0 ? Number(((r.permits * 1000) / r.perMs).toFixed(2)) : r.permits,
+      ratePerSec: r.perMs > 0 ? (r.permits * 1000) / r.perMs : r.permits,
       burst: r.burst,
       refilledAt: r.updatedAt,
     }));
@@ -557,7 +563,7 @@ export const httpClient = {
 
   bulkPreview: async (
     action: BulkAction,
-    params: { topic?: string; state?: string; errorSignature?: string; limit?: number },
+    params: { topic?: string; state?: string; identifier?: string; errorSignature?: string; limit?: number },
   ): Promise<BulkPreview> => {
     const target = resolveBulkTarget(action, params.state);
     if (!target || !params.topic) return { count: 0, ids: [] };
@@ -565,6 +571,7 @@ export const httpClient = {
       `/api/topics/${encodeURIComponent(params.topic)}/preview${qs({
         scope: target.scope,
         state: target.queueState,
+        identifier: params.identifier,
         errorSignature: target.scope === 'DEAD_LETTER' ? params.errorSignature : undefined,
         limit: params.limit ?? 20,
       })}`,
@@ -574,7 +581,15 @@ export const httpClient = {
 
   bulkAction: async (
     action: BulkAction,
-    params: { topic?: string; state?: string; errorSignature?: string; ratePerSecond?: number; burst?: number; limit?: number },
+    params: {
+      topic?: string;
+      state?: string;
+      identifier?: string;
+      errorSignature?: string;
+      ratePerSecond?: number;
+      burst?: number;
+      limit?: number;
+    },
   ): Promise<{ affected: number }> => {
     const target = resolveBulkTarget(action, params.state);
     if (!target) {
@@ -593,6 +608,7 @@ export const httpClient = {
         const res = await request<{ revived: number; nextRunAt?: string }>(
           `/api/topics/${enc}/dead-letters/revive${qs({
             limit: batchSize,
+            identifier: params.identifier,
             errorSignature: params.errorSignature,
             ratePerSecond: params.ratePerSecond,
             burst: params.burst,
@@ -608,6 +624,7 @@ export const httpClient = {
         const res = await request<{ discarded: number }>(
           `/api/topics/${enc}/dead-letters/discard${qs({
             limit: batchSize,
+            identifier: params.identifier,
             errorSignature: params.errorSignature,
           })}`,
           'POST',
@@ -615,19 +632,19 @@ export const httpClient = {
         step = res.discarded;
       } else if (action === 'suspend') {
         const res = await request<{ suspended: number }>(
-          `/api/topics/${enc}/tasks/suspend${qs({ state: target.queueState, limit: batchSize })}`,
+          `/api/topics/${enc}/tasks/suspend${qs({ state: target.queueState, identifier: params.identifier, limit: batchSize })}`,
           'POST',
         );
         step = res.suspended;
       } else if (action === 'resume') {
         const res = await request<{ resumed: number }>(
-          `/api/topics/${enc}/tasks/resume${qs({ state: target.queueState, limit: batchSize })}`,
+          `/api/topics/${enc}/tasks/resume${qs({ state: target.queueState, identifier: params.identifier, limit: batchSize })}`,
           'POST',
         );
         step = res.resumed;
       } else {
         const res = await request<{ cancelled: number }>(
-          `/api/topics/${enc}/tasks/cancel${qs({ state: target.queueState, limit: batchSize })}`,
+          `/api/topics/${enc}/tasks/cancel${qs({ state: target.queueState, identifier: params.identifier, limit: batchSize })}`,
           'POST',
         );
         step = res.cancelled;

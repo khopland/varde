@@ -52,6 +52,12 @@ export function TasksPage() {
 
   const [bulkAction, setBulkAction] = React.useState<BulkAction | null>(null);
 
+  /** Shows only the dead letters with this error, or all of them with '', from the first page. */
+  const filterByError = (signature: string) => {
+    setErrorSignature(signature);
+    setCursorStack([]);
+  };
+
   React.useEffect(() => {
     setTopic(search.topic ?? '');
     setState(search.state ?? '');
@@ -87,24 +93,28 @@ export function TasksPage() {
     refetchInterval: refreshMs > 0 ? refreshMs : false,
   });
 
-  const { data: preview, isFetching: previewLoading } = useQuery({
-    queryKey: ['bulk-preview', bulkAction, topic, state, errorSignature],
-    queryFn: () =>
-      api.bulkPreview(bulkAction!, {
-        topic: topic || undefined,
-        state: state || undefined,
-        errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
-        limit: 500,
-      }),
+  /** Which tasks a bulk action changes: the same that the list is filtered to. */
+  const bulkScope = {
+    topic: topic || undefined,
+    state: state || undefined,
+    identifier: identifier.trim() || undefined,
+    errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
+  };
+
+  const {
+    data: preview,
+    isFetching: previewLoading,
+    error: previewError,
+  } = useQuery({
+    queryKey: ['bulk-preview', bulkAction, topic, state, identifier, errorSignature],
+    queryFn: () => api.bulkPreview(bulkAction!, { ...bulkScope, limit: 500 }),
     enabled: bulkAction != null,
   });
 
   const runBulk = useMutation({
     mutationFn: (action: BulkAction) =>
       api.bulkAction(action, {
-        topic: topic || undefined,
-        state: state || undefined,
-        errorSignature: state === 'FAILED' && errorSignature ? errorSignature : undefined,
+        ...bulkScope,
         ratePerSecond: action === 'retry' && reviveRate ? Number(reviveRate) : undefined,
         limit: 500,
       }),
@@ -244,7 +254,7 @@ export function TasksPage() {
               type="button"
               onClick={() => {
                 setState(s.value);
-                setCursorStack([]);
+                filterByError('');
               }}
               className={cn(
                 'rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
@@ -263,7 +273,7 @@ export function TasksPage() {
           value={topic}
           onChange={(e) => {
             setTopic(e.target.value);
-            setCursorStack([]);
+            filterByError('');
           }}
           className="h-8 rounded-md border border-border bg-card px-2.5 text-xs font-mono outline-none focus:ring-2 focus:ring-ring"
         >
@@ -296,7 +306,7 @@ export function TasksPage() {
             <button
               type="button"
               aria-label="Clear error signature filter"
-              onClick={() => setErrorSignature('')}
+              onClick={() => filterByError('')}
               className="text-muted-foreground hover:text-foreground cursor-pointer"
             >
               <X className="h-3 w-3" />
@@ -313,7 +323,7 @@ export function TasksPage() {
                 Failure Groups ({deadLetterGroups.length}) — click a signature to filter
               </span>
               {errorSignature && (
-                <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={() => setErrorSignature('')}>
+                <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={() => filterByError('')}>
                   Show all
                 </Button>
               )}
@@ -331,7 +341,7 @@ export function TasksPage() {
                   {deadLetterGroups.map((g) => (
                     <TableRow
                       key={g.signature}
-                      onClick={() => setErrorSignature(errorSignature === g.signature ? '' : g.signature)}
+                      onClick={() => filterByError(errorSignature === g.signature ? '' : g.signature)}
                       className={cn(
                         'cursor-pointer text-xs',
                         errorSignature === g.signature && 'bg-primary/10',
@@ -549,7 +559,14 @@ export function TasksPage() {
             </DialogTitle>
             <DialogDescription>
               Scope: topic <span className="font-mono">{topic || 'ALL'}</span> · state{' '}
-              <span className="font-mono">{state || 'ALL'}</span> (capped at 500 tasks per batch).
+              <span className="font-mono">{state || 'ALL'}</span>
+              {bulkScope.identifier && (
+                <>
+                  {' '}
+                  · identifier <span className="font-mono">{bulkScope.identifier}</span>
+                </>
+              )}
+              {bulkScope.errorSignature && ' · one error'}. At most 10,000 tasks at a time.
             </DialogDescription>
           </DialogHeader>
 
@@ -595,6 +612,10 @@ export function TasksPage() {
                   </div>
                 )}
               </div>
+            ) : previewError ? (
+              <span className="text-red-600 dark:text-red-400">
+                Could not count the affected tasks: {previewError.message}
+              </span>
             ) : null}
           </div>
 
@@ -604,7 +625,7 @@ export function TasksPage() {
             </Button>
             <Button
               variant={bulkAction === 'delete' ? 'destructive' : 'default'}
-              disabled={!bulkAction || !preview || preview.count === 0 || runBulk.isPending}
+              disabled={!bulkAction || !preview || previewLoading || preview.count === 0 || runBulk.isPending}
               onClick={() => bulkAction && runBulk.mutate(bulkAction)}
             >
               Confirm {bulkAction} ({preview?.count ?? 0})

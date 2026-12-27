@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     paused_reason            text,
     paused_by                text,
     rate_limit               jsonb,
+    -- How many tasks run at once, as set while nodes run: {"per_node", "updated_at", "updated_by"}. Null leaves it to the code
+    concurrency              jsonb,
     created_at               timestamptz NOT NULL DEFAULT now(),
     ordering                 smallint NOT NULL GENERATED ALWAYS AS (
                                  CASE settings ->> 'ordering' WHEN 'SINGULAR' THEN 1 WHEN 'FAIR' THEN 2 ELSE 0 END) STORED,
@@ -130,26 +132,27 @@ CREATE INDEX IF NOT EXISTS run_queue_batch_idx
 
 -- Finished tasks that the topic keeps, dead letters among them. Outcome 0 only holds a dedup key until dedup_until.
 CREATE TABLE IF NOT EXISTS varde.task_outcome (
-    task_id       bigint PRIMARY KEY,
-    created_at    timestamptz NOT NULL,
-    completed_at  timestamptz NOT NULL,
-    dedup_until   timestamptz,
-    parent_id     bigint,
-    root_id       bigint,
-    batch_id      bigint,
-    topic_id      int NOT NULL,
-    claims        int NOT NULL,
-    failures      int NOT NULL,
+    task_id          bigint PRIMARY KEY,
+    created_at       timestamptz NOT NULL,
+    completed_at     timestamptz NOT NULL,
+    dedup_until      timestamptz,
+    parent_id        bigint,
+    root_id          bigint,
+    batch_id         bigint,
+    topic_id         int NOT NULL,
+    claims           int NOT NULL,
+    failures         int NOT NULL,
     -- 1=succeeded, 2=cancelled, 3=expired, 4=discarded, 5=filtered, 6=dead letter
-    outcome       smallint NOT NULL CHECK (outcome BETWEEN 0 AND 6),
-    identifier    text COLLATE "C" NOT NULL,
-    dedup_key     text COLLATE "C",
-    content_type  text NOT NULL DEFAULT 'bin',
-    last_error    text,
-    payload       bytea,
-    headers       jsonb,
-    system_meta   jsonb,
-    errors        jsonb
+    outcome          smallint NOT NULL CHECK (outcome BETWEEN 0 AND 6),
+    identifier       text COLLATE "C" NOT NULL,
+    dedup_key        text COLLATE "C",
+    content_type     text NOT NULL DEFAULT 'bin',
+    last_error       text,
+    error_signature  text, -- the root cause and where it was thrown, to group dead letters by
+    payload          bytea,
+    headers          jsonb,
+    system_meta      jsonb,
+    errors           jsonb
 );
 
 CREATE INDEX IF NOT EXISTS task_outcome_topic_idx
@@ -158,6 +161,8 @@ CREATE INDEX IF NOT EXISTS task_outcome_dead_key_idx
     ON varde.task_outcome (topic_id, identifier) WHERE outcome = 6;
 CREATE INDEX IF NOT EXISTS task_outcome_dead_idx
     ON varde.task_outcome (topic_id, task_id) WHERE outcome = 6;
+CREATE INDEX IF NOT EXISTS task_outcome_dead_sig_idx
+    ON varde.task_outcome (topic_id, error_signature, task_id) WHERE outcome = 6;
 CREATE INDEX IF NOT EXISTS task_outcome_dedup_idx
     ON varde.task_outcome (topic_id, dedup_key) WHERE dedup_until IS NOT NULL;
 

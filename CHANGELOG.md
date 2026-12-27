@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking: Varde 0.4 cannot read the tables of 0.3** and refuses to start on them (`VRD-E105`). Let 0.3 finish its tasks, move
+  the tables of feeds that you want to keep, then drop the schema or give 0.4 another schema name.
+  [Upgrading](docs/configuration.md#upgrading) has the steps, also for Flyway and Liquibase. Each module now has one schema script,
+  and `V001__varde_schema.sql` has all of the core. From 0.4.0 on, a release works with the tables of the one before it.
 - **Breaking:** `varde-workflow` is gone, and so is all that the other modules had for it: `VardeWorkflow*` in the starter and
   `varde-micrometer`, `varde.workflow.*` properties and meters, the dashboard's Flows page, `/varde/admin/flows`, and
   `workflow(...) { }` in `varde-kotlin`. It was experimental. Varde is a task queue, and stays one.
@@ -15,32 +19,26 @@ schema; the release's section says what changed and what to do about it.
     should wait. A handler that calls a few systems can use [`task.once`](docs/tasks.md#steps-that-run-once), and one that makes
     one call for many tasks a [pipeline](docs/pipelines.md). [`examples/shop`](examples/shop) was a workflow and is now three
     topics. For long processes that wait for events, use a workflow engine; see [the comparison](docs/comparison.md).
-  - The table `varde.workflow_run` stays until you drop it, and so do the topics called `workflow.<name>`, which the dashboard and
-    `TopicAdmin.delete()` can delete.
-  - If Flyway runs Varde's scripts, it misses `V004__varde_workflow.sql` and `V003__varde_feed.sql`, and fails. Add
-    `ignoreMigrationPatterns("versioned:missing")`; see [schema migration](docs/configuration.md#schema-migration).
 - **Breaking:** the feeds are gone from Varde. They are a library of their own now, [Tidemark](https://github.com/khopland/tidemark),
   which works with and without Varde. Gone are `varde-feed`, `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` and `-test`, and all
   that the other modules had for them: `VardeFeed*` in the starter and `varde-micrometer`, `varde.feed.*` properties and meters,
   the dashboard's Feeds page, `/varde/admin/feeds`, the health indicator, and the feed alerts and panels in `monitoring`.
-  - **Tidemark can go on with the feeds you have.** Set its schema to Varde's, and it takes over the tables `feed`, `feed_seen_key` and
-    `feed_event` with their positions and events. It has web and Kafka sources, but not those for RabbitMQ and SQS, and nothing yet for
-    Spring, Micrometer or the dashboard. Its guide says
+  - **Tidemark can go on with the feeds you have**, with their positions and events. Move their tables before you drop the schema of
+    0.3, as [upgrading](docs/configuration.md#upgrading) says. It has web and Kafka sources, but not those for RabbitMQ and SQS, and
+    nothing yet for Spring, Micrometer or the dashboard. Its guide says
     [what to change](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#coming-from-varde).
   - A feed handler pushes tasks with `varde.on(ctx.connection()).push(...)`, and a task publishes an event with
     `task.onCommit(conn -> orderEvents.on(conn).append(...))`. Both are still all or nothing. See
     [Tidemark with Varde](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#with-varde).
-  - The topics called `feed.<name>` stay with the polls that wait in them. Cancel those and delete the topics, in the dashboard or
-    with `TopicAdmin.delete()`. If you have no more use for the three tables, drop them.
   - A topic class whose name ends in `Feed` now keeps that part in the name that Varde makes from it. If you have one, give it
     `@VardeName` with the old name.
 - `varde-core`: `InternalTopicRegistrar.defaultDeadline` is gone, since only the modules above used it.
 - **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
 - `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
   ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
-  another topic. New nodes and topics now get random ids: `node 1483920577` rather than `node 12`. Existing topics keep theirs.
-  `ClusterAdmin.nodes()` and the dashboard list the newest nodes first, as before. If a topic is lost, the nodes that run it declare
-  it again with their next heartbeat, so nobody has to restart them.
+  another topic. New nodes and topics now get random ids: `node 1483920577` rather than `node 12`. `ClusterAdmin.nodes()`
+  and the dashboard list the newest nodes first, as before. If a topic is lost, the nodes that run it declare it again with their
+  next heartbeat, so nobody has to restart them.
 - **Varde without Spring** got easier, such as in Quarkus. See [other frameworks](docs/configuration.md#other-frameworks), which has a
   `TransactionBinding` for JTA.
   - Every module: the jars bring the GraalVM metadata for what Varde itself needs in a native image. So far, only the Spring starter
@@ -63,7 +61,7 @@ schema; the release's section says what changed and what to do about it.
   without a connection pool.
 - `varde-core`, `varde-ui`: **dead letters by cause, and reviving them slowly**.
   - **Dead-letter grouping & signature filtering**: stores a normalized `error_signature` (`<rootCause> @ <class.method>`)
-    on dead letters (`V008__varde_dead_letter_signature.sql` with partial index `task_outcome_dead_sig_idx`), adds
+    on dead letters, adds
     `TopicAdmin.deadLetterGroups(int)` and `VardeAdmin.Selector.Builder.errorSignature(String)`, and adds a clickable
     **Failure Groups** table in the `varde-ui` Tasks page.
   - **Rate-limited bulk revive**: adds `VardeAdmin.ReviveOptions` (`atRate(rate, burst)`, `withStartAt(...)`),
@@ -131,8 +129,6 @@ schema; the release's section says what changed and what to do about it.
 - Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(40)`, the
   dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
   Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
-- `varde-core`: a new schema script, `V006__varde_topic_concurrency.sql`, adds a column to `varde.topic`. Nodes on 0.3.0 keep
-  working with it.
 - `varde-core`: a task whose commit did not take, for example after a failover, always runs again. Before, a heartbeat at the
   moment the node found out could leave the task marked as running until the node stopped or lost its lease.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The

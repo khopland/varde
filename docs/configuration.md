@@ -193,9 +193,8 @@ version is recorded in `varde.schema_version`. To do it yourself, set `varde.mig
   Add a module to a database Flyway has already migrated further, and its script has a lower version than the last one
   applied. Set `outOfOrder(true)` so Flyway applies it.
 
-  If you leave out a module whose script Flyway has applied, `migrate()` fails, since it looks for that script. This includes
-  `V003__varde_feed.sql` and `V004__varde_workflow.sql` of Varde 0.3, whose modules are gone. Tell Flyway to do without them, with
-  `ignoreMigrationPatterns("versioned:missing")`.
+  If you leave out a module whose script Flyway has applied, `migrate()` fails, since it looks for that script. Tell Flyway to do
+  without it, with `ignoreMigrationPatterns("versioned:missing")`.
 - **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`
   (`io/github/khopland/varde/db/liquibase/varde-changelog.xml`). It includes one changelog per script from each
   module's jar.
@@ -207,16 +206,39 @@ Once the tables exist, the engine needs no DDL rights.
 
 ### Upgrading
 
-From 0.3.0 on, every release works with the tables of the release before it, and the two can run at the same time. So upgrade
+From 0.4.0 on, every release works with the tables of the release before it, and the two can run at the same time. So upgrade
 one release at a time, with an ordinary rolling deploy: the first new node migrates the schema while old ones go on.
 
 A node checks the tables when it starts, also with `migrate-schema=false`. It refuses to start if a script has not run yet, or
 if a newer version has changed the tables in a way that it can't deal with, and says which. A rollback to the release before
 therefore either works or fails at once.
 
-Varde 0.3 itself has a new schema and does not migrate tables of an older version: it refuses to start on them. Let the old
-version finish its tasks, then drop the schema (`DROP SCHEMA varde CASCADE`) or give the new version another one with
-`varde.schema`.
+**Varde 0.4 does not migrate the tables of an older version**, 0.3 included: it refuses to start on them. To upgrade:
+
+1. Stop what pushes tasks, and let the old version finish those that wait. Dead letters and finished tasks are lost with the schema.
+2. Stop the old version. If you read or publish feeds, move their tables to the schema of
+   [Tidemark](https://github.com/khopland/tidemark), the library that the feeds are now. It goes on from there, with all positions
+   and events.
+
+   ```sql
+   CREATE SCHEMA tidemark;
+   ALTER TABLE varde.feed SET SCHEMA tidemark;
+   ALTER TABLE varde.feed_seen_key SET SCHEMA tidemark;
+   ALTER TABLE varde.feed_event SET SCHEMA tidemark;
+   ALTER SEQUENCE varde.feed_event_seq SET SCHEMA tidemark;
+   ```
+3. Drop the old schema: `DROP SCHEMA varde CASCADE`.
+4. If Flyway or Liquibase runs Varde's scripts, have it forget them. Flyway also needs `outOfOrder(true)` if you have scripts of
+   your own with higher versions.
+
+   ```sql
+   DELETE FROM flyway_schema_history WHERE script LIKE 'V00_\_\_varde\_%';
+   DELETE FROM databasechangelog WHERE author = 'varde' AND id LIKE 'varde-00%';
+   ```
+5. Start the new version.
+
+To let both run for a while instead, give the new version another schema with `varde.schema`, and stop the old one once it has no
+tasks left. Flyway and Liquibase can't do that, as they only work for the default schema.
 
 ## Several queues in one database
 

@@ -3,8 +3,6 @@ package io.github.khopland.varde.spring;
 import io.github.khopland.varde.SchemaMigrator;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -16,7 +14,6 @@ import java.util.Objects;
 import javax.sql.DataSource;
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import liquibase.Scope;
@@ -28,15 +25,11 @@ import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.flywaydb.core.Flyway;
-import org.flywaydb.core.api.configuration.FluentConfiguration;
-import org.flywaydb.core.api.exception.FlywayValidateException;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * With every Varde module on the class path, the built-in migrator, one Flyway location and one Liquibase changelog
@@ -49,14 +42,12 @@ class VardeSchemaMigrationTest {
         assertThat(SchemaMigrator.scriptNames()).containsExactly(
             "V001__varde_schema.sql",
             "V002__varde_recurring.sql",
-            "V005__varde_resilience.sql",
-            "V006__varde_topic_concurrency.sql",
-            "V008__varde_dead_letter_signature.sql");
+            "V005__varde_resilience.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "5", "6", "8");
+                .containsExactly("1", "2", "5");
             assertThat(rows(db.dataSource(), """
                 SELECT table_name FROM information_schema.tables
                  WHERE table_schema = 'varde' AND table_type = 'BASE TABLE'
@@ -112,7 +103,7 @@ class VardeSchemaMigrationTest {
             SchemaMigrator.migrate(db.dataSource(), "varde_alt");
             SchemaMigrator.migrate(db.dataSource(), "varde_alt"); // nothing left to apply
             assertThat(rows(db.dataSource(), "SELECT version FROM varde_alt.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "5", "6", "8");
+                .containsExactly("1", "2", "5");
             assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
         }
     }
@@ -129,40 +120,10 @@ class VardeSchemaMigrationTest {
             assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "5", "6", "8");
+                .containsExactly("1", "2", "5");
             // Varde's own migrator then has nothing left to do
             SchemaMigrator.migrate(db.dataSource());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
-        }
-    }
-
-    /** As a database of Varde 0.3 with varde-feed and varde-workflow, whose scripts nobody has any more. */
-    @Test
-    void aDatabaseWithTheScriptsOfModulesThatAreGoneStillMigrates(@TempDir Path gone) throws Exception {
-        Files.writeString(gone.resolve("V003__varde_feed.sql"), """
-            CREATE TABLE varde.feed (name text PRIMARY KEY);
-            INSERT INTO varde.schema_version (version, needs, module, description) VALUES (3, 3, 'varde-feed', 'tables');""");
-        Files.writeString(gone.resolve("V004__varde_workflow.sql"), """
-            CREATE TABLE varde.workflow_run (id uuid PRIMARY KEY);
-            INSERT INTO varde.schema_version (version, needs, module, description) VALUES (4, 4, 'varde-workflow', 'tables');""");
-        for (boolean flyway : new boolean[] {true, false}) {
-            try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
-                Flyway.configure().dataSource(db.dataSource()).target("5")
-                    .locations(SchemaMigrator.FLYWAY_LOCATION, "filesystem:" + gone).load().migrate();
-                if (flyway) {
-                    FluentConfiguration upgraded = Flyway.configure().dataSource(db.dataSource()).locations(SchemaMigrator.FLYWAY_LOCATION);
-                    assertThatThrownBy(() -> upgraded.load().migrate()).isInstanceOf(FlywayValidateException.class);
-                    // What docs/configuration.md says to do about it
-                    upgraded.ignoreMigrationPatterns("versioned:missing").load().migrate();
-                } else {
-                    SchemaMigrator.migrate(db.dataSource());
-                }
-                assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                    .containsExactly("1", "2", "3", "4", "5", "6", "8");
-                try (Varde varde = Varde.builder(db.dataSource()).migrateSchema(false).build()) {
-                    varde.start(); // which checks the schema
-                }
-            }
         }
     }
 
@@ -180,7 +141,7 @@ class VardeSchemaMigrationTest {
                     .execute());
             assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
-                .containsExactly("1", "2", "5", "6", "8");
+                .containsExactly("1", "2", "5");
         }
     }
 

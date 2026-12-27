@@ -4,7 +4,6 @@ import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.KeyTopicHandler;
-import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
@@ -57,7 +56,6 @@ public final class VardeEngine implements Varde {
     final EngineTx tx;
     final PushPath pushes;
     final NodeLease lease;
-    final KilledNodes killedNodes;
     final DatabaseClock databaseClock = new DatabaseClock();
     final Housekeeper housekeeper;
     final IdlePoll idlePoll;
@@ -69,8 +67,6 @@ public final class VardeEngine implements Varde {
     /** Topics that this node declares, by name. Fixed once it has started. */
     final Map<String, InternalTopic<?>> topics = new ConcurrentHashMap<>();
     final Map<String, Integer> topicIds = new ConcurrentHashMap<>();
-    /** The name that a topic had first, which stays in the idempotency keys of its tasks. */
-    final Map<String, String> firstNames = new ConcurrentHashMap<>();
     final Map<Integer, TopicWorker<?>> workers = new ConcurrentHashMap<>();
     /** Every task from its claim until its commit has returned. */
     final Map<Long, ActiveTaskHandle<?>> activeTasks = new ConcurrentHashMap<>();
@@ -89,7 +85,6 @@ public final class VardeEngine implements Varde {
         this.tx = new EngineTx(this);
         this.pushes = new PushPath(this);
         this.lease = new NodeLease(this);
-        this.killedNodes = new KilledNodes(this);
         this.housekeeper = new Housekeeper(this);
         this.idlePoll = new IdlePoll(this);
         this.testHooks = new EngineTestHooks(this);
@@ -389,10 +384,6 @@ public final class VardeEngine implements Varde {
         idlePoll.dueAt(System.nanoTime());
     }
 
-    public boolean keepsFailureLogs() {
-        return config.failureLogs() != null;
-    }
-
     public boolean isListening() {
         WakeUpBus bus = lifecycle.bus;
         return bus != null && bus.isListening();
@@ -450,11 +441,6 @@ public final class VardeEngine implements Varde {
     /** Removes finished tasks and dead letters that outlived their topic's retention; returns how many. */
     public int purgeOnce() {
         return housekeeper.purge();
-    }
-
-    /** The versions of payloads, for Varde's own modules that encode some themselves. */
-    public PayloadUpcasters upcasters() {
-        return config.upcasters();
     }
 
     // ---- observers ----

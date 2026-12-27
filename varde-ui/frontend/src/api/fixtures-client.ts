@@ -27,12 +27,6 @@ export const fixturesClient: ApiClient = {
   taskDetail: async (id) => found(fixtures.getFixtureTaskDetail(id), 'task'),
   taskReasons: async (id) => fixtures.getFixtureReasons(id),
   taskAttempts: async (id) => fixtures.getFixtureAttempts(id),
-  taskRepro: async (id) => ({
-    fileName: `task-${id}.varde-repro.json`,
-    redactionProfile: 'default',
-    redactedPaths: [],
-    bundleJson: JSON.stringify({ format: 'varde-repro', version: 1, kind: 'task', taskId: id }, null, 2),
-  }),
   taskTree: async (id) => fixtures.getFixtureTree(id),
   retryTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),
   discardTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'CANCELED')),
@@ -60,12 +54,12 @@ export const fixturesClient: ApiClient = {
   setRateLimit: async () => ({ ok: true }),
   clearRateLimit: async () => ({ ok: true }),
   concurrencies: async () => fixtures.getFixtureConcurrencies(),
-  setConcurrency: async (topic, perNode, cluster) => {
-    fixtures.setFixtureConcurrency(topic, perNode ?? null, cluster ?? null);
+  setConcurrency: async (topic, perNode) => {
+    fixtures.setFixtureConcurrency(topic, perNode);
     return { ok: true };
   },
   clearConcurrency: async (topic) => {
-    fixtures.setFixtureConcurrency(topic, null, null);
+    fixtures.setFixtureConcurrency(topic, null);
     return { ok: true };
   },
 

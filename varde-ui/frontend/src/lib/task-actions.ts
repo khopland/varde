@@ -39,14 +39,9 @@ export function editPayloadBlocker(
   return null;
 }
 
-/** Whether a payload is JSON, also when its content type has the version of the payload, as `json;v=2` does. */
-export function isJson(contentType: string | null | undefined): boolean {
-  return /^json(;v=\d+)?$/.test(contentType ?? 'json');
-}
-
 /** A problem with an edited payload that the server would refuse, found before sending it, or null. */
 export function payloadProblem(text: string, contentType: string | null | undefined): string | null {
-  if (!isJson(contentType) || text.trim() === '') return null;
+  if ((contentType ?? 'json') !== 'json' || text.trim() === '') return null;
   try {
     JSON.parse(text);
     return null;

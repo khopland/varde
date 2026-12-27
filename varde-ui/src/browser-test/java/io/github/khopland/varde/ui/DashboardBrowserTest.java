@@ -240,9 +240,9 @@ class DashboardBrowserTest {
             kari.button("Save limit").click();
             assertThat(kari.main()).containsText("25/s (burst 50)");
             kari.button("charge", "Concurrency: From code").click();
-            kari.page.getByLabel("On all nodes together, about").fill("12");
+            kari.page.getByLabel("On each node, at most").fill("12");
             kari.button("Save concurrency").click();
-            assertThat(kari.main()).containsText("12 in all");
+            assertThat(kari.main()).containsText("12 per node");
             kari.screenshot("topics-with-limits");
 
             kari.open("Tasks", "order-1").main().getByText("order-1").click();

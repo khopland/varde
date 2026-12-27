@@ -186,8 +186,6 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       outcome: 'RETRY',
       error: 'Temporary lock timeout on warehouse_oslo_02',
       trace: null,
-      logs: [],
-      logsHidden: false,
     },
   ],
   1005: [
@@ -198,8 +196,6 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
       outcome: 'RETRY',
       error: 'java.lang.IllegalStateException: Missing VAT registration number for org 999888777',
       trace: null,
-      logs: [],
-      logsHidden: false,
     },
     {
       attempt: 5,
@@ -213,11 +209,6 @@ const fixtureAttempts: Record<number, AttemptSummary[]> = {
         '\tat com.example.billing.InvoiceHandler.handle(InvoiceHandler.java:31)',
         '\t... 6 more',
       ].join('\n'),
-      logs: [
-        { at: iso(-581), level: 'INFO', logger: 'com.example.billing.InvoiceHandler', message: 'Invoicing order 88121 for org 999888777' },
-        { at: iso(-580), level: 'WARN', logger: 'com.example.billing.Invoices', message: 'The company register has no VAT number for org 999888777' },
-      ],
-      logsHidden: false,
     },
   ],
 };
@@ -228,7 +219,7 @@ const fixtureRateLimits: RateLimitEntry[] = [
 ];
 
 let fixtureConcurrencies: ConcurrencyEntry[] = [
-  { topic: 'payments.authorize', perNode: null, cluster: 12, updatedAt: iso(-30), updatedBy: 'ola' },
+  { topic: 'payments.authorize', perNode: 4, updatedAt: iso(-30), updatedBy: 'ola' },
 ];
 
 const fixtureSchedules: ScheduleSummary[] = [
@@ -516,10 +507,10 @@ export function getFixtureConcurrencies(): ConcurrencyEntry[] {
   return fixtureConcurrencies;
 }
 
-export function setFixtureConcurrency(topic: string, perNode: number | null, cluster: number | null) {
+export function setFixtureConcurrency(topic: string, perNode: number | null) {
   fixtureConcurrencies = fixtureConcurrencies.filter((c) => c.topic !== topic);
-  if (perNode != null || cluster != null) {
-    fixtureConcurrencies.push({ topic, perNode, cluster, updatedAt: new Date().toISOString(), updatedBy: null });
+  if (perNode != null) {
+    fixtureConcurrencies.push({ topic, perNode, updatedAt: new Date().toISOString(), updatedBy: null });
   }
 }
 

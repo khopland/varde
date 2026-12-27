@@ -1,4 +1,4 @@
--- Commits how attempts ended. picked holds the claim (task_id, node_id, claims, created_at) and (kind, detail, stored,
+-- Commits how attempts ended. picked holds the claim (task_id, node_id, claims, created_at) and (kind, detail, trace,
 -- signature, delay_us). A kind above 0 is the outcome to finish the task with. The others put it back on the queue, unless a
 -- limit or a cancel request finishes it:
 -- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped.
@@ -15,14 +15,13 @@ done AS MATERIALIZED (
                LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
                * (1 + r.jitter * (2 * random() - 1)))) AS run_at,
            CASE WHEN p.kind IN (0, -1, 6) THEN
-               -- stored has the stack trace and the log lines. Only the latest attempt keeps them, and only when the task has
-               -- failed before or gives up: most tasks that fail do so once, and then pay nothing for it
-               (CASE WHEN jsonb_array_length(q.errors) >= 20 THEN q.errors - 0 ELSE COALESCE(q.errors, '[]') END)
-                   #- '{-1,trace}' #- '{-1,logs}'
+               -- Only the latest attempt keeps its stack trace, and only when the task has failed before or gives up: most
+               -- tasks that fail do so once, and then pay nothing for it
+               (CASE WHEN jsonb_array_length(q.errors) >= 20 THEN q.errors - 0 ELSE COALESCE(q.errors, '[]') END) #- '{-1,trace}'
                || (jsonb_build_object('attempt', q.claims, 'kind', CASE p.kind WHEN 6 THEN 2 ELSE -p.kind END,
                                       'node', q.node_id, 'at', :now, 'error', p.detail)
-                   || CASE WHEN p.stored IS NOT NULL AND (q.errors IS NOT NULL OR x.outcome = 6)
-                           THEN p.stored::jsonb ELSE '{}' END)
+                   || CASE WHEN p.trace IS NOT NULL AND (q.errors IS NOT NULL OR x.outcome = 6)
+                           THEN jsonb_build_object('trace', p.trace) ELSE '{}' END)
                ELSE q.errors END AS errors
     FROM (SELECT * FROM picked ORDER BY task_id) p
     -- One lookup for each task. A join could read the whole primary key, as complete.sql says

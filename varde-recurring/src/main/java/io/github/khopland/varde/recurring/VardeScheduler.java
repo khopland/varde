@@ -99,9 +99,7 @@ public final class VardeScheduler implements AutoCloseable {
         this.varde = Objects.requireNonNull(varde, "varde");
         // Same schema as the engine: schedules live next to its tables
         this.dataSource = SqlSchema.of(varde.schema()).wrap(Objects.requireNonNull(dataSource, "dataSource"));
-        PayloadCodecs all = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
-        // Without its version, a payload would be read as the oldest one
-        this.codecs = varde instanceof VardeEngine engine ? engine.upcasters().applyTo(all) : all;
+        this.codecs = PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
         this.clockOffset = Objects.requireNonNull(clockOffsetSupplier, "clockOffsetSupplier");
         this.pusher = new EncodedPusher(clockOffsetSupplier);
         this.observer = SchedulerObserver.composite(List.of(Objects.requireNonNull(observer, "observer")));

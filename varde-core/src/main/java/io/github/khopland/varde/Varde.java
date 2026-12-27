@@ -364,7 +364,6 @@ public interface Varde extends AutoCloseable {
         private Duration heartbeatInterval = Duration.ofSeconds(5);
         private @Nullable Duration nodeLease;
         private @Nullable Boolean debugging;
-        private @Nullable FailureLogs failureLogs;
         private Duration nodeRetention = Duration.ofDays(7);
         private Duration batchRetention = Duration.ofDays(30);
         private Duration adminHistoryRetention = Duration.ofDays(30);
@@ -383,7 +382,6 @@ public interface Varde extends AutoCloseable {
         private final List<BatchContextRegistration<?>> batchContexts = new ArrayList<>();
         private final List<PayloadCodecs> codecResolvers = new ArrayList<>();
         private final List<Consumer<Varde>> topics = new ArrayList<>();
-        private final PayloadUpcasters.Builder upcasters = PayloadUpcasters.builder();
         private final List<HeaderKey<?>> propagatedHeaders = new ArrayList<>();
 
         private Builder(DataSource dataSource) {
@@ -562,23 +560,13 @@ public interface Varde extends AutoCloseable {
 
         /**
          * Whether this JVM is being debugged. A breakpoint also stops the heartbeats, so by default the node then has a lease of
-         * an hour, and handlers a {@linkplain TopicOptions#batchDeadline() batch deadline} of a day. What you set yourself stays.
+         * five minutes, and handlers a {@linkplain TopicOptions#batchDeadline() batch deadline} of a day. What you set yourself stays.
          *
          * <p>Unless you say, it is so if the JVM was started by a debugger or waited for one, as from an IDE. A JVM that merely
-         * has a debug port open does not count: if it crashed, its tasks would wait for the whole hour.
+         * has a debug port open does not count: if it crashed, its tasks would wait for all of those.
          */
         public Builder debugging(boolean debugging) {
             this.debugging = debugging;
-            return this;
-        }
-
-        /**
-         * Keeps the last lines that a task logged with an attempt that fails, for {@link VardeAdmin#attemptErrors} and the
-         * dashboard. Off unless you call this. An appender of your logging framework has to pass the lines on, see
-         * {@link TopicScope#log()}; the Spring Boot starter has one for Logback.
-         */
-        public Builder failureLogs(FailureLogs failureLogs) {
-            this.failureLogs = Objects.requireNonNull(failureLogs, "failureLogs");
             return this;
         }
 
@@ -646,12 +634,6 @@ public interface Varde extends AutoCloseable {
 
         public Builder codecs(PayloadCodecs codecs) {
             this.codecResolvers.add(Objects.requireNonNull(codecs, "codecs"));
-            return this;
-        }
-
-        /** Reads payloads that older versions of the application have pushed. Can be called several times. */
-        public Builder upcasters(PayloadUpcasters upcasters) {
-            this.upcasters.addAll(Objects.requireNonNull(upcasters, "upcasters"));
             return this;
         }
 
@@ -853,7 +835,6 @@ public interface Varde extends AutoCloseable {
                 heartbeatInterval,
                 lease,
                 debugged,
-                failureLogs,
                 nodeRetention,
                 batchRetention,
                 adminHistoryRetention,
@@ -869,7 +850,6 @@ public interface Varde extends AutoCloseable {
                 List.copyOf(extensions),
                 List.copyOf(batchContexts),
                 PayloadCodecs.chain(allCodecs),
-                upcasters.build(),
                 PropagatedHeaders.of(propagatedHeaders),
                 defaultRetention,
                 startNewTopicsPaused,

@@ -3,7 +3,6 @@ package io.github.khopland.varde.spring;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
-import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
@@ -66,15 +65,13 @@ public class VardeMetricsAutoConfiguration {
             ObjectProvider<RateLimit> rateLimits,
             ObjectProvider<PrioritizingTaskLimiter> limiters,
             ObjectProvider<DeadLetterGuard> guards,
-            ObjectProvider<AdaptiveConcurrency> adaptive,
             MeterRegistry meterRegistry
         ) {
             VardeResilienceMetrics metrics = new VardeResilienceMetrics(
                 circuitBreakers.orderedStream().toList(),
                 rateLimits.orderedStream().toList(),
                 limiters.orderedStream().toList(),
-                guards.orderedStream().toList(),
-                adaptive.orderedStream().toList()
+                guards.orderedStream().toList()
             );
             metrics.bindTo(meterRegistry);
             return metrics;

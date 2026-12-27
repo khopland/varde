@@ -23,7 +23,6 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicSpec;
@@ -62,26 +61,10 @@ class VardeSchedulerTest {
         }
     }
 
-    @VardeName("versioned-ticks")
-    interface VersionedTopic extends TopicSpec<String> {}
-
-    private static final class VersionedHandler implements VersionedTopic, TopicHandler<String> {
-        private final List<String> seen = new CopyOnWriteArrayList<>();
-
-        @Override
-        public Decision handle(Task<String> task) {
-            seen.add(String.valueOf(task.payload()));
-            return Decision.success();
-        }
-    }
-
     private final TicksHandler ticks = new TicksHandler();
-    private final VersionedHandler versioned = new VersionedHandler();
 
     @RegisterExtension
-    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.handler(ticks).handler(versioned)
-        .upcasters(PayloadUpcasters.builder()
-            .topic(VersionedTopic.class, start -> start.from(1, String.class, old -> "upcast " + old)).build()));
+    final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b.handler(ticks));
 
     private VardeScheduler scheduler;
 
@@ -92,16 +75,6 @@ class VardeSchedulerTest {
 
     private VardeScheduler scheduler(DataSource dataSource) {
         return new VardeScheduler(dataSource, ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset);
-    }
-
-    /** Without the version, the handler's node would take the payload for one of the oldest version. */
-    @Test
-    void aPayloadIsScheduledInItsCurrentVersion() {
-        scheduler.register(RecurringSchedule.cron("versioned", VersionedTopic.class, "v", "x", "0 * * * *", ZoneOffset.UTC));
-        ext.advanceClock(Duration.ofHours(1));
-        assertThat(scheduler.fireDueOnce()).isEqualTo(1);
-        ext.tester().step(VersionedTopic.class);
-        assertThat(versioned.seen).containsExactly("x");
     }
 
     @Test

@@ -39,7 +39,7 @@ class DbTest {
                 try (Db.Results results = db.run(conn, List.of(db.asyncCommit(),
                         db.sql(TaskStore.SETTLE).column("ids", none, _ -> 1L).column("nodes", none, _ -> 1L).column("claims", none, _ -> 1)
                             .column("created", none, _ -> 0L).column("kinds", none, _ -> (short) 0)
-                            .column("details", none, _ -> null).set("stored", null).set("signatures", null).set("delays", null),
+                            .column("details", none, _ -> null).set("traces", null).set("signatures", null).set("delays", null),
                         db.sql(TaskStore.PUSH_DEDUP).set("topic", 1).set("batch", null).set("batch_member", false)
                             .column("identifiers", none, EncodedPush::identifier).column("content_types", none, EncodedPush::contentType)
                             .column("payloads", none, EncodedPush::payload).column("run_ats", none, _ -> null)

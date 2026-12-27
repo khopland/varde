@@ -107,7 +107,6 @@ public class VardeActuatorEndpoint {
         @Nullable Integer limit,
         VardeAdmin.@Nullable SelectorScope scope,
         @Nullable Integer perNode,
-        @Nullable Integer cluster,
         SecurityContext security
     ) {
         Objects.requireNonNull(action, "action");
@@ -134,7 +133,12 @@ public class VardeActuatorEndpoint {
                 int effectiveBurst = burst != null ? burst : permits;
                 yield Map.of("rateLimit", admin.topic(topic).setRateLimit(permits, per, effectiveBurst));
             }
-            case "concurrency" -> Map.of("concurrency", admin.topic(topic).setConcurrency(perNode, cluster));
+            case "concurrency" -> {
+                if (perNode == null) {
+                    throw new IllegalArgumentException("perNode is required for concurrency");
+                }
+                yield Map.of("concurrency", admin.topic(topic).setConcurrency(perNode));
+            }
             case "clear-concurrency" -> Map.of("cleared", admin.topic(topic).clearConcurrency());
             default -> throw new IllegalArgumentException(
                 "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit, concurrency, clear-concurrency)");

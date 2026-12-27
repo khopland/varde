@@ -68,7 +68,7 @@ class OrderFlowTest {
 - **Embedded Postgres** is used when the test has no `DataSource`, `@ServiceConnection` or `spring.datasource.url`. Turn
   it off with `embeddedPostgres = false`.
 - **Faster defaults** apply (`varde.heartbeat-interval=200ms`, `varde.node-lease=2s`). They override `application.yml`,
-  and test properties override them. In a [debugger](#breakpoints), the lease is an hour.
+  and test properties override them. In a [debugger](#breakpoints), the lease is five minutes.
 - **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
   topics, so tests share one Spring context. It does not touch your own tables. Turn it off with `resetAfterEach = false`.
 - **[Crash tests](#crashes) and [chaos](#chaos)** see the statements on your own `DataSource` beans too, through a proxy that keeps
@@ -254,34 +254,7 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 - `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. It records staged pushes and commit
   hooks. Use `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(Handler.class, codecs, identifier, payload)`)
   to round-trip the payload through its codec first and catch serialization bugs without a database.
-- `TestTask.upcasted(Handler.class, codecs, upcasters, 1, identifier, oldPayload)` is a task that an old release pushed, read
-  through your [upcasters](tasks.md#changing-a-payload-type). `TestTask.decoded(...)` takes stored bytes and their content type.
 - `TestTask` also has `withHeader(...)`, and `withOnce(step, result)` and `onceResults()` for
   [steps that run once](tasks.md#steps-that-run-once).
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
-
-## Production Repro Replay
-
-Export a redacted, human-diffable `.varde-repro.json` bundle from production using `VardeAdmin.exportRepro(taskId)`
-or the **Export repro** button in the dashboard (`varde-ui`). By default,
-`ReproRedactor.defaults()` scrubs sensitive headers and JSON PII fields while preserving JSON types so records still
-deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when it matters which identifiers are equal). [Log lines](operations.md#log-lines-of-a-failed-attempt) keep
-their time, level and logger, but not their message, unless you add `logMessages(FailureLogs::maskSecrets)` or a redactor of your own.
-
-What [steps that run once](tasks.md#steps-that-run-once) gave is left out of a bundle, so a replayed task runs them again. If the
-topic has [upcasters](tasks.md#changing-a-payload-type), replay with `.codecs(upcasters.applyTo(codecs))`.
-
-Drop the exported file into `src/test/resources/repro/` and step directly into the production failure in your IDE with a
-frozen clock and zero external calls:
-
-```java
-// Task replay (zero-DB on the JUnit thread, or full Postgres with .on(tester))
-ReproBundle bundle = ReproBundle.fromResource("repro/orders-4711.varde-repro.json");
-var outcome = VardeRepro.replay(bundle)
-    .codecs(codecs)
-    .handle(Order.class, new OrdersHandler(repo));
-```
-
-`VardeTestClock.setTo(Instant)` and `VardeTester.setClock(Instant)` also let Postgres-backed tests jump directly to
-`bundle.dbClock()`.

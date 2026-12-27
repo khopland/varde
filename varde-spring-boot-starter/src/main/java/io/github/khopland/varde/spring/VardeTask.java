@@ -73,9 +73,6 @@ public @interface VardeTask {
     /** Per-node concurrency ({@code -1} inherits default). */
     int concurrency() default -1;
 
-    /** Cluster-wide concurrency limit ({@code -1} inherits default). */
-    int clusterConcurrency() default -1;
-
     /** Maximum tasks per claim batch ({@code -1} inherits default). */
     int batchSize() default -1;
 

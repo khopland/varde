@@ -12,8 +12,6 @@ import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.ReproBundle;
-import io.github.khopland.varde.ReproOptions;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.SpecResolver;
@@ -48,8 +46,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.postgresql.util.PSQLState;
 
@@ -157,7 +153,6 @@ final class EngineAdmin implements VardeAdmin {
     private static final Sql TOPICS = Sql.load("admin/topics");
     private static final Sql NODES = Sql.load("node/list");
     private static final Sql ATTEMPT_ERRORS = Sql.load("admin/attempt_errors");
-    private static final Sql REPRO_TASK = Sql.load("admin/repro_task");
     private static final Sql TASK_BEFORE = Sql.load("admin/nearest_task", "side", "<=", "order", "DESC");
     private static final Sql TASK_AFTER = Sql.load("admin/nearest_task", "side", ">=", "order", "ASC");
     private static final Sql INDEX_STATS = Sql.load("admin/index_stats");
@@ -680,9 +675,8 @@ final class EngineAdmin implements VardeAdmin {
         worker.gatedUntil().ifPresent(until -> reasons.add(new Reason(Cause.GATE,
             "A claim gate, such as a rate limit, holds back the topic on this node, which looks again at " + until, null, until)));
         if (worker.isFull()) {
-            reasons.add(new Reason(Cause.NODE_BUSY, worker.concurrency() == 0
-                ? "The topic's limit for the whole cluster is lower than the number of nodes that run it, and leaves none for this node"
-                : "This node runs as many tasks of the topic as its concurrency allows: " + worker.inFlight.get(), null, null));
+            reasons.add(new Reason(Cause.NODE_BUSY,
+                "This node runs as many tasks of the topic as its concurrency allows: " + worker.inFlight.get(), null, null));
         }
     }
 
@@ -701,7 +695,7 @@ final class EngineAdmin implements VardeAdmin {
             case SUSPENDED -> "It is suspended" + because;
             case TOPIC_PAUSED -> "The topic is paused" + (node != null ? " by " + node : "") + because;
             case NO_NODE -> "No node that runs tasks is running";
-            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name as an alias. If "
+            case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, give it the old name with @VardeName. If "
                 + "the nodes that have it are told which topics to run, with includeTopics or excludeTopics, none of them runs this one";
             case SCHEDULED -> number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
                 : "It is due at " + at;
@@ -764,75 +758,7 @@ final class EngineAdmin implements VardeAdmin {
     public List<AttemptError> attemptErrors(long taskId) {
         return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
             Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error"),
-            rs.getString("trace"), AttemptLog.decode(rs.getString("logs"))));
-    }
-
-    @Override
-    public Optional<ReproBundle> exportRepro(long taskId, ReproOptions options) {
-        Objects.requireNonNull(options, "options");
-        @SuppressWarnings("ArrayRecordComponent")
-        record Row(
-            long taskId, String topic, String identifier, String state, @Nullable Integer priority,
-            int claims, int failures, Instant createdAt, @Nullable Instant runAt, @Nullable Instant expiresAt,
-            @Nullable Instant completedAt, @Nullable Long parentId, @Nullable Long rootId, @Nullable Long batchId,
-            @Nullable String lastError, String contentType, byte @Nullable [] payload,
-            Map<String, String> headers, Map<String, String> systemMeta
-        ) {}
-        Optional<Row> found = first(list(db.sql(REPRO_TASK).set("task", taskId), rs -> {
-            int rawPrio = rs.getInt("priority");
-            Integer priority = rs.wasNull() ? null : rawPrio;
-            String ct = rs.getString("content_type");
-            return new Row(
-                rs.getLong("task_id"), rs.getString("topic"), rs.getString("identifier"), rs.getString("state"),
-                priority, rs.getInt("claims"), rs.getInt("failures"), Db.time(rs, "created_at"),
-                Db.instant(rs, "run_at"), Db.instant(rs, "expires_at"), Db.instant(rs, "completed_at"),
-                Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getString("last_error"),
-                ct == null ? "bin" : ct, rs.getBytes("payload"),
-                HeadersJson.decode(rs.getString("headers_json")), HeadersJson.decode(rs.getString("system_meta_json"))
-            );
-        }));
-        if (found.isEmpty()) {
-            return Optional.empty();
-        }
-        Row row = found.get();
-        Instant now = engine.now();
-        List<AttemptError> stored = attemptErrors(taskId);
-        List<TaskSummary> lineage = options.includeLineage() && options.lineageLimit() > 0
-            ? lineageOf(row.rootId() != null ? row.rootId() : taskId, options.lineageLimit())
-            : List.of();
-        List<String> redactedPaths = new ArrayList<>();
-        List<AttemptError> attempts = new ArrayList<>();
-        for (AttemptError attempt : stored) {
-            String path = "$.task.attemptErrors[" + attempts.size() + "].logs";
-            List<LogLine> logs = new ArrayList<>();
-            for (LogLine line : attempt.logs()) {
-                logs.add(new LogLine(line.at(), line.level(), line.logger(), options.redactor().redactLogMessage(
-                    path + "[" + logs.size() + "].message", line.message(), redactedPaths)));
-            }
-            attempts.add(new AttemptError(attempt.attempt(), attempt.failedAt(), attempt.node(), attempt.kind(), attempt.error(),
-                attempt.trace(), logs));
-        }
-        Map<String, String> redactedHeaders = options.redactor().redactHeaders("$.task.headers", row.headers(), redactedPaths);
-        ReproBundle.StoredValue payload = row.payload() == null
-            ? null
-            : ReproBundle.StoredValue.fromBytes(null, row.contentType(), row.payload(), "$.task.payload", options, redactedPaths);
-        List<TaskSummary> scrubbedLineage = lineage.stream()
-            .map(s -> new TaskSummary(
-                s.taskId(), s.topic(), s.identifier(), s.state(), s.claims(), s.failures(),
-                s.parentId(), s.rootId(), s.createdAt(), s.completedAt(), s.lastError(),
-                options.redactor().redactHeaders("$.task.lineage[" + s.taskId() + "].headers", s.headers(), redactedPaths),
-                s.discardReason(), s.discardedBy()))
-            .toList();
-        ReproBundle.TaskData taskData = new ReproBundle.TaskData(
-            row.taskId(), row.topic(), row.identifier(), row.state(), row.priority(),
-            row.claims(), row.failures(), row.createdAt(), row.runAt(), row.expiresAt(), row.completedAt(),
-            row.parentId(), row.rootId(), row.batchId(), row.lastError(),
-            payload, redactedHeaders, OnceResults.hide(row.systemMeta()), attempts, scrubbedLineage
-        );
-        return Optional.of(new ReproBundle(
-            ReproBundle.CURRENT_VERSION, ReproBundle.Kind.TASK, Instant.now(), now,
-            new ReproBundle.RedactionInfo(options.redactor().profile(), redactedPaths), taskData
-        ));
+            rs.getString("trace")));
     }
 
     @Override
@@ -885,10 +811,6 @@ final class EngineAdmin implements VardeAdmin {
         TopicStore.Stored topic = engine.topicStore.lock(conn, name);
         if (topic == null) {
             return null;
-        }
-        if (!topic.storedName().equals(name)) {
-            throw new TopicInUseException("'" + name + "' is an old name of the topic '" + topic.storedName()
-                + "'; delete it by that one");
         }
         record InUse(boolean queued, boolean batches, boolean hasSchedules, boolean hasBuckets, @Nullable String handledBy) {}
         InUse use = db.sql(IN_USE).set("topic", topic.id())
@@ -985,29 +907,21 @@ final class EngineAdmin implements VardeAdmin {
     // ---- concurrency ----
 
     private static ConcurrencyOverride concurrency(ResultSet rs) throws SQLException {
-        return new ConcurrencyOverride(rs.getString("name"), rs.getObject("per_node", Integer.class),
-            rs.getObject("cluster", Integer.class), Db.time(rs, "updated_at"), rs.getString("updated_by"));
+        return new ConcurrencyOverride(rs.getString("name"), rs.getInt("per_node"),
+            Db.time(rs, "updated_at"), rs.getString("updated_by"));
     }
 
-    private ConcurrencyOverride setConcurrency(String topic, @Nullable Integer perNode, @Nullable Integer cluster) {
-        if (perNode == null && cluster == null) {
-            throw new IllegalArgumentException("Give perNode, cluster or both. To remove what is set, use clearConcurrency()");
-        }
-        if (perNode != null && (perNode < 1 || perNode > ConcurrencyOverride.MAX_PER_NODE)) {
+    private ConcurrencyOverride setConcurrency(String topic, int perNode) {
+        if (perNode < 1 || perNode > ConcurrencyOverride.MAX_PER_NODE) {
             throw new IllegalArgumentException("perNode must be from 1 to " + ConcurrencyOverride.MAX_PER_NODE
                 + ". To run no tasks at all, pause the topic");
         }
-        if (cluster != null && cluster < 1) {
-            throw new IllegalArgumentException("cluster must be >= 1. To run no tasks at all, pause the topic");
-        }
-        String detail = Stream.of(perNode != null ? perNode + " per node" : "", cluster != null ? cluster + " in the cluster" : "")
-            .filter(part -> !part.isEmpty()).collect(Collectors.joining(", "));
-        Db.Call set = db.sql(SET_CONCURRENCY).set("topic", topic).set("per_node", perNode).set("cluster", cluster)
+        Db.Call set = db.sql(SET_CONCURRENCY).set("topic", topic).set("per_node", perNode)
             .set("updated_by", named(null));
         List<ConcurrencyOverride> saved = tx.tx(conn -> {
             List<ConcurrencyOverride> rows = set.list(conn, EngineAdmin::concurrency);
             if (!rows.isEmpty()) {
-                log.topic(conn, Kind.SET_CONCURRENCY, topic, detail, null);
+                log.topic(conn, Kind.SET_CONCURRENCY, topic, perNode + " per node", null);
             }
             return rows;
         });
@@ -1245,8 +1159,8 @@ final class EngineAdmin implements VardeAdmin {
         }
 
         @Override
-        public ConcurrencyOverride setConcurrency(@Nullable Integer perNode, @Nullable Integer cluster) {
-            return EngineAdmin.this.setConcurrency(topic, perNode, cluster);
+        public ConcurrencyOverride setConcurrency(int perNode) {
+            return EngineAdmin.this.setConcurrency(topic, perNode);
         }
 
         @Override

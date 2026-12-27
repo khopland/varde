@@ -43,7 +43,6 @@ describe('payloadProblem', () => {
   it('checks JSON payloads only', () => {
     expect(payloadProblem('{"a":1}', 'json')).toBeNull();
     expect(payloadProblem('{"a":', 'json')).toMatch(/Not valid JSON/);
-    expect(payloadProblem('{"a":', 'json;v=2')).toMatch(/Not valid JSON/);
     expect(payloadProblem('{"a":', null)).toMatch(/Not valid JSON/);
     expect(payloadProblem('not json', 'text')).toBeNull();
     expect(payloadProblem('  ', 'json')).toBeNull();

@@ -73,7 +73,7 @@ class SchemaCompatibilityTest {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
                 assertThat(e.diagnostic()).isNotNull();
                 assertThat(e.diagnostic().code()).isEqualTo("VRD-E103");
-                assertThat(e.problem()).contains("V001__varde_schema.sql", "V006__varde_topics.sql", "V008__varde_dead_letter_signature.sql");
+                assertThat(e.problem()).contains("V001__varde_schema.sql", "V006__varde_topic_concurrency.sql", "V008__varde_dead_letter_signature.sql");
                 assertThat(e.action()).contains("migrateSchema(true)", "varde.migrate-schema=true");
             });
 

@@ -9,7 +9,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadFactory;
 
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.extension.TaskLog;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
@@ -39,7 +38,6 @@ public final class TopicScope {
     private static final ScopedValue<Varde> CURRENT_OWNER = ScopedValue.newInstance();
     private static final ScopedValue<String> STAGING_REFUSAL = ScopedValue.newInstance();
     private static final ScopedValue<Map<String, String>> HEADERS = ScopedValue.newInstance();
-    private static final ScopedValue<TaskLog> LOG = ScopedValue.newInstance();
 
     private TopicScope() {}
 
@@ -185,23 +183,6 @@ public final class TopicScope {
         callWithHeader(key, value, action);
     }
 
-    /**
-     * Where an appender of a logging framework puts the lines that this thread logs, to be kept if the attempt fails. Null
-     * outside of a task, and unless {@link FailureLogs} are turned on.
-     */
-    public static @Nullable TaskLog log() {
-        Task<?> task = current();
-        TaskLog own = task != null ? task.findContext(TaskLog.class).orElse(null) : null;
-        return own != null ? own : LOG.isBound() ? LOG.get() : null;
-    }
-
-    /** For companion modules: runs {@code op} where {@link #log} is {@code log}, unless a task is bound inside of it. */
-    public static <R extends @Nullable Object, X extends Throwable> R callWithLog(
-        @Nullable TaskLog log, ScopedValue.CallableOp<R, X> op
-    ) throws X {
-        return log == null ? op.call() : ScopedValue.where(LOG, log).call(op);
-    }
-
     /** The headers that {@link #callWithHeader} has set around this. */
     public static Map<String, String> headers() {
         return HEADERS.isBound() ? HEADERS.get() : Map.of();
@@ -209,8 +190,7 @@ public final class TopicScope {
 
     /**
      * What this thread has that belongs to the task it runs, for threads that do a part of the task's work: this scope, the
-     * SLF4J MDC, and the trace or observation of the {@linkplain VardeObserver observers}. No new span begins. With
-     * {@link FailureLogs}, what they log is kept too.
+     * SLF4J MDC, and the trace or observation of the {@linkplain VardeObserver observers}. No new span begins.
      *
      * {@snippet :
      * TopicScope.Context context = TopicScope.capture();
@@ -247,7 +227,6 @@ public final class TopicScope {
             bind(CURRENT_OWNER);
             bind(STAGING_REFUSAL);
             bind(HEADERS);
-            bind(LOG);
             observers = currentOwner() instanceof VardeEngine engine ? engine.captureContext() : VardeObserver.ContextSnapshot.NOOP;
         }
 

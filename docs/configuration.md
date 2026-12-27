@@ -43,7 +43,7 @@ run after the properties are applied, in `@Order`.
 | `varde.defaults.*` | unset | Defaults for every topic, applied before the handler's `configure(...)` |
 | `varde.topics.<name>.*` | unset | Overrides for one topic, applied after it |
 
-Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `cluster-concurrency`, `aliases` (one topic only), `batch-size`, `batch-deadline`, `execution-timeout`, `poll-interval`, `listening-poll-interval`,
+Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `batch-size`, `batch-deadline`, `execution-timeout`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`
@@ -51,15 +51,6 @@ Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics 
 on a topic to turn off an inherited default.
 
 A name or pattern that matches no topic fails at startup.
-
-**Log lines of failed attempts.** See [operations](operations.md#log-lines-of-a-failed-attempt).
-
-| Property | Default | Description |
-|---|---|---|
-| `varde.failure-logs.enabled` | auto | Keep the last lines that a task logged with an attempt that fails. Unset, only with Spring Boot DevTools, since log lines may hold personal data |
-| `varde.failure-logs.max-lines` | `50` | How many lines to keep, from 1 to 500 |
-| `varde.failure-logs.max-bytes` | `8000` | About how much they may take together, from 1000 to 65536 |
-| `varde.failure-logs.mask` | `[]` | Regular expressions for what to mask in the messages, besides passwords and tokens. Write them as a YAML list or as `mask[0]=...`: a comma in a plain value starts the next expression |
 
 What a node logs has no properties of its own. Set the level of its loggers, such as
 `logging.level.io.github.khopland.varde.failures=error`; see [operations](operations.md#logging).
@@ -85,8 +76,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
 | `varde.ui.allowed-hosts` | empty | Further hosts the standalone server is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
-| `varde.ui.allow-unredacted-repro` | `false` | Allow callers with payload access to export unredacted `.varde-repro.json` bundles via `?redact=none` (register a `ReproRedactor` bean to customize PII scrubbing) |
-| `varde.devtools.fast-lifecycle` | `true` | When Spring Boot DevTools is on the classpath, apply shorter unset local defaults (`shutdown-drain-timeout=2s`, `heartbeat-interval=2s`, `node-lease=6s`) so hot reloads never wait on stale leases. While the application is [being debugged](tasks.md#breakpoints), the lease is an hour instead |
+| `varde.devtools.fast-lifecycle` | `true` | When Spring Boot DevTools is on the classpath, apply shorter unset local defaults (`shutdown-drain-timeout=2s`, `heartbeat-interval=2s`, `node-lease=6s`) so hot reloads never wait on stale leases. While the application is [being debugged](tasks.md#breakpoints), the lease is five minutes instead |
 | `management.info.varde.enabled` | `true` | Contribute zero-query Varde metadata (`version`, `schema`, `mode`, `running`, `healthy`, `topics`, `modules`) to `/actuator/info` |
 | `varde.test.observe-data-source` | `true` | With `@VardeTest`, let [crash tests and chaos](testing.md#crashes) see the statements on the application's `DataSource` beans |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |

@@ -85,7 +85,7 @@ admin.tasks(4711, 4712).cancel();
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
-| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace, and its [log lines](#log-lines-of-a-failed-attempt) if you keep them), `resolveTaskId` |
+| Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one again | `replay` (a finished task), [`reviveWithPayload`](#fix-a-dead-letters-payload) (a dead letter, with another payload) |
 | Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#fix-a-dead-letters-payload) (do dead letters' payloads still decode?) |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
@@ -100,16 +100,14 @@ that outcome finished at that time.
 ### Change the concurrency
 
 ```java
-admin.topic("orders").setConcurrency(40, null); // up to 40 at once on each node
-admin.topic("orders").setConcurrency(null, 60); // about 60 on all nodes together
-admin.topic("orders").clearConcurrency();       // back to what the code says
+admin.topic("orders").setConcurrency(40);  // up to 40 at once on each node
+admin.topic("orders").clearConcurrency();  // back to what the code says
 ```
 
-This changes a topic's [`concurrency` and `clusterConcurrency`](tasks.md#options) without a deploy. Running nodes follow with
+This changes a topic's [`concurrency`](tasks.md#options) without a deploy. Running nodes follow with
 their next heartbeat, within `heartbeatInterval` (5 seconds), and log it. Nodes that start later follow it too, until you clear
 it, so put a value that should last in the code as well.
 
-- Each call replaces both values. One that is `null` is the one in the code again.
 - When you lower it, tasks that run are left to finish, and new ones start once fewer run than the new limit.
 - When you raise it, new ones start at once, also next to a handler that takes long.
 - For batch handlers and pipelines it counts batches.
@@ -117,8 +115,7 @@ it, so put a value that should last in the code as well.
 - A higher value can run out of database connections if the handlers use them; see
   [choosing `concurrency`](tasks.md#options).
 
-The same is on the dashboard's Topics page, in `/varde/admin/concurrency/{topic}` (`GET`, `PUT` with `perNode` and `cluster`,
-`DELETE`), and in `/actuator/varde/{topic}` as the actions `concurrency` and `clear-concurrency`.
+The same is on the dashboard's Topics page, in `/varde/admin/concurrency/{topic}` (`GET`, `PUT` with `perNode`, `DELETE`), and in `/actuator/varde/{topic}` as the actions `concurrency` and `clear-concurrency`.
 
 ### Why doesn't this task run?
 
@@ -195,9 +192,6 @@ admin.by("kari").reviveWithPayload(4711, "json", "{\"id\":4711,\"amount\":5}".ge
 The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-payload` (with `{"contentType": "json",
 "payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
 that its codec can read, or the call fails and changes nothing.
-
-If the topic has [upcasters](tasks.md#changing-a-payload-type), the content type says which version the payload is: `json;v=3`.
-Plain `json` is version 1. The dashboard keeps the one that the dead letter has.
 
 Before reviving many dead letters, for example after a deploy that changed a payload type, check which of them their handler can
 still read. `checkDecode(selector)` decodes their payloads with the codec of this node's handler and changes nothing.
@@ -305,8 +299,8 @@ Shiro, Pac4j, custom JWT/session filters, or a reverse proxy) protects `/varde/*
 signed-in person may do:
 
 - `UiUser.operator(name)`: may change things and see payloads.
-- `UiUser.viewer(name)`: read-only, and payloads and the log lines of failed attempts are hidden
-  (identifiers, headers and errors are still shown, so keep personal data out of those).
+- `UiUser.viewer(name)`: read-only, and payloads are hidden (identifiers, headers and errors are still shown, so keep
+  personal data out of those).
 - `null`: API requests are refused with HTTP 403.
 
 In Spring Boot, register a `VardeUiUserResolver` bean to bridge any auth library into `UiUser`:
@@ -403,50 +397,11 @@ only how many more there were, once a minute.
 These lines contain the task's identifier and the exception's message. They have a logger of their own,
 `io.github.khopland.varde.failures`. Set it to `error` to leave out the attempts, or to `off` if you log failures yourself.
 
-### Log lines of a failed attempt
-
-Varde can keep the last lines that a task logged with an attempt that fails. The dashboard shows them below the stack trace, and
-`VardeAdmin.attemptErrors(taskId)` returns them as `logs()`. Turn it on with a property, or with
-`Varde.builder(...).failureLogs(FailureLogs.defaults())`:
-
-```yaml
-varde:
-  failure-logs:
-    enabled: true
-    mask:
-      - '\b\d{11}\b' # national identity numbers
-```
-
-**It is off by default**, except with Spring Boot DevTools. Log lines may hold personal data, and this puts them in the database,
-which other people may read and which keeps them for as long as the task. Values after `password=`, `token=`, `secret=` and
-`api_key=`, `Authorization` headers, bearer tokens and JWTs are masked before anything is written. Names, addresses and numbers are
-not, so mask those yourself with `mask`, or with `withRedactor(...)` in Java.
-
-- **What is kept:** the last 50 lines, up to about 8 kB, and up to 1,000 characters of each. As with the stack trace, only the
-  latest attempt has them, and only if the task had failed before or became a dead letter. An attempt that succeeds writes nothing.
-- **Which lines:** those that your log levels let through, from the thread that runs the handler, its `onCommit` hooks, and threads
-  that you gave the scope with [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler). In a batch, each failed task gets
-  the lines of the whole batch.
-- **Not kept:** the lines of an attempt whose node died, since they were only in its memory.
-- **Who sees them:** in the dashboard, only users who may see payloads. An exported [repro](testing.md#production-repro-replay)
-  keeps time, level and logger but masks the messages, unless its `ReproRedactor` has `logMessages(...)`.
-
-The starter connects Logback, with an appender on the root logger. It misses loggers with `additivity="false"`. For another logging
-framework, write an appender that passes the lines on:
-
-```java
-TaskLog log = TopicScope.log(); // null outside of a task, or if this is turned off
-if (log != null) {
-    log.add(event.instant(), event.level(), event.logger(), event.formattedMessage());
-}
-```
-
 ### Tasks that nothing handles
 
 Tasks can wait on a topic that no running node has a handler for, usually because the
 handler was renamed. A node warns about that when it starts and while it runs, and `health()` reports it once the first of
-the tasks has waited for a minute. If it was renamed, give it the old
-name as an [alias](tasks.md#handlers). Otherwise start a node that has the handler, or
+the tasks has waited for a minute. Give the handler its old name with `@VardeName`, start a node that has the handler, or
 delete the topic. A paused topic is left out.
 
 ## Health
@@ -521,7 +476,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
-| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips`, `varde.resilience.adaptive.*` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, topics that a `DeadLetterGuard` paused, and the limits of `AdaptiveConcurrency` |
+| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, and topics that a `DeadLetterGuard` paused |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks that keep

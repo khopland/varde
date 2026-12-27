@@ -14,8 +14,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
-import io.github.khopland.varde.ReproOptions;
-import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -35,18 +33,14 @@ final class TasksUiHandler {
 
     private final Varde varde;
     private final DataSource dataSource;
-    private final ReproRedactor reproRedactor;
-    private final boolean allowUnredactedRepro;
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
     private volatile @Nullable FoundSchedules foundSchedules;
 
     private record FoundSchedules(boolean found, long readAtNanos) {}
 
-    TasksUiHandler(Varde varde, DataSource dataSource, ReproRedactor reproRedactor, boolean allowUnredactedRepro) {
+    TasksUiHandler(Varde varde, DataSource dataSource) {
         this.varde = varde;
         this.dataSource = dataSource;
-        this.reproRedactor = reproRedactor;
-        this.allowUnredactedRepro = allowUnredactedRepro;
     }
 
     private VardeAdmin admin() {
@@ -90,8 +84,7 @@ final class TasksUiHandler {
                 .map(task -> UiJson.taskDetail(task, UiQueries.loadTaskPayload(dataSource, call.id()), call.user().seesPayloads())));
             case "tasks/*/lineage" -> UiAnswer.ok(UiJson.taskSummaries(admin.lineage(call.id(), call.limit(500))));
             case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::explanation));
-            case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id()), call.user().seesPayloads()));
-            case "tasks/*/repro" -> exportRepro(admin, call);
+            case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id())));
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =
                     VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
@@ -128,29 +121,6 @@ final class TasksUiHandler {
     private static UiAnswer found(Optional<String> json) {
         return json.map(UiAnswer::ok).orElse(UiAnswer.NOT_FOUND);
     }
-
-    private UiAnswer exportRepro(VardeAdmin admin, UiCall call) {
-        if (!call.user().seesPayloads()) {
-            return UiAnswer.error(403, "forbidden");
-        }
-        boolean unredacted = "none".equalsIgnoreCase(call.param("redact"));
-        if (unredacted && !allowUnredactedRepro) {
-            return UiAnswer.error(403, "unredacted_repro_disabled");
-        }
-        ReproOptions options = unredacted
-            ? ReproOptions.unredacted()
-            : ReproOptions.defaults().withRedactor(reproRedactor);
-        return admin.exportRepro(call.id(), options)
-            .map(bundle -> UiAnswer.ok(UiJson.write(new ReproExportDto(
-                bundle.suggestedFileName(),
-                bundle.redaction().profile(),
-                bundle.redaction().redactedPaths(),
-                bundle.toJson()
-            ))))
-            .orElse(UiAnswer.NOT_FOUND);
-    }
-
-    record ReproExportDto(String fileName, String redactionProfile, List<String> redactedPaths, String bundleJson) {}
 
     /** What was done by hand to a {@code task}, to a {@code topic}, or to anything. */
     private static UiAnswer history(AdminHistory history, UiCall call) {
@@ -222,7 +192,7 @@ final class TasksUiHandler {
             case "topics/*/resume" -> UiAnswer.done("resumed", admin.topic(call.name()).resume());
             case "topics/*/delete" -> deleteTopic(admin, call.name());
             case "topics/*/concurrency" -> UiAnswer.ok(UiJson.write(
-                admin.topic(call.name()).setConcurrency(number(call, "perNode"), number(call, "cluster"))));
+                admin.topic(call.name()).setConcurrency(Integer.parseInt(call.param("perNode", "")))));
             case "topics/*/concurrency/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearConcurrency());
             case "topics/*/rate-limit" -> setRateLimit(admin, call);
             case "topics/*/rate-limit/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearRateLimit());
@@ -288,11 +258,6 @@ final class TasksUiHandler {
         } catch (VardeAdmin.TopicInUseException e) {
             return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "topic_in_use"));
         }
-    }
-
-    private static @Nullable Integer number(UiCall call, String name) {
-        String value = call.param(name);
-        return value != null ? Integer.valueOf(value) : null;
     }
 
     private static UiAnswer setRateLimit(VardeAdmin admin, UiCall call) {

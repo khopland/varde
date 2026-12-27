@@ -18,10 +18,7 @@ import {
 /** What is set for a topic in a few words, or null if its nodes go by their code. */
 export function concurrencyText(entry: ConcurrencyEntry | undefined): string | null {
   if (!entry) return null;
-  const parts: string[] = [];
-  if (entry.perNode != null) parts.push(`${entry.perNode} per node`);
-  if (entry.cluster != null) parts.push(`${entry.cluster} in all`);
-  return parts.join(', ');
+  return `${entry.perNode} per node`;
 }
 
 /** Changes how many tasks of a topic run at once. Give it a key per topic, as it keeps what is typed. */
@@ -35,8 +32,7 @@ export function ConcurrencyDialog({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [perNode, setPerNode] = React.useState(current?.perNode?.toString() ?? '');
-  const [cluster, setCluster] = React.useState(current?.cluster?.toString() ?? '');
+  const [perNode, setPerNode] = React.useState(current?.perNode.toString() ?? '');
 
   const done = (message: string) => {
     toast.success(message);
@@ -46,7 +42,7 @@ export function ConcurrencyDialog({
   };
 
   const save = useMutation({
-    mutationFn: () => api.setConcurrency(topic, perNode ? Number(perNode) : undefined, cluster ? Number(cluster) : undefined),
+    mutationFn: () => api.setConcurrency(topic, Number(perNode)),
     onSuccess: () => done(`Concurrency changed for ${topic}. Nodes follow within seconds`),
     onError: (err: Error) => toast.error(err.message),
   });
@@ -63,8 +59,8 @@ export function ConcurrencyDialog({
         <DialogHeader>
           <DialogTitle className="font-mono">Concurrency · {topic}</DialogTitle>
           <DialogDescription>
-            How many tasks run at once, or batches if the handler takes batches. An empty field leaves it to the code. Tasks
-            that already run are left to finish.
+            How many tasks run at once, or batches if the handler takes batches. Tasks that already run
+            are left to finish.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -74,34 +70,19 @@ export function ConcurrencyDialog({
           }}
           className="space-y-3"
         >
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="concurrency-per-node" className="mb-1 block text-xs font-medium">
-                On each node, at most
-              </label>
-              <Input
-                id="concurrency-per-node"
-                type="number"
-                step="1"
-                min="1"
-                max="10000"
-                value={perNode}
-                onChange={(e) => setPerNode(e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="concurrency-cluster" className="mb-1 block text-xs font-medium">
-                On all nodes together, about
-              </label>
-              <Input
-                id="concurrency-cluster"
-                type="number"
-                step="1"
-                min="1"
-                value={cluster}
-                onChange={(e) => setCluster(e.target.value)}
-              />
-            </div>
+          <div>
+            <label htmlFor="concurrency-per-node" className="mb-1 block text-xs font-medium">
+              On each node, at most
+            </label>
+            <Input
+              id="concurrency-per-node"
+              type="number"
+              step="1"
+              min="1"
+              max="10000"
+              value={perNode}
+              onChange={(e) => setPerNode(e.target.value)}
+            />
           </div>
           <DialogFooter>
             {current && (
@@ -119,7 +100,7 @@ export function ConcurrencyDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={save.isPending || (!perNode && !cluster)}>
+            <Button type="submit" disabled={save.isPending || !perNode}>
               Save concurrency
             </Button>
           </DialogFooter>

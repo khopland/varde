@@ -212,17 +212,6 @@ export interface AttemptSummary {
   error: string | null;
   /** The stack trace, of the latest failed attempt only. */
   trace: string | null;
-  /** The last lines that it logged, under the same conditions, if the application keeps them. */
-  logs: LogLine[];
-  /** There are lines, but this user may not see them. */
-  logsHidden: boolean;
-}
-
-export interface LogLine {
-  at: string;
-  level: string;
-  logger: string;
-  message: string;
 }
 
 export interface RateLimitEntry {
@@ -235,8 +224,7 @@ export interface RateLimitEntry {
 /** The concurrency that is set for a topic, instead of the one in the code of the nodes. */
 export interface ConcurrencyEntry {
   topic: string;
-  perNode: number | null;
-  cluster: number | null;
+  perNode: number;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -252,13 +240,6 @@ export interface IndexStats {
 export interface BulkPreview {
   count: number;
   ids: number[];
-}
-
-export interface ReproExport {
-  fileName: string;
-  redactionProfile: string;
-  redactedPaths: string[];
-  bundleJson: string;
 }
 
 export interface ScheduleSummary {

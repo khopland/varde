@@ -11,10 +11,8 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.HeaderKey;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
-import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -25,7 +23,6 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
@@ -359,26 +356,6 @@ class VardeProductionConfigAndObservabilityTest {
                 assertThat(ctx).hasFailed();
                 assertThat(ctx.getStartupFailure()).rootCause().hasMessageContaining("varde.headers.propagate");
             });
-        }
-    }
-
-    @Test
-    void anUpcasterBeanReadsPayloadsOfTheRelease() {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            java.util.concurrent.CompletableFuture<String> read = new java.util.concurrent.CompletableFuture<>();
-            baseRunner(db)
-                .withBean(ReportsFast.class, () -> new ReportsFast(task -> {
-                    read.complete(String.valueOf(task.payload()));
-                    return Decision.success();
-                }))
-                .withBean(PayloadUpcasters.class, () -> PayloadUpcasters.builder()
-                    .topic(ReportsFast.class, start -> start.from(1, String.class, old -> "v2:" + old)).build())
-                .run(ctx -> {
-                    assertThat(ctx).hasNotFailed();
-                    ctx.getBean(Varde.class).admin().topic(ReportsFast.class).pushRaw(new VardeAdmin.ManualTask("r", "json",
-                        "\"old\"".getBytes(java.nio.charset.StandardCharsets.UTF_8), Map.of(), Insertion.APPEND, null, false, null));
-                    assertThat(read.get(20, TimeUnit.SECONDS)).isEqualTo("v2:old");
-                });
         }
     }
 

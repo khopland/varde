@@ -18,7 +18,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
@@ -75,8 +74,7 @@ class MonitoringFilesTest {
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
         CircuitBreaker breaker = CircuitBreaker.builder().name("payments").build();
         new VardeResilienceMetrics(List.of(breaker), List.of(RateLimit.builder(1, Duration.ofSeconds(1)).name("slow").build()),
-            List.of(PrioritizingTaskLimiter.builder(1).name("few").build()), List.of(DeadLetterGuard.builder().build()),
-            List.of(AdaptiveConcurrency.builder().targetLatency(Duration.ofSeconds(1)).build())).bindTo(registry);
+            List.of(PrioritizingTaskLimiter.builder(1).name("few").build()), List.of(DeadLetterGuard.builder().build())).bindTo(registry);
         breaker.forceOpen("mail");
 
         try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build()) {
@@ -102,7 +100,7 @@ class MonitoringFilesTest {
         String docs = Files.readString(Path.of("../docs/operations.md"));
         String table = docs.substring(docs.indexOf("| Meter |"), docs.indexOf("\n\n", docs.indexOf("| Meter |")));
         List<MatchResult> named = METER.matcher(table).results().toList();
-        assertThat(named).hasSizeGreaterThan(20);
+        assertThat(named).hasSizeGreaterThan(15);
         assertThat(named).allSatisfy(meter -> {
             String name = meter.group(1);
             assertThat(meters).as(name)

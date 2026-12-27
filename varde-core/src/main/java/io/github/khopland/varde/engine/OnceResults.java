@@ -89,9 +89,7 @@ final class OnceResults {
         }
         int space = stored.lastIndexOf(' ');
         try {
-            String contentType = stored.substring(0, space);
-            VersionedCodec.checkUnversioned(codec, contentType);
-            return codec.decode(Base64.getDecoder().decode(stored.substring(space + 1)), contentType);
+            return codec.decode(Base64.getDecoder().decode(stored.substring(space + 1)), stored.substring(0, space));
         } catch (RuntimeException e) {
             throw new VardeException("The step '" + step + "' ran in an earlier attempt, but its result can't be read. "
                 + "If its type has changed, give the step another name: it then runs again", e);

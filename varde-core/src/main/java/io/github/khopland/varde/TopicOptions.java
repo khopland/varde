@@ -1,10 +1,7 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
-import java.util.List;
 import java.util.Objects;
-
-import io.github.khopland.varde.extension.SpecResolver;
 
 import org.jspecify.annotations.Nullable;
 
@@ -55,7 +52,6 @@ import org.jspecify.annotations.Nullable;
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
  *   <li>{@code healthPolicy}: optional local SLA thresholds (maximum failure rate and/or maximum ready-task
  *       idle time) checked by {@link Varde#health()}. Not stored in {@code varde.topic}.</li>
- *   <li>{@code aliases}: names that the topic had before, see {@link Builder#aliases(String...)}.</li>
  * </ul>
  */
 public record TopicOptions(
@@ -75,9 +71,7 @@ public record TopicOptions(
     @Nullable TopicHealthPolicy healthPolicy,
     LaneBlocking laneBlocking,
     @Nullable Integer maxConcurrencyPerKey,
-    @Nullable Duration executionTimeout,
-    @Nullable Integer clusterConcurrency,
-    List<String> aliases
+    @Nullable Duration executionTimeout
 ) {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
@@ -101,11 +95,6 @@ public record TopicOptions(
         }
         Checks.atLeast(1, concurrency, "concurrency");
         Checks.atLeast(1, batchSize, "batchSize");
-        if (clusterConcurrency != null) {
-            Checks.atLeast(1, clusterConcurrency, "clusterConcurrency");
-        }
-        aliases = List.copyOf(aliases);
-        aliases.forEach(alias -> SpecResolver.requireName(alias, "an alias"));
         Checks.atLeast(0, settingsVersion, "settingsVersion");
         Checks.positive(pollInterval, "pollInterval");
         Checks.positive(batchDeadline, "batchDeadline");
@@ -147,9 +136,7 @@ public record TopicOptions(
             .healthPolicy(healthPolicy)
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
-            .executionTimeout(executionTimeout)
-            .clusterConcurrency(clusterConcurrency)
-            .aliases(aliases);
+            .executionTimeout(executionTimeout);
     }
 
     public static final class Builder {
@@ -170,8 +157,6 @@ public record TopicOptions(
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
-        private @Nullable Integer clusterConcurrency;
-        private List<String> aliases = List.of();
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -185,22 +170,10 @@ public record TopicOptions(
 
         /**
          * The most tasks of the topic that run at once on each node (default 16), or with a {@link BatchHandler} the most
-         * batches. An operator can change it while nodes run, with {@link TopicAdmin#setConcurrency(Integer, Integer)}.
+         * batches. An operator can change it while nodes run, with {@link TopicAdmin#setConcurrency(int)}.
          */
         public Builder concurrency(int concurrency) {
             this.concurrency = concurrency;
-            return this;
-        }
-
-        /**
-         * About how many tasks of the topic run at once on all nodes together, or with a {@link BatchHandler} how many
-         * batches; {@code null} for no such limit (default). The nodes that run the topic share it out evenly, and
-         * {@link #concurrency} still limits each of them. When a node starts or stops, the others get to know with their next
-         * heartbeat, so for some seconds, and until handlers that already run are done, it can be more. For a limit that is
-         * never exceeded, see {@link #maxConcurrencyPerKey}. Not stored, so every node has to have it.
-         */
-        public Builder clusterConcurrency(@Nullable Integer clusterConcurrency) {
-            this.clusterConcurrency = clusterConcurrency;
             return this;
         }
 
@@ -328,28 +301,10 @@ public record TopicOptions(
             return this;
         }
 
-        /**
-         * Names that the topic had before. When a node with this starts, it renames the topic that has such a name, so that
-         * everything in it stays: tasks that wait or run, dead letters, history, and whether it is paused. Pushes to the old name
-         * still get to it, also from other applications.
-         *
-         * <p>If there already is a topic with the new name as well, the tasks of the old one move there once no running node handles
-         * it any more. Keep an alias for as long as something may use it, and give the old name to no other topic.
-         */
-        public Builder aliases(String... aliases) {
-            return aliases(List.of(aliases));
-        }
-
-        /** Like {@link #aliases(String...)}. */
-        public Builder aliases(List<String> aliases) {
-            this.aliases = List.copyOf(aliases);
-            return this;
-        }
-
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
-                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout, clusterConcurrency, aliases);
+                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout);
         }
     }
 }

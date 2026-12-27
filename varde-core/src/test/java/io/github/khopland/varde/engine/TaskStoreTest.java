@@ -485,7 +485,7 @@ class TaskStoreTest {
     // ---- helpers ----
 
     private int topic(TopicOptions.Builder options) throws SQLException {
-        return engine.topicStore.ensure(conn, "store-" + topics++, options.build()).id();
+        return engine.topicStore.ensure(conn, "store-" + topics++, options.build());
     }
 
     private long node() throws SQLException {

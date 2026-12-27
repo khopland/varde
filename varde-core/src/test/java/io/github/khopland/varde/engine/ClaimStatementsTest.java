@@ -81,7 +81,7 @@ class ClaimStatementsTest {
     }
 
     private int topic(TopicOptions.Builder options) throws SQLException {
-        return engine.topicStore.ensure(conn, "claims-" + topics++, options.build()).id();
+        return engine.topicStore.ensure(conn, "claims-" + topics++, options.build());
     }
 
     private int topic(Ordering ordering) throws SQLException {

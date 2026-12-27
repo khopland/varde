@@ -9,12 +9,10 @@ import type {
   DecodeCheck,
   Diagnosis,
   IndexStats,
-  LogLine,
   NodeSummary,
   Overview,
   ConcurrencyEntry,
   RateLimitEntry,
-  ReproExport,
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
@@ -433,10 +431,6 @@ export const httpClient = {
   taskReasons: async (id: number): Promise<TaskReason[]> =>
     (await request<{ reasons: TaskReason[] }>(`/api/tasks/${id}/explain`)).reasons,
 
-  taskRepro: async (id: number): Promise<ReproExport> => {
-    return request<ReproExport>(`/api/tasks/${id}/repro`);
-  },
-
   taskAttempts: async (id: number): Promise<AttemptSummary[]> => {
     const raw = await request<
       Array<{
@@ -446,8 +440,6 @@ export const httpClient = {
         kind: string;
         error: string | null;
         trace: string | null;
-        logs: LogLine[];
-        logsHidden: boolean;
       }>
     >(`/api/tasks/${id}/attempts`);
     return raw.map((a) => ({
@@ -457,8 +449,6 @@ export const httpClient = {
       outcome: a.kind,
       error: a.error,
       trace: a.trace,
-      logs: a.logs,
-      logsHidden: a.logsHidden,
     }));
   },
 
@@ -555,8 +545,8 @@ export const httpClient = {
 
   concurrencies: (): Promise<ConcurrencyEntry[]> => request<ConcurrencyEntry[]>('/api/concurrencies'),
 
-  setConcurrency: async (topic: string, perNode?: number, cluster?: number): Promise<{ ok: boolean }> => {
-    await request(`/api/topics/${encodeURIComponent(topic)}/concurrency${qs({ perNode, cluster })}`, 'POST');
+  setConcurrency: async (topic: string, perNode: number): Promise<{ ok: boolean }> => {
+    await request(`/api/topics/${encodeURIComponent(topic)}/concurrency${qs({ perNode })}`, 'POST');
     return { ok: true };
   },
 

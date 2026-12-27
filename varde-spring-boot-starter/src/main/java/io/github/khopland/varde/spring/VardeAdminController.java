@@ -475,7 +475,7 @@ public class VardeAdminController {
 
     @PutMapping("/concurrency/{topic}")
     public VardeAdmin.ConcurrencyOverride setConcurrency(@PathVariable String topic, @RequestBody ConcurrencyRequest body) {
-        return caller().topic(topic).setConcurrency(body.perNode(), body.cluster());
+        return caller().topic(topic).setConcurrency(body.perNode());
     }
 
     @DeleteMapping("/concurrency/{topic}")
@@ -727,7 +727,7 @@ public class VardeAdminController {
         }
     }
 
-    public record ConcurrencyRequest(@Nullable Integer perNode, @Nullable Integer cluster) {}
+    public record ConcurrencyRequest(int perNode) {}
 
     public record QueryRequest(
         VardeAdmin.@Nullable SelectorScope scope,

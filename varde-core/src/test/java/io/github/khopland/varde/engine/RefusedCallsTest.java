@@ -213,12 +213,9 @@ class RefusedCallsTest {
     @Test
     void aConcurrencyMakesSense() {
         TopicAdmin mail = admin.topic("mail");
-        refused("Give perNode, cluster or both", () -> mail.setConcurrency(null, null));
-        refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(0, null));
-        refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(10_001, 5));
-        refused("cluster must be >= 1", () -> mail.setConcurrency(5, 0));
-        refused("Unknown topic: nowhere", () -> admin.topic("nowhere").setConcurrency(1, null));
-        refused("clusterConcurrency must be >= 1", () -> TopicOptions.builder().clusterConcurrency(0).build());
+        refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(0));
+        refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(10_001));
+        refused("Unknown topic: nowhere", () -> admin.topic("nowhere").setConcurrency(1));
         assertThat(mail.concurrency()).isEmpty();
         assertThat(mail.clearConcurrency()).isFalse();
     }

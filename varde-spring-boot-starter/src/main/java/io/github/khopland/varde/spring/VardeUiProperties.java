@@ -55,8 +55,6 @@ public class VardeUiProperties {
     private Duration requestTimeout = Duration.ofSeconds(30);
     /** API requests served at once; another waits up to 2 s for a slot, then gets {@code 503} (default 8). */
     private int maxConcurrentRequests = 8;
-    /** Whether callers with payload access may export unredacted repro bundles ({@code ?redact=none}; default false). */
-    private boolean allowUnredactedRepro = false;
 
     public @Nullable Boolean getEnabled() {
         return enabled;
@@ -148,13 +146,5 @@ public class VardeUiProperties {
             throw new IllegalArgumentException("varde.ui.max-concurrent-requests must be >= 1");
         }
         this.maxConcurrentRequests = maxConcurrentRequests;
-    }
-
-    public boolean isAllowUnredactedRepro() {
-        return allowUnredactedRepro;
-    }
-
-    public void setAllowUnredactedRepro(boolean allowUnredactedRepro) {
-        this.allowUnredactedRepro = allowUnredactedRepro;
     }
 }

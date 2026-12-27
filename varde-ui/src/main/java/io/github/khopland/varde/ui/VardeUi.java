@@ -16,7 +16,6 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.engine.SqlSchema;
 
@@ -100,8 +99,7 @@ public final class VardeUi implements AutoCloseable {
     }
 
     private VardeUi(Builder b) {
-        this.tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
-            b.reproRedactor, b.allowUnredactedRepro);
+        this.tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource));
         this.basePath = b.basePath;
         this.requestTimeout = b.requestTimeout;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -346,8 +344,6 @@ public final class VardeUi implements AutoCloseable {
         private String basePath = "";
         private int maxConcurrentRequests = 8;
         private Duration requestTimeout = Duration.ofSeconds(30);
-        private ReproRedactor reproRedactor = ReproRedactor.defaults();
-        private boolean allowUnredactedRepro;
 
         private Builder(Varde varde, DataSource dataSource) {
             this.varde = Objects.requireNonNull(varde, "varde");
@@ -377,18 +373,6 @@ public final class VardeUi implements AutoCloseable {
                 throw new IllegalArgumentException("maxConcurrentRequests must be >= 1");
             }
             this.maxConcurrentRequests = maxConcurrentRequests;
-            return this;
-        }
-
-        /** Sets the PII/secret redactor used by {@code /repro} export endpoints (defaults to {@link ReproRedactor#defaults()}). */
-        public Builder reproRedactor(ReproRedactor redactor) {
-            this.reproRedactor = Objects.requireNonNull(redactor, "redactor");
-            return this;
-        }
-
-        /** Allows callers with {@link UiUser#seesPayloads()} to request {@code ?redact=none} on {@code /repro} exports. */
-        public Builder allowUnredactedRepro(boolean allow) {
-            this.allowUnredactedRepro = allow;
             return this;
         }
 

@@ -112,19 +112,6 @@ public interface VardeAdmin {
     List<TaskSummary> lineage(long taskId, int limit);
 
     /**
-     * Exports a self-contained, redacted {@link ReproBundle} for this task (from {@code run_queue} or
-     * {@code task_outcome}), ready to replay locally in JUnit with {@code VardeRepro}.
-     */
-    default Optional<ReproBundle> exportRepro(long taskId) {
-        return exportRepro(taskId, ReproOptions.defaults());
-    }
-
-    /** Exports a {@link ReproBundle} for this task with the given redaction and inclusion options. */
-    default Optional<ReproBundle> exportRepro(long taskId, ReproOptions options) {
-        throw new UnsupportedOperationException("exportRepro is not supported by this VardeAdmin implementation");
-    }
-
-    /**
      * Revives a dead letter with another payload, which has to be one that the topic's {@link PayloadCodec} can read.
      *
      * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}
@@ -308,27 +295,11 @@ public interface VardeAdmin {
      * One failed attempt. {@code attempt} is the claim token of the failed run; {@code node} is null when the
      * node row has since been pruned. Only the latest attempt has a {@code trace}, if it was not the first or the
      * task became a dead letter: the stack trace of the exception and its causes, shortened to where each was thrown and the
-     * application's own lines. It has {@code logs} under the same conditions, if {@link FailureLogs} are turned on: the last
-     * lines that the attempt logged, oldest first.
+     * application's own lines.
      */
     record AttemptError(
-        int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace,
-        List<LogLine> logs
-    ) {
-        public AttemptError {
-            logs = List.copyOf(logs);
-        }
-
-        /** Without log lines. */
-        public AttemptError(
-            int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
-        ) {
-            this(attempt, failedAt, node, kind, error, trace, List.of());
-        }
-    }
-
-    /** What an attempt logged. The message has its arguments filled in, and may be cut or masked. */
-    record LogLine(Instant at, String level, String logger, String message) {}
+        int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
+    ) {}
 
     /**
      * One {@code run_queue} index. {@code estimatedBloat} is the estimated dead-space fraction (0..1);
@@ -363,14 +334,11 @@ public interface VardeAdmin {
     /**
      * The concurrency that {@link TopicAdmin#setConcurrency} has set for a topic.
      *
-     * @param perNode the most tasks, or batches of a batch handler, that each node runs at once, or {@code null} for what its
-     *                code says
-     * @param cluster about how many all nodes run at once together, or {@code null} for what their code says
+     * @param perNode the most tasks, or batches of a batch handler, that each node runs at once
      */
     record ConcurrencyOverride(
         String topic,
-        @Nullable Integer perNode,
-        @Nullable Integer cluster,
+        int perNode,
         Instant updatedAt,
         @Nullable String updatedBy
     ) {

@@ -2,7 +2,6 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.BatchInfo;
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
@@ -33,8 +32,7 @@ class HousekeeperTest {
     void createDatabase() throws Exception {
         ds = TestDb.create(5);
         varde = (VardeEngine) node().build();
-        TestDb.seed(ds, "mail", TopicOptions.builder()
-            .deadLetterAutoRevive(new DeadLetterAutoRevive(Duration.ofSeconds(1), 1)).build(), "seed");
+        TestDb.seed(ds, "mail", TopicOptions.defaults(), "seed");
         TestDb.update(ds, "DELETE FROM varde.run_queue");
     }
 
@@ -86,10 +84,8 @@ class HousekeeperTest {
         assertThat(varde.runHousekeepingOnce()).isEqualTo(2);
         queue(3, "claims, node_id", "1, " + goneNode("1 second", "NULL"));
         assertThat(varde.runHousekeepingOnce()).isEqualTo(3);
-        finished(4, TaskStore.DEAD, "1 minute");
-        assertThat(varde.runHousekeepingOnce()).isEqualTo(4);
-        assertThat(heard).as("promoted, expired, put back; revived ones are not counted").containsExactly("1 0 0", "0 2 0", "0 0 3");
-        assertThat(count("run_queue WHERE stage = 0 AND node_id IS NULL")).isEqualTo(1 + 3 + 4);
+        assertThat(heard).as("promoted, expired, put back").containsExactly("1 0 0", "0 2 0", "0 0 3");
+        assertThat(count("run_queue WHERE stage = 0 AND node_id IS NULL")).isEqualTo(1 + 3);
     }
 
     @Test
@@ -143,7 +139,8 @@ class HousekeeperTest {
         assertThat(count("run_queue WHERE node_id IS NOT NULL")).as("tasks of the forgotten node").isZero();
         assertThat(count("run_queue WHERE lane_key = identifier")).as("tasks that got a key for the new ordering").isEqualTo(1);
         assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.COMPLETED);
-        assertThat(count("task_outcome")).as("the dead letter is revived, and the other one purged").isZero();
+        assertThat(count("task_outcome WHERE outcome = 1")).as("purged").isZero();
+        assertThat(count("task_outcome WHERE outcome = " + TaskStore.DEAD)).as("dead letters stay").isEqualTo(1);
         assertThat(count("node")).isZero();
 
         queue(1, "claims, node_id", "1, 4712");

@@ -64,7 +64,6 @@ final class TopicWorker<T> {
     volatile boolean laneBlocking;
     /** How many tasks, or batches of a batch handler, run here at once. */
     private volatile int concurrency;
-    final @Nullable TopicHealthWindow health;
     /** Tasks from their claim until their commit. */
     final AtomicInteger inFlight = new AtomicInteger();
     final AtomicLong claims = new AtomicLong();
@@ -102,7 +101,6 @@ final class TopicWorker<T> {
         this.ordering = options.ordering().code();
         this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;
         this.synchronousCommit = engine.synchronousCommit(topic);
-        this.health = options.healthPolicy() != null ? new TopicHealthWindow(options.healthPolicy().failureWindow()) : null;
         this.handler = handler;
         this.batchHandler = batchHandler;
         this.codec = codec;

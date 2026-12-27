@@ -16,7 +16,6 @@
     {"type": "io.github.khopland.varde.VardeHealth$Status", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeHealth$IssueKind", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeHealth$TopicIssue", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.TopicHealthPolicy", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.Retention", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.Ordering", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.LaneBlocking", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

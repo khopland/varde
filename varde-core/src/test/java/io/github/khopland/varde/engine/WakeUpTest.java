@@ -2,7 +2,6 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.BatchInfo;
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
@@ -168,17 +167,6 @@ class WakeUpTest {
                 runs(varde, "k", () -> varde.push(draft("mail", "k").build()));
                 assertThat(ran.poll(10, TimeUnit.SECONDS)).as("the retry").isEqualTo("k");
             }
-        }
-    }
-
-    @Test
-    void aDeadLetterThatIsRevived() throws Exception {
-        AtomicBoolean fails = new AtomicBoolean(true);
-        handler = _ -> fails.getAndSet(false) ? Decision.deadLetter(new IllegalStateException("no")) : Decision.success();
-        DeadLetterAutoRevive revive = new DeadLetterAutoRevive(Duration.ofSeconds(1), 1);
-        try (VardeEngine varde = start(node("n").internalTopic(topic("mail", o -> o.deadLetterAutoRevive(revive))))) {
-            runs(varde, "k", () -> varde.push(draft("mail", "k").build()));
-            assertThat(ran.poll(15, TimeUnit.SECONDS)).isEqualTo("k");
         }
     }
 

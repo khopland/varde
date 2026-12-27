@@ -1,6 +1,7 @@
 package io.github.khopland.varde.resilience;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiPredicate;
+import java.util.stream.Collectors;
 
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
@@ -73,7 +75,7 @@ public final class RateLimit implements TopicExtension {
     private volatile @Nullable ExtensionContext context;
 
     private RateLimit(Builder builder) {
-        this.name = builder.nameOrDefault();
+        this.name = builder.name != null ? builder.name : "rate-limit";
         this.appliesTo = builder.appliesTo;
         this.rate = builder.rate;
         this.shared = builder.shared;
@@ -278,18 +280,55 @@ public final class RateLimit implements TopicExtension {
         return out;
     }
 
-    public static final class Builder extends ExtensionBuilder<Builder> {
+    public static final class Builder {
+        private @Nullable String name;
+        private BiPredicate<String, TopicOptions> appliesTo = (_, _) -> true;
         private Rate rate;
         private boolean shared;
         private @Nullable Duration syncEvery;
 
         private Builder(Rate rate) {
-            super("rate-limit");
             this.rate = rate;
         }
 
-        @Override
-        Builder self() {
+        /**
+         * The name in logs, metrics, diagnostics and the admin history (default: {@code rate-limit}). Give each a name
+         * of its own when there are several.
+         */
+        public Builder name(String name) {
+            if (Objects.requireNonNull(name, "name").isBlank()) {
+                throw new IllegalArgumentException("name must not be blank");
+            }
+            this.name = name;
+            return this;
+        }
+
+        /** Applies only to these topics (default: every topic this node processes). */
+        @SafeVarargs
+        public final Builder topics(Class<? extends TopicSpec<?>>... topics) {
+            String[] names = new String[Objects.requireNonNull(topics, "topics").length];
+            for (int i = 0; i < topics.length; i++) {
+                names[i] = SpecResolver.topicName(Objects.requireNonNull(topics[i], "topic"));
+            }
+            return topicNames(names);
+        }
+
+        /** Applies only to the topics with these names (default: every topic this node processes). */
+        public Builder topicNames(String... topicNames) {
+            Set<String> names = Arrays.stream(Objects.requireNonNull(topicNames, "topicNames"))
+                .map(topic -> Objects.requireNonNull(topic, "topic")).collect(Collectors.toUnmodifiableSet());
+            if (names.isEmpty()) {
+                throw new IllegalArgumentException("topics must not be empty");
+            }
+            if (names.stream().anyMatch(String::isBlank)) {
+                throw new IllegalArgumentException("topic names must not be blank");
+            }
+            return appliesTo((topic, _) -> names.contains(topic));
+        }
+
+        /** Applies only to topics that match this predicate. */
+        public Builder appliesTo(BiPredicate<String, TopicOptions> appliesTo) {
+            this.appliesTo = Objects.requireNonNull(appliesTo, "appliesTo");
             return this;
         }
 
@@ -322,13 +361,13 @@ public final class RateLimit implements TopicExtension {
          * has no tasks, so no topic may have the same name.
          */
         public Builder syncFromDatabase(Duration refreshEvery) {
-            this.syncEvery = positive(refreshEvery, "refreshEvery");
+            this.syncEvery = Rate.positive(refreshEvery, "refreshEvery");
             return this;
         }
 
         /** @throws IllegalStateException if the limit is {@link #shared()} and has no {@link #name} */
         public RateLimit build() {
-            if (!isNamed() && shared) {
+            if (name == null && shared) {
                 throw new IllegalStateException("Give the shared rate limit a name(...). In the database it is known by that name, "
                     + "so another shared limit without one would be taken for the same");
             }

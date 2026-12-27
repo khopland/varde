@@ -7,13 +7,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 
 import org.jspecify.annotations.Nullable;
@@ -137,8 +135,6 @@ public class VardeProperties {
         private List<String> propagate = new ArrayList<>();
         /** Where those headers are in the MDC, by the name of the header. */
         private Map<String, String> mdc = new LinkedHashMap<>();
-        /** Names of the headers to have in the OpenTelemetry baggage, which is sent to the services that a handler calls. */
-        private List<String> baggage = new ArrayList<>();
 
         public List<String> getPropagate() {
             return propagate;
@@ -156,14 +152,6 @@ public class VardeProperties {
             this.mdc = mdc != null ? new LinkedHashMap<>(mdc) : new LinkedHashMap<>();
         }
 
-        public List<String> getBaggage() {
-            return baggage;
-        }
-
-        public void setBaggage(List<String> baggage) {
-            this.baggage = baggage != null ? new ArrayList<>(baggage) : new ArrayList<>();
-        }
-
         List<HeaderKey<String>> propagatedKeys() {
             for (String name : mdc.keySet()) {
                 if (!propagate.contains(name)) {
@@ -175,10 +163,6 @@ public class VardeProperties {
                 String mdcKey = mdc.get(name);
                 return mdcKey != null ? key(name).withMdcKey(mdcKey) : key(name);
             }).toList();
-        }
-
-        List<HeaderKey<String>> baggageKeys() {
-            return baggage.stream().map(Headers::key).toList();
         }
 
         private static HeaderKey<String> key(String name) {
@@ -304,8 +288,6 @@ public class VardeProperties {
         private @Nullable Integer maxConcurrencyPerKey;
         private final RetryOverride retry = new RetryOverride();
         private final RetentionOverride retention = new RetentionOverride();
-        private final DeadLetterAutoReviveOverride deadLetterAutoRevive = new DeadLetterAutoReviveOverride();
-        private final HealthOverride health = new HealthOverride();
 
         public @Nullable Ordering getOrdering() {
             return ordering;
@@ -421,20 +403,10 @@ public class VardeProperties {
             return retention;
         }
 
-        public DeadLetterAutoReviveOverride getDeadLetterAutoRevive() {
-            return deadLetterAutoRevive;
-        }
-
-        public HealthOverride getHealth() {
-            return health;
-        }
-
         TopicOptions applyTo(TopicOptions base) {
             TopicOptions.Builder b = base.toBuilder()
                 .retryPolicy(retry.applyTo(base.retryPolicy()))
-                .retention(retention.applyTo(base.retention()))
-                .deadLetterAutoRevive(deadLetterAutoRevive.applyTo(base.deadLetterAutoRevive()))
-                .healthPolicy(health.applyTo(base.healthPolicy()));
+                .retention(retention.applyTo(base.retention()));
             applyFields(b);
             return b.build();
         }
@@ -445,12 +417,6 @@ public class VardeProperties {
             }
             if (retention.hasAnyOverride()) {
                 b.retention(retention.applyTo(Retention.defaults()));
-            }
-            if (deadLetterAutoRevive.hasAnyOverride()) {
-                b.deadLetterAutoRevive(deadLetterAutoRevive.applyTo(null));
-            }
-            if (health.hasAnyOverride()) {
-                b.healthPolicy(health.applyTo(null));
             }
             applyFields(b);
         }
@@ -588,82 +554,6 @@ public class VardeProperties {
         }
     }
 
-    /**
-     * Per-topic dead-letter auto-revive overrides under {@code varde.defaults.dead-letter-auto-revive.*} and
-     * {@code varde.topics.<name>.dead-letter-auto-revive.*}.
-     */
-    public static final class DeadLetterAutoReviveOverride {
-        private @Nullable Boolean enabled;
-        private @Nullable Duration after;
-        private @Nullable Integer maxRevives;
-        private @Nullable Boolean forever;
-
-        public @Nullable Boolean getEnabled() {
-            return enabled;
-        }
-
-        public void setEnabled(@Nullable Boolean enabled) {
-            this.enabled = enabled;
-        }
-
-        public @Nullable Duration getAfter() {
-            return after;
-        }
-
-        public void setAfter(@Nullable Duration after) {
-            this.after = after;
-        }
-
-        public @Nullable Integer getMaxRevives() {
-            return maxRevives;
-        }
-
-        public void setMaxRevives(@Nullable Integer maxRevives) {
-            this.maxRevives = maxRevives;
-        }
-
-        public @Nullable Boolean getForever() {
-            return forever;
-        }
-
-        public void setForever(@Nullable Boolean forever) {
-            this.forever = forever;
-        }
-
-        boolean hasAnyOverride() {
-            return enabled != null || after != null || maxRevives != null || forever != null;
-        }
-
-        @Nullable DeadLetterAutoRevive applyTo(@Nullable DeadLetterAutoRevive base) {
-            if (!hasAnyOverride()) {
-                return base;
-            }
-            if (Boolean.FALSE.equals(enabled)) {
-                return null;
-            }
-            if (Boolean.TRUE.equals(forever) && maxRevives != null) {
-                throw new IllegalArgumentException(
-                    "dead-letter-auto-revive cannot set both forever=true and max-revives");
-            }
-            Duration effectiveAfter = after != null ? after : (base != null ? base.after() : null);
-            if (effectiveAfter == null) {
-                throw new IllegalArgumentException(
-                    "dead-letter-auto-revive.after must be set when enabling dead-letter auto-revive");
-            }
-            Integer effectiveMax;
-            if (Boolean.TRUE.equals(forever)) {
-                effectiveMax = null;
-            } else if (maxRevives != null) {
-                effectiveMax = maxRevives;
-            } else if (base != null) {
-                effectiveMax = base.maxRevives();
-            } else {
-                effectiveMax = null;
-            }
-            return new DeadLetterAutoRevive(effectiveAfter, effectiveMax);
-        }
-    }
-
     /** Global health thresholds under {@code varde.health.*}. Local to this node. */
     public static final class Health {
         private @Nullable Long maxTotalQueueSize;
@@ -674,103 +564,6 @@ public class VardeProperties {
 
         public void setMaxTotalQueueSize(@Nullable Long maxTotalQueueSize) {
             this.maxTotalQueueSize = maxTotalQueueSize;
-        }
-    }
-
-    /**
-     * Per-topic SLA health overrides under {@code varde.defaults.health.*} and
-     * {@code varde.topics.<name>.health.*}. Local to this node and not stored in {@code varde.topic}.
-     */
-    public static final class HealthOverride {
-        private @Nullable Boolean enabled;
-        private @Nullable Double maxFailureRate;
-        private @Nullable Duration maxIdleTime;
-        private @Nullable Duration failureWindow;
-        private @Nullable Long minSamples;
-        private @Nullable Long maxQueueSize;
-
-        public @Nullable Boolean getEnabled() {
-            return enabled;
-        }
-
-        public void setEnabled(@Nullable Boolean enabled) {
-            this.enabled = enabled;
-        }
-
-        public @Nullable Double getMaxFailureRate() {
-            return maxFailureRate;
-        }
-
-        public void setMaxFailureRate(@Nullable Double maxFailureRate) {
-            this.maxFailureRate = maxFailureRate;
-        }
-
-        public @Nullable Duration getMaxIdleTime() {
-            return maxIdleTime;
-        }
-
-        public void setMaxIdleTime(@Nullable Duration maxIdleTime) {
-            this.maxIdleTime = maxIdleTime;
-        }
-
-        public @Nullable Duration getFailureWindow() {
-            return failureWindow;
-        }
-
-        public void setFailureWindow(@Nullable Duration failureWindow) {
-            this.failureWindow = failureWindow;
-        }
-
-        public @Nullable Long getMinSamples() {
-            return minSamples;
-        }
-
-        public void setMinSamples(@Nullable Long minSamples) {
-            this.minSamples = minSamples;
-        }
-
-        public @Nullable Long getMaxQueueSize() {
-            return maxQueueSize;
-        }
-
-        public void setMaxQueueSize(@Nullable Long maxQueueSize) {
-            this.maxQueueSize = maxQueueSize;
-        }
-
-        boolean hasAnyOverride() {
-            return enabled != null || maxFailureRate != null || maxIdleTime != null
-                || failureWindow != null || minSamples != null || maxQueueSize != null;
-        }
-
-        @Nullable TopicHealthPolicy applyTo(@Nullable TopicHealthPolicy base) {
-            if (!hasAnyOverride()) {
-                return base;
-            }
-            if (Boolean.FALSE.equals(enabled)) {
-                return null;
-            }
-            Double effectiveFailureRate = maxFailureRate != null
-                ? maxFailureRate
-                : (base != null ? base.maxFailureRate() : null);
-            Duration effectiveIdleTime = maxIdleTime != null
-                ? maxIdleTime
-                : (base != null ? base.maxIdleTime() : null);
-            Duration effectiveWindow = failureWindow != null
-                ? failureWindow
-                : (base != null ? base.failureWindow() : TopicHealthPolicy.DEFAULT_FAILURE_WINDOW);
-            long effectiveMinSamples = minSamples != null
-                ? minSamples
-                : (base != null ? base.minSamples() : TopicHealthPolicy.DEFAULT_MIN_SAMPLES);
-            Long effectiveMaxQueueSize = maxQueueSize != null
-                ? maxQueueSize
-                : (base != null ? base.maxQueueSize() : null);
-            return new TopicHealthPolicy(
-                effectiveFailureRate,
-                effectiveIdleTime,
-                effectiveWindow,
-                effectiveMinSamples,
-                effectiveMaxQueueSize
-            );
         }
     }
 

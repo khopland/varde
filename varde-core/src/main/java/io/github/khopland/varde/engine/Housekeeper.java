@@ -1,9 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.RetentionPurgeCallback;
-import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -33,8 +31,6 @@ final class Housekeeper {
     private static final Sql NEXT_WAKE = Sql.load("housekeeping/next_wake");
     private static final Sql PURGE = Sql.load("housekeeping/purge");
     private static final Sql LEFT_BEHIND = Sql.load("topic/left_behind");
-    private static final Sql AUTO_REVIVE = Sql.load("task/copy", "source", "{{> task/dead_source}}",
-        "pick", "{{> housekeeping/revivable}}", "revives", "COALESCE((o.system_meta ->> 'auto_revives')::int, 0) + 1");
     private static final Sql PRUNE_NODES = Sql.load("node/prune");
     private static final Sql PRUNE_ACTIONS = Sql.load("action/prune");
 
@@ -88,10 +84,10 @@ final class Housekeeper {
                 Tick tick = tick();
                 if (!tick.isFull()) {
                     long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;
-                    sleepMs = Math.clamp(untilWake, 20L, sweepEveryMs());
+                    sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
                     sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);
                     if (System.nanoTime() - sweepAt >= 0) {
-                        sweepAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sweepEveryMs());
+                        sweepAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_SLEEP_MS);
                         sweep();
                     }
                 } else {
@@ -126,18 +122,6 @@ final class Housekeeper {
         }
     }
 
-    /** Dead letters that revive after a few seconds need more than two sweeps a minute. */
-    private long sweepEveryMs() {
-        long every = MAX_SLEEP_MS;
-        for (InternalTopic<?> topic : engine.topics.values()) {
-            TopicOptions options = topic.options();
-            if (options != null && options.deadLetterAutoRevive() != null) {
-                every = Math.clamp(options.deadLetterAutoRevive().after().toMillis(), 1_000L, every);
-            }
-        }
-        return every;
-    }
-
     private Tick tick() {
         ticking.lock();
         try {
@@ -167,10 +151,10 @@ final class Housekeeper {
         }
     }
 
-    /** One tick and the revives that are due; returns how many tasks changed. */
+    /** One tick; returns how many tasks changed. */
     int runOnce() {
         Tick tick = tick();
-        return tick.promoted + tick.expired + tick.requeued + autoRevive();
+        return tick.promoted + tick.expired + tick.requeued;
     }
 
     /** Everything that can wait half a minute. */
@@ -185,7 +169,6 @@ final class Housekeeper {
             return null;
         }));
         attempt("Completing batches", this::completeBatches);
-        attempt("Reviving dead letters", this::autoRevive);
         attempt("Purging finished tasks", this::purge);
         if (first) {
             attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
@@ -209,14 +192,6 @@ final class Housekeeper {
         TaskStore.Effect completed = engine.tx.auto(conn -> engine.batchStore.complete(conn, null));
         engine.afterEffect(completed);
         return completed.tasks();
-    }
-
-    int autoRevive() {
-        List<Integer> topics = engine.tx.auto(conn ->
-            engine.db.sql(AUTO_REVIVE).set("limit", BATCH).set("start_at", null).set("step_us", null).set("burst", null)
-                .list(conn, rs -> rs.getInt("topic_id")));
-        engine.announce(topics);
-        return topics.size();
     }
 
     /** Removes finished tasks that outlived their topic's retention, in batches; returns how many. */

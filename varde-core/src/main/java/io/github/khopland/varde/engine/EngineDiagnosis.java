@@ -8,7 +8,6 @@ import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeHealth.IssueKind;
 import io.github.khopland.varde.VardeHealth.TopicIssue;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -21,8 +20,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -64,8 +61,6 @@ final class EngineDiagnosis {
     private final Limits limits;
     private final EngineTx tx;
     private final VardeAdmin admin;
-    /** The topics whose tasks wait, once that has been checked. */
-    private final Set<String> waiting = ConcurrentHashMap.newKeySet();
     private volatile boolean answered;
 
     EngineDiagnosis(VardeEngine engine, Limits limits) {
@@ -83,7 +78,7 @@ final class EngineDiagnosis {
     Diagnosis diagnose() {
         List<Check> checks = List.of(new Check("why tasks wait", this::waiting), new Check("which topics fail", this::failing),
             new Check("what keeps Postgres from cleaning up", this::cleanup),
-            new Check("whether topics keep within their limits", this::topicLimits),
+            new Check("whether the queue keeps within its limit", this::queueLimit),
             new Check("whether nodes have the same settings", this::settings));
         Collection<Finding> found = new ConcurrentLinkedQueue<>();
         List<Failed> failed = run(checks, found);
@@ -226,7 +221,6 @@ final class EngineDiagnosis {
         List<Finding> findings = new ArrayList<>();
         List<Waiting> withoutNode = new ArrayList<>();
         for (Waiting topic : topics) {
-            waiting.add(topic.topic);
             // One that has just been claimed has waited all the same, so the topic has a backlog
             List<Reason> reasons = admin.explain(topic.taskId).map(TaskExplanation::reasons).orElse(List.of());
             Reason reason = reasons.stream().filter(r -> CAUSES.contains(r.cause()))
@@ -311,18 +305,11 @@ final class EngineDiagnosis {
         });
     }
 
-    private List<Finding> topicLimits() {
-        List<TopicIssue> issues = new ArrayList<>();
-        new EngineHealth(engine).addPolicyIssues(admin, issues);
-        // Why the tasks of a topic wait has been said before
-        return issues.stream().filter(issue -> issue.kind() != IssueKind.IDLE_TIME || !waiting.contains(issue.topic())).map(issue -> {
-            boolean all = issue.topic().equals(TopicIssue.ALL_TOPICS);
-            return new Finding(Problem.HEALTH_LIMIT, (all ? "All topics together" : "\"" + issue.topic() + "\"") + ": " + issue.detail(),
-                (issue.kind() == IssueKind.FAILURE_RATE ? "Look at the errors of the topic's latest tasks."
-                    : "See whether tasks come in faster than they are handled, or many of them wait for a later time.")
-                + " The limit itself is the application's own: " + (all ? "maxTotalQueueSize." : "the topic's healthPolicy."),
-                all ? null : issue.topic(), null, null);
-        }).toList();
+    private List<Finding> queueLimit() {
+        TopicIssue issue = new EngineHealth(engine).totalQueueSize(admin);
+        return issue == null ? List.of() : List.of(new Finding(Problem.HEALTH_LIMIT, "All topics together: " + issue.detail(),
+            "See whether tasks come in faster than they are handled, or many of them wait for a later time. "
+                + "The limit itself is the application's own: maxTotalQueueSize.", null, null, null));
     }
 
     private List<Finding> settings() {

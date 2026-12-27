@@ -1,6 +1,5 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -175,7 +174,6 @@ final class TopicStore {
     static Map<String, String> settings(TopicOptions options) {
         RetryPolicy retry = options.retryPolicy();
         Retention keep = options.retention();
-        DeadLetterAutoRevive revive = options.deadLetterAutoRevive();
         Map<String, String> settings = new TreeMap<>();
         put(settings, "ordering", options.ordering());
         put(settings, "lane_blocking", options.laneBlocking());
@@ -193,8 +191,6 @@ final class TopicStore {
         put(settings, "discarded_retention_days", days(keep.discarded()));
         put(settings, "filtered_retention_days", days(keep.filtered()));
         put(settings, "dead_letter_retention_days", days(keep.deadLetters()));
-        put(settings, "dead_letter_auto_revive_ms", revive != null ? revive.after().toMillis() : null);
-        put(settings, "dead_letter_max_revives", revive != null ? revive.maxRevives() : null);
         return settings;
     }
 

@@ -43,15 +43,10 @@ import org.jspecify.annotations.Nullable;
  *       at once across the cluster ({@code null}: no limit). Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
  *       Bump this whenever changing persisted settings (ordering, laneBlocking, maxConcurrencyPerKey, replaceable, retry
- *       policy, retention, or dead-letter auto-revive) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
- *   <li>{@code deadLetterAutoRevive}: optional policy for automatically reviving dead-lettered tasks after a delay,
- *       with an optional maximum number of automatic revivals. {@code null} disables automatic revival. Stored in
- *       {@code varde.topic}.</li>
+ *       policy or retention) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
  *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
  *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
- *   <li>{@code healthPolicy}: optional local SLA thresholds (maximum failure rate and/or maximum ready-task
- *       idle time) checked by {@link Varde#health()}. Not stored in {@code varde.topic}.</li>
  * </ul>
  */
 public record TopicOptions(
@@ -67,8 +62,6 @@ public record TopicOptions(
     @Nullable Boolean synchronousCommit,
     @Nullable Boolean startPaused,
     boolean replaceable,
-    @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
-    @Nullable TopicHealthPolicy healthPolicy,
     LaneBlocking laneBlocking,
     @Nullable Integer maxConcurrencyPerKey,
     @Nullable Duration executionTimeout
@@ -132,8 +125,6 @@ public record TopicOptions(
             .synchronousCommit(synchronousCommit)
             .startPaused(startPaused)
             .replaceable(replaceable)
-            .deadLetterAutoRevive(deadLetterAutoRevive)
-            .healthPolicy(healthPolicy)
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
             .executionTimeout(executionTimeout);
@@ -152,8 +143,6 @@ public record TopicOptions(
         private @Nullable Boolean synchronousCommit;
         private @Nullable Boolean startPaused;
         private boolean replaceable;
-        private @Nullable DeadLetterAutoRevive deadLetterAutoRevive;
-        private @Nullable TopicHealthPolicy healthPolicy;
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
@@ -271,24 +260,6 @@ public record TopicOptions(
         }
 
         /**
-         * Configures automatic revival of dead-lettered tasks after a delay, or {@code null} to disable it
-         * (default {@code null}). A stored setting: bump {@link #settingsVersion} when changing it.
-         */
-        public Builder deadLetterAutoRevive(@Nullable DeadLetterAutoRevive deadLetterAutoRevive) {
-            this.deadLetterAutoRevive = deadLetterAutoRevive;
-            return this;
-        }
-
-        /**
-         * Optional per-topic SLA health thresholds evaluated by {@link Varde#health()} (default {@code null}).
-         * Local to this node and not stored in {@code varde.topic}.
-         */
-        public Builder healthPolicy(@Nullable TopicHealthPolicy healthPolicy) {
-            this.healthPolicy = healthPolicy;
-            return this;
-        }
-
-        /**
          * A hard limit on how long one handler execution may run, or {@code null} for none (default). Unlike
          * {@link #batchDeadline}, a handler cannot extend it with {@link Task#extendDeadline(Duration)}. When it passes,
          * the handler's virtual thread is interrupted and the attempt fails with a {@link TaskTimeoutException}, which
@@ -303,8 +274,8 @@ public record TopicOptions(
 
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
-                batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, deadLetterAutoRevive,
-                healthPolicy, laneBlocking, maxConcurrencyPerKey, executionTimeout);
+                batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, laneBlocking,
+                maxConcurrencyPerKey, executionTimeout);
         }
     }
 }

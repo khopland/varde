@@ -11,7 +11,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
@@ -400,27 +399,6 @@ class CommitterTest {
             String from = " FROM waits WHERE topic_id = (SELECT id FROM varde.topic WHERE name = '" + topic + "')";
             assertThat(TestDb.query(ds, "SELECT count(*)" + from)).isEqualTo(1);
             return TestDb.query(ds, "SELECT count(*)" + from + " AND waits = 'on'") == 1;
-        }
-    }
-
-    @Test
-    void theHealthWindowCountsWhatWorkedAndWhatDidNot() throws Exception {
-        TopicOptions options = options(o -> o.healthPolicy(TopicHealthPolicy.maxFailureRate(0.5)));
-        Map<String, Decision> decisions = Map.of(
-            "works", Decision.success(),
-            "fails", Decision.retryAfter(HOUR, new IllegalStateException("no")),
-            "gives up", Decision.deadLetter(new IllegalStateException("no")),
-            "not its fault", Decision.retryUncounted(HOUR, new IllegalStateException("no")),
-            "later", Decision.later(HOUR),
-            "waits", Decision.suspend());
-        try (VardeEngine varde = start("health", options, task -> decisions.get(task.identifier()))) {
-            varde.pushAll(decisions.keySet().stream().map(key -> draft("health", key)).toList());
-            varde.pushAll(List.of(draft("health", "works"), draft("health", "fails")));
-            for (int i = 0; i < 8; i++) {
-                next();
-            }
-            TopicHealthWindow window = varde.workers.get(varde.topicIds.get("health")).health;
-            TestDb.await(() -> window.snapshot(varde.now()).equals(new TopicHealthWindow.Counts(2, 3)));
         }
     }
 

@@ -74,13 +74,10 @@ public record VardeHealth(
     }
 
     /**
-     * What is wrong with a topic: a limit of its {@link TopicHealthPolicy} or of {@link Varde.Builder#maxTotalQueueSize}, or
-     * tasks that have waited for a minute while no running node handles the topic.
+     * What is wrong with the queue: more tasks than {@link Varde.Builder#maxTotalQueueSize}, or tasks that have waited for a
+     * minute while no running node handles the topic.
      */
     public enum IssueKind {
-        FAILURE_RATE,
-        IDLE_TIME,
-        QUEUE_SIZE,
         TOTAL_QUEUE_SIZE,
         NO_HANDLER
     }

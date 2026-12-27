@@ -78,7 +78,6 @@ And if the task from the time before still waits, the new one merges into it.
 - **From 1.0 on**, only a major version may break it.
 - **The tables** are not part of the API: read them with `varde.task_view`, change them with [`VardeAdmin`](operations.md).
 - **Rolling deploys** work from one release to the next, from 0.4.0 on; see [upgrading](configuration.md#upgrading).
-- **[Experimental modules](../README.md#experimental-modules)** may change in any release.
 
 ## How this is checked
 

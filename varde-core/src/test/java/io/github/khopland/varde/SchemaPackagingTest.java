@@ -10,7 +10,7 @@ import org.w3c.dom.Element;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class TopicHealthAndSchemaPackagingTest {
+class SchemaPackagingTest {
 
     @Test
     void liquibaseChangelogIncludesTheModuleChangelogs() throws Exception {

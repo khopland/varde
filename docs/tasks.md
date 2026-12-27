@@ -415,7 +415,6 @@ recognized.
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
 | `retryPolicy` | `standard()` | See above |
-| `deadLetterAutoRevive` | unset | Automatically revive dead letters after a delay (`DeadLetterAutoRevive.after(...)` or `forever(...)`) |
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | How often to look for tasks while the node's `LISTEN` connection is down. One statement looks for all idle topics that are due |
 | `listeningPollInterval` | 2 s | The same while it is up, as a safety net |
@@ -435,7 +434,7 @@ or pipeline it is the setting to raise, but a batch handler that throws has its 
 
 **A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a
-[rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
+[rate limit](#rate-limits-varde-resilience).
 
 `concurrency` can be [changed while nodes run](operations.md#change-the-concurrency).
 
@@ -453,17 +452,12 @@ returns, so a Postgres crash loses neither. A claim alone is not waited for on `
 while the first run is still going. The second run then counts, and the first one's commit is refused. `SINGULAR`
 topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
 
-**Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable`
-and `deadLetterAutoRevive` are stored in `varde.topic`. Bump `settingsVersion`
+**Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention and
+`replaceable` are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
 and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup, and the error names the
 settings that differ. Changing the ordering moves the topic's queued tasks to the new ordering's lanes in the same
 transaction, one `UPDATE` over every task of the topic, so expect it to take a while on a large backlog.
-
-**Dead-letter auto-revive.** Set `deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofHours(1), 3))` (or
-`forever(delay)`) when a topic's failures are mostly transient downstream outages. Housekeeping revives dead letters
-that are older than the delay, stops after `maxRevives` automatic revivals, and skips paused topics. Manually
-reviving a dead letter resets its automatic revival count.
 
 ### Fair ordering
 
@@ -568,25 +562,13 @@ still waiting, the task that they merge into is for the later time. It is null f
 **Run now** in the [dashboard](operations.md#dashboard-varde-ui) and `VardeScheduler.triggerNow(name)` push a schedule's task at
 once, also while the schedule is paused. Its next time stays as it is, and the task is for the time it was pushed.
 
-## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
+## Rate limits (`varde-resilience`)
 
-The first three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+A `RateLimit` works in front of the claim, so tasks it holds back stay queued. Register it as a bean or with
 `Varde.Builder.extension(...)`.
 
 ```java
 RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EmailsHandler.class).build();
-
-CircuitBreaker.builder().topics(PaymentsHandler.class)
-    .failureThreshold(5)
-    .openDuration(Duration.ofSeconds(30))
-    .failureWhen(e -> e instanceof IOException)
-    .build();
-
-PrioritizingTaskLimiter.builder(16)
-    .priority(OrdersHandler.class, 10)
-    .priority(BackfillHandler.class, 0)
-    .reserve(10, 4)
-    .build();
 ```
 
 A `RateLimit` keeps its token buckets in Postgres (`varde.rate_limit_bucket`), so all nodes together share one rate and
@@ -604,35 +586,8 @@ wait for the disk: if Postgres crashes, a few tokens may be spent twice. Options
 A worker without tokens sleeps until the next one is due. With more than 20 a second it sleeps for about 50 ms instead, and
 claims the few that came meanwhile together.
 
-A `CircuitBreaker` stops claiming after consecutive failures, then lets one task through to probe. Each node opens its
-own, and `health().extensionDiagnostics()` shows the state. Tasks that were already running when it opened no longer count,
-so a slow call from before the outage doesn't close it again. `failureWhen` sees a handler that ran for too long as a
-`TaskTimeoutException`, and a task that was asked to stop is not a failure. `forceOpen` and `forceClose` do it by hand.
-
-A `DeadLetterGuard` pauses a topic when many of its tasks become dead letters in a short time, which usually means that
-something they all need is broken. The rest of the backlog then waits for an operator instead of dying too:
-
-```java
-DeadLetterGuard.builder().topics(PaymentsHandler.class)
-    .threshold(10)                          // 10 dead letters
-    .window(Duration.ofMinutes(1))          // within a minute pause the topic
-    .countWhen(e -> !(e instanceof ValidationException))
-    .build();
-```
-
-It pauses like `VardeAdmin.topic(...).pause(reason, by)`, so the pause holds on every node, the reason shows with the topic
-in `/varde/admin` and the dashboard, and the history says the guard did it. Resume the topic when the cause is fixed, and
-revive the dead letters. Each node counts the dead letters of the tasks that it ran, so with several nodes a node pauses the
-topic once it alone has seen `threshold` of them.
-
-A `PrioritizingTaskLimiter` shares a node-wide pool of worker permits across topics so batch or backfill topics cannot
-starve interactive ones on the same pod. Higher integer priorities take freed permits first, and topics with the same
-priority take turns. `.reserve(minPriority, permits)` caps lower-priority topics to `maxPermits - permits` combined, so
-high-priority tasks start immediately even when a backfill is running. `health().extensionDiagnostics()` shows current permit
-usage and waiters.
-
-Each of them applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
+It applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
 
-To write your own, implement `TopicExtension` (claim gates, interceptors, observers and batch contexts) and test it with
+For something else that should hold back claims, such as a circuit breaker, implement `TopicExtension` and test it with
 `ExtensionHarness` from `varde-junit`. See [extensions](extensions.md).

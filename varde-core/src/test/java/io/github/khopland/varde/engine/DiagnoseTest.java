@@ -8,7 +8,6 @@ import io.github.khopland.varde.Diagnosis.Problem;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
-import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
@@ -286,48 +285,18 @@ class DiagnoseTest {
     }
 
     @Test
-    void namesTheLimitsOfTheApplicationThatAreExceeded() throws Exception {
-        TopicOptions options = TopicOptions.builder()
-            .healthPolicy(TopicHealthPolicy.builder().maxQueueSize(1).maxIdleTime(Duration.ofMinutes(1)).build()).build();
+    void namesTheLimitOfTheApplicationThatIsExceeded() throws Exception {
+        TopicOptions options = TopicOptions.defaults();
         try (VardeEngine varde = started(builder().maxTotalQueueSize(2), options, "mail")) {
             varde.admin().topic("mail").pause();
-            seed("mail", options, "a", "b", "c");
-            assertThat(diagnose(varde)).extracting(Finding::problem, Finding::topic)
-                .containsExactly(tuple(Problem.HEALTH_LIMIT, "mail"), tuple(Problem.HEALTH_LIMIT, null));
-            assertThat(diagnose(varde).getFirst().message()).startsWith("\"mail\": queue size 3 exceeds max 1");
-            assertThat(diagnose(varde).getFirst().advice()).startsWith("See whether tasks come in faster").endsWith("the topic's healthPolicy.");
-            assertThat(diagnose(varde).getLast().message()).startsWith("All topics together: total queue size 3");
-            assertThat(diagnose(varde).getLast().advice()).endsWith("maxTotalQueueSize.");
-
-            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = run_at - interval '2 minutes', created_at = created_at - interval '2 minutes'");
-            assertThat(diagnose(varde)).as("that tasks wait is said once").extracting(Finding::problem, Finding::topic)
-                .containsExactly(tuple(Problem.TOPIC_PAUSED, "mail"), tuple(Problem.HEALTH_LIMIT, "mail"), tuple(Problem.HEALTH_LIMIT, null));
-            assertThat(diagnose(varde).get(1).message()).startsWith("\"mail\": queue size 3");
-        }
-    }
-
-    /** The application may be less patient than the diagnosis. */
-    @Test
-    void namesATopicWhoseTasksWaitTooLongForTheApplication() throws Exception {
-        TopicOptions options = TopicOptions.builder().healthPolicy(TopicHealthPolicy.maxIdleTime(Duration.ofSeconds(5))).build();
-        try (VardeEngine varde = started(options, "mail")) {
-            varde.admin().topic("mail").pause();
-            seed("mail", options, "a");
-            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = run_at - interval '10 seconds', created_at = created_at - interval '10 seconds'");
+            seed("mail", options, "a", "b");
+            assertThat(diagnose(varde)).as("at the limit").isEmpty();
+            seed("mail", options, "c");
             Finding finding = only(varde);
             assertThat(finding.problem()).isEqualTo(Problem.HEALTH_LIMIT);
-            assertThat(finding.message()).startsWith("\"mail\": oldest ready task waiting 1");
-        }
-    }
-
-    @Test
-    void namesATopicThatFailsMoreOftenThanItMay() throws Exception {
-        TopicOptions options = TopicOptions.builder().healthPolicy(TopicHealthPolicy.builder().maxFailureRate(0.5).minSamples(1).build()).build();
-        try (VardeEngine varde = started(options, "mail")) {
-            seed("mail", options, "die");
-            Finding finding = only(soon(varde));
-            assertThat(finding.message()).startsWith("\"mail\": failure rate 100.0% (1/1)");
-            assertThat(finding.advice()).startsWith("Look at the errors of the topic's latest tasks.");
+            assertThat(finding.topic()).isNull();
+            assertThat(finding.message()).startsWith("All topics together: total queue size 3");
+            assertThat(finding.advice()).startsWith("See whether tasks come in faster").endsWith("maxTotalQueueSize.");
         }
     }
 

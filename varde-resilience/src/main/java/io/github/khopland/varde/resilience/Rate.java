@@ -1,6 +1,7 @@
 package io.github.khopland.varde.resilience;
 
 import java.time.Duration;
+import java.util.Objects;
 
 import io.github.khopland.varde.VardeAdmin.RateLimitOverride;
 
@@ -24,9 +25,9 @@ record Rate(int permits, Duration per, int burst, boolean burstSet) {
     }
 
     Rate {
-        ExtensionBuilder.atLeastOne(permits, "permits");
-        ExtensionBuilder.atLeastOne(burst, "burst");
-        if (ExtensionBuilder.positive(per, "per").compareTo(RateLimitOverride.MAX_PER) > 0) {
+        atLeastOne(permits, "permits");
+        atLeastOne(burst, "burst");
+        if (positive(per, "per").compareTo(RateLimitOverride.MAX_PER) > 0) {
             throw new IllegalArgumentException("per must be at most " + RateLimitOverride.MAX_PER);
         }
     }
@@ -67,5 +68,19 @@ record Rate(int permits, Duration per, int burst, boolean burstSet) {
             return ms / 60_000L + "m";
         }
         return ms % 1_000L == 0 ? ms / 1_000L + "s" : ms + "ms";
+    }
+
+    static int atLeastOne(int value, String what) {
+        if (value < 1) {
+            throw new IllegalArgumentException(what + " must be >= 1");
+        }
+        return value;
+    }
+
+    static Duration positive(Duration value, String what) {
+        if (Objects.requireNonNull(value, what).isNegative() || value.isZero()) {
+            throw new IllegalArgumentException(what + " must be > 0");
+        }
+        return value;
     }
 }

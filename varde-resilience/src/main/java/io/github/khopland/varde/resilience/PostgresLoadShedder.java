@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import javax.sql.DataSource;
 
@@ -44,7 +45,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Protected topics ({@link Ordering#SINGULAR} by default, plus any topic named via {@link Builder#protect}) receive
  * no {@link ClaimGate} at all (zero overhead). Sheddable topics check a single volatile field on {@code beforeClaim}
- * (zero SQL on the hot path).
+ * (zero SQL on the hot path). At {@link PressureLevel#ELEVATED} they claim one task at a time, and wait a moment before they
+ * fill their last free slot. At {@link PressureLevel#CRITICAL}, {@code FIFO} topics claim nothing.
  */
 public final class PostgresLoadShedder implements TopicExtension {
 
@@ -96,6 +98,7 @@ public final class PostgresLoadShedder implements TopicExtension {
     private static final String FULL_PROBE_SQL = ExtensionJdbc.loadSqlResource(PostgresLoadShedder.class, "sql/pg_load_probe.sql");
     private static final String BASIC_PROBE_SQL = ExtensionJdbc.loadSqlResource(PostgresLoadShedder.class, "sql/pg_load_probe_basic.sql");
     private static final int PROBE_TIMEOUT_SECONDS = 2;
+    private static final Set<String> TRANSIENT_STATES = Set.of("08", "40", "53", "57", "58");
 
     private final String name;
     private final BiPredicate<String, TopicOptions> appliesTo;
@@ -216,6 +219,7 @@ public final class PostgresLoadShedder implements TopicExtension {
             return null; // zero overhead on protected / SINGULAR lanes
         }
         boolean fair = options.ordering() == Ordering.FAIR && !sheddableTopics.contains(topic);
+        AtomicReference<Instant> lastAllowed = new AtomicReference<>(Instant.MIN);
         return maxTasks -> {
             PressureLevel current = level;
             if (current == PressureLevel.NORMAL) {
@@ -228,9 +232,15 @@ public final class PostgresLoadShedder implements TopicExtension {
             }
             // FIFO / explicitly sheddable topic
             if (current == PressureLevel.ELEVATED) {
-                return maxTasks > 1
-                    ? ClaimGate.ClaimPermit.allow(1)
-                    : ClaimGate.ClaimPermit.defer(elevatedDefer);
+                // The last free slot waits a while, but not for good: a topic may have no more than one
+                Instant now = clock.instant();
+                Instant last = lastAllowed.get();
+                Duration since = last.equals(Instant.MIN) || last.isAfter(now) ? elevatedDefer : Duration.between(last, now);
+                if (maxTasks == 1 && since.compareTo(elevatedDefer) < 0) {
+                    return ClaimGate.ClaimPermit.defer(elevatedDefer.minus(since));
+                }
+                lastAllowed.set(now);
+                return ClaimGate.ClaimPermit.allow(1);
             }
             return ClaimGate.ClaimPermit.defer(criticalDefer);
         };
@@ -268,7 +278,7 @@ public final class PostgresLoadShedder implements TopicExtension {
                 log.info("PostgresLoadShedder '{}' telemetry probe recovered", name);
             }
             applySample(snap);
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             if (!probeFailing) {
                 probeFailing = true;
                 log.warn("PostgresLoadShedder '{}' telemetry probe failed: {}", name, e.toString());
@@ -365,12 +375,21 @@ public final class PostgresLoadShedder implements TopicExtension {
             try {
                 return queryProbe(ds, FULL_PROBE_SQL, now, pool, true);
             } catch (SQLException e) {
+                if (isTransient(e)) {
+                    throw e; // says nothing about what this user or this Postgres can't do
+                }
                 useBasicProbe = true;
                 log.info("PostgresLoadShedder '{}' falling back to basic probe without WAL lag (grant pg_monitor for WAL telemetry): {}",
                     name, e.getMessage());
             }
         }
         return queryProbe(ds, BASIC_PROBE_SQL, now, pool, false);
+    }
+
+    /** No connection, too few resources, a timeout or a shutdown, or no answer from the database at all. */
+    private static boolean isTransient(SQLException e) {
+        String state = e.getSQLState();
+        return state == null || TRANSIENT_STATES.stream().anyMatch(state::startsWith);
     }
 
     private static PressureSnapshot queryProbe(

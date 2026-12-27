@@ -1,5 +1,6 @@
 package io.github.khopland.varde.resilience;
 
+import java.sql.Array;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -45,11 +46,16 @@ import org.slf4j.LoggerFactory;
  *   <li>When triggered (by a wired {@link CircuitBreaker} closing or by a periodic interval), one node claims a
  *       lease in {@code varde.canary_revive} and revives <b>exactly 1 dead letter</b>.</li>
  *   <li>It observes that canary task across the cluster (even if another node executes it). If the canary fails
- *       or times out, the topic enters exponential cooldown and all remaining dead letters stay untouched.</li>
- *   <li>Only if the canary succeeds does it ramp-revive the remaining dead letters in bounded waves using
- *       rate-limited revive ({@link ReviveOptions#atRate(double)}), doubling the rate up to {@code maxRate}
- *       each healthy wave and aborting immediately if a circuit breaker, load shedder, or coordinated backoff trips.</li>
+ *       or times out, the topic enters exponential cooldown and all remaining dead letters stay untouched. The same node
+ *       tries again when the cooldown is over.</li>
+ *   <li>Only if the canary succeeds does it revive the other dead letters, in waves of {@code waveSize} at a limited rate
+ *       ({@link ReviveOptions#atRate(double)}). Each wave has to be through before the next one is revived, at twice the
+ *       rate, up to {@code maxRate}. It stops and enters a cooldown if half of a wave fails, if a wave isn't through within
+ *       {@code probeTimeout} after its last task was due, or if a circuit breaker, load shedder or coordinated backoff
+ *       trips. What is left of that wave still runs; later ones are not revived.</li>
  * </ol>
+ *
+ * <p>A ramp revives what was dead when it began, so a task that dies again waits for the next cycle.
  */
 public final class CanaryAutoRevive implements TopicExtension {
 
@@ -79,6 +85,7 @@ public final class CanaryAutoRevive implements TopicExtension {
     private static final Logger log = LoggerFactory.getLogger(CanaryAutoRevive.class);
     private static final String CLAIM_SQL = ExtensionJdbc.loadSqlResource(CanaryAutoRevive.class, "sql/canary_claim.sql");
     private static final String UPDATE_SQL = ExtensionJdbc.loadSqlResource(CanaryAutoRevive.class, "sql/canary_update.sql");
+    private static final String WAVE_SQL = ExtensionJdbc.loadSqlResource(CanaryAutoRevive.class, "sql/canary_wave.sql");
     private static final String RELEASE_SQL = ExtensionJdbc.loadSqlResource(CanaryAutoRevive.class, "sql/canary_release.sql");
 
     private final String name;
@@ -99,6 +106,10 @@ public final class CanaryAutoRevive implements TopicExtension {
     private final AtomicBoolean running = new AtomicBoolean();
     private final BlockingQueue<String> triggers = new LinkedBlockingQueue<>();
     private final Map<String, State> localStates = new ConcurrentHashMap<>();
+    /** The cycles that run on this node, by topic. Each has a thread, because a ramp takes as long as its waves. */
+    private final Map<String, Thread> cycles = new ConcurrentHashMap<>();
+    /** When this node is to look at a topic again. */
+    private final Map<String, Instant> retryAt = new ConcurrentHashMap<>();
     private volatile @Nullable ExtensionContext context;
     private volatile InstantSource clock = InstantSource.system();
     private volatile Set<String> watchedTopics = Set.of();
@@ -183,6 +194,7 @@ public final class CanaryAutoRevive implements TopicExtension {
         if (t != null) {
             t.interrupt();
         }
+        cycles.values().forEach(Thread::interrupt);
     }
 
     @Override
@@ -199,15 +211,18 @@ public final class CanaryAutoRevive implements TopicExtension {
             try {
                 String triggered = triggers.poll(Math.min(waitMs, 1_000L), TimeUnit.MILLISECONDS);
                 if (triggered != null) {
-                    runCycle(triggered);
+                    startCycle(triggered);
                 }
+                Instant now = clock.instant();
+                retryAt.forEach((topic, at) -> {
+                    if (!now.isBefore(at) && retryAt.remove(topic, at)) {
+                        startCycle(topic);
+                    }
+                });
                 if (periodicInterval != null && nextPeriodic != null && !clock.instant().isBefore(nextPeriodic)) {
                     nextPeriodic = clock.instant().plus(periodicInterval);
                     for (String topic : watchedTopics) {
-                        if (!running.get()) {
-                            break;
-                        }
-                        runCycle(topic);
+                        startCycle(topic);
                     }
                 }
             } catch (InterruptedException e) {
@@ -219,6 +234,20 @@ public final class CanaryAutoRevive implements TopicExtension {
         }
     }
 
+    /** Runs a cycle on a thread of its own, unless the topic has one already. */
+    private void startCycle(String topic) {
+        cycles.computeIfAbsent(topic, _ -> Thread.ofVirtual().name("varde-canary-revive-" + name + "-" + topic).start(() -> {
+            try {
+                runCycle(topic);
+            } catch (RuntimeException e) {
+                log.warn("CanaryAutoRevive '{}' cycle on '{}' failed: {}", name, topic, e.toString());
+                retryAt.put(topic, clock.instant().plus(baseCooldown));
+            } finally {
+                cycles.remove(topic);
+            }
+        }));
+    }
+
     /** Runs one full canary probe + ramp cycle for {@code topic} if eligible (package-private for tests). */
     void runCycle(String topic) {
         ExtensionContext ctx = context;
@@ -227,6 +256,7 @@ public final class CanaryAutoRevive implements TopicExtension {
         }
         String blocked = guardBlockedReason(topic);
         if (blocked != null) {
+            retryAt.put(topic, clock.instant().plus(baseCooldown));
             return;
         }
         VardeAdmin admin = ctx.admin().by(name);
@@ -258,7 +288,6 @@ public final class CanaryAutoRevive implements TopicExtension {
                 return;
             }
 
-            updateLease(ctx, topic, State.PROBING, canaryCopyId, priorFailures, null);
             Boolean passed = awaitCanary(ctx, admin, topic, canaryCopyId, priorFailures);
             if (passed == null) {
                 // Cancelled/filtered or shutting down
@@ -268,10 +297,9 @@ public final class CanaryAutoRevive implements TopicExtension {
             if (!passed) {
                 int failures = priorFailures + 1;
                 Duration cooldown = computeCooldown(failures);
-                Instant until = clock.instant().plus(cooldown);
                 log.info("CanaryAutoRevive '{}': canary task #{} on '{}' failed; entering cooldown for {}",
                     name, canaryCopyId, topic, cooldown);
-                releaseLease(ctx, topic, State.COOLDOWN, until, failures);
+                coolDown(ctx, topic, cooldown, failures);
                 notifyListener(topic, Outcome.CANARY_FAILED, 1, "canary #" + canaryCopyId + " failed; cooldown " + cooldown);
                 return;
             }
@@ -283,6 +311,7 @@ public final class CanaryAutoRevive implements TopicExtension {
         } catch (RuntimeException e) {
             log.warn("CanaryAutoRevive '{}' cycle on '{}' failed: {}", name, topic, e.toString());
             releaseLease(ctx, topic, State.IDLE, null, priorFailures);
+            retryAt.put(topic, clock.instant().plus(baseCooldown));
         }
     }
 
@@ -291,6 +320,9 @@ public final class CanaryAutoRevive implements TopicExtension {
     ) {
         Instant deadline = clock.instant().plus(probeTimeout);
         while (running.get() && !Thread.currentThread().isInterrupted()) {
+            if (!renewLease(ctx, topic, State.PROBING, canaryCopyId, priorFailures, null)) {
+                return null;
+            }
             Optional<TaskSummary> found = admin.find(canaryCopyId);
             if (found.isEmpty()) {
                 // Retained 0 days and already purged after succeeding
@@ -310,11 +342,7 @@ public final class CanaryAutoRevive implements TopicExtension {
             if (!clock.instant().isBefore(deadline)) {
                 return Boolean.FALSE;
             }
-            updateLease(ctx, topic, State.PROBING, canaryCopyId, priorFailures, null);
-            try {
-                Thread.sleep(probePollInterval);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (!pause()) {
                 return null;
             }
         }
@@ -326,30 +354,129 @@ public final class CanaryAutoRevive implements TopicExtension {
         double rate = initialRate;
         int totalRevived = 1; // including the canary
         Instant nextStartAt = clock.instant();
-        Selector waveSelector = Selector.builder(topic).limit(waveSize).build();
-
-        while (running.get() && !Thread.currentThread().isInterrupted()) {
-            String blocked = guardBlockedReason(topic);
-            if (blocked != null) {
-                Instant until = clock.instant().plus(baseCooldown);
-                log.info("CanaryAutoRevive '{}': aborting ramp on '{}' after {} revived ({})",
-                    name, topic, totalRevived, blocked);
-                releaseLease(ctx, topic, State.COOLDOWN, until, 1);
-                notifyListener(topic, Outcome.RAMP_ABORTED, totalRevived, blocked);
-                return;
+        // A revived task gets a higher id, so one that dies again is not revived over and over
+        List<TaskSummary> last = admin.query(SelectorScope.DEAD_LETTER, Selector.builder(topic).limit(1).build(), true);
+        Selector waves = Selector.builder(topic).limit(waveSize).build();
+        String aborted = null;
+        while (!last.isEmpty() && aborted == null) {
+            aborted = guardBlockedReason(topic);
+            if (aborted != null) {
+                break;
             }
-            updateLease(ctx, topic, State.RAMPING, null, 0, rate);
-            ReviveResult res = admin.tasks(waveSelector).revive(ReviveOptions.atRate(rate).withStartAt(nextStartAt));
-            if (res.revived() == 0) {
+            if (!renewLease(ctx, topic, State.RAMPING, null, 0, rate)) {
                 releaseLease(ctx, topic, State.IDLE, null, 0);
-                notifyListener(topic, Outcome.RAMP_COMPLETED, totalRevived, null);
                 return;
             }
-            totalRevived += res.revived();
-            nextStartAt = res.nextRunAt();
+            ReviveResult wave = admin.tasks(waves.withBeforeTaskId(last.getFirst().taskId() + 1))
+                .revive(ReviveOptions.atRate(rate).withStartAt(nextStartAt));
+            if (wave.revived() == 0) {
+                break;
+            }
+            totalRevived += wave.revived();
+            nextStartAt = wave.nextRunAt();
+            try {
+                aborted = awaitWave(ctx, topic, wave, copiesOf(admin, topic, wave), rate);
+            } catch (WaveInterrupted e) {
+                log.debug("CanaryAutoRevive '{}': ramp on '{}' ended: {}", name, topic, e.getMessage());
+                releaseLease(ctx, topic, State.IDLE, null, 0);
+                return;
+            }
             rate = Math.min(maxRate, rate * 2.0);
         }
-        releaseLease(ctx, topic, State.IDLE, null, 0);
+        if (aborted != null) {
+            log.info("CanaryAutoRevive '{}': aborting ramp on '{}' after {} revived ({}); entering cooldown for {}",
+                name, topic, totalRevived, aborted, baseCooldown);
+            coolDown(ctx, topic, baseCooldown, 1);
+            notifyListener(topic, Outcome.RAMP_ABORTED, totalRevived, aborted);
+        } else {
+            releaseLease(ctx, topic, State.IDLE, null, 0);
+            notifyListener(topic, Outcome.RAMP_COMPLETED, totalRevived, null);
+        }
+    }
+
+    /** The node stops, or another one has the lease now. */
+    private static final class WaveInterrupted extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        WaveInterrupted(String message) {
+            super(message);
+        }
+    }
+
+    /** Waits until the tasks of a wave are through. Returns why the ramp must stop, or null if it may go on. */
+    private @Nullable String awaitWave(
+        ExtensionContext ctx, String topic, ReviveResult wave, List<Long> copies, double rate
+    ) throws WaveInterrupted {
+        Instant deadline = wave.nextRunAt().plus(probeTimeout);
+        while (running.get()) {
+            String blocked = guardBlockedReason(topic);
+            if (blocked != null) {
+                return blocked;
+            }
+            Progress progress = progress(ctx, copies);
+            if (progress.failed() * 2 >= copies.size()) {
+                return progress.failed() + " of " + copies.size() + " revived tasks failed again";
+            }
+            Instant now = clock.instant();
+            // The history has the ids of the first tasks only, so a larger wave also has to have been due
+            if (progress.waiting() == 0 && (copies.size() == wave.revived() || !now.isBefore(wave.nextRunAt()))) {
+                return null;
+            }
+            if (!now.isBefore(deadline)) {
+                return progress.waiting() + " of " + copies.size() + " revived tasks have not run within " + probeTimeout;
+            }
+            if (!renewLease(ctx, topic, State.RAMPING, null, 0, rate)) {
+                throw new WaveInterrupted("another node has the lease");
+            }
+            if (!pause()) {
+                break;
+            }
+        }
+        throw new WaveInterrupted("the node stops");
+    }
+
+    private record Progress(long failed, long waiting) {}
+
+    private static Progress progress(ExtensionContext ctx, List<Long> tasks) {
+        return ExtensionJdbc.inAutoCommit(ctx.dataSource(), "Could not read how the revived tasks are doing", conn -> {
+            Array ids = conn.createArrayOf("bigint", tasks.toArray());
+            try (PreparedStatement ps = conn.prepareStatement(WAVE_SQL)) {
+                ps.setArray(1, ids);
+                ps.setArray(2, ids);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    return new Progress(rs.getLong("failed"), rs.getLong("waiting"));
+                }
+            } finally {
+                ids.free();
+            }
+        });
+    }
+
+    /** The tasks that a wave was queued again as: the first {@value AdminAction#MAX_IDS} of them. */
+    private List<Long> copiesOf(VardeAdmin admin, String topic, ReviveResult wave) {
+        return admin.history().ofTopic(topic, null, 20).stream()
+            .filter(action -> action.kind() == AdminAction.Kind.REVIVE && name.equals(action.who())
+                && action.tasks() == wave.revived())
+            .findFirst().map(AdminAction::copyIds)
+            .orElseThrow(() -> new IllegalStateException("The revive is not in the admin history"));
+    }
+
+    /** Waits for the next look. Returns false if the thread was interrupted, since the node stops. */
+    private boolean pause() {
+        try {
+            Thread.sleep(probePollInterval);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private void coolDown(ExtensionContext ctx, String topic, Duration cooldown, int failures) {
+        Instant until = clock.instant().plus(cooldown);
+        releaseLease(ctx, topic, State.COOLDOWN, until, failures);
+        retryAt.put(topic, until);
     }
 
     private @Nullable String guardBlockedReason(String topic) {
@@ -407,38 +534,34 @@ public final class CanaryAutoRevive implements TopicExtension {
         }
     }
 
-    private void updateLease(
+    /** Returns false if another node has taken the lease, and must be left alone. */
+    private boolean renewLease(
         ExtensionContext ctx, String topic, State state, @Nullable Long canaryTaskId, int failures, @Nullable Double rate
     ) {
         Instant now = clock.instant();
         Instant leaseUntil = now.plus(probeTimeout).plusSeconds(30);
-        try {
-            ExtensionJdbc.inAutoCommit(ctx.dataSource(), conn -> {
-                try (PreparedStatement ps = conn.prepareStatement(UPDATE_SQL)) {
-                    ps.setShort(1, state.code);
-                    if (canaryTaskId != null) {
-                        ps.setLong(2, canaryTaskId);
-                    } else {
-                        ps.setNull(2, Types.BIGINT);
-                    }
-                    ps.setTimestamp(3, Timestamp.from(leaseUntil));
-                    ps.setNull(4, Types.TIMESTAMP_WITH_TIMEZONE);
-                    ps.setInt(5, failures);
-                    if (rate != null) {
-                        ps.setDouble(6, rate);
-                    } else {
-                        ps.setNull(6, Types.DOUBLE);
-                    }
-                    ps.setTimestamp(7, Timestamp.from(now));
-                    ps.setString(8, topic);
-                    ps.setLong(9, ctx.nodeId());
-                    ps.executeUpdate();
-                    return null;
+        return ExtensionJdbc.inAutoCommit(ctx.dataSource(), "Could not renew the canary lease of '" + topic + "'", conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(UPDATE_SQL)) {
+                ps.setShort(1, state.code);
+                if (canaryTaskId != null) {
+                    ps.setLong(2, canaryTaskId);
+                } else {
+                    ps.setNull(2, Types.BIGINT);
                 }
-            });
-        } catch (SQLException e) {
-            log.warn("CanaryAutoRevive '{}' failed to update lease for '{}': {}", name, topic, e.toString());
-        }
+                ps.setTimestamp(3, Timestamp.from(leaseUntil));
+                ps.setNull(4, Types.TIMESTAMP_WITH_TIMEZONE);
+                ps.setInt(5, failures);
+                if (rate != null) {
+                    ps.setDouble(6, rate);
+                } else {
+                    ps.setNull(6, Types.DOUBLE);
+                }
+                ps.setTimestamp(7, Timestamp.from(now));
+                ps.setString(8, topic);
+                ps.setLong(9, ctx.nodeId());
+                return ps.executeUpdate() > 0;
+            }
+        });
     }
 
     private void releaseLease(
@@ -514,13 +637,13 @@ public final class CanaryAutoRevive implements TopicExtension {
             return this;
         }
 
-        /** Aborts ramping if {@code shedder} enters {@link PostgresLoadShedder.PressureLevel#CRITICAL}. */
+        /** Doesn't start, and aborts ramping, while {@code shedder} is at {@link PostgresLoadShedder.PressureLevel#CRITICAL}. */
         public Builder guardedBy(PostgresLoadShedder shedder) {
             this.loadShedder = Objects.requireNonNull(shedder, "shedder");
             return this;
         }
 
-        /** Aborts ramping if {@code backoff} is active for the topic. */
+        /** Doesn't start, and aborts ramping, while {@code backoff} is active for the topic. */
         public Builder guardedBy(CoordinatedBackoff backoff) {
             this.coordinatedBackoff = Objects.requireNonNull(backoff, "backoff");
             return this;
@@ -543,25 +666,34 @@ public final class CanaryAutoRevive implements TopicExtension {
             return this;
         }
 
-        /** Maximum tasks revived per wave during ramping (default 100). */
+        /**
+         * Maximum tasks revived per wave during ramping (default 100). It is also how many may still run after the ramp was
+         * aborted.
+         */
         public Builder waveSize(int waveSize) {
             this.waveSize = atLeastOne(waveSize, "waveSize");
             return this;
         }
 
-        /** Maximum time to wait for the single canary task to succeed before treating it as failed (default 2 min). */
+        /**
+         * Maximum time to wait for the single canary task to succeed before treating it as failed (default 2 min), and for
+         * the tasks of a wave to run once they are due.
+         */
         public Builder probeTimeout(Duration probeTimeout) {
             this.probeTimeout = positive(probeTimeout, "probeTimeout");
             return this;
         }
 
-        /** How often to poll the canary task's status while probing (default 1 s). */
+        /** How often to look at the canary, and at the tasks of a wave (default 1 s). */
         public Builder probePollInterval(Duration probePollInterval) {
             this.probePollInterval = positive(probePollInterval, "probePollInterval");
             return this;
         }
 
-        /** Base and maximum exponential cooldown after a failed canary probe (default 5 min .. 1 hr). */
+        /**
+         * Base and maximum exponential cooldown after a failed canary probe (default 5 min .. 1 hr). An aborted ramp has the
+         * base one. The node tries again when it is over.
+         */
         public Builder cooldown(Duration baseCooldown, Duration maxCooldown) {
             this.baseCooldown = positive(baseCooldown, "baseCooldown");
             this.maxCooldown = positive(maxCooldown, "maxCooldown");

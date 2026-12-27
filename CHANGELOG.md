@@ -60,12 +60,13 @@ schema; the release's section says what changed and what to do about it.
     selector in `varde-ui`.
   - **Autonomous Immune System (`varde-resilience`, `V009__varde_resilience_autopilot.sql`)**:
     - `PostgresLoadShedder`: polls Postgres dead tuples, active connections, WAL replay lag (with automatic fallback when
-      `pg_monitor` is absent), and HikariCP pool utilization with hysteresis, automatically throttling `FIFO` topics while
-      leaving `SINGULAR` lanes unprotected/zero-overhead.
+      `pg_monitor` is absent), and HikariCP pool utilization with hysteresis, slowing `FIFO` topics down under elevated
+      pressure and stopping them under critical pressure, and leaving `SINGULAR` topics alone.
     - `CoordinatedBackoff`: broadcasts downstream `429 Retry-After` signals across cluster nodes via `varde.claim_backoff`
-      (1 s background sync, zero per-claim SQL, jittered resume, optional uncounted retry).
+      (1 s background sync, zero per-claim SQL, jittered resume, optional uncounted retry; dead letters stay dead).
     - `CanaryAutoRevive`: cluster-leased (`varde.canary_revive`) single-task canary probe on circuit close or periodic
-      schedule; enters exponential cooldown on failure and ramps remaining dead letters via rate-limited revive on success.
+      schedule; cools down exponentially on failure, then tries again, and on success revives the remaining dead letters wave
+      by wave, stopping if a wave fails.
     See [operations](docs/operations.md#dead-letter-grouping-bulk-json-patch--rate-limited-revive) and
     [tasks](docs/tasks.md#immune-system-load-shedding-coordinated-backoff--canary-auto-revive).
 - `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped

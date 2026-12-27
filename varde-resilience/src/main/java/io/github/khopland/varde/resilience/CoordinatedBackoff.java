@@ -4,7 +4,6 @@ import java.sql.Array;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -195,7 +194,7 @@ public final class CoordinatedBackoff implements TopicExtension {
                     Duration clamped = clamp(extracted);
                     Throwable cause = causeOf(decision);
                     recordBackoff(scope, clamped, reasonOf(cause));
-                    if (uncountedRetry && cause != null) {
+                    if (uncountedRetry && decision instanceof Decision.Retry && cause != null) {
                         return Decision.retryUncounted(clamped, cause);
                     }
                 }
@@ -239,7 +238,7 @@ public final class CoordinatedBackoff implements TopicExtension {
                         Map<Long, Decision> rewritten = new LinkedHashMap<>(decisions.size());
                         for (Map.Entry<Long, Decision> entry : decisions.entrySet()) {
                             Throwable c = causeOf(entry.getValue());
-                            if (c != null && extractDelay(c) != null) {
+                            if (entry.getValue() instanceof Decision.Retry && c != null && extractDelay(c) != null) {
                                 rewritten.put(entry.getKey(), Decision.retryUncounted(clamped, c));
                             } else {
                                 rewritten.put(entry.getKey(), entry.getValue());
@@ -351,9 +350,6 @@ public final class CoordinatedBackoff implements TopicExtension {
         if (ctx != null && extended) {
             try {
                 ExtensionJdbc.inAutoCommit(ctx.dataSource(), conn -> {
-                    try (Statement st = conn.createStatement()) {
-                        st.execute("SET LOCAL synchronous_commit = off");
-                    }
                     try (PreparedStatement ps = conn.prepareStatement(UPSERT_SQL)) {
                         ps.setString(1, scopeKey);
                         ps.setTimestamp(2, Timestamp.from(until));
@@ -515,7 +511,8 @@ public final class CoordinatedBackoff implements TopicExtension {
 
         /**
          * When {@code true} (default), tasks that trigger a backoff signal are retried uncounted so they do not
-         * consume retry attempts during a downstream 429 burst.
+         * consume retry attempts during a downstream 429 burst. A task that its handler gives up on with
+         * {@link Decision#deadLetter(Throwable)} still becomes a dead letter.
          */
         public Builder uncountedRetry(boolean uncountedRetry) {
             this.uncountedRetry = uncountedRetry;

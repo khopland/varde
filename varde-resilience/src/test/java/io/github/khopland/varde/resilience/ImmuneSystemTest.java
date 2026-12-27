@@ -2,19 +2,28 @@ package io.github.khopland.varde.resilience;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicSpec;
@@ -22,6 +31,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.ExtensionHarness;
+import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.resilience.CanaryAutoRevive.Outcome;
 import io.github.khopland.varde.resilience.PostgresLoadShedder.PressureLevel;
@@ -32,7 +42,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-/** Tests the Wave 4 Immune System extensions: PostgresLoadShedder, CoordinatedBackoff, and CanaryAutoRevive. */
+/** Tests PostgresLoadShedder, CoordinatedBackoff and CanaryAutoRevive. */
 class ImmuneSystemTest {
 
     @VardeName("immune-stripe")
@@ -177,22 +187,108 @@ class ImmuneSystemTest {
         }
     }
 
+    /** A topic that runs one task at a time has only one free slot, ever. */
+    @Test
+    void loadShedderSlowsDownATopicWithOneSlotButDoesNotStopIt() {
+        AtomicReference<PressureSnapshot> snap = new AtomicReference<>(
+            new PressureSnapshot(Instant.now(), 60_000, 10_000, 2, 0, 10, 100, 0, 0.1, 0, true));
+        PostgresLoadShedder shedder = PostgresLoadShedder.builder().pollInterval(Duration.ofHours(1))
+            .hysteresis(1, 1).deferDurations(Duration.ofSeconds(1), Duration.ofSeconds(2)).probe(_ -> snap.get()).build();
+        try (ExtensionHarness h = ExtensionHarness.of(shedder).topic("immune-one").topic("immune-many")
+                .at(Instant.parse("2026-12-27T10:00:00Z")).start()) {
+            assertThat(shedder.probeOnce()).isEqualTo(PressureLevel.ELEVATED);
+
+            assertThat(h.claim("immune-one", 1, 5).claimed()).isEqualTo(1);
+            h.advanceClock(Duration.ofMillis(400));
+            assertThat(h.claim("immune-one", 1, 5).deferredFor()).isEqualTo(Duration.ofMillis(600));
+            h.advanceClock(Duration.ofMillis(600));
+            assertThat(h.claim("immune-one", 1, 5).claimed()).isEqualTo(1);
+
+            // With more slots free, it takes one at a time without waiting
+            assertThat(h.claim("immune-many", 10, 10).claimed()).isEqualTo(1);
+            assertThat(h.claim("immune-many", 9, 9).claimed()).isEqualTo(1);
+
+            snap.set(new PressureSnapshot(Instant.now(), 250_000, 10_000, 2, 0, 10, 100, 0, 0.1, 0, true));
+            assertThat(shedder.probeOnce()).isEqualTo(PressureLevel.CRITICAL);
+            h.advanceClock(Duration.ofMinutes(1));
+            assertThat(h.claim("immune-one", 1, 5).deferred()).isTrue();
+        }
+    }
+
+    @Test
+    void loadShedderSeesReplicationLagAgainAfterADatabaseThatWasGone() throws SQLException {
+        PostgresLoadShedder shedder = PostgresLoadShedder.builder().pollInterval(Duration.ofHours(1)).build();
+        AtomicReference<SQLException> failure = new AtomicReference<>();
+        try (EmbeddedVardePostgres.TestDatabase database = EmbeddedVardePostgres.createDatabase();
+             Varde varde = Varde.builder(database.dataSource()).migrateSchema(true).build()) {
+            varde.start();
+            DataSource flaky = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class},
+                (_, method, args) -> {
+                    SQLException e = failure.get();
+                    if (e != null) {
+                        throw e;
+                    }
+                    return method.invoke(database.dataSource(), args);
+                });
+            try (ExtensionHarness h = ExtensionHarness.of(shedder).topic("immune-fifo").dataSource(flaky).start()) {
+                for (SQLException e : List.of(new SQLTransientConnectionException("Connection is not available"),
+                        new SQLException("terminating connection due to administrator command", "57P01"))) {
+                    failure.set(e);
+                    shedder.probeOnce();
+                    failure.set(null);
+                    shedder.probeOnce();
+                    assertThat(shedder.lastSnapshot()).isNotNull().extracting(PressureSnapshot::walLagAvailable).isEqualTo(true);
+                }
+                assertThat(h.diagnostics().toString()).contains("walLagAvailable=true");
+            }
+        }
+    }
+
+    @Test
+    void backoffPausesTheTopicButLeavesADeadLetterDead() {
+        CoordinatedBackoff backoff = CoordinatedBackoff.builder()
+            .retryAfter(ex -> ex instanceof RateLimitedException r ? r.retryAfter() : null).build();
+        Decision dead = Decision.deadLetter(new RateLimitedException(Duration.ofSeconds(10)));
+        Decision retry = Decision.retry(new RateLimitedException(Duration.ofSeconds(10)));
+        Decision uncounted = Decision.retryUncounted(Duration.ofSeconds(10), ((Decision.Retry) retry).cause());
+        AtomicReference<Decision> decision = new AtomicReference<>(dead);
+        try (EmbeddedVardePostgres.TestDatabase database = EmbeddedVardePostgres.createDatabase();
+             Varde varde = Varde.builder(database.dataSource()).migrateSchema(true).build()) {
+            varde.start();
+            try (ExtensionHarness h = ExtensionHarness.of(backoff).topic("immune-fifo").dataSource(database.dataSource()).start()) {
+                Task<String> one = TestTask.of("a", "x");
+                Task<String> two = TestTask.of("b", "x");
+                assertThat(h.run("immune-fifo", one, _ -> decision.get())).isEqualTo(dead);
+                assertThat(backoff.isPaused("immune-fifo")).isTrue();
+                decision.set(retry);
+                assertThat(h.run("immune-fifo", one, _ -> decision.get())).isEqualTo(uncounted);
+                assertThat(h.runBatch("immune-fifo", List.of(one, two), _ -> Map.of(one.id(), dead, two.id(), retry)))
+                    .containsEntry(one.id(), dead).containsEntry(two.id(), uncounted);
+            }
+        }
+    }
+
     @Nested
     class CanaryAutoReviveOnEngine {
 
-        private final AtomicBoolean downstreamHealthy = new AtomicBoolean(false);
-        private final AtomicInteger succeeded = new AtomicInteger();
+        /** Whether the handler can do a task, by its payload. */
+        private volatile Predicate<String> works = _ -> false;
+        private volatile Consumer<Outcome> onOutcome = _ -> {};
+        private final AtomicInteger ran = new AtomicInteger();
         private final List<Outcome> outcomes = new CopyOnWriteArrayList<>();
 
         private final CanaryAutoRevive canary = CanaryAutoRevive.builder()
             .topics(CanaryTopic.class)
-            .periodicAfter(Duration.ofHours(1)) // triggered explicitly for determinism
-            .rampRate(20.0, 100.0)
-            .waveSize(2)
-            .probeTimeout(Duration.ofSeconds(10))
-            .probePollInterval(Duration.ofMillis(50))
-            .cooldown(Duration.ofSeconds(30), Duration.ofMinutes(5))
-            .listener((topic, outcome, revived, detail) -> outcomes.add(outcome))
+            .periodicAfter(Duration.ofDays(1)) // triggered explicitly for determinism
+            .rampRate(200.0, 400.0)
+            .waveSize(8)
+            .probeTimeout(Duration.ofSeconds(20))
+            .probePollInterval(Duration.ofMillis(20))
+            .cooldown(Duration.ofMinutes(5), Duration.ofHours(1))
+            .listener((_, outcome, _, _) -> {
+                outcomes.add(outcome);
+                onOutcome.accept(outcome);
+            })
             .build();
 
         @RegisterExtension
@@ -201,40 +297,111 @@ class ImmuneSystemTest {
             .handler(TopicHandler.forTopic(CanaryTopic.class)
                 .configure(o -> o.retryPolicy(RetryPolicy.none()).pollInterval(Duration.ofMillis(20)))
                 .handle(task -> {
-                    if (!downstreamHealthy.get()) {
-                        return Decision.deadLetter(new IllegalStateException("downstream still down"));
-                    }
-                    succeeded.incrementAndGet();
-                    return Decision.success();
+                    ran.incrementAndGet();
+                    return works.test(String.valueOf(task.payload())) ? Decision.success()
+                        : Decision.deadLetter(new IllegalStateException("downstream still down"));
                 })));
 
-        @Test
-        void abortsOnFailedProbeAndRampsOnPassingProbe() {
-            for (int i = 0; i < 5; i++) {
+        private void deadLetters(int count) {
+            Predicate<String> before = works;
+            works = _ -> false;
+            for (int i = 0; i < count; i++) {
                 ext.varde().push(CanaryTopic.class, "k-" + i, "v-" + i);
             }
-            ext.tester().awaitIdle(Duration.ofSeconds(10));
-            assertThat(ext.varde().admin().topic(CanaryTopic.class).stats().deadLetter()).isEqualTo(5);
+            ext.tester().awaitIdle(Duration.ofSeconds(20));
+            assertThat(dead()).isEqualTo(count);
+            ran.set(0);
+            works = before;
+        }
 
-            // 1) Downstream still down -> canary revives 1, sees it fail, enters COOLDOWN, leaves remaining 4 dead letters untouched
+        private long dead() {
+            return ext.varde().admin().topic(CanaryTopic.class).stats().deadLetter();
+        }
+
+        @Test
+        void leavesTheTopicAloneWhileItCoolsDownAndThenTriesAgain() {
+            deadLetters(5);
             canary.runCycle("immune-canary");
             assertThat(outcomes).containsExactly(Outcome.CANARY_FAILED);
             assertThat(canary.state("immune-canary")).isEqualTo(CanaryAutoRevive.State.COOLDOWN);
-            assertThat(ext.varde().admin().topic(CanaryTopic.class).stats().deadLetter()).isEqualTo(5);
 
-            // 2) Advance virtual clock past 30s cooldown and mark downstream healthy -> canary passes and ramps remaining 4!
-            ext.tester().advanceClock(Duration.ofSeconds(35));
-            downstreamHealthy.set(true);
             canary.runCycle("immune-canary");
+            assertThat(outcomes).containsExactly(Outcome.CANARY_FAILED);
+            assertThat(ran).hasValue(1);
+            assertThat(dead()).isEqualTo(5);
 
+            // Nothing triggers it but the end of the cooldown
+            works = _ -> true;
+            ext.tester().advanceClock(Duration.ofMinutes(5).plusSeconds(1));
+            await(() -> outcomes.size() == 3);
             assertThat(outcomes).containsExactly(Outcome.CANARY_FAILED, Outcome.CANARY_PASSED, Outcome.RAMP_COMPLETED);
             assertThat(canary.state("immune-canary")).isEqualTo(CanaryAutoRevive.State.IDLE);
-            assertThat(ext.varde().admin().topic(CanaryTopic.class).stats().deadLetter()).isZero();
+            assertThat(dead()).isZero();
+            assertThat(ran).hasValue(6);
+        }
 
-            // Advance clock slightly so paced ramp tasks become due and drain
-            ext.tester().advanceClock(Duration.ofSeconds(5));
-            ext.tester().drain(CanaryTopic.class, Duration.ofSeconds(10));
-            assertThat(succeeded.get()).isEqualTo(5);
+        @Test
+        void revivesNoMoreThanAWaveWhenTheTasksFailAgain() {
+            deadLetters(30);
+            works = _ -> ran.get() == 1;
+            canary.runCycle("immune-canary");
+
+            assertThat(outcomes).containsExactly(Outcome.CANARY_PASSED, Outcome.RAMP_ABORTED);
+            assertThat(canary.state("immune-canary")).isEqualTo(CanaryAutoRevive.State.COOLDOWN);
+            ext.tester().awaitIdle(Duration.ofSeconds(20));
+            assertThat(ran).hasValue(9);
+            assertThat(dead()).isEqualTo(29);
+        }
+
+        @Test
+        void stopsBetweenWavesWhenAGuardTrips() {
+            deadLetters(30);
+            works = _ -> {
+                if (ran.get() == 9) {
+                    ext.varde().admin().topic(CanaryTopic.class).pause("the ERP is down", "kari");
+                }
+                return true;
+            };
+            canary.runCycle("immune-canary");
+
+            assertThat(outcomes).containsExactly(Outcome.CANARY_PASSED, Outcome.RAMP_ABORTED);
+            assertThat(ran).hasValue(9);
+            assertThat(dead()).isEqualTo(21);
+        }
+
+        @Test
+        void goesOnWhenAFewFailAndDoesNotReviveThoseAgain() {
+            deadLetters(20);
+            works = payload -> !payload.endsWith("5"); // v-5 and v-15
+            canary.runCycle("immune-canary");
+
+            assertThat(outcomes).containsExactly(Outcome.CANARY_PASSED, Outcome.RAMP_COMPLETED);
+            assertThat(ran).hasValue(20);
+            assertThat(dead()).isEqualTo(2);
+        }
+
+        @Test
+        void stopsWhenAnotherNodeHasTakenTheLease() {
+            deadLetters(30);
+            works = _ -> true;
+            onOutcome = _ -> {
+                try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                    st.execute("UPDATE varde.canary_revive SET owner_node_id = -1");
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            canary.runCycle("immune-canary");
+
+            assertThat(outcomes).containsExactly(Outcome.CANARY_PASSED);
+            assertThat(dead()).isEqualTo(29);
+        }
+
+        private static void await(BooleanSupplier condition) {
+            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
         }
     }
 }

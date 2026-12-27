@@ -719,16 +719,20 @@ Each of them applies to every topic the node processes unless you narrow it with
 Three additional extensions in `varde-resilience` provide closed-loop autonomous protection:
 
 - **`PostgresLoadShedder`**: polls Postgres dead tuples on `varde.run_queue`, connection utilization, WAL replay lag
-  (falling back gracefully without `pg_monitor`), and pressure on a HikariCP or Agroal pool with hysteresis. Under `ELEVATED` or
-  `CRITICAL` pressure it throttles or defers `FIFO` topics while leaving `SINGULAR` (and `.protect(...)`) topics
-  untouched with zero claim-gate overhead.
+  (falling back gracefully without `pg_monitor`), and pressure on a HikariCP or Agroal pool with hysteresis. Under
+  `ELEVATED` pressure each claim of a `FIFO` topic takes one task, and a topic with one free slot gets one every
+  `elevatedDefer`, so all of them still move. Under `CRITICAL` pressure they stop. `SINGULAR` (and `.protect(...)`) topics
+  are untouched, with zero claim-gate overhead.
 - **`CoordinatedBackoff`**: extracts downstream `429` / `Retry-After` durations from handler failures, optionally
   rewrites them as uncounted retries, and publishes the pause window to `varde.claim_backoff` so all nodes in the cluster
-  pause claiming together and resume with jitter (zero SQL on the claim hot path).
+  pause claiming together and resume with jitter (zero SQL on the claim hot path). A failure that your handler or retry
+  policy sends to the dead letters pauses the topic too, but stays dead.
 - **`CanaryAutoRevive`**: hooks `CircuitBreaker` (`HALF_OPEN -> CLOSED`) or a periodic interval, claims a cluster lease
-  in `varde.canary_revive`, and revives **1 dead letter** first as a probe. Only if that canary succeeds does it
-  ramp-revive the remaining dead letters in bounded rate-limited waves, aborting immediately if a circuit breaker,
-  `PostgresLoadShedder`, or `CoordinatedBackoff` trips.
+  in `varde.canary_revive`, and revives **1 dead letter** first as a probe. If it fails, the topic is left alone for a
+  cooldown that doubles each time, and then the node tries again. If it succeeds, the other tasks that were dead by then
+  follow in bounded, rate-limited waves, each when the one before it is through. The ramp stops, and cools down, if half of
+  a wave fails, if a wave takes too long, or if a circuit breaker, `PostgresLoadShedder`, or `CoordinatedBackoff` trips.
+  A task that dies again in the ramp is not revived by it a second time.
 
 Recommended registration order when combining them:
 `PostgresLoadShedder` → `CoordinatedBackoff` → `CircuitBreaker` → `RateLimit` → `AdaptiveConcurrency` →

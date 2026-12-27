@@ -6,7 +6,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeAdmin;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,11 +37,6 @@ public final class EngineTestHooks {
 
     EngineTestHooks(VardeEngine engine) {
         this.engine = engine;
-    }
-
-    /** Current simulated database time on this node. */
-    public Instant now() {
-        return engine.now();
     }
 
     // ---- what the engine asks ----

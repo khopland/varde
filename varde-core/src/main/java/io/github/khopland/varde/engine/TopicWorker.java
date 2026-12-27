@@ -3,7 +3,6 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.FailureLogs;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskEvent;
@@ -63,7 +62,7 @@ final class TopicWorker<T> {
     /** As the database has it; other nodes may have changed it. */
     volatile int ordering;
     volatile boolean laneBlocking;
-    /** How many tasks, or batches of a batch handler, run here at once. It is 0 if a limit for the cluster leaves none for this node. */
+    /** How many tasks, or batches of a batch handler, run here at once. */
     private volatile int concurrency;
     final @Nullable TopicHealthWindow health;
     /** Tasks from their claim until their commit. */
@@ -170,17 +169,9 @@ final class TopicWorker<T> {
         return concurrency;
     }
 
-    /**
-     * Follows what the database says about the topic. A limit for the whole cluster is shared out: each of the {@code nodes}
-     * that run the topic gets as much as the others, and the {@code before} of them that come first get what is left over.
-     */
-    void limit(@Nullable Integer perNode, @Nullable Integer cluster, int nodes, int before) {
+    /** Follows the concurrency that is set in the database; null leaves it to the code. */
+    void limit(@Nullable Integer perNode) {
         int limit = perNode != null ? perNode : options.concurrency();
-        Integer all = cluster != null ? cluster : options.clusterConcurrency();
-        if (all != null) {
-            int sharing = Math.max(nodes, 1);
-            limit = Math.min(limit, all / sharing + (before < all % sharing ? 1 : 0));
-        }
         if (limit == concurrency || isStopping()) {
             return;
         }
@@ -712,7 +703,6 @@ final class TopicWorker<T> {
                 return false;
             }
             try {
-                VersionedCodec.checkUnversioned(codec, row.contentType());
                 task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;
                 return true;
             } catch (Throwable t) {
@@ -809,15 +799,12 @@ final class TopicWorker<T> {
             long start = System.nanoTime();
             Thread current = Thread.currentThread();
             tasks.forEach(task -> task.attach(current, tasks.size() == 1));
-            FailureLogs logs = engine.config.failureLogs();
-            AttemptLog log = logs != null ? new AttemptLog(logs) : null;
-            tasks.forEach(task -> task.batchLog = log);
             VardeObserver.Scope scope = openBatchScope(tasks);
             Map<Long, Decision> decisions = Map.of();
             Throwable error = null;
             try {
-                decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine, () ->
-                    TopicScope.callWithLog(log, () -> batch.handle(Collections.unmodifiableList(tasks)))), "handler returned no decisions");
+                decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine,
+                    () -> batch.handle(Collections.unmodifiableList(tasks))), "handler returned no decisions");
             } catch (Throwable t) {
                 engine.observe(() -> scope.onError(t));
                 error = t;

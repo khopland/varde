@@ -170,8 +170,7 @@ class VardeRuntimeHintsTest {
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities");
         // What the dashboard writes without a record of its own around it
-        records.addAll(List.of("io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
-            VardeAdmin.DeadLetterGroup.class.getName()));
+        records.add(VardeAdmin.DeadLetterGroup.class.getName());
         Set<String> all = new TreeSet<>();
         for (String name : records) {
             addWithWhatItHolds(Class.forName(name, false, getClass().getClassLoader()), all);

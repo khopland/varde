@@ -14,7 +14,7 @@ gone.
 | `run_queue` | Every waiting, running and suspended task, with its payload and latest 20 errors |
 | `task_outcome` | Finished tasks that [retention](tasks.md#retention) keeps, with their payload for replay, and the dead letters |
 | `task_batch` | [Batches](tasks.md#batches): their counters and the `onComplete` task to push |
-| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB). [Aliases](tasks.md#handlers) are in `aliases`, and `merged_into` is set on a topic whose tasks the housekeeper moves to another |
+| `topic` | Each topic's settings (`settings`, JSONB), live rate limit (`rate_limit`, JSONB) and the concurrency that is set while nodes run (`concurrency`, JSONB) |
 | `admin_action` | [Who did what by hand](operations.md#who-did-what): one row for each call and topic. Only `VardeAdmin` writes it |
 | `node` | One row per worker node, with its lease, the topics it runs, and what its running tasks last said about their progress |
 | `schema_version` | Which schema scripts have run, the modules' included |
@@ -49,10 +49,10 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `KeyedCursor` | Which key the next claim on a `SINGULAR` or `FAIR` topic starts with, and what it leaves out when claims are slow |
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
 | `NodeLease` | Heartbeats, fencing when they stop, and a new lease when they work again |
-| `Debugger`, `KilledNodes` | [Longer timings](tasks.md#breakpoints) while somebody debugs the node, and an end to its lease when that somebody kills it |
+| `Debugger` | [Longer timings](tasks.md#breakpoints) while somebody debugs the node |
 | `DatabaseClock` | What time it is by the database's clock, which each heartbeat tells |
 | `WakeUpBus` | Wakes workers across nodes |
-| `FailureLog`, `StoredTrace`, `AttemptLog` | Log failures, shorten the stack traces that are stored, and hold what a task logs until it is known whether it fails |
+| `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
 | `UnhandledTopics` | Finds tasks on topics that no node handles |
 | `TopicStore`, `BatchStore`, `EngineAdmin`, `ActionLog` | Topic settings, batches, `VardeAdmin` and its history |
 | `Db`, `Sql` | Load, bind and run statements |
@@ -95,9 +95,7 @@ trying with every heartbeat. If its lease still holds when the database answers 
 gets a new lease under a new id, interrupts what it was still running, and works on as a new node.
 
 **How many at once.** A worker has a few slots, each of which claims for up to `batchSize` tasks. The heartbeat reads what is set
-for a topic, and for a topic with a limit for the cluster how many live nodes run it and how many of them have a lower id. From
-that each node works out its own share, so nodes agree without talking to each other. A higher limit adds slots, and a slot
-that a lower one leaves without room claims nothing.
+for a topic. A higher limit adds slots, and a slot that a lower one leaves without room claims nothing.
 
 **Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. If a hook or a push fails, the
 task is committed as failed in another. Everything else that

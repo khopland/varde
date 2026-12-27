@@ -73,7 +73,7 @@ public record AdminAction(
         SET_RATE_LIMIT,
         /** {@link TopicAdmin#clearRateLimit()}. */
         CLEAR_RATE_LIMIT,
-        /** {@link TopicAdmin#setConcurrency(Integer, Integer)}. */
+        /** {@link TopicAdmin#setConcurrency(int)}. */
         SET_CONCURRENCY,
         /** {@link TopicAdmin#clearConcurrency()}. */
         CLEAR_CONCURRENCY,

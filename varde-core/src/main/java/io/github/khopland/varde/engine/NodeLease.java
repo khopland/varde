@@ -62,7 +62,7 @@ final class NodeLease {
     /** A node that runs no tasks has no lease to lose; it gets id 0. */
     void register(boolean processes) {
         long start = clock.nanoTime();
-        Registered registered = null;
+        long registered = 0;
         if (processes) {
             registered = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
                 .set("name", engine.config.nodeName())
@@ -70,20 +70,15 @@ final class NodeLease {
                 .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
                     engine.databaseClock.told(Db.time(rs, "server_time"), start);
                     server = Db.time(rs, "server_started");
-                    return new Registered(rs.getLong("id"), Db.time(rs, "started_at"));
+                    return rs.getLong("id");
                 })).getFirst();
         } else {
             readClock();
         }
         renewed(start); // first, or the new id would be fenced for the silence of the old one
-        id = registered != null ? registered.id : 0;
+        id = registered;
         fenced = false;
-        if (registered != null && engine.config.debugging()) {
-            engine.killedNodes.remember(registered.id, registered.startedAt);
-        }
     }
-
-    private record Registered(long id, Instant startedAt) {}
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
     private void readClock() {
@@ -206,9 +201,7 @@ final class NodeLease {
 
     /** What the database says about the topics that run here, which other nodes and operators may change. */
     private Db.Call followed(List<TopicWorker<?>> workers) {
-        return engine.db.sql(FOLLOWED).set("node", id).set("topics", workers.stream().map(worker -> worker.topicId).toList())
-            .set("limited", workers.stream().filter(worker -> worker.options.clusterConcurrency() != null)
-                .map(worker -> worker.topicId).toList());
+        return engine.db.sql(FOLLOWED).set("topics", workers.stream().map(worker -> worker.topicId).toList());
     }
 
     private int follow(ResultSet rs) throws SQLException {
@@ -217,8 +210,7 @@ final class NodeLease {
         if (worker != null) {
             worker.ordering = rs.getInt("ordering");
             worker.laneBlocking = rs.getBoolean("lane_blocking");
-            worker.limit(rs.getObject("per_node", Integer.class), rs.getObject("cluster", Integer.class),
-                rs.getInt("nodes"), rs.getInt("nodes_before"));
+            worker.limit(rs.getObject("per_node", Integer.class));
         }
         return topic;
     }
@@ -231,23 +223,22 @@ final class NodeLease {
         if (homeless.isEmpty()) {
             return;
         }
-        Map<TopicWorker<?>, TopicStore.Stored> declared = new HashMap<>();
+        Map<TopicWorker<?>, Integer> declared = new HashMap<>();
         EngineTx.<@Nullable Void>run(engine.heartbeatDataSource::getConnection, false, new EngineTx.Attempt(), conn -> {
             // In the same order on every node, as this locks them
             for (TopicWorker<?> worker : homeless.stream().sorted(Comparator.comparing(worker -> worker.topic)).toList()) {
                 declared.put(worker, engine.topicStore.ensure(conn, worker.topic, worker.options));
             }
             engine.db.sql(TOPICS).set("node", id).set("topics", engine.workers.values().stream()
-                .map(worker -> declared.containsKey(worker) ? declared.get(worker).id() : worker.topicId).toList()).update(conn);
+                .map(worker -> declared.containsKey(worker) ? declared.get(worker) : worker.topicId).toList()).update(conn);
             return null;
         });
         declared.forEach((worker, topic) -> {
             VardeEngine.log.warn("The topic \"{}\" was gone, as after a failover that lost it, and is declared again", worker.topic);
             engine.workers.remove(worker.topicId, worker);
-            engine.topicIds.put(worker.topic, topic.id());
-            engine.firstNames.put(worker.topic, topic.firstName());
-            engine.workers.put(topic.id(), worker);
-            worker.moveTo(topic.id());
+            engine.topicIds.put(worker.topic, topic);
+            engine.workers.put(topic, worker);
+            worker.moveTo(topic);
         });
     }
 
@@ -345,7 +336,6 @@ final class NodeLease {
                     engine.db.sql(STOP).set("node", id).update(conn);
                     return engine.tasks.settleNodeless(conn, id);
                 }));
-                engine.killedNodes.forget();
             }
         } finally {
             healthy = false;

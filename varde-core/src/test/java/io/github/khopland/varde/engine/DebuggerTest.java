@@ -9,16 +9,11 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
-import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -101,56 +96,5 @@ class DebuggerTest {
             assertThat(varde.config.nodeLease()).isEqualTo(Duration.ofSeconds(30));
             assertThat(varde.lifecycle.workerTopics.get("usual").batchDeadline()).isEqualTo(TopicOptions.DEFAULT_BATCH_DEADLINE);
         }
-    }
-
-    @Test
-    void onlyNodesWhoseProcessIsGoneAreTakenOver(@TempDir Path notes) throws Exception {
-        try (VardeEngine varde = node(builder().debugging(false))) {
-            TestDb.update(ds, "INSERT INTO varde.node (id, name, started_at, heartbeat_at, expires_at) OVERRIDING SYSTEM VALUE SELECT id, 'debugged', "
-                + "'2026-01-01 12:00:00.123456Z', now(), now() + interval '1 hour' FROM generate_series(1001, 1003) id");
-            String mine = ProcessHandle.current().info().startInstant().map(Instant::toString).orElse("");
-            Path gone = note(notes, 1001, ProcessHandle.current().pid(), "2020-01-01T00:00:00Z", "2026-01-01T12:00:00.123456Z");
-            Path running = note(notes, 1002, ProcessHandle.current().pid(), mine, "2026-01-01T12:00:00.123456Z");
-            Path elsewhere = note(notes, 1003, ProcessHandle.current().pid(), "2020-01-01T00:00:00Z", "2026-01-01T13:00:00Z");
-            Files.writeString(notes.resolve("half.tmp"), "id=1");
-
-            new KilledNodes(varde, notes).takeOver();
-
-            assertThat(TestDb.query(ds, "SELECT array_position(array_agg(id ORDER BY id), 1001) FROM varde.node "
-                + "WHERE name = 'debugged' AND stopped_at IS NOT NULL")).isEqualTo(1);
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE name = 'debugged' AND stopped_at IS NOT NULL"))
-                .isEqualTo(1);
-            assertThat(gone).doesNotExist();
-            assertThat(running).exists();
-            assertThat(elsewhere).as("a node of another database, which has to find it").exists();
-        }
-    }
-
-    @Test
-    void aNodeThatStopsLeavesNoNote(@TempDir Path notes) throws Exception {
-        try (VardeEngine varde = node(builder().debugging(false))) {
-            KilledNodes nodes = new KilledNodes(varde, notes.resolve("new"));
-            nodes.remember(7, Instant.now());
-            nodes.remember(8, Instant.now());
-            try (var files = Files.list(notes.resolve("new"))) {
-                assertThat(files).as("only of the latest lease").hasSize(1);
-            }
-            nodes.forget();
-            assertThat(notes.resolve("new")).isEmptyDirectory();
-        }
-    }
-
-    private static Path note(Path directory, long id, long pid, String processStartedAt, String startedAt) throws Exception {
-        Properties node = new Properties();
-        node.setProperty("id", Long.toString(id));
-        node.setProperty("name", "debugged");
-        node.setProperty("startedAt", startedAt);
-        node.setProperty("pid", Long.toString(pid));
-        node.setProperty("processStartedAt", processStartedAt);
-        Path path = directory.resolve(id + ".node");
-        try (var out = Files.newOutputStream(path)) {
-            node.store(out, null);
-        }
-        return path;
     }
 }

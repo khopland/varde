@@ -4,7 +4,6 @@ import java.security.Principal;
 import java.util.List;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUi;
@@ -165,16 +164,13 @@ public class VardeUiAutoConfiguration {
             @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
             ObjectProvider<DataSource> defaultDataSource,
             VardeProperties properties,
-            VardeUiProperties ui,
-            ObjectProvider<ReproRedactor> reproRedactor
+            VardeUiProperties ui
         ) {
             DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
             VardeUi.Builder builder = VardeUi.builder(varde, dataSource)
                 .basePath(ui.getPath())
                 .requestTimeout(ui.getRequestTimeout())
-                .maxConcurrentRequests(ui.getMaxConcurrentRequests())
-                .allowUnredactedRepro(ui.isAllowUnredactedRepro());
-            reproRedactor.ifAvailable(builder::reproRedactor);
+                .maxConcurrentRequests(ui.getMaxConcurrentRequests());
             return builder.build();
         }
 
@@ -286,7 +282,6 @@ public class VardeUiAutoConfiguration {
             ObjectProvider<DataSource> defaultDataSource,
             VardeProperties properties,
             VardeUiProperties ui,
-            ObjectProvider<ReproRedactor> reproRedactor,
             ObjectProvider<VardeUiConfigurer> configurers,
             ResourceLoader resourceLoader
         ) {
@@ -296,9 +291,7 @@ public class VardeUiAutoConfiguration {
                 .port(ui.getPort())
                 .allowedHosts(ui.getAllowedHosts())
                 .requestTimeout(ui.getRequestTimeout())
-                .maxConcurrentRequests(ui.getMaxConcurrentRequests())
-                .allowUnredactedRepro(ui.isAllowUnredactedRepro());
-            reproRedactor.ifAvailable(builder::reproRedactor);
+                .maxConcurrentRequests(ui.getMaxConcurrentRequests());
             if (resolveMode(ui, resourceLoader.getClassLoader()) == VardeUiProperties.Mode.DEV) {
                 builder.users(_ -> UiUser.operator("dev"));
             }

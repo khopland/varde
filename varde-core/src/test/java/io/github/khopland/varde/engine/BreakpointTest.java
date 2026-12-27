@@ -94,9 +94,9 @@ class BreakpointTest {
         long task = pushAndStopAtTheBreakpoint();
 
         try (Varde colleague = colleague()) {
-            // As if 40 minutes had passed since the last heartbeat
-            update(ds, "UPDATE varde.node SET heartbeat_at = heartbeat_at - interval '40 minutes', expires_at = expires_at - "
-                + "interval '40 minutes' WHERE name = 'debugged' AND stopped_at IS NULL");
+            // As if 4 minutes had passed since the last heartbeat
+            update(ds, "UPDATE varde.node SET heartbeat_at = heartbeat_at - interval '4 minutes', expires_at = expires_at - "
+                + "interval '4 minutes' WHERE name = 'debugged' AND stopped_at IS NULL");
             ((VardeEngine) colleague).housekeeper.sweep();
             ((VardeEngine) colleague).runHousekeepingOnce();
             assertThat(query(ds, "SELECT count(*) FROM varde.run_queue q JOIN varde.node n ON n.id = q.node_id "
@@ -106,18 +106,6 @@ class BreakpointTest {
             await(() -> count("SELECT count(*) FROM done WHERE task = " + task) == 1);
             assertThat(query(ds, "SELECT claim FROM done WHERE task = " + task)).as("the first attempt went on").isEqualTo(1);
             assertThat(query(ds, "SELECT count(*) FROM varde.node WHERE name = 'debugged'")).as("no new lease").isEqualTo(1);
-        }
-    }
-
-    @Test
-    void aTaskWhoseProgramWasStoppedAtABreakpointRunsAgainAtTheNextStart() throws Exception {
-        long task = pushAndStopAtTheBreakpoint();
-        debugged.process().destroyForcibly().waitFor(); // what the stop button of an IDE comes to
-        assertThat(query(ds, "SELECT count(*) FROM varde.run_queue WHERE node_id IS NOT NULL AND task_id = " + task)).isEqualTo(1);
-
-        try (Varde _ = colleague()) {
-            await(() -> count("SELECT count(*) FROM done WHERE task = " + task) == 1);
-            assertThat(query(ds, "SELECT claim FROM done WHERE task = " + task)).isEqualTo(2);
         }
     }
 

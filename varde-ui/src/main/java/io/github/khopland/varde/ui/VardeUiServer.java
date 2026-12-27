@@ -15,7 +15,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.ReproRedactor;
 import io.github.khopland.varde.Varde;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -278,18 +277,6 @@ public final class VardeUiServer implements AutoCloseable {
         public Builder authorizer(Predicate<HttpExchange> authorizer) {
             Objects.requireNonNull(authorizer, "authorizer");
             return users(request -> authorizer.test(request) ? UiUser.operator("dashboard") : null);
-        }
-
-        /** Sets the PII/secret redactor used by {@code /repro} export endpoints (defaults to {@link ReproRedactor#defaults()}). */
-        public Builder reproRedactor(ReproRedactor redactor) {
-            ui.reproRedactor(redactor);
-            return this;
-        }
-
-        /** Allows callers with {@link UiUser#seesPayloads()} to request {@code ?redact=none} on {@code /repro} exports. */
-        public Builder allowUnredactedRepro(boolean allow) {
-            ui.allowUnredactedRepro(allow);
-            return this;
         }
 
         public VardeUiServer build() {

@@ -49,8 +49,8 @@ schema; the release's section says what changed and what to do about it.
     it is used, and the connection that listens is opened outside of it.
   - `varde-core`: the stack traces kept with failures leave out Quarkus and the classes that it makes around beans.
   - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
-- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on dead-letter groups and
-  downloaded repro bundles. The types they are written with were not registered.
+- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on dead-letter groups. The type
+  they are written with was not registered.
 - `varde-junit`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes).
   - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
     commit of the handler, `saveCursor`, `once`, and the calls that you mark with `CrashPoints`. A failure names the place.
@@ -73,17 +73,9 @@ schema; the release's section says what changed and what to do about it.
     See [operations](docs/operations.md#dead-letters-by-cause-and-reviving-them-slowly).
 - `varde-core`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
-  When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
-  breakpoint, the next start on the same machine takes its tasks over at once. What you have set yourself still applies, and
-  `varde.debugging=false` or `Varde.Builder.debugging(false)` turns it off. See [tasks](docs/tasks.md#breakpoints).
-- `varde-core`, `varde-spring-boot-starter`, `varde-ui`: Varde can keep the last lines that a task logged with an attempt that fails.
-  The dashboard shows them below the stack trace, and `AttemptError.logs()` has them. Off by default, except with Spring Boot
-  DevTools, since log lines may hold personal data: turn it on with `varde.failure-logs.enabled=true` or
-  `Varde.Builder.failureLogs(FailureLogs.defaults())`. Passwords and tokens are masked, and repro exports mask the messages. Tasks
-  that succeed, or fail once, write no more than before. The starter connects Logback; other frameworks pass lines to
-  `TopicScope.log()`. See [operations](docs/operations.md#log-lines-of-a-failed-attempt).
-  **Breaking:** the record `VardeAdmin.AttemptError` has a new last component, `logs`. The old constructor stays, but a record
-  pattern needs one more variable.
+  When a debugger started the JVM, the default lease is now five minutes and handlers have a day. What you have set yourself
+  still applies, and `varde.debugging=false` or `Varde.Builder.debugging(false)` turns it off. See
+  [tasks](docs/tasks.md#breakpoints).
 - `varde-core`, `varde-spring-boot-starter`: **Spring Boot DX Bundle**.
   - **Zero-boilerplate `@VardeTask` & `TopicRef<T>`**: declare topics directly on `@VardeTask` methods without a
     `TopicSpec` interface (`@VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)`
@@ -104,10 +96,6 @@ schema; the release's section says what changed and what to do about it.
 - `varde-core`: `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
   doesn't make the call again. For handlers with two or three calls. `varde-kotlin` has
   `onceOf` and `suspendOnce`. See [tasks](docs/tasks.md#steps-that-run-once).
-- `varde-core`: `PayloadUpcasters` turns payloads of older releases into the current type before a handler sees them. Topics that
-  have them store the version in the content type, as `json;v=2`; nothing changes for others. Spring takes them as beans.
-  Have all nodes on this version before you add the first ones, since nodes on 0.3.0 don't check the version of a payload. See
-  [tasks](docs/tasks.md#changing-a-payload-type).
 - `varde-core`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
   those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up
   tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
@@ -119,11 +107,6 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `task.push(...)` and `task.onCommit(...)` throw `IllegalStateException` in a thread that is still running when its
   handler has returned. Until now, what they staged was silently dropped, or committed if it came just in time. Wait for the
   threads of a handler before it returns.
-- `varde-core`, `varde-junit`, `varde-ui`, `varde-spring-boot-starter`: **replay a production failure in a
-  test**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`
-  and the dashboard's **Export repro** button (configurable via `ReproRedactor`,
-  `ReproOptions`, and `varde.ui.allow-unredacted-repro`). Replay them locally in JUnit with frozen clocks
-  and zero external calls via `VardeRepro.replay(...)` (plus `VardeTestClock.setTo` / `VardeTester.setClock`). See [testing](docs/testing.md#production-repro-replay).
 - `varde-core`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
   with stable codes `VRD-E101`..`VRD-E501` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
   documentation anchors) across startup failures (`VardeSetupException`, `VardeSetupFailureAnalyzer` with optional ANSI color),
@@ -141,27 +124,15 @@ schema; the release's section says what changed and what to do about it.
   it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so
   that it can return `Decision.later(Duration.ZERO)` and another node goes on. `TestTask` has `withCursor(...)`, `savedCursor()`
   and `requestShutdown()`. See [tasks](docs/tasks.md#long-tasks).
-- `varde-resilience`: `AdaptiveConcurrency` runs fewer tasks of a topic at once while the system that its handler calls is
-  overloaded, and more again as it copes. Say what an overload is with `overloadWhen(...)`, `targetLatency(...)` or both. It does
-  nothing for a topic until you register it. `varde-micrometer` has its limits as `varde.resilience.adaptive.*`. See
-  [tasks](docs/tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
 - `varde-core`: `Task.scheduledFor()` is the time in its schedule that a task of `varde-recurring` is for, also when it runs late,
   is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
   [tasks](docs/tasks.md#recurring-schedules-varde-recurring).
 - `varde-ui`: **Run now** on the Schedules page pushes a schedule's task at once, like `VardeScheduler.triggerNow`.
-- Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(perNode, cluster)`, the
+- Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(40)`, the
   dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
   Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
-- `varde-core`: `TopicOptions.clusterConcurrency(n)`, or `varde.topics.<name>.cluster-concurrency`, limits a topic on all nodes
-  together. The nodes share it out evenly, so it is not exact while nodes come and go. See [options](docs/tasks.md#options).
-- `varde-core`: a new schema script, `V006__varde_topics.sql`, adds four columns to `varde.topic`. Nodes on 0.3.0 keep working
-  with it, but have all nodes on this version before you rename a topic.
-- `varde-core`: rename a topic and keep what is in it. `TopicOptions.aliases("old-name")`, or `varde.topics.<name>.aliases`, says
-  what the topic was called before. Its tasks, dead letters and history stay, pushes to the old name still reach it, and
-  `Task.idempotencyKey()` stays the same. If you renamed a topic earlier, adding the alias moves the tasks that were left behind.
-  See [tasks](docs/tasks.md#handlers).
-- **Breaking:** the record `TopicOptions` has two new last components, `clusterConcurrency` and `aliases`. Code that uses its
-  builder is not affected.
+- `varde-core`: a new schema script, `V006__varde_topic_concurrency.sql`, adds a column to `varde.topic`. Nodes on 0.3.0 keep
+  working with it.
 - `varde-core`: a task whose commit did not take, for example after a failover, always runs again. Before, a heartbeat at the
   moment the node found out could leave the task marked as running until the node stopped or lost its lease.
 - `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The

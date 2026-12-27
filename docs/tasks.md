@@ -55,7 +55,7 @@ renaming a method cannot orphan queued tasks in production.
 
 The method takes the payload, the `Task`, both or neither, and returns nothing, which succeeds, or a `Decision`. What it
 throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. Inline options
-on `@VardeTask` (`ordering`, `laneBlocking`, `concurrency`, `clusterConcurrency`, `batchSize`, `maxConcurrencyPerKey`,
+on `@VardeTask` (`ordering`, `laneBlocking`, `concurrency`, `batchSize`, `maxConcurrencyPerKey`,
 `maxAttempts`, `replaceable`, `executionTimeout`, `settingsVersion`) override `varde.defaults.*` and are themselves
 overridden by `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than the
 payload's, fails the start. For full options in code, batches and pipelines, write a handler class.
@@ -63,33 +63,6 @@ payload's, fails the start. For full options in code, batches and pipelines, wri
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
 and leaves queued tasks on the old one. Put `@VardeName("...")` on anything you run in production.
-
-**Renaming a topic.** Tell the topic its old names, and everything in it stays:
-
-```java
-@VardeName("order-fulfillment")
-class OrderFulfillmentHandler implements TopicHandler<Order> {
-    public void configure(TopicOptions.Builder options) {
-        options.aliases("orders", "ship-orders");
-    }
-}
-```
-
-or `varde.topics.order-fulfillment.aliases=orders,ship-orders`. The first node that starts with it renames the topic in the
-database, with its waiting and running tasks, dead letters, history and overrides. Pushes to an old name still reach it, also
-from applications that don't know the new one, and older nodes go on running its tasks while you deploy.
-`Task.idempotencyKey()` keeps the name that the topic had first, so the key of a task does not change.
-
-- Have all nodes on Varde 0.4 or later before you rename a topic. Older ones don't know aliases, and one that starts makes a
-  topic with the old name again.
-- The database remembers aliases, also when you remove one from the code, which is why you can go back to the version before.
-  Give an old name to no other topic.
-- If you have already renamed the topic without an alias, there are two. Add the alias, and the tasks, dead letters and history
-  of the old one move over within a minute after its last node has stopped. Until they have, newer tasks may run before them,
-  also those of the same key. A task whose deduplication key is taken in the new topic comes along without the key. A paused
-  topic moves once you resume it. Its empty row stays as `orders~12`, and you can delete it.
-- The admin API, the dashboard and metrics only know the new name. Until older nodes have stopped, they don't follow a
-  [rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) that you set while running, but the one in their code.
 
 **Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
 TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers
@@ -178,27 +151,13 @@ that takes a batch has only the values that all its tasks share.
 ### Changing a payload type
 
 Adding a field that may be null needs nothing. For any other change, tasks of the old release may still wait in the queue or
-among the dead letters. Keep the old type, and say how to get from it to the new one:
+among the dead letters, and in a rolling deploy older nodes still push them. Either:
 
-```java
-PayloadUpcasters upcasters = PayloadUpcasters.builder()
-    .topic(OrdersHandler.class, start -> start
-        .from(1, OrderV1.class, old -> new OrderV2(old.id(), old.customer(), "NOK"))
-        .from(2, OrderV2.class, old -> new Order(old.id(), old.customer(), Money.of(old.currency(), 0))))
-    .build();
+- use a `PayloadCodec` of your own that reads both forms, or
+- give the new type a topic of its own, and keep the old handler until its topic is empty.
 
-Varde varde = Varde.builder(ds).codecs(codecs).upcasters(upcasters).build(); // or a bean, with Spring
-```
-
-- The topic's payloads are now stored with their version, as content type `json;v=3`. One without a version is version 1.
-- The handler only ever sees the newest type. `type(Order.class, ...)` does the same for every topic with that payload.
-- **Give every application that pushes to the topic the same chain.** One without it would push payloads without a version, which
-  are then read as version 1.
-- **In a rolling deploy**, a node of the old release can't read a new payload. It puts the task back for a node that can.
-- **Have all nodes on Varde 0.4.0 or later before you add the first chain.** Older nodes ignore the version, and may read a new
-  payload as the old type without an error.
-- Once no task of a version is left, also not among the dead letters, remove its step. The others keep their numbers.
-- `TestTask.upcasted(...)` tests a chain; see [testing](testing.md#without-a-database).
+An old node that can't read a new payload [puts the task back](#decisions) for a newer one. Before you revive old dead letters,
+check which of them can [still be read](operations.md#fix-a-dead-letters-payload).
 
 ## Follow-up tasks
 
@@ -431,17 +390,15 @@ be called more than once meanwhile, but their writes are committed once.
 
 A breakpoint usually stops every thread, so the heartbeats too. With the usual lease, the node would lose the task that you are
 looking at: its handler is interrupted when you go on, and the task starts over. So a node that is being debugged keeps its tasks
-for an hour without a heartbeat, and its handlers have a `batchDeadline` of a day. It logs a line that says so. A `nodeLease`,
+for five minutes without a heartbeat, and its handlers have a `batchDeadline` of a day. It logs a line that says so. A `nodeLease`,
 a deadline or an `executionTimeout` that you have set yourself still applies.
 
 - **It counts as being debugged** if a debugger started the JVM, as an IDE does, or if the JVM waited for one (`suspend=y`). With
   Spring Boot DevTools, an open debug port is enough. In production it isn't: a node that crashed there would hold its tasks for
-  the whole hour.
-- **If you stop the program at a breakpoint**, its lease is still there. The next node that starts on the same machine and in the
-  same database ends it, and the task runs again at once. It finds the node through a note in the temporary directory. Until
-  then, or if you don't start one, the task waits for the lease to run out.
-- **Other nodes** don't take the task over while you are looking at it. They go on with the rest. With `clusterConcurrency`, a
-  program that was killed keeps its share of the limit until its lease ends.
+  all five minutes.
+- **If you stop the program at a breakpoint**, the task waits until its lease has ended, for up to five minutes.
+- **If you look at it for longer than that**, set a longer `nodeLease` (`varde.node-lease=1h`).
+- **Other nodes** don't take the task over while you are looking at it. They go on with the rest.
 
 `varde.debugging`, or `Varde.Builder.debugging(...)`, turns this off with `false`, and on with `true` for a JVM that isn't
 recognized.
@@ -454,7 +411,6 @@ recognized.
 | `laneBlocking` | `NONE` | For `SINGULAR` topics: `ON_DEAD_LETTER` or `ON_DEAD_LETTER_AND_SUSPENDED` holds later tasks for a key while an earlier one is dead-lettered (or suspended) |
 | `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
 | `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
-| `clusterConcurrency` | unset | About how many run at once on all nodes together, which share it out; see below |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
@@ -477,23 +433,11 @@ connection get longer, also for the rest of the application. Lower it for a serv
 topics that share a small pool with web requests. A larger `batchSize` hardly helps a `TopicHandler`. For a batch handler
 or pipeline it is the setting to raise, but a batch handler that throws has its whole batch retried.
 
-**A limit for all nodes together.** With `clusterConcurrency(20)`, the nodes that run the topic share out 20 evenly, so four
-nodes run up to 5 tasks each, whatever number of nodes you deploy. `concurrency` still limits each node. The limit costs no
-extra query, but it is not exact:
-
-- When a node starts or stops, the others share out anew with their next heartbeat, within `heartbeatInterval` (5 seconds).
-  Until then, and until tasks that already run are done, more than the limit can run. The share of a node that crashed is free
-  once its lease has ended.
-- A node with nothing to do doesn't lend its share to a busy one.
-- With more nodes than the limit, some nodes run none of the topic's tasks.
-- Each node goes by the limit in its own code, so give all of them the same. During an upgrade from 0.3, nodes that still run
-  0.3 don't know the limit.
-
-For a limit that is never exceeded, use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
+**A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a
 [rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
 
-Both can be [changed while nodes run](operations.md#change-the-concurrency).
+`concurrency` can be [changed while nodes run](operations.md#change-the-concurrency).
 
 **Ordering details.** In a `SINGULAR` topic a task waiting to retry keeps its place in line, and a delayed task that
 never ran does not block others. By default (`LaneBlocking.NONE`), a dead letter or suspended task leaves the line so
@@ -626,7 +570,7 @@ once, also while the schedule is paused. Its next time stays as it is, and the t
 
 ## Rate limits, circuit breakers, and priority pools (`varde-resilience`)
 
-All but the `DeadLetterGuard` work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
+The first three work in front of the claim, so tasks they hold back stay queued. Register them as beans or with
 `Varde.Builder.extension(...)`.
 
 ```java
@@ -664,28 +608,6 @@ A `CircuitBreaker` stops claiming after consecutive failures, then lets one task
 own, and `health().extensionDiagnostics()` shows the state. Tasks that were already running when it opened no longer count,
 so a slow call from before the outage doesn't close it again. `failureWhen` sees a handler that ran for too long as a
 `TaskTimeoutException`, and a task that was asked to stop is not a failure. `forceOpen` and `forceClose` do it by hand.
-
-An `AdaptiveConcurrency` is for a system that is up but can't keep up. It lowers how many tasks run at once until the system
-copes, so you don't have to find the right [`concurrency`](#options) by trial and error:
-
-```java
-AdaptiveConcurrency.builder().topics(PaymentsHandler.class)
-    .overloadWhen(e -> e instanceof TooManyRequestsException || e instanceof HttpTimeoutException)
-    .targetLatency(Duration.ofSeconds(2))   // optional: slow answers mean overload too
-    .min(2)                                 // never fewer than this (default 1)
-    .build();
-```
-
-Nothing is limited until the first overload. Each overload then halves the number of tasks that run at once. If instead most
-of the latest tasks took longer than `targetLatency`, a fifth fewer run. One more may run each time as many as the limit have
-succeeded, up to the topic's `concurrency`, so set that to the most you would ever want. To know:
-
-- You have to say what an overload is. Name only failures that come from load, or a bug in the handler slows the topic down.
-- A task that hits an overload is retried like any other, which uses up an attempt. `RetryPolicy.notCountingWhen(...)` with the
-  same test avoids that.
-- Each node finds its own limit and keeps it in memory. A limit that you know, such as 100 calls a second, is better set as a
-  `RateLimit`.
-- `health().extensionDiagnostics()` shows the limits, and the log says when one is cut, at most once a minute for a topic.
 
 A `DeadLetterGuard` pauses a topic when many of its tasks become dead letters in a short time, which usually means that
 something they all need is broken. The rest of the backlog then waits for an operator instead of dying too:

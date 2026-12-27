@@ -8,7 +8,7 @@ import java.util.Objects;
  * @param name what they are called in the log of changes and in what they pause, discard or limit
  * @param mayChange whether they may do more than look
  * @param seesPayloads whether they are shown the payloads of tasks. Everyone sees
- *     identifiers, headers and errors with their stack traces. The log lines of failed attempts count as payloads
+ *     identifiers, headers and errors with their stack traces
  */
 public record UiUser(String name, boolean mayChange, boolean seesPayloads) {
 

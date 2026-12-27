@@ -128,7 +128,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
 | `varde-kotlin` | Reified pushes, builders and `suspend` handlers for Kotlin ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
-| `varde-resilience` | `RateLimit`, `CircuitBreaker`, `AdaptiveConcurrency`, `PrioritizingTaskLimiter` and `DeadLetterGuard` |
+| `varde-resilience` | `RateLimit`, `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
 

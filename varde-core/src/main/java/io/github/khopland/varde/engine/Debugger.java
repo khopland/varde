@@ -12,8 +12,8 @@ import java.util.Map;
  */
 public final class Debugger {
 
-    /** How long a node that is debugged keeps its tasks without a heartbeat. */
-    public static final Duration NODE_LEASE = Duration.ofHours(1);
+    /** How long a node that is debugged keeps its tasks without a heartbeat, also if somebody kills it at a breakpoint. */
+    public static final Duration NODE_LEASE = Duration.ofMinutes(5);
     /** How long its handlers may run, unless the application says so itself. */
     public static final Duration DEADLINE = Duration.ofDays(1);
 

@@ -144,14 +144,11 @@ public interface TopicAdmin {
     /**
      * Changes how many tasks of the topic run at once, or with a {@link BatchHandler} how many batches, on nodes that already
      * run. They follow with their next heartbeat, and it holds until {@link #clearConcurrency()}, also for nodes that start
-     * later. When it is lowered, handlers that run are left to finish. It replaces what was set before, so a value that is
-     * {@code null} goes back to the one in the code of each node.
+     * later. When it is lowered, handlers that run are left to finish.
      *
-     * @param perNode the most on each node, instead of its {@link TopicOptions#concurrency()}, or {@code null}
-     * @param cluster about how many on all nodes together, which share it out as with
-     *                {@link TopicOptions.Builder#clusterConcurrency}, or {@code null}
+     * @param perNode the most on each node, instead of its {@link TopicOptions#concurrency()}
      */
-    ConcurrencyOverride setConcurrency(@Nullable Integer perNode, @Nullable Integer cluster);
+    ConcurrencyOverride setConcurrency(int perNode);
 
     /** Removes the concurrency from the database, so that nodes go back to the one in their code. False if there was none. */
     boolean clearConcurrency();

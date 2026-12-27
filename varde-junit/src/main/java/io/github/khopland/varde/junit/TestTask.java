@@ -22,7 +22,6 @@ import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.PayloadUpcasters;
 import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.extension.SpecResolver.TopicDescriptor;
 import io.github.khopland.varde.Task;
@@ -176,47 +175,6 @@ public final class TestTask<T> implements Task<T> {
             throw new IllegalStateException("No PayloadCodec registered for " + desc.payloadType());
         }
         return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(desc.name());
-    }
-
-    /**
-     * A task that an older version of the application has pushed with {@code payload}: encodes it as {@code version}, and reads
-     * it as the engine would, through {@code upcasters}. {@code codecs} are those of the application.
-     */
-    public static <V, T> TestTask<T> upcasted(
-        Class<? extends TopicSpec<T>> topic, PayloadCodecs codecs, PayloadUpcasters upcasters, int version, String identifier,
-        V payload
-    ) {
-        TopicDescriptor<T> resolved = SpecResolver.resolveTopic(Objects.requireNonNull(topic, "topic"));
-        @SuppressWarnings("unchecked") // the codec of its own class
-        PayloadCodec<V> codec = (PayloadCodec<V>) codec(withBuiltIn(codecs), resolved.name(), TypeRef.of(payload.getClass()));
-        return decoded(topic, codecs, upcasters, identifier, codec.encode(payload), codec.contentType() + ";v=" + version);
-    }
-
-    /**
-     * A task with a payload as it is stored, such as one copied from production: reads {@code bytes} as the engine would,
-     * through {@code upcasters}. {@code contentType} is stored with the payload, for example {@code json} or {@code json;v=2}.
-     */
-    public static <T> TestTask<T> decoded(
-        Class<? extends TopicSpec<T>> topic, PayloadCodecs codecs, PayloadUpcasters upcasters, String identifier, byte[] bytes,
-        String contentType
-    ) {
-        TopicDescriptor<T> resolved = SpecResolver.resolveTopic(Objects.requireNonNull(topic, "topic"));
-        @SuppressWarnings("unchecked") // the codec of the topic's payload type
-        PayloadCodec<T> codec =
-            (PayloadCodec<T>) codec(upcasters.applyTo(withBuiltIn(codecs)), resolved.name(), resolved.payloadType());
-        return of(identifier, codec.decode(bytes, contentType)).withTopic(resolved.name());
-    }
-
-    private static PayloadCodecs withBuiltIn(PayloadCodecs codecs) {
-        return PayloadCodecs.chain(List.of(Objects.requireNonNull(codecs, "codecs"), PayloadCodecs.builtIn()));
-    }
-
-    private static PayloadCodec<?> codec(PayloadCodecs codecs, String topic, TypeRef<?> type) {
-        PayloadCodec<?> codec = codecs.codecFor(topic, type);
-        if (codec == null) {
-            throw new IllegalStateException("No PayloadCodec registered for " + type);
-        }
-        return codec;
     }
 
     public TestTask<T> withId(long id) {

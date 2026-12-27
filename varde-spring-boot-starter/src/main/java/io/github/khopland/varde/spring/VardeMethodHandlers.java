@@ -231,7 +231,6 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         LaneBlocking laneBlocking = singleOption(method, "laneBlocking", annotation.laneBlocking());
         Boolean replaceable = singleBoolean(method, "replaceable", annotation.replaceable());
         int concurrency = annotation.concurrency();
-        int clusterConcurrency = annotation.clusterConcurrency();
         int batchSize = annotation.batchSize();
         int maxConcurrencyPerKey = annotation.maxConcurrencyPerKey();
         int maxAttempts = annotation.maxAttempts();
@@ -258,9 +257,6 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                 }
                 if (concurrency != -1) {
                     builder.concurrency(concurrency);
-                }
-                if (clusterConcurrency != -1) {
-                    builder.clusterConcurrency(clusterConcurrency);
                 }
                 if (batchSize != -1) {
                     builder.batchSize(batchSize);

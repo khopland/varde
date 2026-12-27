@@ -11,7 +11,6 @@ import java.util.stream.IntStream;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.ReproOptions;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
@@ -241,18 +240,6 @@ class OnceTest {
         drain();
         assertThat(thrown).singleElement().satisfies(e -> assertThat(e).hasMessageContaining("Claim fenced"));
         assertThat(ran).containsExactly("charge", "charge");
-    }
-
-    @Test
-    void theResultsAreNotInAnExportedRepro() {
-        body.set(task -> {
-            step(task, "charge", "secret");
-            return Decision.deadLetter(new IllegalStateException("bad"));
-        });
-        long id = push();
-        drain();
-        String bundle = ext.varde().admin().exportRepro(id, ReproOptions.defaults()).orElseThrow().toJson();
-        assertThat(bundle).doesNotContain("\"once\"", java.util.Base64.getEncoder().encodeToString("secret".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     @Test

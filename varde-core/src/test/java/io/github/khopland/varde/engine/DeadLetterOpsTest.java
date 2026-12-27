@@ -1,12 +1,9 @@
 package io.github.khopland.varde.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Insertion;
-import io.github.khopland.varde.JsonPatch;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskHandler;
@@ -19,15 +16,12 @@ import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import tools.jackson.databind.json.JsonMapper;
 import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
-import io.github.khopland.varde.VardeAdmin.PatchFailureMode;
-import io.github.khopland.varde.VardeAdmin.PatchPreview;
 import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.QueuedTask;
 import io.github.khopland.varde.VardeAdmin.ReviveOptions;
 import io.github.khopland.varde.VardeAdmin.ReviveResult;
 import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -35,13 +29,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 
-/** Tests dead-letter grouping by error signature, bulk JSON patch preview/revive, and rate-limited revive. */
+/** Tests dead-letter grouping by error signature and rate-limited revive. */
 class DeadLetterOpsTest {
 
     record OrderPayload(String orderId, String currency, int amount) {}
@@ -175,86 +167,5 @@ class DeadLetterOpsTest {
                 assertThat(count).isEqualTo(3);
             }
         }
-    }
-
-    @Test
-    void previewsAndAppliesBulkJsonPatchWithCodecValidation() throws Exception {
-        List<OrderPayload> processed = new CopyOnWriteArrayList<>();
-        try (HikariDataSource ds = TestDb.create(6);
-             Varde varde = startVarde(ds, task -> {
-                 if ("BAD".equals(task.payload().currency())) {
-                     return Decision.deadLetter(new IllegalArgumentException("Unsupported currency BAD"));
-                 }
-                 processed.add(task.payload());
-                 return Decision.success();
-             }, _ -> Decision.success())) {
-
-            varde.push(OrderTopic.class, "o-1", new OrderPayload("o-1", "BAD", 100));
-            varde.push(OrderTopic.class, "o-2", new OrderPayload("o-2", "BAD", 200));
-            varde.admin().topic(OrderTopic.class).pushRaw(new VardeAdmin.ManualTask(
-                "o-bin", "bin", new byte[] { 1, 2, 3 }, Map.of(), Insertion.APPEND, null, false, null));
-            awaitDeadLetters(varde, "orders", 3);
-
-            JsonPatch patch = JsonPatch.of(
-                JsonPatch.replace("/currency", "\"USD\""),
-                JsonPatch.setIfAbsent("/amount", "999"));
-            Selector all = Selector.builder(OrderTopic.class).limit(100).build();
-
-            PatchPreview preview = varde.admin().previewPatch(all, patch);
-            assertThat(preview.inspected()).isEqualTo(3);
-            assertThat(preview.valid()).isEqualTo(2);
-            assertThat(preview.invalid()).isEqualTo(0);
-            assertThat(preview.skippedNonJson()).isEqualTo(1);
-            assertThat(preview.samples()).hasSize(3);
-
-            // ABORT_BATCH revives nothing because o-bin is non-JSON
-            ReviveResult aborted = varde.admin().reviveWithPatch(all, patch, PatchFailureMode.ABORT_BATCH, ReviveOptions.immediate());
-            assertThat(aborted.revived()).isEqualTo(0);
-            assertThat(aborted.skippedTaskIds()).hasSize(1);
-            assertThat(varde.admin().topic(OrderTopic.class).stats().deadLetter()).isEqualTo(3);
-
-            // SKIP_INVALID revives the 2 valid JSON tasks and leaves the binary task dead-lettered
-            ReviveResult applied = varde.admin().reviveWithPatch(all, patch, PatchFailureMode.SKIP_INVALID, ReviveOptions.immediate());
-            assertThat(applied.revived()).isEqualTo(2);
-            assertThat(applied.skippedTaskIds()).hasSize(1);
-
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (processed.size() < 2 && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-            }
-            assertThat(processed).containsExactlyInAnyOrder(
-                new OrderPayload("o-1", "USD", 100),
-                new OrderPayload("o-2", "USD", 200));
-            assertThat(varde.admin().topic(OrderTopic.class).stats().deadLetter()).isEqualTo(1);
-
-            // Invalid patch that breaks codec fails validation in preview
-            JsonPatch badPatch = JsonPatch.of(JsonPatch.replace("/amount", "\"not-a-number\""));
-            varde.push(OrderTopic.class, "o-3", new OrderPayload("o-3", "BAD", 50));
-            awaitDeadLetters(varde, "orders", 2);
-            PatchPreview badPreview = varde.admin().previewPatch(
-                Selector.builder(OrderTopic.class).identifier("o-3").limit(10).build(), badPatch);
-            assertThat(badPreview.invalid()).isEqualTo(1);
-            assertThat(badPreview.valid()).isEqualTo(0);
-            assertThat(badPreview.samples().getFirst().error()).isNotBlank();
-        }
-    }
-
-    @Test
-    void jsonPatchEngineSupportsAllRfc6902AndSetIfAbsentOps() {
-        byte[] input = "{\"a\":1,\"b\":null,\"nested\":{\"x\":10},\"arr\":[1,2]}".getBytes(StandardCharsets.UTF_8);
-        JsonPatch patch = JsonPatch.of(
-            JsonPatch.add("/added", "\"hi\""),
-            JsonPatch.setIfAbsent("/b", "\"filled\""),
-            JsonPatch.setIfAbsent("/a", "99"),
-            JsonPatch.copy("/nested/x", "/copied"),
-            JsonPatch.move("/nested/x", "/moved"),
-            JsonPatch.remove("/nested"),
-            JsonPatch.add("/arr/-", "3"));
-        String out = new String(JsonPatchEngine.apply(input, patch), StandardCharsets.UTF_8);
-        assertThat(out).contains("\"a\":1", "\"b\":\"filled\"", "\"added\":\"hi\"", "\"copied\":10", "\"moved\":10", "\"arr\":[1,2,3]");
-        assertThat(out).doesNotContain("\"nested\"");
-
-        assertThatThrownBy(() -> JsonPatchEngine.apply(input, JsonPatch.of(JsonPatch.remove("/missing"))))
-            .isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -563,11 +563,6 @@ public final class FlowMethodAnalyzer {
                     }
                     target.entry().addSignal(signalName, signalType);
                 }
-            } else if (methodName.equals("publish") && node.getArguments().size() == 1) {
-                TypeMirror stateType = trees.getTypeMirror(new TreePath(path, node.getArguments().getFirst()));
-                if (stateType != null && stateType.getKind() == TypeKind.DECLARED) {
-                    target.entry().addPublishedState(stateType);
-                }
             }
         }
 

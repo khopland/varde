@@ -11,9 +11,6 @@ import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
-import org.jooq.DSLContext;
-import org.jooq.SQLDialect;
-import org.jooq.impl.DSL;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,14 +23,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Spring JDBC, jOOQ, and {@link VardeCommitTransaction} adapters for {@link Task#onCommit}. */
+/** Spring JDBC and {@link VardeCommitTransaction} adapters for {@link Task#onCommit}. */
 @SpringBootTest(classes = VardeCommitHooksTest.App.class)
 @VardeTest(processing = VardeTest.Processing.MANUAL)
 class VardeCommitHooksTest {
 
     static final TopicRef<String> JDBC_CLIENT = TopicRef.of("hook-jdbc-client", String.class);
     static final TopicRef<String> JDBC_TEMPLATE = TopicRef.of("hook-jdbc-template", String.class);
-    static final TopicRef<String> JOOQ_HOOK = TopicRef.of("hook-jooq", String.class);
     static final TopicRef<String> BOUND_TX = TopicRef.of("hook-bound-tx", String.class);
     static final TopicRef<String> ROLLBACK = TopicRef.of("hook-rollback", String.class);
 
@@ -60,13 +56,6 @@ class VardeCommitHooksTest {
         public void withJdbcTemplate(Task<String> task) {
             task.onCommit(VardeCommitHooks.jdbcTemplate(jdbc ->
                 jdbc.update("INSERT INTO commit_hook_log (kind, val) VALUES (?, ?)", "jdbcTemplate", task.payload())
-            ));
-        }
-
-        @VardeTask(name = "hook-jooq", maxAttempts = 1)
-        public void withJooq(Task<String> task) {
-            task.onCommit(VardeJooqCommitHooks.dsl(dsl ->
-                dsl.execute("INSERT INTO commit_hook_log (kind, val) VALUES (?, ?)", "jooq", task.payload())
             ));
         }
 
@@ -104,24 +93,21 @@ class VardeCommitHooksTest {
     }
 
     @Test
-    void commitsJdbcClientJdbcTemplateJooqAndBoundTransactionAtomically() {
+    void commitsJdbcClientJdbcTemplateAndBoundTransactionAtomically() {
         varde.push(JDBC_CLIENT, "1", "a");
         varde.push(JDBC_TEMPLATE, "2", "b");
-        varde.push(JOOQ_HOOK, "3", "c");
         varde.push(BOUND_TX, "4", "d");
 
         tester.drain(JDBC_CLIENT.name());
         tester.drain(JDBC_TEMPLATE.name());
-        tester.drain(JOOQ_HOOK.name());
         tester.drain(BOUND_TX.name());
 
         VardeAssertions.assertThat(tester).task(JDBC_CLIENT.name(), "1").succeeded();
         VardeAssertions.assertThat(tester).task(JDBC_TEMPLATE.name(), "2").succeeded();
-        VardeAssertions.assertThat(tester).task(JOOQ_HOOK.name(), "3").succeeded();
         VardeAssertions.assertThat(tester).task(BOUND_TX.name(), "4").succeeded();
 
         List<String> rows = jdbc.queryForList("SELECT kind || '=' || val FROM commit_hook_log ORDER BY kind", String.class);
-        assertThat(rows).containsExactly("boundTx=d", "jdbcClient=a", "jdbcTemplate=b", "jooq=c");
+        assertThat(rows).containsExactly("boundTx=d", "jdbcClient=a", "jdbcTemplate=b");
     }
 
     @Test
@@ -136,21 +122,6 @@ class VardeCommitHooksTest {
 
         Integer count = jdbc.queryForObject("SELECT count(*) FROM commit_hook_log", Integer.class);
         assertThat(count).isZero();
-    }
-
-    @Test
-    void jooqUsingPreservesExistingConfigurationAndDoesNotCloseConnection() throws Exception {
-        DSLContext base = DSL.using(SQLDialect.POSTGRES);
-        try (Connection conn = dataSource.getConnection()) {
-            conn.setAutoCommit(false);
-            VardeJooqCommitHooks.using(base, dsl ->
-                dsl.execute("INSERT INTO commit_hook_log (kind, val) VALUES (?, ?)", "jooqUsing", "e")
-            ).onCommit(conn);
-            assertThat(conn.isClosed()).isFalse();
-            conn.commit();
-        }
-        List<String> rows = jdbc.queryForList("SELECT kind || '=' || val FROM commit_hook_log", String.class);
-        assertThat(rows).containsExactly("jooqUsing=e");
     }
 
     @Test

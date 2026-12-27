@@ -27,7 +27,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-class ReproAndForkUiTest {
+class ReproUiTest {
 
     record OrderPayload(String orderId, String email) {}
     record Customer(String name, boolean approved) {}
@@ -65,7 +65,7 @@ class ReproAndForkUiTest {
             .configure(flows));
 
     @Test
-    void servesReproExportsAndTimeTravelForkAndPatchEndpoints() throws Exception {
+    void servesReproExports() throws Exception {
         var pushed = ext.varde().push(TaskDraft.of(OrdersTopic.class, "ord-1",
                 new OrderPayload("ord-1", "secret@example.com"))
             .toBuilder().header("Authorization", "Bearer tok").build());
@@ -119,35 +119,6 @@ class ReproAndForkUiTest {
             assertThat(flowRepro.statusCode()).isEqualTo(200);
             ReproBundle parsedFlow = ReproBundle.fromJson(MAPPER.readTree(flowRepro.body()).get("bundleJson").asString());
             assertThat(parsedFlow.workflow().workflowName()).isEqualTo("checkout-repro");
-
-            // 5) Fork preview + Fork + Patch-Resume
-            String forkBody = """
-                {
-                  "newBusinessKey": "chk-1-forked",
-                  "stepOverrides": { "load": { "contentType": "json", "text": "{\\"name\\":\\"ord-1\\",\\"approved\\":true}" } },
-                  "reason": "approved by ops"
-                }
-                """;
-            HttpResponse<String> preview = http.send(HttpRequest.newBuilder(
-                    URI.create(base + "/api/flows/runs/" + run.id() + "/fork/preview"))
-                .header(VardeUi.CSRF_HEADER, "1")
-                .POST(HttpRequest.BodyPublishers.ofString(forkBody)).build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(preview.statusCode()).isEqualTo(200);
-            assertThat(MAPPER.readTree(preview.body()).get("valid").asBoolean()).isTrue();
-
-            HttpResponse<String> forked = http.send(HttpRequest.newBuilder(
-                    URI.create(base + "/api/flows/runs/" + run.id() + "/fork"))
-                .header(VardeUi.CSRF_HEADER, "1")
-                .POST(HttpRequest.BodyPublishers.ofString(forkBody)).build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(forked.statusCode()).isEqualTo(200);
-            assertThat(MAPPER.readTree(forked.body()).get("businessKey").asString()).isEqualTo("chk-1-forked");
-
-            HttpResponse<String> patched = http.send(HttpRequest.newBuilder(
-                    URI.create(base + "/api/flows/runs/" + run.id() + "/patch-resume"))
-                .header(VardeUi.CSRF_HEADER, "1")
-                .POST(HttpRequest.BodyPublishers.ofString(forkBody)).build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(patched.statusCode()).isEqualTo(200);
-            assertThat(wt.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("charged:ord-1"));
         }
     }
 }

@@ -386,11 +386,7 @@ final class FlowBranchTest {
             assertThat(workflows.admin().resetToStep(run.id(), "first/1/late")).isTrue();
             assertThat(status(workflows, run, "first")).isEqualTo(StepStatus.PENDING);
             run.signal(new Go("signal"));
-            RunOutcome<String> again = tester.runToEnd(run);
-            assertThat(again).isIn(new RunOutcome.Completed<>("late"), new RunOutcome.Completed<>("signal")); // both can end now
-
-            WorkflowAdmin.ForkResult copy = workflows.admin().forkFromStep(run.id(), WorkflowAdmin.ForkOptions.builder().rewindToStep("after").build());
-            assertThat(tester.runToEnd(workflows.run(Text.class, copy.runId()).orElseThrow())).isEqualTo(again);
+            assertThat(tester.runToEnd(run)).isIn(new RunOutcome.Completed<>("late"), new RunOutcome.Completed<>("signal")); // both can end now
         });
     }
 

@@ -100,28 +100,6 @@ export interface DeadLetterGroup {
   sampleError: string | null;
 }
 
-export interface PatchSample {
-  taskId: number;
-  contentType: string;
-  beforeJson: string | null;
-  afterJson: string | null;
-  error: string | null;
-}
-
-export interface PatchPreview {
-  inspected: number;
-  valid: number;
-  invalid: number;
-  skippedNonJson: number;
-  samples: PatchSample[];
-}
-
-export interface ReviveResult {
-  revived: number;
-  nextRunAt: string;
-  skippedTaskIds: number[];
-}
-
 export interface TaskSummary {
   id: number;
   topic: string;
@@ -391,46 +369,6 @@ export interface ReproExport {
   redactionProfile: string;
   redactedPaths: string[];
   bundleJson: string;
-}
-
-export interface FlowTimeTravelRequest {
-  inPlace?: boolean;
-  newBusinessKey?: string;
-  rewindToStep?: string;
-  stepOverrides?: Record<string, { contentType: string; text?: string }>;
-  includeOpenSignals?: boolean;
-  expectedRevision?: number;
-  compensationPolicy?: 'REJECT' | 'REEXECUTE_UNDONE';
-  reason?: string;
-}
-
-export interface FlowForkPreview {
-  sourceRunId: string;
-  sourceRevision: number;
-  workflowName: string;
-  sourceBusinessKey: string;
-  keptSteps: string[];
-  droppedSteps: string[];
-  patchedSteps: string[];
-  warnings: string[];
-  replayProblems: { kind: string; stepPath: string; message: string }[];
-  valid: boolean;
-}
-
-export interface FlowForkResult {
-  runId: string;
-  businessKey: string;
-  sourceRunId: string;
-  sourceRevision: number;
-  keptSteps: string[];
-  patchedSteps: string[];
-}
-
-export interface FlowPatchResult {
-  runId: string;
-  newRevision: number;
-  keptSteps: string[];
-  patchedSteps: string[];
 }
 
 export interface FeedSummary {

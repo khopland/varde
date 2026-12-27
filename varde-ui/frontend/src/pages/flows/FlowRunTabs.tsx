@@ -19,19 +19,13 @@ export function FlowRunTabs({
   setSelectedRunId,
   setSelectedTaskId,
   canMutate,
-  seesPayloads,
   onResetToStep,
-  onForked,
-  onPatched,
 }: {
   detail: FlowRunDetail;
   setSelectedRunId: (runId: string) => void;
   setSelectedTaskId: (taskId: number) => void;
   canMutate: boolean;
-  seesPayloads?: boolean;
   onResetToStep: (stepPath: string) => void;
-  onForked?: (newRunId: string) => void;
-  onPatched?: () => void;
 }) {
   const [branchFilter, setBranchFilter] = React.useState<string>('all');
   const [kindFilter, setKindFilter] = React.useState<string>('all');
@@ -67,15 +61,7 @@ export function FlowRunTabs({
   const stateEntries = Object.entries(detail.state);
 
   const inspector = (item: TimelineItem) => (
-    <FlowStepInspector
-      item={item}
-      detail={detail}
-      canMutate={canMutate}
-      seesPayloads={seesPayloads}
-      onResetToStep={onResetToStep}
-      onForked={onForked}
-      onPatched={onPatched}
-    />
+    <FlowStepInspector item={item} detail={detail} canMutate={canMutate} onResetToStep={onResetToStep} />
   );
 
   return (

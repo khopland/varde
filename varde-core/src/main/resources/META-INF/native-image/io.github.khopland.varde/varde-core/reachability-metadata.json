@@ -46,8 +46,6 @@
     {"type": "io.github.khopland.varde.VardeAdmin$IndexStats", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$DecodeCheck", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$DeadLetterGroup", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.VardeAdmin$PatchPreview", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.VardeAdmin$PatchSample", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.Diagnostic", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.Diagnostic$Severity", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.Diagnostic$Location", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

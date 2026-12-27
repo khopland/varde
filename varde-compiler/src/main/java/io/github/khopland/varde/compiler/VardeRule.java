@@ -29,8 +29,7 @@ public enum VardeRule {
     MISSING_NAME("missing-name", Severity.WARN),
     DUPLICATE_NAME("duplicate-name", Severity.ERROR),
     RAW_TYPE_REF("raw-type-ref", Severity.ERROR),
-    NON_SERIALIZABLE_PAYLOAD("non-serializable-payload", Severity.WARN),
-    SCHEMA_BREAKING_CHANGE("schema-breaking-change", Severity.ERROR);
+    NON_SERIALIZABLE_PAYLOAD("non-serializable-payload", Severity.WARN);
 
     /** Configured severity for a {@link VardeRule}. */
     public enum Severity {

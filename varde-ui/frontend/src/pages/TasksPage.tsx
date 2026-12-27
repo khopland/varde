@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, Layers, PauseCircle, PlayCircle, RotateCcw, Search, Trash2, Wrench, X, XCircle } from 'lucide-react';
+import { FastForward, GitBranch, Layers, PauseCircle, PlayCircle, RotateCcw, Search, Trash2, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, QUEUE_STATES, resolveBulkTarget } from '@/api/client';
 import type { BulkAction, TaskState } from '@/api/types';
@@ -23,7 +23,6 @@ import {
 } from '@/components/ui/dialog';
 import { StatusBadge } from '@/components/varde/StatusBadge';
 import { DecodeCheckPanel } from '@/components/varde/DecodeCheckPanel';
-import { BulkPatchDialog } from '@/components/varde/BulkPatchDialog';
 
 const STATES: Array<{ value: '' | TaskState; label: string }> = [
   { value: '', label: 'All' },
@@ -47,7 +46,6 @@ export function TasksPage() {
   const [identifier, setIdentifier] = React.useState(search.identifier ?? '');
   const [errorSignature, setErrorSignature] = React.useState('');
   const [reviveRate, setReviveRate] = React.useState('');
-  const [patchDialogOpen, setPatchDialogOpen] = React.useState(false);
   const [cursorStack, setCursorStack] = React.useState<number[]>([]);
   const limit = 50;
   const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined;
@@ -168,9 +166,7 @@ export function TasksPage() {
   });
 
   const canMutate = capabilities?.canMutate ?? false;
-  const seesPayloads = capabilities?.seesPayloads ?? false;
   const canBulkRetry = canMutate && Boolean(topic) && resolveBulkTarget('retry', state || undefined) != null;
-  const canBulkPatch = canBulkRetry && seesPayloads;
   const canBulkCancel = canMutate && Boolean(topic) && resolveBulkTarget('cancel', state || undefined) != null;
   const canBulkDelete = canMutate && Boolean(topic) && resolveBulkTarget('delete', state || undefined) != null;
   const canBulkSuspend = canMutate && Boolean(topic) && resolveBulkTarget('suspend', state || undefined) != null;
@@ -197,18 +193,6 @@ export function TasksPage() {
             <RotateCcw className="h-3.5 w-3.5" />
             Bulk retry
           </Button>
-          {seesPayloads && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!canBulkPatch}
-              title={!topic ? 'Select a topic first' : !canBulkPatch ? 'Bulk patch applies to dead-letter (Failed) tasks' : undefined}
-              onClick={() => setPatchDialogOpen(true)}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              Bulk patch
-            </Button>
-          )}
           <Button
             variant="outline"
             size="sm"
@@ -628,14 +612,6 @@ export function TasksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {topic && (
-        <BulkPatchDialog
-          open={patchDialogOpen}
-          onOpenChange={setPatchDialogOpen}
-          topic={topic}
-          errorSignature={errorSignature || undefined}
-        />
-      )}
     </div>
   );
 }

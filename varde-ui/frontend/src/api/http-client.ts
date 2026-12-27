@@ -12,26 +12,20 @@ import type {
   FeedPeekPage,
   FeedSummary,
   FlowAction,
-  FlowForkPreview,
-  FlowForkResult,
-  FlowPatchResult,
   FlowReplay,
   FlowRunDetail,
   FlowSignalDelivery,
   FlowSignalRequest,
   FlowSnapshot,
   FlowRunSummary,
-  FlowTimeTravelRequest,
   FlowWorkflowCounts,
   IndexStats,
   LogLine,
   NodeSummary,
   Overview,
-  PatchPreview,
   ConcurrencyEntry,
   RateLimitEntry,
   ReproExport,
-  ReviveResult,
   ScheduleSummary,
   SnapshotPoint,
   TaskDetail,
@@ -557,45 +551,6 @@ export const httpClient = {
   deadLetterGroups: async (topic: string, limit = 100): Promise<DeadLetterGroup[]> =>
     request<DeadLetterGroup[]>(`/api/topics/${encodeURIComponent(topic)}/dead-letters/groups${qs({ limit })}`),
 
-  previewDeadLetterPatch: async (
-    topic: string,
-    patchJson: string,
-    params?: { errorSignature?: string; limit?: number },
-  ): Promise<PatchPreview> =>
-    request<PatchPreview>(
-      `/api/topics/${encodeURIComponent(topic)}/dead-letters/patch-preview${qs({
-        errorSignature: params?.errorSignature,
-        limit: params?.limit ?? 200,
-      })}`,
-      'POST',
-      patchJson,
-    ),
-
-  reviveDeadLettersWithPatch: async (
-    topic: string,
-    patchJson: string,
-    params?: {
-      errorSignature?: string;
-      mode?: 'ABORT_BATCH' | 'SKIP_INVALID';
-      ratePerSecond?: number;
-      burst?: number;
-      startAt?: string;
-      limit?: number;
-    },
-  ): Promise<ReviveResult> =>
-    request<ReviveResult>(
-      `/api/topics/${encodeURIComponent(topic)}/dead-letters/revive-with-patch${qs({
-        errorSignature: params?.errorSignature,
-        mode: params?.mode ?? 'SKIP_INVALID',
-        ratePerSecond: params?.ratePerSecond,
-        burst: params?.burst,
-        startAt: params?.startAt,
-        limit: params?.limit ?? 200,
-      })}`,
-      'POST',
-      patchJson,
-    ),
-
   discardTask: async (id: number): Promise<{ affected: number }> => {
     const res = await request<{ discarded: number }>(`/api/dead-letters/${id}/discard`, 'POST');
     return { affected: res.discarded };
@@ -854,30 +809,6 @@ export const httpClient = {
 
   flowRepro: async (runId: string): Promise<ReproExport> => {
     return request<ReproExport>(`/api/flows/runs/${encodeURIComponent(runId)}/repro`);
-  },
-
-  flowForkPreview: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowForkPreview> => {
-    return request<FlowForkPreview>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/fork/preview`,
-      'POST',
-      JSON.stringify(body),
-    );
-  },
-
-  flowFork: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowForkResult> => {
-    return request<FlowForkResult>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/fork`,
-      'POST',
-      JSON.stringify(body),
-    );
-  },
-
-  flowPatchResume: async (runId: string, body: FlowTimeTravelRequest): Promise<FlowPatchResult> => {
-    return request<FlowPatchResult>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/patch-resume`,
-      'POST',
-      JSON.stringify(body),
-    );
   },
 
   flowAction: async (runId: string, action: FlowAction, reason?: string): Promise<{ updated: boolean }> => {

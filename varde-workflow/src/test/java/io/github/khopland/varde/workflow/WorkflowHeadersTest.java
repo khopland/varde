@@ -131,7 +131,7 @@ final class WorkflowHeadersTest {
     }
 
     @Test
-    void snapshotsBundlesAndForksKeepTheHeaders() {
+    void snapshotsAndBundlesKeepTheHeaders() {
         RunHandle<String> run = TopicScope.callWithHeader(HeaderKey.TENANT_ID, "acme", () -> runs.start(Child.class, "c", "x"));
         assertThat(runs.runToEnd(run)).isEqualTo(new RunOutcome.Completed<>("acme"));
 
@@ -140,11 +140,6 @@ final class WorkflowHeadersTest {
 
         ReproBundle bundle = ReproBundle.fromJson(workflows.admin().exportRepro(run.id()).orElseThrow().toJson());
         assertThat(java.util.Objects.requireNonNull(bundle.workflow()).headers()).isEqualTo(Map.of("tenant-id", "acme"));
-
-        workflows.admin().forkFromStep(run.id(), WorkflowAdmin.ForkOptions.builder().rewindToStep("direct").build());
-        seen.clear();
-        runs.driveAll();
-        assertThat(seen.get("child")).isEqualTo(Map.of("tenant-id", "acme"));
     }
 
     @Test

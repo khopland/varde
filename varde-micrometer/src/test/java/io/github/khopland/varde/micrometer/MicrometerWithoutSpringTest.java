@@ -1,5 +1,7 @@
 package io.github.khopland.varde.micrometer;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -9,7 +11,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
@@ -31,8 +32,9 @@ class MicrometerWithoutSpringTest {
         .observer(new MicrometerVardeObserver(registry))
         .handler(new MailHandler(release)));
 
-    @VardeName(TOPIC)
+    static final TopicRef<String> MAIL_HANDLER_TOPIC = TopicRef.of(TOPIC, String.class);
     static final class MailHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return MAIL_HANDLER_TOPIC; }
         private final CountDownLatch release;
 
         MailHandler(CountDownLatch release) {
@@ -57,8 +59,8 @@ class MicrometerWithoutSpringTest {
     void recordsTaskMetricsAndQueueGauges() {
         assertThat(getClass().getClassLoader().getResource("org/springframework/context/ApplicationContext.class")).isNull();
 
-        ext.varde().push(TaskDraft.of(MailHandler.class, "m1", "x"));
-        ext.tester().drain(MailHandler.class);
+        ext.varde().push(TaskDraft.of(MAIL_HANDLER_TOPIC, "m1", "x"));
+        ext.tester().drain(MAIL_HANDLER_TOPIC);
 
         assertThat(registry.get("varde.tasks.pushed").tag("topic", TOPIC).counter().count()).isEqualTo(1.0);
         assertThat(registry.get("varde.tasks.handled").tag("topic", TOPIC).tag("outcome", "succeeded").counter().count())
@@ -67,8 +69,8 @@ class MicrometerWithoutSpringTest {
 
         VardeQueueMetrics gauges = new VardeQueueMetrics(ext.varde(), Duration.ofSeconds(10));
         gauges.bindTo(registry);
-        ext.varde().push(TaskDraft.of(MailHandler.class, "held", "x"));
-        ext.varde().push(TaskDraft.of(MailHandler.class, "waiting", "x"));
+        ext.varde().push(TaskDraft.of(MAIL_HANDLER_TOPIC, "held", "x"));
+        ext.varde().push(TaskDraft.of(MAIL_HANDLER_TOPIC, "waiting", "x"));
         try {
             gauges.refreshNow();
             assertThat(registry.get(VardeQueueMetrics.TOPICS).gauge().value()).isGreaterThanOrEqualTo(1.0);
@@ -79,6 +81,6 @@ class MicrometerWithoutSpringTest {
         } finally {
             release.countDown();
         }
-        ext.tester().drain(MailHandler.class);
+        ext.tester().drain(MAIL_HANDLER_TOPIC);
     }
 }

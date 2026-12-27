@@ -7,6 +7,24 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** further core simplification:
+  - `varde-resilience` is renamed to `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), with its own
+    `varde.rate_limit_override` table and Liquibase changelog (`V005__varde_ratelimit.sql` / `.xml`). Live rate-limit
+    overrides move out of `varde.topic.rate_limit` and `VardeAdmin` into `RateLimitAdmin`, and `VardeResilienceMetrics` is
+    renamed to `VardeRateLimitMetrics` (`varde.rate_limit.deferred`, `varde.rate_limit.permits`).
+  - `Pipeline`, `PipelineHandler` and `PipelineRuntime` move out of `varde-core` into `varde-pipeline`
+    (`io.github.khopland.varde.pipeline`).
+  - `BatchContext`, `BatchContextRegistration` and `BatchSender` are renamed to `ClaimContext`,
+    `ClaimContextRegistration` and `ClaimSender` and moved to `io.github.khopland.varde.extension`
+    (`Varde.Builder.claimContext(...)`, `TopicExtension.claimContext(...)`).
+  - Headers and MDC propagation are unified onto `HeaderKey` (`HeaderKey.of(...)`, `Varde.Builder.propagateHeaders(...)`,
+    `varde.headers.propagate` / `varde.headers.mdc`). `VardeObserver.mdc(...)`, `MdcVardeObserver`, and `varde.mdc-headers`
+    are removed.
+  - **`TopicRef<T>` is now the single official topic API.** `TopicSpec`, `KeyTopicSpec`, `KeyHandler`, `KeyTopicHandler`,
+    `@VardeName`, `@VardeTask`, `TopicHandlers`, and `SpecResolver` are removed. Define topics as `TopicRef<T>` constants
+    (`TopicRef.of("name", Payload.class)` / `TopicRef.keyOnly("name")`) and register handlers either inline via
+    `Varde.Builder.topic(TopicRef, ...)` / `batchTopic(TopicRef, ...)` (or a `VardeConfigurer` bean in Spring) or as
+    `TopicHandler<T>` / `BatchTopicHandler<T>` beans implementing `TopicRef<T> topic()`.
 - **Breaking: Varde 0.4 cannot read the tables of 0.3** and refuses to start on them (`VRD-E105`). Let 0.3 finish its tasks, move
   the tables of feeds that you want to keep, then drop the schema or give 0.4 another schema name.
   [Upgrading](docs/configuration.md#upgrading) has the steps, also for Flyway and Liquibase. Each module now has one schema script,

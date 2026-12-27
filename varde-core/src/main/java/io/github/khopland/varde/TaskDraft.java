@@ -1,7 +1,5 @@
 package io.github.khopland.varde;
 
-import io.github.khopland.varde.extension.SpecResolver;
-
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -64,19 +62,6 @@ public record TaskDraft<T>(
             throw new IllegalArgumentException(conflict + " (topic '" + topicName + "', identifier '" + identifier + "')");
         }
         headers = headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
-    }
-
-    public static <T> TaskDraft<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
-        return builder(topic, identifier).payload(payload).build();
-    }
-
-    public static TaskDraft<Void> of(Class<? extends KeyTopicSpec> topic, String identifier) {
-        return builder(topic, identifier).build();
-    }
-
-    public static <T> Builder<T> builder(Class<? extends TopicSpec<T>> topic, String identifier) {
-        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
-        return new Builder<>(desc.name(), desc.payloadType(), identifier);
     }
 
     public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {

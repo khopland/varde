@@ -8,6 +8,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.RetryPolicy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -37,8 +38,15 @@ class ChaosTest {
         Decision run(Task<String> task) throws Exception;
     }
 
+    static final TopicRef<String> CHAOS = TopicRef.of("chaos", String.class);
+
     static final class ChaosTopic implements TopicHandler<String> {
         final AtomicReference<Code> code = new AtomicReference<>(_ -> Decision.success());
+
+        @Override
+        public TopicRef<String> topic() {
+            return CHAOS;
+        }
 
         @Override
         public void configure(TopicOptions.Builder options) {
@@ -92,10 +100,10 @@ class ChaosTest {
 
     private ChaosReport run(Chaos chaos) {
         return ext.tester().withChaos(chaos, () -> {
-            keys().forEach(key -> ext.varde().push(ChaosTopic.class, key, key));
-            ext.tester().drain(ChaosTopic.class);
+            keys().forEach(key -> ext.varde().push(CHAOS, key, key));
+            ext.tester().drain(CHAOS);
             ext.tester().assertNoDeadLetters();
-            keys().forEach(key -> ext.tester().assertSucceeded(ChaosTopic.class, key));
+            keys().forEach(key -> ext.tester().assertSucceeded(CHAOS, key));
             assertThat(payments()).isEqualTo(keys());
         });
     }
@@ -174,8 +182,8 @@ class ChaosTest {
         });
 
         ChaosReport report = ext.tester().withChaos(Chaos.seeded(5).nothing().jdbcErrors(0.5), () -> {
-            keys().forEach(key -> ext.varde().push(ChaosTopic.class, key, key));
-            ext.tester().drain(ChaosTopic.class);
+            keys().forEach(key -> ext.varde().push(CHAOS, key, key));
+            ext.tester().drain(CHAOS);
             ext.tester().assertNoDeadLetters();
             assertThat(payments()).hasSize(2 * TASKS).doesNotHaveDuplicates();
         });
@@ -245,7 +253,7 @@ class ChaosTest {
         assertThatThrownBy(() -> ext.tester().withChaos(Chaos.seeded(1), () -> {
             throw new TestAbortedException("not here");
         })).isInstanceOf(TestAbortedException.class);
-        assertThat(ext.tester().assertIdempotent(TaskDraft.of(ChaosTopic.class, "after", "x"), () -> {}).state()).isEqualTo("succeeded");
+        assertThat(ext.tester().assertIdempotent(TaskDraft.of(CHAOS, "after", "x"), () -> {}).state()).isEqualTo("succeeded");
     }
 
     @Test

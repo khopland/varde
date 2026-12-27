@@ -40,12 +40,20 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 </dependencies>
 ```
 
-Define a handler. Its class is the topic:
+Define a `TopicRef<T>` and a handler:
 
 ```java
+public final class Topics {
+    public static final TopicRef<OrderPlaced> ORDERS = TopicRef.of("orders", OrderPlaced.class);
+}
+
 @Component
-@VardeName("orders")
 public class OrdersHandler implements TopicHandler<OrderPlaced> {
+
+    @Override
+    public TopicRef<OrderPlaced> topic() {
+        return Topics.ORDERS;
+    }
 
     @Override
     public void configure(TopicOptions.Builder options) {
@@ -67,7 +75,7 @@ Push to it inside your own transaction:
 @Transactional
 public void placeOrder(OrderPlaced order) {
     jdbc.update("INSERT INTO orders (id, status) VALUES (?, 'PENDING')", order.orderId());
-    varde.push(OrdersHandler.class, order.orderId(), order);
+    varde.push(Topics.ORDERS, order.orderId(), order);
 }
 ```
 
@@ -78,12 +86,15 @@ Varde creates its tables in the `varde` schema on startup.
 ```java
 Varde varde = Varde.builder(dataSource)
     .codecs(new JacksonPayloadCodecs(jsonMapper))
-    .handler(new OrdersHandler())
+    .topic(Topics.ORDERS, task -> {
+        task.onCommit(conn -> markOrderFulfilled(conn, task.payload().orderId()));
+        return Decision.success();
+    })
     .build();
 varde.start();
 
-varde.push(OrdersHandler.class, "order-42", order);
-varde.on(connection).push(TaskDraft.of(OrdersHandler.class, "order-42", order)); // in your JDBC transaction
+varde.push(Topics.ORDERS, "order-42", order);
+varde.on(connection).push(TaskDraft.of(Topics.ORDERS, "order-42", order)); // in your JDBC transaction
 ```
 
 Varde runs on virtual threads, which don't keep a program alive, so `main` must not return while tasks should run.
@@ -125,7 +136,8 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-recurring` | Cron and fixed-rate schedules |
-| `varde-resilience` | Rate limits that all nodes share |
+| `varde-ratelimit` | Rate limits that all nodes share |
+| `varde-pipeline` | Step-by-step batch pipelines on top of `BatchHandler` |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
 

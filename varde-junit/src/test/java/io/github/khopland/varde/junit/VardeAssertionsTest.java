@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -15,7 +17,6 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -25,17 +26,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VardeAssertionsTest {
 
-    @VardeName("orders")
-    interface OrdersTopic extends TopicHandler<String> {}
+    static final TopicRef<String> ORDERS_TOPIC = TopicRef.of("orders", String.class);
+    interface OrdersTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return ORDERS_TOPIC; }
+    }
 
-    @VardeName("shipments")
-    interface ShipmentsTopic extends TopicHandler<String> {}
+    static final TopicRef<String> SHIPMENTS_TOPIC = TopicRef.of("shipments", String.class);
 
-    @VardeName("batch-items")
-    interface BatchItemsTopic extends TopicHandler<String> {}
+    static final TopicRef<String> BATCH_ITEMS_TOPIC = TopicRef.of("batch-items", String.class);
 
-    @VardeName("batch-done")
-    interface BatchDoneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> BATCH_DONE_TOPIC = TopicRef.of("batch-done", String.class);
 
     private final AtomicInteger failCount = new AtomicInteger();
     private final List<BatchSummary> summaries = new CopyOnWriteArrayList<>();
@@ -63,7 +63,7 @@ class VardeAssertionsTest {
                     if ("detail".equals(p)) {
                         return Decision.success("processed fast");
                     }
-                    task.push(TaskDraft.of(ShipmentsTopic.class, task.identifier(), "ship:" + p));
+                    task.push(TaskDraft.of(SHIPMENTS_TOPIC, task.identifier(), "ship:" + p));
                     return Decision.success();
                 }
 
@@ -72,11 +72,11 @@ class VardeAssertionsTest {
                     o.retryPolicy(RetryPolicy.exponential(Duration.ofMillis(10), Duration.ofMillis(100)).attempts(3));
                 }
             })
-            .handler((ShipmentsTopic) _ -> Decision.success())
-            .handler((BatchItemsTopic) task -> "fail".equals(task.payload())
+            .topic(SHIPMENTS_TOPIC, _ -> Decision.success())
+            .topic(BATCH_ITEMS_TOPIC, task -> "fail".equals(task.payload())
                 ? Decision.deadLetter(new IllegalStateException("bad item"))
                 : Decision.success())
-            .handler((BatchDoneTopic) task -> {
+            .topic(BATCH_DONE_TOPIC, task -> {
                 BatchSummary s = task.batchSummary();
                 if (s != null) {
                     summaries.add(s);
@@ -86,21 +86,21 @@ class VardeAssertionsTest {
 
     @Test
     void chainsAcrossTopicsTasksErrorsAndLineage() {
-        ext.varde().push(TaskDraft.builder(OrdersTopic.class, "ok")
+        ext.varde().push(TaskDraft.builder(ORDERS_TOPIC, "ok")
             .payload("item-1")
             .header("tenant", "acme")
             .build());
-        ext.varde().push(OrdersTopic.class, "skipped", "skip");
-        ext.varde().push(OrdersTopic.class, "held", "hold");
-        ext.varde().push(OrdersTopic.class, "broken", "boom");
-        ext.varde().push(OrdersTopic.class, "flaky-1", "flaky");
-        ext.varde().push(OrdersTopic.class, "detailed", "detail");
+        ext.varde().push(ORDERS_TOPIC, "skipped", "skip");
+        ext.varde().push(ORDERS_TOPIC, "held", "hold");
+        ext.varde().push(ORDERS_TOPIC, "broken", "boom");
+        ext.varde().push(ORDERS_TOPIC, "flaky-1", "flaky");
+        ext.varde().push(ORDERS_TOPIC, "detailed", "detail");
 
-        ext.tester().drain(OrdersTopic.class);
+        ext.tester().drain(ORDERS_TOPIC);
 
         assertThat(ext)
             .isHealthy()
-            .topic(OrdersTopic.class)
+            .topic(ORDERS_TOPIC)
                 .wasPushed(6)
                 .wasPushedWithIdentifiers("ok", "skipped", "held", "broken", "flaky-1", "detailed")
                 .hasDeadLetters(1)
@@ -113,7 +113,7 @@ class VardeAssertionsTest {
                     .withClaims(1)
                     .withHeader("tenant", "acme")
                     .withHeaders(Map.of("tenant", "acme"))
-                    .andPushed(ShipmentsTopic.class, "ok")
+                    .andPushed(SHIPMENTS_TOPIC, "ok")
                     .andTopic()
                 .task("skipped")
                     .filteredWithReason("not shippable")
@@ -132,56 +132,56 @@ class VardeAssertionsTest {
                     .succeeded()
                     .withFailures(2)
                     .withClaims(3)
-                    .andPushed(ShipmentsTopic.class)
+                    .andPushed(SHIPMENTS_TOPIC)
                     .andTopic()
                 .task("detailed")
                     .succeededWithDetail("processed fast")
                     .andTopic()
                 .hasNoTask("never-pushed")
             .and()
-            .topic(ShipmentsTopic.class)
+            .topic(SHIPMENTS_TOPIC)
                 .wasPushed(2)
                 .hasReady(2)
                 .hasNoDeadLetters()
                 .task("ok").isReady();
 
-        assertThat(ext).topic(ShipmentsTopic.class)
+        assertThat(ext).topic(SHIPMENTS_TOPIC)
             .pushedPayloads().containsExactly("ship:item-1", "ship:flaky");
 
-        ext.tester().drain(ShipmentsTopic.class);
+        ext.tester().drain(SHIPMENTS_TOPIC);
 
         assertThat(ext)
-            .task(OrdersTopic.class, "ok")
+            .task(ORDERS_TOPIC, "ok")
                 .lineage()
                     .hasSize(2)
                     .allSucceeded()
                     .hasNoDeadLetters()
-                    .containsTopics(OrdersTopic.class, ShipmentsTopic.class)
+                    .containsTopics(ORDERS_TOPIC, SHIPMENTS_TOPIC)
                     .andTask()
                 .and()
-            .topic(ShipmentsTopic.class)
+            .topic(SHIPMENTS_TOPIC)
                 .isEmpty()
                 .hasNoDeadLetters();
     }
 
     @Test
     void worksWithVardeAndTopicEntryPoints() {
-        Topic<String> orders = ext.varde().topic(OrdersTopic.class);
+        Topic<String> orders = ext.varde().topic(ORDERS_TOPIC);
         orders.push("o-1", "item");
-        ext.tester().drain(OrdersTopic.class);
-        ext.tester().drain(ShipmentsTopic.class);
+        ext.tester().drain(ORDERS_TOPIC);
+        ext.tester().drain(SHIPMENTS_TOPIC);
 
         assertThat(ext.varde())
             .isIdle()
             .hasNoDeadLetters()
-            .task(orders, "o-1").succeeded().andPushed(ShipmentsTopic.class, "o-1");
+            .task(orders, "o-1").succeeded().andPushed(SHIPMENTS_TOPIC, "o-1");
 
         assertThat(orders)
             .isEmpty()
             .isNotPaused()
             .task("o-1").succeeded();
 
-        VardeAdmin.TaskSummary summary = ext.tester().task(OrdersTopic.class, "o-1");
+        VardeAdmin.TaskSummary summary = ext.tester().task(ORDERS_TOPIC, "o-1");
         assertThat(summary)
             .succeeded()
             .withNoFailures()
@@ -190,21 +190,21 @@ class VardeAssertionsTest {
 
     @Test
     void supportsPauseAndDiscardAssertions() {
-        ext.varde().admin().topic(OrdersTopic.class).pause("maintenance", "alice");
-        assertThat(ext).topic(OrdersTopic.class)
+        ext.varde().admin().topic(ORDERS_TOPIC).pause("maintenance", "alice");
+        assertThat(ext).topic(ORDERS_TOPIC)
             .isPaused()
             .isPausedWithReason("maintenance");
-        ext.varde().admin().topic(OrdersTopic.class).resume();
-        assertThat(ext).topic(OrdersTopic.class).isNotPaused();
+        ext.varde().admin().topic(ORDERS_TOPIC).resume();
+        assertThat(ext).topic(ORDERS_TOPIC).isNotPaused();
 
-        ext.varde().push(OrdersTopic.class, "bad", "boom");
-        ext.tester().drain(OrdersTopic.class);
-        long taskId = ext.tester().task(OrdersTopic.class, "bad").taskId();
+        ext.varde().push(ORDERS_TOPIC, "bad", "boom");
+        ext.tester().drain(ORDERS_TOPIC);
+        long taskId = ext.tester().task(ORDERS_TOPIC, "bad").taskId();
         ext.varde().admin().tasks(taskId).discard("duplicate", "bob");
 
         assertThat(ext)
             .hasNoDeadLetters()
-            .task(OrdersTopic.class, "bad")
+            .task(ORDERS_TOPIC, "bad")
                 .discarded()
                 .discardedWithReason("duplicate");
     }
@@ -212,10 +212,10 @@ class VardeAssertionsTest {
     @Test
     void assertsOnBatchesAndBatchSummaries() {
         long batchId = ext.varde().batches().create("import")
-            .onComplete(BatchDoneTopic.class, "done", "done")
+            .onComplete(BATCH_DONE_TOPIC, "done", "done")
             .open();
-        ext.varde().push(TaskDraft.builder(BatchItemsTopic.class, "a").payload("ok").batch(batchId).build());
-        ext.varde().push(TaskDraft.builder(BatchItemsTopic.class, "b").payload("ok").batch(batchId).build());
+        ext.varde().push(TaskDraft.builder(BATCH_ITEMS_TOPIC, "a").payload("ok").batch(batchId).build());
+        ext.varde().push(TaskDraft.builder(BATCH_ITEMS_TOPIC, "b").payload("ok").batch(batchId).build());
 
         assertThat(ext).batch(batchId)
             .isOpen()
@@ -227,8 +227,8 @@ class VardeAssertionsTest {
 
         assertThat(ext).batch(batchId).isSealed();
 
-        ext.tester().drain(BatchItemsTopic.class);
-        ext.tester().drain(BatchDoneTopic.class);
+        ext.tester().drain(BATCH_ITEMS_TOPIC);
+        ext.tester().drain(BATCH_DONE_TOPIC);
 
         assertThat(ext).batch(batchId)
             .isCompleted()
@@ -247,10 +247,10 @@ class VardeAssertionsTest {
 
     @Test
     void failureMessagesIncludeRichStateDiagnostics() {
-        ext.varde().push(OrdersTopic.class, "broken", "boom");
-        ext.tester().drain(OrdersTopic.class);
+        ext.varde().push(ORDERS_TOPIC, "broken", "boom");
+        ext.tester().drain(ORDERS_TOPIC);
 
-        assertThatThrownBy(() -> assertThat(ext).task(OrdersTopic.class, "broken").succeeded())
+        assertThatThrownBy(() -> assertThat(ext).task(ORDERS_TOPIC, "broken").succeeded())
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("Expected task 'broken' on topic 'orders' to be <succeeded>")
             .hasMessageContaining("but was <dead_letter>")
@@ -262,7 +262,7 @@ class VardeAssertionsTest {
             .hasMessageContaining("Lineage (")
             .hasMessageContaining("Captured pushes (1):");
 
-        assertThatThrownBy(() -> assertThat(ext).topic(OrdersTopic.class).task("typo-id").succeeded())
+        assertThatThrownBy(() -> assertThat(ext).topic(ORDERS_TOPIC).task("typo-id").succeeded())
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("Expected task 'typo-id' to exist on topic 'orders'")
             .hasMessageContaining("--- Varde State Snapshot ---")
@@ -278,7 +278,7 @@ class VardeAssertionsTest {
 
     @Test
     void capturedPushAssertionOnPlainVardeGivesClearError() {
-        assertThatThrownBy(() -> assertThat(ext.varde()).topic(OrdersTopic.class).wasPushed(1))
+        assertThatThrownBy(() -> assertThat(ext.varde()).topic(ORDERS_TOPIC).wasPushed(1))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("requires a VardeTester");
     }

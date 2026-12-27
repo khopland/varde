@@ -1,12 +1,14 @@
 package io.github.khopland.varde.spring;
 
+
+
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.TopicRef;
 import java.util.List;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.generate.DefaultGenerationContext;
@@ -31,14 +33,22 @@ class HandlerHintsTest {
 
     record Mail(String to) {}
 
+    static final TopicRef<Order> ORDER_TOPIC = TopicRef.of("orders", Order.class);
+
     static class OrderHandler implements TopicHandler<Order> {
+        @Override
+        public TopicRef<Order> topic() {
+            return ORDER_TOPIC;
+        }
+
         @Override
         public Decision handle(Task<Order> task) {
             return Decision.success();
         }
     }
 
-    interface MailTopic extends TopicSpec<List<Mail>> {}
+    static final TopicRef<List<Mail>> MAIL_TOPIC = TopicRef.of("mail", new TypeRef<List<Mail>>() {});
+    static final TopicRef<Void> PING_TOPIC = TopicRef.keyOnly("ping");
 
     @Configuration
     static class Config {
@@ -49,12 +59,12 @@ class HandlerHintsTest {
 
         @Bean
         TopicHandler<List<Mail>> mails() {
-            return TopicHandler.forTopic(MailTopic.class, _ -> Decision.success());
+            return TopicHandler.of(MAIL_TOPIC, _ -> Decision.success());
         }
 
         @Bean
-        KeyTopicHandler nothingToRead() {
-            return _ -> Decision.success();
+        TopicHandler<Void> nothingToRead() {
+            return TopicHandler.of(PING_TOPIC, _ -> Decision.success());
         }
     }
 

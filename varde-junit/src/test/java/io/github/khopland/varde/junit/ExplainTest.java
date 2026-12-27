@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -9,11 +11,8 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -32,17 +31,13 @@ import static org.assertj.core.api.Assertions.tuple;
 /** {@code VardeAdmin.explain}: a reason for everything that can keep a task waiting. */
 class ExplainTest {
 
-    @VardeName("ex-fifo")
-    interface Fifo extends TopicHandler<String> {}
+    static final TopicRef<String> FIFO = TopicRef.of("ex-fifo", String.class);
 
-    @VardeName("ex-singular")
-    interface Singular extends TopicHandler<String> {}
+    static final TopicRef<String> SINGULAR = TopicRef.of("ex-singular", String.class);
 
-    @VardeName("ex-fair")
-    interface Fair extends TopicHandler<String> {}
+    static final TopicRef<String> FAIR = TopicRef.of("ex-fair", String.class);
 
-    @VardeName("ex-elsewhere")
-    interface Elsewhere extends TopicHandler<String> {}
+    static final TopicRef<String> ELSEWHERE = TopicRef.of("ex-elsewhere", String.class);
 
     private final CountDownLatch release = new CountDownLatch(1);
 
@@ -50,38 +45,13 @@ class ExplainTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(this::handlers);
 
     private void handlers(Varde.Builder builder) {
-        builder.handler(new Fifo() {
-            @Override
-            public void configure(TopicOptions.Builder o) {
-                o.concurrency(1).succeededRetentionDays(7);
-            }
-
-            @Override
-            public Decision handle(Task<String> task) throws Exception {
-                return ExplainTest.this.handle(task);
-            }
-        }).handler(new Singular() {
-            @Override
-            public void configure(TopicOptions.Builder o) {
-                o.succeededRetentionDays(7).ordering(Ordering.SINGULAR).laneBlocking(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED)
-                    .retryPolicy(RetryPolicy.exponential(Duration.ofMinutes(5), Duration.ofMinutes(5)).attempts(2));
-            }
-
-            @Override
-            public Decision handle(Task<String> task) throws Exception {
-                return ExplainTest.this.handle(task);
-            }
-        }).handler(new Fair() {
-            @Override
-            public void configure(TopicOptions.Builder o) {
-                o.succeededRetentionDays(7).ordering(Ordering.FAIR).maxConcurrencyPerKey(1);
-            }
-
-            @Override
-            public Decision handle(Task<String> task) throws Exception {
-                return ExplainTest.this.handle(task);
-            }
-        });
+        builder.topic(FIFO, o -> o.concurrency(1).succeededRetentionDays(7), this::handle)
+            .topic(SINGULAR, o -> o.succeededRetentionDays(7).ordering(Ordering.SINGULAR)
+                .laneBlocking(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED)
+                .retryPolicy(RetryPolicy.exponential(Duration.ofMinutes(5), Duration.ofMinutes(5)).attempts(2)),
+                this::handle)
+            .topic(FAIR, o -> o.succeededRetentionDays(7).ordering(Ordering.FAIR).maxConcurrencyPerKey(1),
+                this::handle);
     }
 
     private Decision handle(Task<String> task) throws InterruptedException {
@@ -112,54 +82,54 @@ class ExplainTest {
 
     @Test
     void namesWhatHoldsBackATaskOfAnyTopic() {
-        long first = ext.varde().push(Fifo.class, "a", "ok").taskId();
+        long first = ext.varde().push(FIFO, "a", "ok").taskId();
         assertThat(explain(first).topic()).isEqualTo("ex-fifo");
         assertThat(explain(first).reasons()).containsExactly(
             new Reason(Cause.NOTHING, "Nothing holds it back, so a node is about to take it", null, null));
 
-        long second = ext.varde().push(Fifo.class, "b", "ok").taskId();
+        long second = ext.varde().push(FIFO, "b", "ok").taskId();
         assertThat(explain(second).reasons()).containsExactly(
             new Reason(Cause.QUEUE, "There is 1 task of the topic ahead of it", first, null));
 
-        admin().topic(Fifo.class).pause("the ERP is down", "kari");
+        admin().topic(FIFO).pause("the ERP is down", "kari");
         assertThat(explain(second).reasons()).extracting(Reason::cause).containsExactly(Cause.TOPIC_PAUSED, Cause.QUEUE);
         assertThat(explain(second).reasons().getFirst().message()).isEqualTo("The topic is paused by kari: the ERP is down");
-        admin().topic(Fifo.class).resume();
+        admin().topic(FIFO).resume();
 
         admin().tasks(second).suspend("later");
         assertThat(explain(second).reasons()).extracting(Reason::message).containsExactly("It is suspended: later");
 
-        long delayed = ext.varde().push(TaskDraft.builder(Fifo.class, "c").payload("ok").delay(Duration.ofHours(1)).build()).taskId();
+        long delayed = ext.varde().push(TaskDraft.builder(FIFO, "c").payload("ok").delay(Duration.ofHours(1)).build()).taskId();
         Reason due = explain(delayed).reasons().getFirst();
         assertThat(due.cause()).isEqualTo(Cause.SCHEDULED);
         assertThat(due.at()).isAfter(Instant.now().plusSeconds(3_000));
 
-        ext.tester().drain(Fifo.class);
+        ext.tester().drain(FIFO);
         assertThat(explain(first).reasons()).extracting(Reason::cause).containsExactly(Cause.FINISHED);
         assertThat(admin().explain(-1)).isEmpty();
     }
 
     @Test
     void namesTheTaskThatHoldsTheKey() {
-        long retried = ext.varde().push(Singular.class, "k", "fail").taskId();
-        ext.tester().step(Singular.class);
+        long retried = ext.varde().push(SINGULAR, "k", "fail").taskId();
+        ext.tester().step(SINGULAR);
         assertThat(explain(retried).reasons()).extracting(Reason::cause).containsExactly(Cause.SCHEDULED);
         assertThat(explain(retried).reasons().getFirst().message()).startsWith("It has failed 1 time, and is tried again at ");
 
-        long next = ext.varde().push(Singular.class, "k", "ok").taskId();
+        long next = ext.varde().push(SINGULAR, "k", "ok").taskId();
         assertThat(explain(next).reasons()).extracting(Reason::cause, Reason::taskId)
             .containsExactly(tuple(Cause.KEY_RETRYING, retried));
 
         ext.advanceClock(Duration.ofMinutes(10));
-        ext.tester().step(Singular.class);
+        ext.tester().step(SINGULAR);
         assertThat(explain(retried).reasons().getFirst().message()).startsWith("It failed for good at ").endsWith("no luck");
         assertThat(explain(next).reasons()).extracting(Reason::cause, Reason::taskId)
             .containsExactly(tuple(Cause.KEY_DEAD_LETTER, retried));
 
-        long aside = ext.varde().push(Singular.class, "s", "aside").taskId();
-        ext.tester().step(Singular.class);
-        long behind = ext.varde().push(Singular.class, "s", "ok").taskId();
-        long last = ext.varde().push(Singular.class, "s", "ok").taskId();
+        long aside = ext.varde().push(SINGULAR, "s", "aside").taskId();
+        ext.tester().step(SINGULAR);
+        long behind = ext.varde().push(SINGULAR, "s", "ok").taskId();
+        long last = ext.varde().push(SINGULAR, "s", "ok").taskId();
         assertThat(explain(behind).reasons()).extracting(Reason::message)
             .containsExactly("Task " + aside + " of the same key is suspended, which blocks the key: ask Kari");
         assertThat(explain(last).reasons()).extracting(Reason::cause).containsExactly(Cause.KEY_SUSPENDED, Cause.KEY_QUEUE);
@@ -167,9 +137,9 @@ class ExplainTest {
 
     @Test
     void tellsWhereATaskRunsAndWhatWaitsForIt() {
-        long fifo = ext.varde().push(Fifo.class, "a", "wait").taskId();
-        long singular = ext.varde().push(Singular.class, "k", "wait").taskId();
-        long fair = ext.varde().push(Fair.class, "k", "wait").taskId();
+        long fifo = ext.varde().push(FIFO, "a", "wait").taskId();
+        long singular = ext.varde().push(SINGULAR, "k", "wait").taskId();
+        long fair = ext.varde().push(FAIR, "k", "wait").taskId();
         Varde.Builder builder = Varde.builder(ext.dataSource()).nodeName("worker").migrateSchema(false);
         handlers(builder);
         try (Varde worker = builder.build()) {
@@ -178,12 +148,12 @@ class ExplainTest {
                 await(() -> explain(task).reasons().getFirst().cause() == Cause.RUNNING);
                 assertThat(explain(task).reasons()).containsExactly(new Reason(Cause.RUNNING, "Node worker runs it, attempt 1", null, null));
             }
-            long nextFifo = worker.push(Fifo.class, "b", "ok").taskId();
+            long nextFifo = worker.push(FIFO, "b", "ok").taskId();
             assertThat(worker.admin().explain(nextFifo).orElseThrow().reasons()).containsExactly(new Reason(Cause.NODE_BUSY,
                 "This node runs as many tasks of the topic as its concurrency allows: 1", null, null));
-            assertThat(explain(worker.push(Singular.class, "k", "ok").taskId()).reasons())
+            assertThat(explain(worker.push(SINGULAR, "k", "ok").taskId()).reasons())
                 .containsExactly(new Reason(Cause.KEY_RUNNING, "Task " + singular + " of the same key runs on node worker", singular, null));
-            assertThat(explain(worker.push(Fair.class, "k", "ok").taskId()).reasons()).containsExactly(new Reason(Cause.KEY_LIMIT,
+            assertThat(explain(worker.push(FAIR, "k", "ok").taskId()).reasons()).containsExactly(new Reason(Cause.KEY_LIMIT,
                 "As many tasks of the same key run as maxConcurrencyPerKey allows: 1", null, null));
             release.countDown();
             await(() -> explain(nextFifo).reasons().getFirst().cause() == Cause.FINISHED);
@@ -197,8 +167,8 @@ class ExplainTest {
             long running;
             try (Varde node = Varde.builder(db.dataSource()).migrateSchema(false).nodeName("gone").build()) {
                 node.start();
-                waiting = node.push(Elsewhere.class, "a", "ok").taskId();
-                running = node.push(Elsewhere.class, "b", "ok").taskId();
+                waiting = node.push(ELSEWHERE, "a", "ok").taskId();
+                running = node.push(ELSEWHERE, "b", "ok").taskId();
             }
             try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement()) {
                 st.execute("UPDATE varde.run_queue SET claims = 1, node_id = (SELECT id FROM varde.node) WHERE task_id = " + running);
@@ -214,8 +184,8 @@ class ExplainTest {
                     assertThat(admin.admin().explain(waiting).orElseThrow().reasons()).extracting(Reason::cause)
                         .containsExactly(Cause.NO_HANDLER);
                 }
-                admin.admin().topic(Elsewhere.class).pause();
-                try (Varde other = Varde.builder(db.dataSource()).handler((Elsewhere) _ -> Decision.success()).build()) {
+                admin.admin().topic(ELSEWHERE).pause();
+                try (Varde other = Varde.builder(db.dataSource()).topic(ELSEWHERE, _ -> Decision.success()).build()) {
                     other.start();
                     assertThat(admin.admin().explain(waiting).orElseThrow().reasons()).extracting(Reason::cause)
                         .containsExactly(Cause.TOPIC_PAUSED, Cause.NOT_HANDLED_HERE);

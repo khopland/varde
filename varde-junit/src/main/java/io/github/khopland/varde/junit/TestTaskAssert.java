@@ -6,8 +6,7 @@ import java.util.Objects;
 
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskProgress;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.extension.SpecResolver;
+import io.github.khopland.varde.TopicRef;
 
 import org.assertj.core.api.AbstractAssert;
 import org.assertj.core.api.Assertions;
@@ -31,13 +30,13 @@ public final class TestTaskAssert<T> extends AbstractAssert<TestTaskAssert<T>, T
     }
 
     /** Asserts that a push with {@code identifier} was staged on {@code targetTopic}. */
-    public <C> TestTaskAssert<T> stagedPush(Class<? extends TopicSpec<C>> targetTopic, String identifier) {
-        return stagedPush(SpecResolver.topicName(Objects.requireNonNull(targetTopic, "targetTopic")), identifier);
+    public <C> TestTaskAssert<T> stagedPush(TopicRef<C> targetTopic, String identifier) {
+        return stagedPush(Objects.requireNonNull(targetTopic, "targetTopic").name(), identifier);
     }
 
     /** Asserts that a push with {@code identifier} and {@code expectedPayload} was staged on {@code targetTopic}. */
     public <C> TestTaskAssert<T> stagedPush(
-        Class<? extends TopicSpec<C>> targetTopic,
+        TopicRef<C> targetTopic,
         String identifier,
         @Nullable C expectedPayload
     ) {
@@ -48,7 +47,7 @@ public final class TestTaskAssert<T> extends AbstractAssert<TestTaskAssert<T>, T
             .anyMatch(d -> identifier.equals(d.identifier()) && Objects.equals(expectedPayload, d.payload()));
         if (!matched) {
             failWithMessage("Expected %s to stage a push to '%s' with identifier='%s' and payload=%s, but staged pushes were %s",
-                task(), SpecResolver.topicName(targetTopic), identifier, expectedPayload, describePushes(task().stagedPushes()));
+                task(), targetTopic.name(), identifier, expectedPayload, describePushes(task().stagedPushes()));
         }
         return this;
     }
@@ -67,7 +66,7 @@ public final class TestTaskAssert<T> extends AbstractAssert<TestTaskAssert<T>, T
     }
 
     /** Returns an AssertJ {@link ListAssert} over staged pushes targeting {@code targetTopic}. */
-    public <C> ListAssert<TaskDraft<C>> stagedPushes(Class<? extends TopicSpec<C>> targetTopic) {
+    public <C> ListAssert<TaskDraft<C>> stagedPushes(TopicRef<C> targetTopic) {
         return Assertions.assertThat(task().stagedPushes(targetTopic));
     }
 
@@ -87,8 +86,8 @@ public final class TestTaskAssert<T> extends AbstractAssert<TestTaskAssert<T>, T
     }
 
     /** Asserts that no downstream pushes were staged on {@code targetTopic}. */
-    public TestTaskAssert<T> stagedNoPushes(Class<? extends TopicSpec<?>> targetTopic) {
-        String topicName = SpecResolver.topicName(Objects.requireNonNull(targetTopic, "targetTopic"));
+    public TestTaskAssert<T> stagedNoPushes(TopicRef<?> targetTopic) {
+        String topicName = Objects.requireNonNull(targetTopic, "targetTopic").name();
         List<TaskDraft<?>> matching = task().stagedPushes(topicName);
         if (!matching.isEmpty()) {
             failWithMessage("Expected %s to stage no pushes to '%s', but staged %d: %s",

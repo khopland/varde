@@ -14,7 +14,6 @@ import io.github.khopland.varde.VardeHealth;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.actuate.endpoint.SecurityContext;
-import org.springframework.boot.actuate.endpoint.annotation.DeleteOperation;
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.actuate.endpoint.annotation.ReadOperation;
 import org.springframework.boot.actuate.endpoint.annotation.Selector;
@@ -65,7 +64,6 @@ public class VardeActuatorEndpoint {
         out.put("topics", admin.cluster().topics());
         out.put("nodes", admin.cluster().nodes());
         out.put("snapshots", snapshots);
-        out.put("rateLimits", admin.cluster().rateLimits());
         out.put("concurrencies", admin.cluster().concurrencies());
         for (ActuatorSection section : sections) {
             Object value = section.read();
@@ -92,7 +90,6 @@ public class VardeActuatorEndpoint {
         out.put("stats", topicAdmin.stats());
         out.put("deadLetters", topicAdmin.deadLetters(50));
         out.put("activeTasks", topicAdmin.activeTasks(50));
-        topicAdmin.rateLimit().ifPresent(limit -> out.put("rateLimit", limit));
         topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
         return out;
     }
@@ -126,13 +123,6 @@ public class VardeActuatorEndpoint {
                     "count", admin.count(effectiveScope, selector),
                     "preview", admin.preview(effectiveScope, selector));
             }
-            case "rate-limit" -> {
-                if (permits == null || per == null) {
-                    throw new IllegalArgumentException("permits and per are required for action 'rate-limit'");
-                }
-                int effectiveBurst = burst != null ? burst : permits;
-                yield Map.of("rateLimit", admin.topic(topic).setRateLimit(permits, per, effectiveBurst));
-            }
             case "concurrency" -> {
                 if (perNode == null) {
                     throw new IllegalArgumentException("perNode is required for concurrency");
@@ -141,13 +131,8 @@ public class VardeActuatorEndpoint {
             }
             case "clear-concurrency" -> Map.of("cleared", admin.topic(topic).clearConcurrency());
             default -> throw new IllegalArgumentException(
-                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, rate-limit, concurrency, clear-concurrency)");
+                "Unknown action '" + action + "' (expected: pause, resume, revive, discard, dry-run, concurrency, clear-concurrency)");
         };
-    }
-
-    @DeleteOperation
-    public Map<String, Boolean> clearRateLimit(@Selector String topic, SecurityContext security) {
-        return Map.of("cleared", caller(security).topic(topic).clearRateLimit());
     }
 
     private static QueueTotals sumTotals(List<VardeAdmin.TopicQueueSnapshot> snapshots) {

@@ -4,7 +4,7 @@ import java.time.Duration;
 import java.util.List;
 
 import io.github.khopland.varde.junit.TestTask;
-import io.github.khopland.varde.resilience.RateLimit;
+import io.github.khopland.varde.ratelimit.RateLimit;
 
 import io.micrometer.common.KeyValue;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -81,7 +81,7 @@ class ModuleObservabilityTest {
             .tag("schedule", "nightly").tag("topic", "reports").counter().count()).isEqualTo(1.0);
 
         RateLimit rl = RateLimit.builder(10, Duration.ofSeconds(1)).name("rl1").build();
-        new VardeResilienceMetrics(List.of(rl)).bindTo(registry);
-        assertThat(registry.get(VardeResilienceMetrics.RL_PERMITS).tag("limiter", "rl1").gauge().value()).isEqualTo(10.0);
+        new VardeRateLimitMetrics(List.of(rl)).bindTo(registry);
+        assertThat(registry.get(VardeRateLimitMetrics.RL_PERMITS).tag("limiter", "rl1").gauge().value()).isEqualTo(10.0);
     }
 }

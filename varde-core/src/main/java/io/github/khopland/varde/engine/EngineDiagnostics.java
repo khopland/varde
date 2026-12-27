@@ -119,8 +119,8 @@ final class EngineDiagnostics {
             .location(Diagnostic.Location.Kind.SOURCE, "topic: " + topic)
             .comparison("first registration", "registered by", firstBy, "second registration", secondBy)
             .note("With Spring Boot, handler beans are discovered and registered automatically.")
-            .fix("Remove one of the duplicate registrations, or assign a distinct name with @VardeName",
-                "@VardeName(\"" + topic + "-v2\")", "java")
+            .fix("Remove one of the duplicate registrations, or assign a distinct topic name in TopicRef",
+                "TopicRef.of(\"" + topic + "-v2\", MyPayload.class)", "java")
             .doc("docs/tasks.md#handlers")
             .build();
     }
@@ -276,12 +276,12 @@ final class EngineDiagnostics {
                 String.join(", ", localTopics.stream().sorted().toList()));
             String closest = closestMatch(topic, localTopics);
             if (closest != null) {
-                b.note("This node handles \"" + closest + "\" — if the handler was renamed, annotate it with @VardeName(\"" + topic + "\").");
+                b.note("This node handles \"" + closest + "\" — if the topic was renamed, keep \"" + topic + "\" in its TopicRef.");
             }
         }
         return b
-            .fix("Start a node that handles \"" + topic + "\", or annotate a renamed handler with @VardeName",
-                "@VardeName(\"" + topic + "\")", "java")
+            .fix("Start a node that handles \"" + topic + "\", or register a handler for TopicRef.of(\"" + topic + "\", ...)",
+                "TopicRef.of(\"" + topic + "\", MyPayload.class)", "java")
             .doc("docs/operations.md#something-is-wrong")
             .build();
     }

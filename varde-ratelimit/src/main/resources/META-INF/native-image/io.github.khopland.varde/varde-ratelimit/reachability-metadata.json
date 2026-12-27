@@ -1,0 +1,9 @@
+{
+  "reflection": [
+    {"type": "io.github.khopland.varde.ratelimit.RateLimitSchemaScripts", "methods": [{"name": "<init>", "parameterTypes": []}]},
+    {"type": "io.github.khopland.varde.ratelimit.RateLimitOverride", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true}
+  ],
+  "resources": [
+    {"glob": "io/github/khopland/varde/ratelimit/sql/**"}
+  ]
+}

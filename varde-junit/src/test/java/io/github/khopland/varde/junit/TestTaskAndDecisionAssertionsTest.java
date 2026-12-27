@@ -1,13 +1,13 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 
@@ -16,26 +16,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestTaskAndDecisionAssertionsTest {
 
-    @VardeName("source")
-    interface SourceTopic extends TopicSpec<String> {}
+    static final TopicRef<String> SOURCE_TOPIC = TopicRef.of("source", String.class);
 
-    @VardeName("downstream")
-    interface DownstreamTopic extends TopicSpec<String> {}
+    static final TopicRef<String> DOWNSTREAM_TOPIC = TopicRef.of("downstream", String.class);
 
     @Test
     void assertsOnTestTaskInteractions() {
         Instant t0 = Instant.parse("2026-01-01T12:00:00Z");
-        TestTask<String> task = TestTask.of(SourceTopic.class, "id-1", "hello")
+        TestTask<String> task = TestTask.of(SOURCE_TOPIC, "id-1", "hello")
             .withClock(InstantSource.fixed(t0))
             .withDeadline(t0.plusSeconds(30));
 
         assertThat(task)
             .stagedNoPushes()
-            .stagedNoPushes(DownstreamTopic.class)
+            .stagedNoPushes(DOWNSTREAM_TOPIC)
             .registeredNoCommitHooks()
             .hasNoSavedCursor();
 
-        task.push(TaskDraft.of(DownstreamTopic.class, "child-1", "world"));
+        task.push(TaskDraft.of(DOWNSTREAM_TOPIC, "child-1", "world"));
         task.onCommit(_ -> {});
         task.saveCursor("page-2");
         task.reportProgress(50, "halfway");
@@ -43,8 +41,8 @@ class TestTaskAndDecisionAssertionsTest {
         task.extendDeadline(Duration.ofMinutes(5));
 
         assertThat(task)
-            .stagedPush(DownstreamTopic.class, "child-1")
-            .stagedPush(DownstreamTopic.class, "child-1", "world")
+            .stagedPush(DOWNSTREAM_TOPIC, "child-1")
+            .stagedPush(DOWNSTREAM_TOPIC, "child-1", "world")
             .stagedPush("downstream", "child-1")
             .registeredCommitHooks(1)
             .savedCursor("page-2")
@@ -53,9 +51,9 @@ class TestTaskAndDecisionAssertionsTest {
             .recordedOutcomeStep("validate")
             .deadlineAfter(t0.plus(Duration.ofMinutes(4)));
 
-        assertThat(task).stagedPushes(DownstreamTopic.class).hasSize(1);
+        assertThat(task).stagedPushes(DOWNSTREAM_TOPIC).hasSize(1);
 
-        assertThatThrownBy(() -> assertThat(task).stagedPush(DownstreamTopic.class, "missing", "x"))
+        assertThatThrownBy(() -> assertThat(task).stagedPush(DOWNSTREAM_TOPIC, "missing", "x"))
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("downstream/child-1(world)");
     }

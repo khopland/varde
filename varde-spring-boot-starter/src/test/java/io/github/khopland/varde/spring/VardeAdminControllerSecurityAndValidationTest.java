@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
 import javax.sql.DataSource;
@@ -12,7 +14,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.junit.jupiter.api.Test;
@@ -33,8 +34,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class VardeAdminControllerSecurityAndValidationTest {
 
-    @VardeName("sec.alpha")
+    static final TopicRef<String> ALPHA_HANDLER_TOPIC = TopicRef.of("sec.alpha", String.class);
     static final class AlphaHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return ALPHA_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.retryPolicy(RetryPolicy.none());
@@ -46,8 +48,9 @@ class VardeAdminControllerSecurityAndValidationTest {
         }
     }
 
-    @VardeName("sec.beta")
+    static final TopicRef<String> BETA_HANDLER_TOPIC = TopicRef.of("sec.beta", String.class);
     static final class BetaHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BETA_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.retryPolicy(RetryPolicy.none());
@@ -79,8 +82,8 @@ class VardeAdminControllerSecurityAndValidationTest {
                     MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
 
                     // 1. suspend & suspended/resume
-                    long alphaReady = varde.push(TaskDraft.of(AlphaHandler.class, "a-ready", "p")).taskId();
-                    long betaReady = varde.push(TaskDraft.of(BetaHandler.class, "b-ready", "p")).taskId();
+                    long alphaReady = varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "a-ready", "p")).taskId();
+                    long betaReady = varde.push(TaskDraft.of(BETA_HANDLER_TOPIC, "b-ready", "p")).taskId();
 
                     // Calling /topics/sec.alpha/suspend with beta's taskId must affect 0 tasks
                     mvc.perform(post("/varde/admin/topics/sec.alpha/suspend")
@@ -111,9 +114,9 @@ class VardeAdminControllerSecurityAndValidationTest {
                     assertThat(admin.topic("sec.beta").stats().suspended()).isEqualTo(1L);
 
                     // 3. run-now
-                    long alphaSched = varde.push(TaskDraft.builder(AlphaHandler.class, "a-sched")
+                    long alphaSched = varde.push(TaskDraft.builder(ALPHA_HANDLER_TOPIC, "a-sched")
                         .payload("p").delay(Duration.ofHours(1)).build()).taskId();
-                    long betaSched = varde.push(TaskDraft.builder(BetaHandler.class, "b-sched")
+                    long betaSched = varde.push(TaskDraft.builder(BETA_HANDLER_TOPIC, "b-sched")
                         .payload("p").delay(Duration.ofHours(1)).build()).taskId();
                     mvc.perform(post("/varde/admin/topics/sec.alpha/run-now")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -143,9 +146,9 @@ class VardeAdminControllerSecurityAndValidationTest {
                     VardeAdmin admin = varde.admin();
                     MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
 
-                    long alphaDl1 = varde.push(TaskDraft.of(AlphaHandler.class, "a-dl-1", "p")).taskId();
-                    long betaDl1 = varde.push(TaskDraft.of(BetaHandler.class, "b-dl-1", "p")).taskId();
-                    long betaDl2 = varde.push(TaskDraft.of(BetaHandler.class, "b-dl-2", "p")).taskId();
+                    long alphaDl1 = varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "a-dl-1", "p")).taskId();
+                    long betaDl1 = varde.push(TaskDraft.of(BETA_HANDLER_TOPIC, "b-dl-1", "p")).taskId();
+                    long betaDl2 = varde.push(TaskDraft.of(BETA_HANDLER_TOPIC, "b-dl-2", "p")).taskId();
 
                     // Wait for all 3 to dead-letter
                     Instant deadline = Instant.now().plusSeconds(10);
@@ -270,13 +273,13 @@ class VardeAdminControllerSecurityAndValidationTest {
     }
 
     private static long pushDelayed(Varde varde, String identifier) {
-        return varde.push(TaskDraft.builder(AlphaHandler.class, identifier).payload("p").delay(Duration.ofHours(1)).build()).taskId();
+        return varde.push(TaskDraft.builder(ALPHA_HANDLER_TOPIC, identifier).payload("p").delay(Duration.ofHours(1)).build()).taskId();
     }
 
     private static VardeAdmin.TopicStats pushOneReadyOneDelayedOneSuspended(Varde varde) {
-        varde.push(TaskDraft.of(AlphaHandler.class, "ready", "p"));
+        varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "ready", "p"));
         pushDelayed(varde, "delayed");
-        varde.admin().tasks(varde.push(TaskDraft.of(AlphaHandler.class, "suspended", "p")).taskId()).suspend("wait");
+        varde.admin().tasks(varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "suspended", "p")).taskId()).suspend("wait");
         return varde.admin().topic("sec.alpha").stats();
     }
 

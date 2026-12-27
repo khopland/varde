@@ -6,15 +6,13 @@ import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Objects;
 
-import io.github.khopland.varde.KeyTopicSpec;
-import io.github.khopland.varde.extension.SpecResolver;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * Definition of a recurring task schedule (cron or fixed-rate) targeting a {@link TopicSpec}.
+ * Definition of a recurring task schedule (cron or fixed-rate) targeting a {@link TopicRef}.
  *
  * @param <T> payload type
  */
@@ -58,19 +56,19 @@ public record RecurringSchedule<T>(
 
     public static <T> RecurringSchedule<T> fixedRate(
         String name,
-        Class<? extends TopicSpec<T>> topic,
+        TopicRef<T> topic,
         String identifier,
         @Nullable T payload,
         Duration interval
     ) {
-        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        Objects.requireNonNull(topic, "topic");
         return new RecurringSchedule<>(
-            name, desc.name(), desc.payloadType(), identifier, payload, Map.of(), null, interval, ZoneOffset.UTC);
+            name, topic.name(), topic.payloadType(), identifier, payload, Map.of(), null, interval, ZoneOffset.UTC);
     }
 
     public static RecurringSchedule<Void> fixedRate(
         String name,
-        Class<? extends KeyTopicSpec> topic,
+        TopicRef<Void> topic,
         String identifier,
         Duration interval
     ) {
@@ -79,21 +77,21 @@ public record RecurringSchedule<T>(
 
     public static <T> RecurringSchedule<T> cron(
         String name,
-        Class<? extends TopicSpec<T>> topic,
+        TopicRef<T> topic,
         String identifier,
         @Nullable T payload,
         String cronExpression,
         ZoneId zone
     ) {
-        SpecResolver.TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
+        Objects.requireNonNull(topic, "topic");
         return new RecurringSchedule<>(
-            name, desc.name(), desc.payloadType(), identifier, payload, Map.of(),
+            name, topic.name(), topic.payloadType(), identifier, payload, Map.of(),
             CronExpression.parse(cronExpression), null, zone);
     }
 
     public static RecurringSchedule<Void> cron(
         String name,
-        Class<? extends KeyTopicSpec> topic,
+        TopicRef<Void> topic,
         String identifier,
         String cronExpression,
         ZoneId zone

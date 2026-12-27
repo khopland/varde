@@ -7,9 +7,8 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.extension.SpecResolver;
 
 import org.assertj.core.api.AbstractAssert;
 import org.assertj.core.api.Assertions;
@@ -256,13 +255,13 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     // ---- lineage & downstream pushes ----
 
     /** Asserts that this task directly pushed at least one child task to {@code downstreamTopic}. */
-    public TaskAssert andPushed(Class<? extends TopicSpec<?>> downstreamTopic) {
-        return andPushed(SpecResolver.topicName(Objects.requireNonNull(downstreamTopic, "downstreamTopic")));
+    public TaskAssert andPushed(TopicRef<?> downstreamTopic) {
+        return andPushed(Objects.requireNonNull(downstreamTopic, "downstreamTopic").name());
     }
 
     /** Asserts that this task directly pushed child tasks to {@code downstreamTopic} with the exact identifiers (in id order). */
-    public TaskAssert andPushed(Class<? extends TopicSpec<?>> downstreamTopic, String... childIdentifiers) {
-        return andPushed(SpecResolver.topicName(Objects.requireNonNull(downstreamTopic, "downstreamTopic")), childIdentifiers);
+    public TaskAssert andPushed(TopicRef<?> downstreamTopic, String... childIdentifiers) {
+        return andPushed(Objects.requireNonNull(downstreamTopic, "downstreamTopic").name(), childIdentifiers);
     }
 
     /** Asserts that this task directly pushed at least one child task to {@code downstreamTopic}. */

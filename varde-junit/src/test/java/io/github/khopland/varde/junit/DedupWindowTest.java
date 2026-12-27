@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,9 +21,7 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.Test;
@@ -35,32 +35,31 @@ class DedupWindowTest {
 
     private static final Duration WINDOW = Duration.ofMinutes(10);
 
-    @VardeName("dw-worked")
-    interface WorkedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> WORKED_TOPIC = TopicRef.of("dw-worked", String.class);
 
-    @VardeName("dw-forgotten")
+    static final TopicRef<String> FORGOTTEN_TOPIC = TopicRef.of("dw-forgotten", String.class);
     interface ForgottenTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return FORGOTTEN_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.succeededRetentionDays(0);
         }
     }
 
-    @VardeName("dw-retired")
-    interface RetiredTopic extends TopicSpec<String> {}
+    static final TopicRef<String> RETIRED_TOPIC = TopicRef.of("dw-retired", String.class);
 
     private final AtomicInteger runs = new AtomicInteger();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
-        .handler((WorkedTopic) _ -> {
+        .topic(WORKED_TOPIC, _ -> {
             runs.incrementAndGet();
             return Decision.success();
         })
         .handler((ForgottenTopic) _ -> Decision.success()));
 
     private static TaskDraft<String> windowed(String identifier, String key) {
-        return TaskDraft.builder(WorkedTopic.class, identifier).payload(identifier).dedupKey(key, WINDOW).build();
+        return TaskDraft.builder(WORKED_TOPIC, identifier).payload(identifier).dedupKey(key, WINDOW).build();
     }
 
     @Test
@@ -73,7 +72,7 @@ class DedupWindowTest {
         assertThat(whileQueued.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
         assertThat(whileQueued.taskId()).isEqualTo(first.taskId());
 
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
         assertThat(runs).hasValue(1);
 
         PushResult afterSuccess = varde.push(windowed("c", "report-1"));
@@ -82,7 +81,7 @@ class DedupWindowTest {
 
         // Another key has its own window
         assertThat(varde.push(windowed("d", "report-2")).status()).isEqualTo(PushResult.Status.ENQUEUED);
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
         assertThat(runs).hasValue(2);
     }
 
@@ -90,7 +89,7 @@ class DedupWindowTest {
     void acceptsTheKeyAgainOnceTheWindowHasEnded() {
         Varde varde = ext.varde();
         long first = varde.push(windowed("a", "k")).taskId();
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
 
         ext.tester().advanceClock(WINDOW.minusSeconds(1));
         assertThat(varde.push(windowed("b", "k")).status()).isEqualTo(PushResult.Status.DEDUPLICATED);
@@ -114,7 +113,7 @@ class DedupWindowTest {
         assertThat(again.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
         assertThat(again.taskId()).isEqualTo(first);
 
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
         assertThat(varde.push(windowed("c", "k")).status()).isEqualTo(PushResult.Status.ENQUEUED);
     }
 
@@ -122,13 +121,13 @@ class DedupWindowTest {
     void pushAllDeduplicatesWithinTheBatchAndAgainstEarlierWindows() {
         Varde varde = ext.varde();
         long earlier = varde.push(windowed("a", "k1")).taskId();
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
 
         List<PushResult> results = varde.pushAll(List.of(
             windowed("b", "k1"),
             windowed("c", "k2"),
             windowed("d", "k2"),
-            TaskDraft.of(WorkedTopic.class, "plain", "plain")));
+            TaskDraft.of(WORKED_TOPIC, "plain", "plain")));
         assertThat(results).extracting(PushResult::status).containsExactly(
             PushResult.Status.DEDUPLICATED, PushResult.Status.ENQUEUED,
             PushResult.Status.DEDUPLICATED, PushResult.Status.ENQUEUED);
@@ -159,11 +158,11 @@ class DedupWindowTest {
     @Test
     void plainDedupKeysEndWithTheirTask() {
         Varde varde = ext.varde();
-        varde.push(TaskDraft.builder(WorkedTopic.class, "a").payload("a").dedupKey("k").build());
-        assertThat(varde.push(TaskDraft.builder(WorkedTopic.class, "b").payload("b").dedupKey("k").build()).status())
+        varde.push(TaskDraft.builder(WORKED_TOPIC, "a").payload("a").dedupKey("k").build());
+        assertThat(varde.push(TaskDraft.builder(WORKED_TOPIC, "b").payload("b").dedupKey("k").build()).status())
             .isEqualTo(PushResult.Status.DEDUPLICATED);
-        ext.tester().drain(WorkedTopic.class);
-        assertThat(varde.push(TaskDraft.builder(WorkedTopic.class, "c").payload("c").dedupKey("k").build()).status())
+        ext.tester().drain(WORKED_TOPIC);
+        assertThat(varde.push(TaskDraft.builder(WORKED_TOPIC, "c").payload("c").dedupKey("k").build()).status())
             .isEqualTo(PushResult.Status.ENQUEUED);
         assertThat(windowRows()).isZero();
 
@@ -175,10 +174,10 @@ class DedupWindowTest {
     @Test
     void housekeepingPrunesEndedWindows() {
         Varde varde = ext.varde();
-        varde.push(TaskDraft.builder(ForgottenTopic.class, "a").payload("a").dedupKey("k1", WINDOW).build());
-        varde.push(TaskDraft.builder(ForgottenTopic.class, "b").payload("b").dedupKey("k2", WINDOW.multipliedBy(3)).build());
-        ext.tester().drain(ForgottenTopic.class);
-        assertThat(varde.push(TaskDraft.builder(ForgottenTopic.class, "c").payload("c").dedupKey("k1", WINDOW).build()).status())
+        varde.push(TaskDraft.builder(FORGOTTEN_TOPIC, "a").payload("a").dedupKey("k1", WINDOW).build());
+        varde.push(TaskDraft.builder(FORGOTTEN_TOPIC, "b").payload("b").dedupKey("k2", WINDOW.multipliedBy(3)).build());
+        ext.tester().drain(FORGOTTEN_TOPIC);
+        assertThat(varde.push(TaskDraft.builder(FORGOTTEN_TOPIC, "c").payload("c").dedupKey("k1", WINDOW).build()).status())
             .isEqualTo(PushResult.Status.DEDUPLICATED);
         VardeEngine engine = (VardeEngine) varde;
 
@@ -194,20 +193,20 @@ class DedupWindowTest {
 
     @Test
     void deletingATopicDeletesItsWindows() {
-        ext.varde().push(TaskDraft.builder(RetiredTopic.class, "a").payload("a").dedupKey("k", WINDOW).build());
-        assertThat(ext.varde().cancelPending(RetiredTopic.class, "a")).isEqualTo(1);
+        ext.varde().push(TaskDraft.builder(RETIRED_TOPIC, "a").payload("a").dedupKey("k", WINDOW).build());
+        assertThat(ext.varde().cancelPending(RETIRED_TOPIC, "a")).isEqualTo(1);
         assertThat(windowRows()).isEqualTo(1);
-        assertThat(ext.varde().admin().topic(RetiredTopic.class).delete()).isPresent();
+        assertThat(ext.varde().admin().topic(RETIRED_TOPIC).delete()).isPresent();
         assertThat(windowRows()).isZero();
     }
 
     @Test
     void rejectsBlankKeysAndNonPositiveWindows() {
-        TaskDraft.Builder<String> b = TaskDraft.builder(WorkedTopic.class, "a");
+        TaskDraft.Builder<String> b = TaskDraft.builder(WORKED_TOPIC, "a");
         assertThatThrownBy(() -> b.dedupKey(" ", WINDOW)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> b.dedupKey("k", Duration.ZERO)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> b.dedupKey("k", Duration.ofSeconds(-1))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> TaskDraft.builder(WorkedTopic.class, "a").dedupKey("k", WINDOW).coalesce().build())
+        assertThatThrownBy(() -> TaskDraft.builder(WORKED_TOPIC, "a").dedupKey("k", WINDOW).coalesce().build())
             .isInstanceOf(IllegalArgumentException.class);
 
         TaskDraft<String> cleared = b.dedupKey("k", WINDOW).dedupKey("k").build();
@@ -219,17 +218,17 @@ class DedupWindowTest {
     void pushAllPreservesOrderAcrossPlainAndWindowedDedupForSameKey() {
         Varde varde = ext.varde();
         List<PushResult> results = varde.pushAll(List.of(
-            TaskDraft.builder(WorkedTopic.class, "id1").payload("a").dedupKey("k1").build(),
-            TaskDraft.builder(WorkedTopic.class, "id2").payload("b").dedupKey("k2", WINDOW).build(),
-            TaskDraft.builder(WorkedTopic.class, "id3").payload("c").dedupKey("k1", WINDOW).build(),
-            TaskDraft.builder(WorkedTopic.class, "id4").payload("d").dedupKey("k2").build()
+            TaskDraft.builder(WORKED_TOPIC, "id1").payload("a").dedupKey("k1").build(),
+            TaskDraft.builder(WORKED_TOPIC, "id2").payload("b").dedupKey("k2", WINDOW).build(),
+            TaskDraft.builder(WORKED_TOPIC, "id3").payload("c").dedupKey("k1", WINDOW).build(),
+            TaskDraft.builder(WORKED_TOPIC, "id4").payload("d").dedupKey("k2").build()
         ));
         assertThat(results.get(0).status()).isEqualTo(PushResult.Status.ENQUEUED);
         assertThat(results.get(1).status()).isEqualTo(PushResult.Status.ENQUEUED);
         assertThat(results.get(2)).isEqualTo(new PushResult(results.get(0).taskId(), PushResult.Status.DEDUPLICATED));
         assertThat(results.get(3)).isEqualTo(new PushResult(results.get(1).taskId(), PushResult.Status.DEDUPLICATED));
 
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
         // k2's window was claimed by id2, so another windowed push for k2 is deduplicated against id2
         PushResult after = varde.push(windowed("id5", "k2"));
         assertThat(after).isEqualTo(new PushResult(results.get(1).taskId(), PushResult.Status.DEDUPLICATED));
@@ -240,7 +239,7 @@ class DedupWindowTest {
         Varde varde = ext.varde();
         PushResult first = varde.push(windowed("initial", "race-expired"));
         assertThat(first.status()).isEqualTo(PushResult.Status.ENQUEUED);
-        ext.tester().drain(WorkedTopic.class);
+        ext.tester().drain(WORKED_TOPIC);
         ext.tester().advanceClock(WINDOW);
 
         int threads = 8;
@@ -282,7 +281,7 @@ class DedupWindowTest {
                 CyclicBarrier start = new CyclicBarrier(2);
                 Future<PushResult> plainFuture = pool.submit(() -> {
                     start.await(10, TimeUnit.SECONDS);
-                    return varde.push(TaskDraft.builder(WorkedTopic.class, "plain-" + key)
+                    return varde.push(TaskDraft.builder(WORKED_TOPIC, "plain-" + key)
                         .payload("p").dedupKey(key).build());
                 });
                 Future<PushResult> winFuture = pool.submit(() -> {
@@ -294,13 +293,13 @@ class DedupWindowTest {
                 assertThat(List.of(plainRes.status(), winRes.status()))
                     .containsExactlyInAnyOrder(PushResult.Status.ENQUEUED, PushResult.Status.DEDUPLICATED);
 
-                ext.tester().drain(WorkedTopic.class);
+                ext.tester().drain(WORKED_TOPIC);
                 if (plainRes.status() == PushResult.Status.ENQUEUED) {
                     // Plain push won: no phantom window row may remain for the dropped windowed push
                     assertThat(winRes.taskId()).isEqualTo(plainRes.taskId());
                     PushResult next = varde.push(windowed("after-" + key, key));
                     assertThat(next.status()).isEqualTo(PushResult.Status.ENQUEUED);
-                    ext.tester().drain(WorkedTopic.class);
+                    ext.tester().drain(WORKED_TOPIC);
                 } else {
                     assertThat(plainRes.taskId()).isEqualTo(winRes.taskId());
                 }

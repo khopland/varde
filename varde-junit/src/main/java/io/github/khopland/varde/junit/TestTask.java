@@ -22,13 +22,11 @@ import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.extension.SpecResolver;
-import io.github.khopland.varde.extension.SpecResolver.TopicDescriptor;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 
 import org.jspecify.annotations.Nullable;
@@ -127,8 +125,8 @@ public final class TestTask<T> implements Task<T> {
     }
 
     /** A task on this topic. */
-    public static <T> TestTask<T> of(Class<? extends TopicSpec<T>> topic, String identifier, @Nullable T payload) {
-        return of(identifier, payload).withTopic(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")));
+    public static <T> TestTask<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
+        return of(identifier, payload).withTopic(Objects.requireNonNull(topic, "topic").name());
     }
 
     /**
@@ -143,38 +141,37 @@ public final class TestTask<T> implements Task<T> {
 
     /** Like {@link #encoded(PayloadCodec, String, Object)}, on this topic. */
     public static <T> TestTask<T> encoded(
-        Class<? extends TopicSpec<T>> topic,
+        TopicRef<T> topic,
         PayloadCodec<T> codec,
         String identifier,
         @Nullable T payload
     ) {
         Objects.requireNonNull(topic, "topic");
-        return encoded(codec, identifier, payload).withTopic(SpecResolver.topicName(topic));
+        return encoded(codec, identifier, payload).withTopic(topic.name());
     }
 
     /**
-     * Like {@link #of(Class, String, Object)}, but resolves a {@link PayloadCodec} for the topic's payload type
+     * Like {@link #of(TopicRef, String, Object)}, but resolves a {@link PayloadCodec} for the topic's payload type
      * from {@code codecs} (falling back to {@link PayloadCodecs#builtIn()}, as the engine does) and round-trips
      * {@code payload} through it.
      */
     @SuppressWarnings("unchecked")
     public static <T> TestTask<T> encoded(
-        Class<? extends TopicSpec<T>> topic,
+        TopicRef<T> topic,
         PayloadCodecs codecs,
         String identifier,
         @Nullable T payload
     ) {
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(codecs, "codecs");
-        TopicDescriptor<T> desc = SpecResolver.resolveTopic(topic);
-        PayloadCodec<?> codec = codecs.codecFor(desc.payloadType());
+        PayloadCodec<?> codec = codecs.codecFor(topic.payloadType());
         if (codec == null) {
-            codec = PayloadCodecs.builtIn().codecFor(desc.payloadType());
+            codec = PayloadCodecs.builtIn().codecFor(topic.payloadType());
         }
         if (codec == null) {
-            throw new IllegalStateException("No PayloadCodec registered for " + desc.payloadType());
+            throw new IllegalStateException("No PayloadCodec registered for " + topic.payloadType());
         }
-        return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(desc.name());
+        return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(topic.name());
     }
 
     public TestTask<T> withId(long id) {
@@ -323,8 +320,8 @@ public final class TestTask<T> implements Task<T> {
 
     /** Downstream task drafts staged for the given topic, in order. */
     @SuppressWarnings("unchecked")
-    public <C> List<TaskDraft<C>> stagedPushes(Class<? extends TopicSpec<C>> targetTopic) {
-        String topicName = SpecResolver.topicName(Objects.requireNonNull(targetTopic, "targetTopic"));
+    public <C> List<TaskDraft<C>> stagedPushes(TopicRef<C> targetTopic) {
+        String topicName = Objects.requireNonNull(targetTopic, "targetTopic").name();
         List<TaskDraft<C>> matching = new ArrayList<>();
         for (TaskDraft<?> draft : stagedPushes) {
             if (draft.topicName().equals(topicName)) {

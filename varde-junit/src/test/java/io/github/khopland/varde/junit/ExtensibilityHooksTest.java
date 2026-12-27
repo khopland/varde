@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -9,10 +11,8 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -28,17 +28,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ExtensibilityHooksTest {
 
-    @VardeName("ext-plain")
-    interface PlainTopic extends TopicHandler<String> {}
+    static final TopicRef<String> PLAIN_TOPIC = TopicRef.of("ext-plain", String.class);
 
-    @VardeName("ext-tagged")
-    interface TaggedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> TAGGED_TOPIC = TopicRef.of("ext-tagged", String.class);
 
-    @VardeName("ext-batch-member")
-    interface BatchMemberTopic extends TopicHandler<String> {}
+    static final TopicRef<String> BATCH_MEMBER_TOPIC = TopicRef.of("ext-batch-member", String.class);
 
-    @VardeName("ext-batch-done")
-    interface BatchDoneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> BATCH_DONE_TOPIC = TopicRef.of("ext-batch-done", String.class);
 
     private final List<String> plainSeen = new CopyOnWriteArrayList<>();
     private final List<String> taggedSeen = new CopyOnWriteArrayList<>();
@@ -100,20 +96,20 @@ class ExtensibilityHooksTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
         .codecs(topicAwareCodecs)
         .extension(tenantStampingExtension)
-        .handler((PlainTopic) task -> {
+        .topic(PLAIN_TOPIC, task -> {
             if (task.payload() != null) {
                 plainSeen.add(task.payload());
             }
             return Decision.success();
         })
-        .handler((TaggedTopic) task -> {
+        .topic(TAGGED_TOPIC, task -> {
             if (task.payload() != null) {
                 taggedSeen.add(task.payload());
             }
             return Decision.success();
         })
-        .handler((BatchMemberTopic) task -> Decision.success())
-        .handler((BatchDoneTopic) task -> {
+        .topic(BATCH_MEMBER_TOPIC, task -> Decision.success())
+        .topic(BATCH_DONE_TOPIC, task -> {
             doneHeaders.add(task.headers());
             return Decision.success();
         })
@@ -121,11 +117,11 @@ class ExtensibilityHooksTest {
 
     @Test
     void topicAwareCodecAndContentTypeDecodeWorkEndToEnd() {
-        ext.varde().push(TaskDraft.of(PlainTopic.class, "p1", "hello-plain"));
-        ext.varde().push(TaskDraft.of(TaggedTopic.class, "t1", "hello-tagged"));
+        ext.varde().push(TaskDraft.of(PLAIN_TOPIC, "p1", "hello-plain"));
+        ext.varde().push(TaskDraft.of(TAGGED_TOPIC, "t1", "hello-tagged"));
 
-        ext.tester().drain(PlainTopic.class);
-        ext.tester().drain(TaggedTopic.class);
+        ext.tester().drain(PLAIN_TOPIC);
+        ext.tester().drain(TAGGED_TOPIC);
 
         assertThat(plainSeen).containsExactly("hello-plain");
         assertThat(taggedSeen).containsExactly("hello-tagged");
@@ -136,12 +132,12 @@ class ExtensibilityHooksTest {
     void batchOnCompleteDraftRunsThroughPushInterceptor() {
         ext.varde().batches().pushAll(
             "intercepted-batch",
-            List.of(TaskDraft.of(BatchMemberTopic.class, "m1", "ok")),
-            TaskDraft.of(BatchDoneTopic.class, "done-1", "finished")
+            List.of(TaskDraft.of(BATCH_MEMBER_TOPIC, "m1", "ok")),
+            TaskDraft.of(BATCH_DONE_TOPIC, "done-1", "finished")
         );
 
-        ext.tester().drain(BatchMemberTopic.class);
-        ext.tester().drain(BatchDoneTopic.class);
+        ext.tester().drain(BATCH_MEMBER_TOPIC);
+        ext.tester().drain(BATCH_DONE_TOPIC);
 
         assertThat(doneHeaders).hasSize(1);
         assertThat(doneHeaders.getFirst()).containsEntry("tenant", "acme");

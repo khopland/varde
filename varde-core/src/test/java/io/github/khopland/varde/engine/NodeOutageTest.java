@@ -13,11 +13,10 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -178,21 +177,20 @@ class NodeOutageTest {
         }
     }
 
-    @VardeName("import-done")
-    interface ImportDone extends TopicHandler<String> {}
+    private static final TopicRef<String> IMPORT_DONE = TopicRef.of("import-done", String.class);
 
     /** The last task of a batch commits, and then the database fails the statement that completes the batch. */
     @Test
     void aBatchThatCouldNotBeCompletedIsCompletedLater() throws Exception {
         AtomicInteger refused = new AtomicInteger();
         List<Task<String>> completions = new CopyOnWriteArrayList<>();
-        try (Varde varde = builder("outage-batch", 1, _ -> Decision.success()).handler((ImportDone) task -> {
+        try (Varde varde = builder("outage-batch", 1, _ -> Decision.success()).topic(IMPORT_DONE, task -> {
             completions.add(task);
             return Decision.success();
         }).build(); CapturedLog log = new CapturedLog()) {
             varde.start();
             varde.admin().topic("outage-batch").pause();
-            long batch = varde.batches().create("import").onComplete(ImportDone.class, "import", "p").open();
+            long batch = varde.batches().create("import").onComplete(IMPORT_DONE, "import", "p").open();
             for (int i = 0; i < 3; i++) {
                 varde.push(TaskDraft.builderInternal("outage-batch", TestDb.STRING, "row-" + i).payload("v").batch(batch).build());
             }

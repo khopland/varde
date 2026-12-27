@@ -54,7 +54,7 @@ class ImportTest {
         BatchInfo second = importFile("kettle;Kettle;5900\nlamp;Lamp;cheap");
 
         assertThat(second.deadLettered()).isEqualTo(1);
-        varde.assertDeadLettered(ProductLines.class, "line-2", error -> error.contains("Not a product: lamp;Lamp;cheap"));
+        varde.assertDeadLettered(ProductLines.TOPIC, "line-2", error -> error.contains("Not a product: lamp;Lamp;cheap"));
         assertThat(products()).containsExactly("kettle 5900", "lamp 900");
     }
 
@@ -63,7 +63,7 @@ class ImportTest {
         String file = IntStream.range(0, 2_500).mapToObj(i -> "sku-" + i + ";Product;" + i).collect(Collectors.joining("\n"));
 
         assertThat(importFile(file).succeeded()).isEqualTo(2_500);
-        varde.assertSucceeded(ImportDone.class, "products");
+        varde.assertSucceeded(ImportDone.TOPIC, "products");
     }
 
     @Test
@@ -81,15 +81,15 @@ class ImportTest {
         };
         assertThatThrownBy(() -> imports.upload(new BufferedReader(broken))).hasMessage("The connection was lost");
 
-        varde.drain(ProductLines.class);
-        varde.drain(ImportDone.class);
+        varde.drain(ProductLines.TOPIC);
+        varde.drain(ImportDone.TOPIC);
         assertThat(products()).containsExactly("kettle 4900", "lamp 900");
     }
 
     private BatchInfo importFile(String file) throws IOException {
         long batch = imports.upload(new BufferedReader(new StringReader(file))).batchId();
-        varde.drain(ProductLines.class);
-        varde.drain(ImportDone.class);
+        varde.drain(ProductLines.TOPIC);
+        varde.drain(ImportDone.TOPIC);
         return imports.show(batch);
     }
 

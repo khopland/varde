@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -15,7 +17,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.TopicStats;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import com.jayway.jsonpath.JsonPath;
@@ -38,8 +39,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 class VardeAdminFiltersTest {
 
-    @VardeName("filters")
+    static final TopicRef<String> FILTERS_HANDLER_TOPIC = TopicRef.of("filters", String.class);
     static final class FiltersHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return FILTERS_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none())
@@ -179,7 +181,7 @@ class VardeAdminFiltersTest {
     void aTaskIsRescheduledAndRunByItsFilters() {
         withApi(api -> {
             for (String identifier : List.of("first", "second")) {
-                api.varde.push(TaskDraft.builder(FiltersHandler.class, identifier).payload("p").delay(Duration.ofDays(1)).build());
+                api.varde.push(TaskDraft.builder(FILTERS_HANDLER_TOPIC, identifier).payload("p").delay(Duration.ofDays(1)).build());
             }
             assertThat(api.<Integer>post("/reschedule", "{'runAt':'2000-01-01T00:00:00Z','identifier':'first','limit':5}",
                 "$.rescheduled")).isEqualTo(1);
@@ -195,7 +197,7 @@ class VardeAdminFiltersTest {
         withApi(api -> {
             List<String> identifiers = List.of("done", "not-ours", "no-stock", "no-customer");
             for (String identifier : identifiers) {
-                api.varde.push(TaskDraft.of(FiltersHandler.class, identifier, "p"));
+                api.varde.push(TaskDraft.of(FILTERS_HANDLER_TOPIC, identifier, "p"));
             }
             await(() -> api.jdbc.queryForObject("SELECT count(*) FROM varde.task_outcome", Integer.class) == 4);
             api.varde.admin().topic("filters").pause();

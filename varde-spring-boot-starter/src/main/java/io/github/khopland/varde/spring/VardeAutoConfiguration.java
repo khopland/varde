@@ -3,15 +3,11 @@ package io.github.khopland.varde.spring;
 import java.time.Duration;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchTopicHandler;
-import io.github.khopland.varde.KeyTopicHandler;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.RetentionPurgeCallback;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicHandlers;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.Debugger;
@@ -99,7 +95,7 @@ public class VardeAutoConfiguration {
         ObjectProvider<VardeObserver> observerProviders,
         ObjectProvider<RetentionPurgeCallback> purgeCallbackProviders,
         ObjectProvider<TopicExtension> extensionProviders,
-        ObjectProvider<BatchContextRegistration<?>> batchContextProviders,
+        ObjectProvider<ClaimContextRegistration<?>> claimContextProviders,
         ObjectProvider<VardeConfigurer> configurers
     ) {
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
@@ -139,9 +135,6 @@ public class VardeAutoConfiguration {
         }
         builder.includeTopics(properties.includeTopics());
         builder.excludeTopics(properties.excludeTopics());
-        if (!properties.getMdcHeaders().isEmpty()) {
-            builder.observer(VardeObserver.mdc(properties.getMdcHeaders()));
-        }
         builder.propagateHeaders(properties.getHeaders().propagatedKeys());
         if (properties.getHealth().getMaxTotalQueueSize() != null) {
             builder.maxTotalQueueSize(properties.getHealth().getMaxTotalQueueSize());
@@ -162,7 +155,7 @@ public class VardeAutoConfiguration {
         observerProviders.orderedStream().forEach(builder::observer);
         purgeCallbackProviders.orderedStream().forEach(builder::retentionPurgeCallback);
         extensionProviders.orderedStream().forEach(builder::extension);
-        batchContextProviders.orderedStream().forEach(builder::batchContext);
+        claimContextProviders.orderedStream().forEach(builder::claimContext);
         configurers.orderedStream().forEach(c -> c.configure(builder));
 
         // Apply per-topic YAML overrides (varde.topics.<name>.*) after handler configure() hooks
@@ -173,37 +166,26 @@ public class VardeAutoConfiguration {
     }
 
     /**
-     * Registers all discovered {@link TopicHandler}, {@link KeyTopicHandler},
-     * {@link BatchTopicHandler}, {@link PipelineHandler}, and {@link TopicHandlers} beans, and the
-     * {@link VardeTask} and {@link VardeScheduled} methods of beans, on
-     * {@link Varde} after all singletons have been instantiated (preventing circular DI when
+     * Registers all discovered {@link TopicHandler}, {@link BatchTopicHandler} beans, and {@link VardeScheduled}
+     * methods of beans on {@link Varde} after all singletons have been instantiated (preventing circular DI when
      * handlers inject {@code Varde}) and before {@link VardeLifecycle#start()} freezes registrations.
      */
     @Bean
     public SmartInitializingSingleton vardeTopicHandlerRegistrar(
         Varde varde,
-        ObjectProvider<TopicSpec<?>> topicSpecs,
-        ObjectProvider<TopicHandlers> topicHandlerGroups,
+        ObjectProvider<TopicHandler<?>> topicHandlers,
+        ObjectProvider<BatchTopicHandler<?>> batchTopicHandlers,
         VardeMethodHandlers methodHandlers
     ) {
         return () -> {
             methodHandlers.registerOn(varde);
-            for (TopicSpec<?> spec : topicSpecs.orderedStream().toList()) {
-                registerSpec(varde, spec);
+            for (TopicHandler<?> handler : topicHandlers.orderedStream().toList()) {
+                varde.register(handler);
             }
-            for (TopicHandlers group : topicHandlerGroups.orderedStream().toList()) {
-                for (TopicSpec<?> spec : group) {
-                    registerSpec(varde, spec);
-                }
+            for (BatchTopicHandler<?> handler : batchTopicHandlers.orderedStream().toList()) {
+                varde.register(handler);
             }
         };
-    }
-
-    private static void registerSpec(Varde varde, TopicSpec<?> spec) {
-        if (spec instanceof TopicHandler<?> || spec instanceof KeyTopicHandler
-            || spec instanceof BatchTopicHandler<?> || spec instanceof PipelineHandler<?>) {
-            varde.register(spec);
-        }
     }
 
     @Bean

@@ -85,9 +85,9 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/engine/sql/admin/active_tasks.sql",
             "io/github/khopland/varde/engine/sql/claim/claim_fifo_body.sql",
             "io/github/khopland/varde/engine/sql/task/push.sql",
-            "io/github/khopland/varde/resilience/sql/rate_limit_take.sql",
+            "io/github/khopland/varde/ratelimit/sql/rate_limit_take.sql",
             "io/github/khopland/varde/db/V002__varde_recurring.sql",
-            "io/github/khopland/varde/db/V005__varde_resilience.sql",
+            "io/github/khopland/varde/db/V005__varde_ratelimit.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {

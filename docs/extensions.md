@@ -119,7 +119,7 @@ A few things to keep in mind:
 
 ## Observers and batch contexts
 
-A `TopicExtension` can package a `VardeObserver` and/or a `BatchContextRegistration` alongside its gates and
+A `TopicExtension` can package a `VardeObserver` and/or a `ClaimContextRegistration` alongside its gates and
 interceptors so users only register one extension:
 
 - **`observer()`** is queried when the engine is built and composed with explicitly registered observers. Use it when
@@ -129,7 +129,7 @@ interceptors so users only register one extension:
   [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads.
 - **`batchContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
   the factory can use resources initialized at startup. Handlers reach it through `task.context(MyContext.class)`. See
-  [pipelines and batches](pipelines.md#batch-contexts) for `BatchContext` details.
+  [pipelines and batches](pipelines.md#batch-contexts) for `ClaimContext` details.
 
 ## Testing with `ExtensionHarness`
 
@@ -148,5 +148,5 @@ try (ExtensionHarness h = ExtensionHarness.of(myExtension).topic("orders").start
 }
 ```
 
-For full end-to-end tests with Postgres, transactions, observers, and `BatchContext`, register the extension on
+For full end-to-end tests with Postgres, transactions, observers, and `ClaimContext`, register the extension on
 `Varde.Builder` inside a `VardeExtension` / `@VardeTest` test.

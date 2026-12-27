@@ -1,8 +1,8 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
@@ -495,14 +495,14 @@ class CommitterTest {
         TestDb.update(ds, "CREATE TABLE told (tasks text)");
         TestDb.seed(ds, "lost-in-batch", options, "lost", "kept");
         AtomicInteger runs = new AtomicInteger();
-        BatchContextRegistration<Told> context = BatchContextRegistration.<Told>builder("told", (_, _) -> new Told()).bind(Told.class)
+        ClaimContextRegistration<Told> context = ClaimContextRegistration.<Told>builder("told", (_, _) -> new Told()).bind(Told.class)
             .topicNames("lost-in-batch").build();
         try (CapturedLog log = new CapturedLog(); VardeEngine varde = (VardeEngine) node(ds, "lost-in-batch", options, task -> {
             if (task.identifier().equals("lost") && runs.incrementAndGet() == 1) {
                 TestDb.update(ds, "UPDATE varde.run_queue SET claims = claims + 1 WHERE task_id = " + task.id());
             }
             return Decision.success();
-        }).batchContext(context).build()) {
+        }).claimContext(context).build()) {
             varde.start();
             TestDb.await(() -> outcomes.stream().filter(TaskEvent.Completed.class::isInstance).count() == 2);
             assertThat(outcomes.stream().filter(TaskEvent.LostClaim.class::isInstance)).hasSize(1);
@@ -514,7 +514,7 @@ class CommitterTest {
         }
     }
 
-    private static final class Told implements BatchContext {
+    private static final class Told implements ClaimContext {
         @Override
         public CommitHook onCommit(List<? extends Task<?>> succeeded) {
             String keys = succeeded.stream().map(Task::identifier).collect(Collectors.joining(", "));

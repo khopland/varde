@@ -14,8 +14,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -32,9 +32,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Timeout(120)
 class ErrorsInCallbacksTest {
 
-    @VardeName("errors")
+    private static final TopicRef<String> ERRORS = TopicRef.of("errors", String.class);
+
     private static final class Handler implements TopicHandler<String> {
         private final int batchSize;
+
+        @Override
+        public TopicRef<String> topic() {
+            return ERRORS;
+        }
         /** Fails the commit of the task "bad" once. */
         private final AtomicBoolean fails = new AtomicBoolean(true);
         private final Map<String, CountDownLatch> committed =
@@ -88,7 +94,7 @@ class ErrorsInCallbacksTest {
         Handler handler = new Handler(batchSize);
         try (Varde varde = node(handler).build()) {
             varde.start();
-            varde.pushAll(List.of(TaskDraft.of(Handler.class, "bad", "v"), TaskDraft.of(Handler.class, "good", "v")));
+            varde.pushAll(List.of(TaskDraft.of(ERRORS, "bad", "v"), TaskDraft.of(ERRORS, "good", "v")));
             assertThat(handler.commits("good")).as("the worker goes on").isTrue();
             assertThat(handler.commits("bad")).as("the task is tried again").isTrue();
         }
@@ -116,7 +122,7 @@ class ErrorsInCallbacksTest {
         Handler handler = new Handler(1);
         try (Varde varde = node(handler).extension(gate).build()) {
             varde.start();
-            varde.push(TaskDraft.of(Handler.class, "good", "v"));
+            varde.push(TaskDraft.of(ERRORS, "good", "v"));
             assertThat(handler.commits("good")).isTrue();
             assertThat(fails).isFalse();
         }
@@ -127,7 +133,7 @@ class ErrorsInCallbacksTest {
         Handler first = new Handler(1);
         try (Varde varde = node(first).build()) {
             varde.start();
-            varde.push(TaskDraft.of(Handler.class, "good", "v"));
+            varde.push(TaskDraft.of(ERRORS, "good", "v"));
             assertThat(first.commits("good")).isTrue();
         }
         try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement()) {
@@ -141,7 +147,7 @@ class ErrorsInCallbacksTest {
         }).build()) {
             varde.start();
             assertThat(called.await(30, TimeUnit.SECONDS)).isTrue();
-            varde.push(TaskDraft.builder(Handler.class, "later").payload("v").delay(Duration.ofMillis(500)).build());
+            varde.push(TaskDraft.builder(ERRORS, "later").payload("v").delay(Duration.ofMillis(500)).build());
             assertThat(handler.commits("later")).as("the housekeeper makes the task ready when it is due").isTrue();
         }
     }

@@ -10,7 +10,7 @@ Checked with the open source edition of JobRunr 9.1. *Pro* below marks what its 
 
 - **A task is data, not a method call.** JobRunr stores the class, the method and the arguments, so a job [fails if they are
   gone](https://www.jobrunr.io/en/documentation/scheduler/pro/migrations/) after a deploy. Varde stores the topic's name and
-  a payload. With `@VardeName`, classes and methods can be renamed freely.
+  a payload. Because the name lives in `TopicRef`, classes and methods can be renamed freely.
 - **A push is part of your transaction.** In JobRunr that is
   [Pro](https://www.jobrunr.io/en/documentation/scheduler/pro/transactions/). In the open source edition, a job is saved even
   if your `@Transactional` method rolls back. If you have code that makes up for it, such as an outbox or a job that checks
@@ -26,11 +26,11 @@ Checked with the open source edition of JobRunr 9.1. *Pro* below marks what its 
 
 | JobRunr | Varde |
 |---|---|
-| [`enqueue(() -> service.work(id))`](https://www.jobrunr.io/en/documentation/scheduler/enqueueing-jobs/) | `varde.push(WorkHandler.class, id, payload)` |
-| `JobRequest` and `JobRequestHandler` | A payload and its [`TopicHandler`](tasks.md#handlers): the same split, so these are the easiest to move |
+| [`enqueue(() -> service.work(id))`](https://www.jobrunr.io/en/documentation/scheduler/enqueueing-jobs/) | `varde.push(WORK, id, payload)` |
+| `JobRequest` and `JobRequestHandler` | A payload and its [`TopicHandler`](tasks.md#topics-and-handlers): the same split, so these are the easiest to move |
 | [`schedule(instant, ...)`](https://www.jobrunr.io/en/documentation/scheduler/scheduling-jobs/) | `varde.topic(...).draft(id, payload).runAt(instant).push()` |
 | `enqueue(stream, ...)` | [`varde.pushAll(...)`](tasks.md#pushing) |
-| [`delete(jobId)`](https://www.jobrunr.io/en/documentation/scheduler/deleting-jobs/) | `varde.cancelPending(WorkHandler.class, id)`, by your own id |
+| [`delete(jobId)`](https://www.jobrunr.io/en/documentation/scheduler/deleting-jobs/) | `varde.cancelPending(WORK, id)`, by your own id |
 | [`@Job(retries = 2)`](https://www.jobrunr.io/en/documentation/executor/dealing-with-exceptions/) | `RetryPolicy.standard().attempts(3)`, which counts the first try too |
 | A job in `FAILED` | A dead letter. Both stay until someone does something about them, and both can be started again in the dashboard |
 | [`@Recurring(cron = ...)`](https://www.jobrunr.io/en/documentation/scheduler/recurring-jobs/) | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring), with the same five fields |
@@ -71,15 +71,20 @@ public void placeOrder(Order order) {
 ```java
 // After
 record Reminder(String orderId, String email) {}
+static final TopicRef<Reminder> REMINDER = TopicRef.of("payment-reminder", Reminder.class);
 
 @Component
-@VardeName("payment-reminder")
 class ReminderHandler implements TopicHandler<Reminder> {
 
     private final Mails mails;
 
     ReminderHandler(Mails mails) {
         this.mails = mails;
+    }
+
+    @Override
+    public TopicRef<Reminder> topic() {
+        return REMINDER;
     }
 
     @Override
@@ -97,7 +102,7 @@ class ReminderHandler implements TopicHandler<Reminder> {
 @Transactional
 public void placeOrder(Order order) {
     orders.save(order);
-    varde.topic(ReminderHandler.class)
+    varde.topic(REMINDER)
         .draft(order.id(), new Reminder(order.id(), order.email()))
         .delay(Duration.ofDays(3))
         .push();
@@ -117,12 +122,18 @@ public void nightlyReport() {
 
 ```java
 // After
+static final TopicRef<Void> NIGHTLY_REPORT = TopicRef.keyOnly("nightly-report");
+
 @Component
-@VardeName("nightly-report")
-class NightlyReportHandler implements KeyTopicHandler {
+class NightlyReportHandler implements TopicHandler<Void> {
     // ...
     @Override
-    public Decision handle(String identifier) {
+    public TopicRef<Void> topic() {
+        return NIGHTLY_REPORT;
+    }
+
+    @Override
+    public Decision handle(Task<Void> task) {
         reports.send();
         return Decision.success();
     }
@@ -130,7 +141,7 @@ class NightlyReportHandler implements KeyTopicHandler {
 
 @Bean
 RecurringSchedule<Void> nightlyReport() {
-    return RecurringSchedule.cron("nightly-report", NightlyReportHandler.class, "nightly-report",
+    return RecurringSchedule.cron("nightly-report", NIGHTLY_REPORT, "nightly-report",
         "0 3 * * *", ZoneId.of("Europe/Oslo"));
 }
 ```

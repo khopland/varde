@@ -10,9 +10,8 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Retention;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Topic;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.Debugger;
@@ -210,8 +209,8 @@ public final class VardeExtension implements BeforeEachCallback, AfterEachCallba
     }
 
     /** Waits until no tasks remain ready or active on the given topic. */
-    public void awaitIdle(Class<? extends TopicSpec<?>> topic, Duration timeout) {
-        awaitIdle(SpecResolver.topicName(Objects.requireNonNull(topic, "topic")), timeout);
+    public void awaitIdle(TopicRef<?> topic, Duration timeout) {
+        awaitIdle(Objects.requireNonNull(topic, "topic").name(), timeout);
     }
 
     /** Waits until no tasks remain ready or active on the named topic. */

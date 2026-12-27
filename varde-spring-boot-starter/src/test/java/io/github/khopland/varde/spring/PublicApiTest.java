@@ -31,9 +31,9 @@ class PublicApiTest {
         // One of each module, so that this keeps looking at all of them
         assertThat(types).extracting(Class::getName).contains("io.github.khopland.varde.Varde",
             "io.github.khopland.varde.junit.VardeTester", "io.github.khopland.varde.recurring.VardeScheduler",
-            "io.github.khopland.varde.resilience.RateLimit", "io.github.khopland.varde.spring.VardeAutoConfiguration",
+            "io.github.khopland.varde.ratelimit.RateLimit", "io.github.khopland.varde.spring.VardeAutoConfiguration",
             "io.github.khopland.varde.ui.VardeUiServer",
-            "io.github.khopland.varde.spring.VardeTask");
+            "io.github.khopland.varde.pipeline.Pipeline");
         List<String> leaks = new ArrayList<>();
         for (Class<?> type : types) {
             Stream<AnnotatedElement> members = Stream.of(type.getDeclaredMethods(), type.getDeclaredConstructors(), type.getDeclaredFields())

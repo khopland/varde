@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -20,10 +22,8 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -78,30 +78,46 @@ class VardeProductionConfigAndObservabilityTest {
         }
     }
 
-    @VardeName("reports.fast")
+    static final TopicRef<String> REPORTS_FAST_TOPIC = TopicRef.of("reports.fast", String.class);
+    static final TopicRef<String> REPORTS_HEAVY_TOPIC = TopicRef.of("reports.heavy", String.class);
+
     private static final class ReportsFast extends ScriptedHandler {
         ReportsFast(TaskHandler<String> body) {
             super(body);
         }
+
+        @Override
+        public TopicRef<String> topic() {
+            return REPORTS_FAST_TOPIC;
+        }
     }
 
-    @VardeName("reports.heavy")
     private static final class ReportsHeavy extends ScriptedHandler {
         ReportsHeavy(TaskHandler<String> body) {
             super(body);
         }
+
+        @Override
+        public TopicRef<String> topic() {
+            return REPORTS_HEAVY_TOPIC;
+        }
     }
 
-    @VardeName("orders.sync")
     private static final class OrdersSync extends ScriptedHandler {
         OrdersSync(TaskHandler<String> body) {
             super(body);
         }
+
+        @Override
+        public TopicRef<String> topic() {
+            return ORDERS_SYNC_TOPIC;
+        }
     }
 
     /** Configures the {@code reports.fast} topic in code so YAML overrides have something to layer over. */
-    @VardeName("reports.fast")
+    static final TopicRef<String> TUNED_REPORTS_FAST_TOPIC = TopicRef.of("reports.fast", String.class);
     private static final class TunedReportsFast implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return TUNED_REPORTS_FAST_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options
@@ -117,8 +133,7 @@ class VardeProductionConfigAndObservabilityTest {
     }
 
     /** Producer-only topic: pushed from here, handled by some other service. */
-    @VardeName("orders.sync")
-    private interface OrdersSyncTopic extends TopicSpec<String> {}
+    private static final TopicRef<String> ORDERS_SYNC_TOPIC = TopicRef.of("orders.sync", String.class);
 
     private ApplicationContextRunner baseRunner(EmbeddedVardePostgres.TestDatabase db) {
         return new ApplicationContextRunner()
@@ -168,16 +183,16 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(engine.admin().cluster().nodes()).singleElement()
                         .satisfies(node -> assertThat(node.topics()).containsExactly("reports.fast"));
 
-                    engine.push(TaskDraft.of(ReportsFast.class, "f1", "ok"));
-                    engine.push(TaskDraft.of(ReportsHeavy.class, "h1", "wait"));
-                    engine.push(TaskDraft.of(OrdersSync.class, "o1", "wait"));
+                    engine.push(TaskDraft.of(REPORTS_FAST_TOPIC, "f1", "ok"));
+                    engine.push(TaskDraft.of(REPORTS_HEAVY_TOPIC, "h1", "wait"));
+                    engine.push(TaskDraft.of(ORDERS_SYNC_TOPIC, "o1", "wait"));
 
                     assertThat(fastDone.await(5, TimeUnit.SECONDS)).isTrue();
 
                     // This node has no workers for the others, so they wait for a node that runs them
                     assertThat(processed).containsExactly("fast:ok");
-                    assertThat(engine.admin().topic(ReportsHeavy.class).stats().ready()).isEqualTo(1);
-                    assertThat(engine.admin().topic(OrdersSync.class).stats().ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(REPORTS_HEAVY_TOPIC).stats().ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(ORDERS_SYNC_TOPIC).stats().ready()).isEqualTo(1);
                 });
 
             // Unmatched pattern fails startup fast
@@ -224,9 +239,9 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(engine.usesDirectListenConnection()).isFalse();
                     assertThat(engine.admin().cluster().nodes()).as("no row in varde.node").isEmpty();
 
-                    engine.push(TaskDraft.of(ReportsFast.class, "p1", "payload"));
+                    engine.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
                     assertThat(processed).isEmpty();
-                    assertThat(engine.admin().topic(ReportsFast.class).stats().ready()).isEqualTo(1);
+                    assertThat(engine.admin().topic(REPORTS_FAST_TOPIC).stats().ready()).isEqualTo(1);
                 });
 
             // A producer-only node runs no topics, so it can't be told which
@@ -326,7 +341,7 @@ class VardeProductionConfigAndObservabilityTest {
             ReportsFast hop1 = new ReportsFast(task -> {
                 Thread.ofVirtual().start(TopicScope.capture().wrap(() -> {
                     seen.put("thread", String.valueOf(MDC.get("tenantId")));
-                    task.push(ReportsHeavy.class, task.identifier(), "hop2");
+                    task.push(REPORTS_HEAVY_TOPIC, task.identifier(), "hop2");
                 })).join();
                 return Decision.success();
             });
@@ -344,7 +359,7 @@ class VardeProductionConfigAndObservabilityTest {
                     "varde.headers.mdc.order-ref=orderRef")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
-                    ctx.getBean(Varde.class).push(TaskDraft.builder(ReportsFast.class, "r").payload("hop1")
+                    ctx.getBean(Varde.class).push(TaskDraft.builder(REPORTS_FAST_TOPIC, "r").payload("hop1")
                         .header(HeaderKey.TENANT_ID, "acme").header("order-ref", "o-7").header("plain", "p").header("own", "x").build());
                     assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
                     assertThat(seen).isEqualTo(Map.of("thread", "acme", "tenant-id", "acme", "order-ref", "o-7", "plain", "p",
@@ -397,7 +412,7 @@ class VardeProductionConfigAndObservabilityTest {
                 hop1MdcTopic.set(MDC.get(MicrometerVardeObserver.MDC_TOPIC));
                 hop1Headers.set(task.headers());
                 // Downstream staged push should automatically carry MDC + trace context
-                task.push(ReportsHeavy.class, task.identifier(), "hop2");
+                task.push(REPORTS_HEAVY_TOPIC, task.identifier(), "hop2");
                 return Decision.success();
             });
             ReportsHeavy hop2 = new ReportsHeavy(_ -> {
@@ -411,9 +426,9 @@ class VardeProductionConfigAndObservabilityTest {
                 .withBean(ObservationRegistry.class, () -> obsRegistry)
                 .withBean(ReportsFast.class, () -> hop1)
                 .withBean(ReportsHeavy.class, () -> hop2)
-                .withBean(VardeConfigurer.class, () -> b -> b.producerTopic(OrdersSyncTopic.class, _ -> {}))
+                .withBean(VardeConfigurer.class, () -> b -> b.producerTopic(ORDERS_SYNC_TOPIC, _ -> {}))
                 .withPropertyValues(
-                    "varde.mdc-headers[0]=correlationId",
+                    "varde.headers.propagate[0]=correlation-id",
                     "varde.metrics.queue-refresh-interval=50ms",
                     "varde.metrics.queue-query-timeout=3s",
                     "varde.metrics.queue-backoff-factor=2.5",
@@ -426,24 +441,23 @@ class VardeProductionConfigAndObservabilityTest {
                     VardeQueueMetrics queueMetrics = ctx.getBean(VardeQueueMetrics.class);
 
                     // Push one ready task to producer-only topic so queue gauges see a live ready backlog
-                    varde.push(TaskDraft.of(OrdersSyncTopic.class, "backlog-1", "waiting"));
+                    varde.push(TaskDraft.of(ORDERS_SYNC_TOPIC, "backlog-1", "waiting"));
 
-                    MDC.put("correlationId", "corr-xyz-99");
-                    try {
-                        varde.push(TaskDraft.builder(ReportsFast.class, "req-1")
+                    io.github.khopland.varde.TopicScope.runWithHeader(
+                        io.github.khopland.varde.HeaderKey.CORRELATION_ID, "corr-xyz-99", () ->
+                        varde.push(TaskDraft.builder(REPORTS_FAST_TOPIC, "req-1")
                             .payload("hop1")
                             .header("user-key", "user-val")
-                            .build());
-                    } finally {
-                        MDC.remove("correlationId");
-                    }
+                            .build()));
 
                     assertThat(hop2Done.await(5, TimeUnit.SECONDS)).isTrue();
 
                     // MDC propagated across both hops while user headers stayed untouched
                     assertThat(hop1Correlation.get()).isEqualTo("corr-xyz-99");
                     assertThat(hop1MdcTopic.get()).isEqualTo("reports.fast");
-                    assertThat(hop1Headers.get()).containsExactlyEntriesOf(Map.of("user-key", "user-val"));
+                    assertThat(hop1Headers.get())
+                        .containsEntry("user-key", "user-val")
+                        .containsEntry("correlation-id", "corr-xyz-99");
                     assertThat(hop2Correlation.get()).isEqualTo("corr-xyz-99");
 
                     // W3C traceparent propagated through system_meta via ObservationVardeObserver
@@ -501,9 +515,9 @@ class VardeProductionConfigAndObservabilityTest {
                     Varde varde = ctx.getBean(Varde.class);
                     VardeHealthIndicator indicator = ctx.getBean(VardeHealthIndicator.class);
 
-                    varde.push(TaskDraft.of(ReportsFast.class, "f1", "a"));
-                    varde.push(TaskDraft.of(ReportsFast.class, "f2", "b"));
-                    varde.push(TaskDraft.of(ReportsHeavy.class, "h1", "c"));
+                    varde.push(TaskDraft.of(REPORTS_FAST_TOPIC, "f1", "a"));
+                    varde.push(TaskDraft.of(REPORTS_FAST_TOPIC, "f2", "b"));
+                    varde.push(TaskDraft.of(REPORTS_HEAVY_TOPIC, "h1", "c"));
 
                     org.springframework.boot.health.contributor.Health health = indicator.health();
                     assertThat(health.getStatus()).isEqualTo(org.springframework.boot.health.contributor.Status.UP);
@@ -539,7 +553,7 @@ class VardeProductionConfigAndObservabilityTest {
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     Varde varde = ctx.getBean(Varde.class);
-                    long taskId = varde.push(TaskDraft.of(ReportsFast.class, "p1", "ok")).taskId();
+                    long taskId = varde.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "ok")).taskId();
                     assertThat(processed.await(10, TimeUnit.SECONDS)).isTrue();
 
                     // Wait for outcome row to commit, then backdate completed_at so purge deletes it

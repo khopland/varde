@@ -20,8 +20,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -33,8 +33,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RetentionPurgeCallbackTest {
 
-    @VardeName("purge-orders")
+    static final TopicRef<String> ORDERS = TopicRef.of("purge-orders", String.class);
+    static final TopicRef<String> OTHER = TopicRef.of("purge-other", String.class);
+
     static final class OrdersHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return ORDERS;
+        }
+
         @Override
         public void configure(TopicOptions.Builder options) {
             options
@@ -52,8 +59,11 @@ class RetentionPurgeCallbackTest {
         }
     }
 
-    @VardeName("purge-other")
     static final class OtherHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return OTHER;
+        }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.retention(Retention.defaults().withSucceeded(Duration.ofDays(1)));
@@ -87,7 +97,7 @@ class RetentionPurgeCallbackTest {
                 }
                 globalBatches.add(batch);
             })
-            .retentionPurgeCallback(OrdersHandler.class, (conn, batch) -> ordersBatches.add(batch)));
+            .retentionPurgeCallback(ORDERS, (conn, batch) -> ordersBatches.add(batch)));
 
     @BeforeEach
     void setupSideTable() throws Exception {
@@ -102,17 +112,17 @@ class RetentionPurgeCallbackTest {
 
     @Test
     void purgesOutcomesAndSideTableAtomicallyAndScopesPerTopicCallbacks() throws Exception {
-        long oldOrderId = ext.varde().push(TaskDraft.of(OrdersHandler.class, "o-old", "ok")).taskId();
-        long oldOtherId = ext.varde().push(TaskDraft.of(OtherHandler.class, "x-old", "ok")).taskId();
-        ext.tester().drain(OrdersHandler.class);
-        ext.tester().drain(OtherHandler.class);
+        long oldOrderId = ext.varde().push(TaskDraft.of(ORDERS, "o-old", "ok")).taskId();
+        long oldOtherId = ext.varde().push(TaskDraft.of(OTHER, "x-old", "ok")).taskId();
+        ext.tester().drain(ORDERS);
+        ext.tester().drain(OTHER);
         insertAudit(oldOrderId, "old-order");
         insertAudit(oldOtherId, "old-other");
 
         // Advance 2 days and run a fresh task that must NOT be purged yet
         ext.advanceClock(Duration.ofDays(2));
-        long freshOrderId = ext.varde().push(TaskDraft.of(OrdersHandler.class, "o-fresh", "ok")).taskId();
-        ext.tester().drain(OrdersHandler.class);
+        long freshOrderId = ext.varde().push(TaskDraft.of(ORDERS, "o-fresh", "ok")).taskId();
+        ext.tester().drain(ORDERS);
         insertAudit(freshOrderId, "fresh-order");
 
         VardeEngine engine = (VardeEngine) ext.varde();
@@ -150,8 +160,8 @@ class RetentionPurgeCallbackTest {
 
     @Test
     void purgesExpiredDeadLettersAndInvokesCallbacks() throws Exception {
-        long deadId = ext.varde().push(TaskDraft.of(OrdersHandler.class, "o-dead", "dead")).taskId();
-        ext.tester().drain(OrdersHandler.class);
+        long deadId = ext.varde().push(TaskDraft.of(ORDERS, "o-dead", "dead")).taskId();
+        ext.tester().drain(ORDERS);
         insertAudit(deadId, "dead-order");
 
         ext.advanceClock(Duration.ofDays(2));
@@ -169,13 +179,13 @@ class RetentionPurgeCallbackTest {
             });
         assertThat(ordersBatches).hasSize(1);
         assertThat(auditIds()).isEmpty();
-        assertThat(ext.varde().admin().topic(OrdersHandler.class).deadLetters(10)).isEmpty();
+        assertThat(ext.varde().admin().topic(ORDERS).deadLetters(10)).isEmpty();
     }
 
     @Test
     void callbackExceptionRollsBackBothVardeDeleteAndSideTableChanges() throws Exception {
-        long taskId = ext.varde().push(TaskDraft.of(OrdersHandler.class, "o-rollback", "ok")).taskId();
-        ext.tester().drain(OrdersHandler.class);
+        long taskId = ext.varde().push(TaskDraft.of(ORDERS, "o-rollback", "ok")).taskId();
+        ext.tester().drain(ORDERS);
         insertAudit(taskId, "must-survive-rollback");
 
         ext.advanceClock(Duration.ofDays(2));

@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.lang.reflect.Method;
 import java.security.Principal;
 import java.sql.Connection;
@@ -19,7 +21,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -120,8 +121,9 @@ class VardeAdminEndpointsTest {
                     st.execute("INSERT INTO varde.topic (name) VALUES ('etag-topic') ON CONFLICT (name) DO NOTHING");
                 }
                 VardeAdminController controller = ctx.getBean(VardeAdminController.class);
+                VardeRateLimitController rateLimitController = ctx.getBean(VardeRateLimitController.class);
                 VardeActuatorEndpoint actuator = ctx.getBean(VardeActuatorEndpoint.class);
-                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller, rateLimitController).build();
 
                 // MVC: list topics & stats
                 mvc.perform(get("/varde/admin/topics"))
@@ -149,17 +151,13 @@ class VardeAdminEndpointsTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$[0].topic").value("admin-demo"));
 
-                // Actuator: overview, topic detail, write rate-limit, delete rate-limit
+                // Actuator: overview, topic detail
                 assertThat(actuator.overview()).containsKeys("health", "topics", "nodes", "snapshots", "rateLimits");
                 assertThat(actuator.topic("admin-demo")).containsKeys("stats", "deadLetters", "activeTasks");
 
-                Map<String, Object> updated = actuator.action(
-                    "admin-demo", "rate-limit", 50, Duration.ofSeconds(1), 20, null, null, null, SecurityContext.NONE);
-                VardeAdmin.RateLimitOverride rl = (VardeAdmin.RateLimitOverride) updated.get("rateLimit");
-                assertThat(rl.permits()).isEqualTo(50);
-                assertThat(rl.burst()).isEqualTo(20);
-
-                assertThat(actuator.clearRateLimit("admin-demo", SecurityContext.NONE)).containsEntry("cleared", true);
+                mvc.perform(delete("/varde/admin/rate-limits/admin-demo"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cleared").value(true));
 
                 mvc.perform(get("/varde/admin/concurrency/admin-demo")).andExpect(status().isNotFound());
                 mvc.perform(put("/varde/admin/concurrency/admin-demo")
@@ -202,8 +200,9 @@ class VardeAdminEndpointsTest {
             });
     }
 
-    @VardeName("bean-parent")
+    static final TopicRef<String> BEAN_PARENT_HANDLER_TOPIC = TopicRef.of("bean-parent", String.class);
     static final class BeanParentHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BEAN_PARENT_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20));
@@ -211,13 +210,14 @@ class VardeAdminEndpointsTest {
 
         @Override
         public Decision handle(Task<String> task) {
-            task.push(TaskDraft.of(BeanChildHandler.class, task.identifier() + "-child", "child-payload"));
+            task.push(TaskDraft.of(BEAN_CHILD_HANDLER_TOPIC, task.identifier() + "-child", "child-payload"));
             return Decision.success();
         }
     }
 
-    @VardeName("bean-child")
+    static final TopicRef<String> BEAN_CHILD_HANDLER_TOPIC = TopicRef.of("bean-child", String.class);
     static final class BeanChildHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BEAN_CHILD_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20))
@@ -230,8 +230,9 @@ class VardeAdminEndpointsTest {
         }
     }
 
-    @VardeName("bean-backlog")
+    static final TopicRef<String> BEAN_BACKLOG_HANDLER_TOPIC = TopicRef.of("bean-backlog", String.class);
     static final class BeanBacklogHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BEAN_BACKLOG_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofSeconds(30));
@@ -269,7 +270,7 @@ class VardeAdminEndpointsTest {
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
                 // Push parent -> child lineage via auto-discovered @Bean TopicHandler
-                long parentId = varde.push(TaskDraft.of(BeanParentHandler.class, "lin-1", "root-payload")).taskId();
+                long parentId = varde.push(TaskDraft.of(BEAN_PARENT_HANDLER_TOPIC, "lin-1", "root-payload")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (admin.lineage(parentId).size() < 2 && System.nanoTime() < deadline) {
                     Thread.sleep(25);
@@ -293,12 +294,12 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$[1].parentId").value(parentId));
 
                 // Pause backlogTopic and push 3 tasks to test dry-run count/preview AND health status
-                admin.topic(BeanBacklogHandler.class).pause();
-                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b1", "1"));
-                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b2", "2"));
-                varde.push(TaskDraft.of(BeanBacklogHandler.class, "b3", "3"));
+                admin.topic(BEAN_BACKLOG_HANDLER_TOPIC).pause();
+                varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b1", "1"));
+                varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b2", "2"));
+                varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b3", "3"));
 
-                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(BeanBacklogHandler.class).limit(2).build();
+                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(BEAN_BACKLOG_HANDLER_TOPIC).limit(2).build();
                 assertThat(admin.count(VardeAdmin.SelectorScope.QUEUE, sel)).isEqualTo(3);
                 assertThat(admin.preview(VardeAdmin.SelectorScope.QUEUE, sel)).hasSize(2);
 
@@ -327,8 +328,9 @@ class VardeAdminEndpointsTest {
             });
     }
 
-    @VardeName("dlq-audit-demo")
+    static final TopicRef<String> DLQ_AUDIT_HANDLER_TOPIC = TopicRef.of("dlq-audit-demo", String.class);
     static final class DlqAuditHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return DLQ_AUDIT_HANDLER_TOPIC; }
         @Override
         public void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20)).retryPolicy(RetryPolicy.none());
@@ -354,8 +356,8 @@ class VardeAdminEndpointsTest {
                 try (var conn = ctx.getBean(DataSource.class).getConnection(); var st = conn.createStatement()) {
                     st.execute("INSERT INTO varde.topic (name) VALUES ('etag-topic') ON CONFLICT (name) DO NOTHING");
                 }
-                VardeAdminController controller = ctx.getBean(VardeAdminController.class);
-                MockMvc mvc = MockMvcBuilders.standaloneSetup(controller).build();
+                VardeRateLimitController rateLimitController = ctx.getBean(VardeRateLimitController.class);
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(rateLimitController).build();
                 String url = "/varde/admin/rate-limits/etag-topic";
 
                 // Absent -> 404; DELETE with If-Match fails with 412; DELETE without header stays 200 cleared=false
@@ -471,13 +473,13 @@ class VardeAdminEndpointsTest {
                 try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
                     st.executeUpdate("DELETE FROM varde.task_outcome"); // of the other tests here, which run in any order
                 }
-                long id1 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-1", "p1")).taskId();
-                long id2 = varde.push(TaskDraft.of(DlqAuditHandler.class, "inv-2", "p2")).taskId();
+                long id1 = varde.push(TaskDraft.of(DLQ_AUDIT_HANDLER_TOPIC, "inv-1", "p1")).taskId();
+                long id2 = varde.push(TaskDraft.of(DLQ_AUDIT_HANDLER_TOPIC, "inv-2", "p2")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-                while (admin.topic(DlqAuditHandler.class).stats().deadLetter() < 2 && System.nanoTime() < deadline) {
+                while (admin.topic(DLQ_AUDIT_HANDLER_TOPIC).stats().deadLetter() < 2 && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                assertThat(admin.topic(DlqAuditHandler.class).stats().deadLetter()).isEqualTo(2);
+                assertThat(admin.topic(DLQ_AUDIT_HANDLER_TOPIC).stats().deadLetter()).isEqualTo(2);
 
                 mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/discard")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -501,7 +503,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.discardReason").value("bulk cleanup"))
                     .andExpect(jsonPath("$.discardedBy").value("ops-2"));
 
-                assertThat(admin.topic(DlqAuditHandler.class).recentOutcomes(10))
+                assertThat(admin.topic(DLQ_AUDIT_HANDLER_TOPIC).recentOutcomes(10))
                     .anySatisfy(o -> {
                         assertThat(o.taskId()).isEqualTo(id2);
                         assertThat(o.discardReason()).isEqualTo("bulk cleanup");
@@ -522,12 +524,12 @@ class VardeAdminEndpointsTest {
                 VardeAdmin admin = varde.admin();
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
 
-                long id = varde.push(TaskDraft.of(DlqAuditHandler.class, "edit-1", "p1")).taskId();
+                long id = varde.push(TaskDraft.of(DLQ_AUDIT_HANDLER_TOPIC, "edit-1", "p1")).taskId();
                 long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
                 while (admin.find(id).filter(t -> t.state().equals("dead_letter")).isEmpty() && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                VardeAdmin.DeadLetterTask dead = admin.topic(DlqAuditHandler.class).deadLetters(0, 10).stream()
+                VardeAdmin.DeadLetterTask dead = admin.topic(DLQ_AUDIT_HANDLER_TOPIC).deadLetters(0, 10).stream()
                     .filter(t -> t.taskId() == id).findFirst().orElseThrow();
                 String edited = dead.contentType().equals("json") ? "\"edited\"" : "edited";
 
@@ -562,7 +564,7 @@ class VardeAdminEndpointsTest {
             .run(ctx -> {
                 Principal kari = () -> "kari";
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
-                long task = ctx.getBean(Varde.class).push(TaskDraft.builder(BaseConfig.AdminDemoHandler.class, "history")
+                long task = ctx.getBean(Varde.class).push(TaskDraft.builder(BaseConfig.ADMIN_DEMO_HANDLER_TOPIC, "history")
                     .payload("x").delay(Duration.ofHours(1)).build()).taskId();
                 mvc.perform(post("/varde/admin/topics/admin-demo/suspend").principal(kari)
                     .contentType(MediaType.APPLICATION_JSON).content("{\"taskIds\":[" + task + "],\"reason\":\"look at it\"}"))
@@ -612,8 +614,9 @@ class VardeAdminEndpointsTest {
 
     @Configuration
     static class BaseConfig {
-        @VardeName("admin-demo")
+        static final TopicRef<String> ADMIN_DEMO_HANDLER_TOPIC = TopicRef.of("admin-demo", String.class);
         static final class AdminDemoHandler implements TopicHandler<String> {
+            @Override public TopicRef<String> topic() { return ADMIN_DEMO_HANDLER_TOPIC; }
             @Override
             public void configure(TopicOptions.Builder options) {
                 options.pollInterval(Duration.ofMillis(50));

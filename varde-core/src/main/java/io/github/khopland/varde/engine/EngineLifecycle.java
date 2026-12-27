@@ -1,10 +1,9 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.Pipeline;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.SchemaMigrator;
 import io.github.khopland.varde.Task;
@@ -520,24 +519,25 @@ final class EngineLifecycle {
         String topic = registration.name();
         TopicOptions options = Objects.requireNonNull(registration.options());
         List<TopicExtension> applying = extensions.stream().filter(e -> e.appliesTo(topic, options)).toList();
-        List<BatchContextRegistration<?>> contexts = new ArrayList<>();
+        List<ClaimContextRegistration<?>> contexts = new ArrayList<>();
         Map<Class<?>, String> providers = new HashMap<>();
-        for (BatchContextRegistration<?> context : engine.config.batchContexts()) {
+        for (ClaimContextRegistration<?> context : engine.config.claimContexts()) {
             if (context.appliesTo(topic, options)) {
                 bind(context, topic, providers, contexts);
             }
         }
-        for (BatchContextRegistration<?> context : each(applying, e -> e.batchContext(topic, options))) {
+        for (ClaimContextRegistration<?> context : each(applying, e -> e.claimContext(topic, options))) {
             if (context.appliesTo(topic, options)) {
                 bind(context, topic, providers, contexts);
             }
         }
-        if (registration.batchHandler() instanceof Pipeline<T> pipeline) {
-            pipeline.localContexts().forEach(context -> bind(context, topic, providers, contexts));
-            for (Class<?> required : pipeline.requiredContexts()) {
+        BatchHandler<T> batchHandler = registration.batchHandler();
+        if (batchHandler != null) {
+            batchHandler.localContexts().forEach(context -> bind(context, topic, providers, contexts));
+            for (Class<?> required : batchHandler.requiredContexts()) {
                 if (!providers.containsKey(required)) {
-                    throw new IllegalStateException("The pipeline on topic '" + topic + "' uses " + required.getName()
-                        + ", but no BatchContextRegistration provides it for this topic");
+                    throw new IllegalStateException("The handler on topic '" + topic + "' uses " + required.getName()
+                        + ", but no ClaimContextRegistration provides it for this topic");
                 }
             }
         }
@@ -562,13 +562,13 @@ final class EngineLifecycle {
     }
 
     private static void bind(
-        BatchContextRegistration<?> context, String topic, Map<Class<?>, String> providers,
-        List<BatchContextRegistration<?>> contexts
+        ClaimContextRegistration<?> context, String topic, Map<Class<?>, String> providers,
+        List<ClaimContextRegistration<?>> contexts
     ) {
         for (Class<?> type : context.types()) {
             String existing = providers.putIfAbsent(type, context.name());
             if (existing != null) {
-                throw new IllegalStateException("Duplicate BatchContext binding for " + type.getName() + " on topic '" + topic
+                throw new IllegalStateException("Duplicate ClaimContext binding for " + type.getName() + " on topic '" + topic
                     + "' (registered by '" + existing + "' and '" + context.name() + "')");
             }
         }

@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,7 +21,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -39,26 +40,40 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class VardeTesterTest {
 
-    @VardeName("tester-retry-delay")
-    interface RetryDelayTopic extends TopicHandler<String> {}
+    static final TopicRef<String> RETRY_DELAY_TOPIC = TopicRef.of("tester-retry-delay", String.class);
+    interface RetryDelayTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return RETRY_DELAY_TOPIC; }
+    }
 
-    @VardeName("tester-always-dead")
-    interface AlwaysDeadTopic extends TopicHandler<String> {}
+    static final TopicRef<String> ALWAYS_DEAD_TOPIC = TopicRef.of("tester-always-dead", String.class);
+    interface AlwaysDeadTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return ALWAYS_DEAD_TOPIC; }
+    }
 
-    @VardeName("tester-step-1")
-    interface Step1Topic extends TopicHandler<String> {}
+    static final TopicRef<String> STEP1_TOPIC = TopicRef.of("tester-step-1", String.class);
+    interface Step1Topic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return STEP1_TOPIC; }
+    }
 
-    @VardeName("tester-step-2")
-    interface Step2Topic extends TopicHandler<String> {}
+    static final TopicRef<String> STEP2_TOPIC = TopicRef.of("tester-step-2", String.class);
+    interface Step2Topic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return STEP2_TOPIC; }
+    }
 
-    @VardeName("tester-idempotent")
-    interface IdempotentTopic extends TopicHandler<String> {}
+    static final TopicRef<String> IDEMPOTENT_TOPIC = TopicRef.of("tester-idempotent", String.class);
+    interface IdempotentTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return IDEMPOTENT_TOPIC; }
+    }
 
-    @VardeName("tester-sends-email")
-    interface SendsEmailTopic extends TopicHandler<String> {}
+    static final TopicRef<String> SENDS_EMAIL_TOPIC = TopicRef.of("tester-sends-email", String.class);
+    interface SendsEmailTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SENDS_EMAIL_TOPIC; }
+    }
 
-    @VardeName("ext-ds-topic")
-    interface ExtDsTopic extends TopicHandler<String> {}
+    static final TopicRef<String> EXT_DS_TOPIC = TopicRef.of("ext-ds-topic", String.class);
+    interface ExtDsTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return EXT_DS_TOPIC; }
+    }
 
     private final AtomicInteger retryDelayCalls = new AtomicInteger();
     private final List<String> step1Handled = new CopyOnWriteArrayList<>();
@@ -107,7 +122,7 @@ class VardeTesterTest {
             @Override
             public Decision handle(Task<String> task) {
                 step1Handled.add(task.payload());
-                task.push(Step2Topic.class, task.identifier(), "from-step-1:" + task.payload());
+                task.push(STEP2_TOPIC, task.identifier(), "from-step-1:" + task.payload());
                 return Decision.success();
             }
         })
@@ -140,7 +155,7 @@ class VardeTesterTest {
                         ps.executeUpdate();
                     }
                 });
-                task.push(Step2Topic.class, task.identifier(), "after-idempotent");
+                task.push(STEP2_TOPIC, task.identifier(), "after-idempotent");
                 return Decision.success();
             }
         })
@@ -156,29 +171,29 @@ class VardeTesterTest {
     @Test
     void closeDetachesPushCaptureAndFailureInjectionWithoutStoppingTheEngine() {
         VardeTester second = VardeTester.of(ext.varde());
-        second.failNext(Step2Topic.class, 1);
+        second.failNext(STEP2_TOPIC, 1);
         second.close();
         second.close();
 
-        ext.varde().push(TaskDraft.of(Step2Topic.class, "after-close", "x"));
-        ext.tester().drain(Step2Topic.class);
+        ext.varde().push(TaskDraft.of(STEP2_TOPIC, "after-close", "x"));
+        ext.tester().drain(STEP2_TOPIC);
 
-        ext.tester().assertSucceeded(Step2Topic.class, "after-close");
+        ext.tester().assertSucceeded(STEP2_TOPIC, "after-close");
         assertThat(step2Handled).containsExactly("x");
-        assertThat(second.pendingInjectedFailures(Step2Topic.class)).isEqualTo(1);
+        assertThat(second.pendingInjectedFailures(STEP2_TOPIC)).isEqualTo(1);
         assertThat(second.captured()).isEmpty();
-        assertThat(ext.tester().pushedIdentifiers(Step2Topic.class)).containsExactly("after-close");
+        assertThat(ext.tester().pushedIdentifiers(STEP2_TOPIC)).containsExactly("after-close");
     }
 
     @Test
     void resetRunsAfterResetHooksOnceTasksAreGone() {
         VardeTester tester = ext.tester();
         VardeAdmin admin = ext.varde().admin();
-        admin.topic(AlwaysDeadTopic.class).pause();
-        ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "before-reset", "x"));
+        admin.topic(ALWAYS_DEAD_TOPIC).pause();
+        ext.varde().push(TaskDraft.of(ALWAYS_DEAD_TOPIC, "before-reset", "x"));
         List<String> steps = new CopyOnWriteArrayList<>();
-        tester.addResetHook(() -> steps.add("reset:ready=" + admin.topic(AlwaysDeadTopic.class).stats().ready()));
-        tester.addAfterResetHook(() -> steps.add("after:ready=" + admin.topic(AlwaysDeadTopic.class).stats().ready()));
+        tester.addResetHook(() -> steps.add("reset:ready=" + admin.topic(ALWAYS_DEAD_TOPIC).stats().ready()));
+        tester.addAfterResetHook(() -> steps.add("after:ready=" + admin.topic(ALWAYS_DEAD_TOPIC).stats().ready()));
 
         tester.reset();
 
@@ -189,22 +204,22 @@ class VardeTesterTest {
     void resetWipesTaskStateCapturesDeliverTwiceAndClockWithoutFencingTheNode() throws Exception {
         VardeTester tester = ext.tester();
         VardeAdmin admin = ext.varde().admin();
-        ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "d-1", "boom"));
-        tester.drain(AlwaysDeadTopic.class);
+        ext.varde().push(TaskDraft.of(ALWAYS_DEAD_TOPIC, "d-1", "boom"));
+        tester.drain(ALWAYS_DEAD_TOPIC);
         // Pause before draining: drainOnly releases its hold on Step2Topic when it returns
-        admin.topic(Step2Topic.class).pause();
-        ext.varde().push(TaskDraft.of(Step1Topic.class, "s-1", "one"));
-        tester.drainOnly(Step1Topic.class);
-        ext.varde().push(TaskDraft.builder(RetryDelayTopic.class, "later").payload("x").delay(Duration.ofDays(2)).build());
-        tester.deliverTwice(Step1Topic.class);
-        assertThat(admin.topic(AlwaysDeadTopic.class).stats().deadLetter()).isEqualTo(1);
-        assertThat(admin.topic(Step2Topic.class).stats().ready()).isEqualTo(1);
+        admin.topic(STEP2_TOPIC).pause();
+        ext.varde().push(TaskDraft.of(STEP1_TOPIC, "s-1", "one"));
+        tester.drainOnly(STEP1_TOPIC);
+        ext.varde().push(TaskDraft.builder(RETRY_DELAY_TOPIC, "later").payload("x").delay(Duration.ofDays(2)).build());
+        tester.deliverTwice(STEP1_TOPIC);
+        assertThat(admin.topic(ALWAYS_DEAD_TOPIC).stats().deadLetter()).isEqualTo(1);
+        assertThat(admin.topic(STEP2_TOPIC).stats().ready()).isEqualTo(1);
         assertThat(ext.clockOffset()).isPositive();
 
         tester.reset();
 
-        for (Class<? extends TopicHandler<String>> topic : List.of(
-            RetryDelayTopic.class, AlwaysDeadTopic.class, Step1Topic.class, Step2Topic.class)) {
+        for (TopicRef<String> topic : List.of(
+            RETRY_DELAY_TOPIC, ALWAYS_DEAD_TOPIC, STEP1_TOPIC, STEP2_TOPIC)) {
             assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
@@ -213,9 +228,9 @@ class VardeTesterTest {
         assertThat(ext.clockOffset()).isZero();
 
         // deliverTwice was cleared: the handler runs once and the downstream topic was resumed
-        ext.varde().push(TaskDraft.of(Step1Topic.class, "s-2", "two"));
-        tester.drain(Step1Topic.class);
-        tester.drain(Step2Topic.class);
+        ext.varde().push(TaskDraft.of(STEP1_TOPIC, "s-2", "two"));
+        tester.drain(STEP1_TOPIC);
+        tester.drain(STEP2_TOPIC);
         assertThat(step1Handled).containsExactly("one", "two");
         assertThat(step2Handled).containsExactly("from-step-1:two");
 
@@ -227,12 +242,12 @@ class VardeTesterTest {
     @Test
     void drainAdvancesClockAcrossLongDelayAndRetryBackoffs() {
         long t0 = System.nanoTime();
-        ext.varde().push(TaskDraft.builder(RetryDelayTopic.class, "r-1")
+        ext.varde().push(TaskDraft.builder(RETRY_DELAY_TOPIC, "r-1")
             .payload("delayed")
             .delay(Duration.ofHours(1))
             .build());
 
-        VardeAdmin.TopicStats stats = ext.tester().drain(RetryDelayTopic.class, Duration.ofSeconds(10));
+        VardeAdmin.TopicStats stats = ext.tester().drain(RETRY_DELAY_TOPIC, Duration.ofSeconds(10));
         Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
         assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
@@ -244,15 +259,15 @@ class VardeTesterTest {
 
     @Test
     void drainStopsCleanlyOnDeadLettersAndPausedTopics() {
-        ext.varde().push(TaskDraft.of(AlwaysDeadTopic.class, "d-1", "boom"));
-        VardeAdmin.TopicStats deadStats = ext.tester().drain(AlwaysDeadTopic.class, Duration.ofSeconds(5));
+        ext.varde().push(TaskDraft.of(ALWAYS_DEAD_TOPIC, "d-1", "boom"));
+        VardeAdmin.TopicStats deadStats = ext.tester().drain(ALWAYS_DEAD_TOPIC, Duration.ofSeconds(5));
         assertThat(deadStats.deadLetter()).isEqualTo(1);
         assertThat(deadStats.ready()).isZero();
         assertThat(deadStats.scheduled()).isZero();
 
-        ext.varde().admin().topic(Step2Topic.class).pause();
-        ext.varde().push(TaskDraft.of(Step2Topic.class, "p-1", "held"));
-        VardeAdmin.TopicStats pausedStats = ext.tester().drain(Step2Topic.class, Duration.ofSeconds(5));
+        ext.varde().admin().topic(STEP2_TOPIC).pause();
+        ext.varde().push(TaskDraft.of(STEP2_TOPIC, "p-1", "held"));
+        VardeAdmin.TopicStats pausedStats = ext.tester().drain(STEP2_TOPIC, Duration.ofSeconds(5));
         assertThat(pausedStats.ready()).isEqualTo(1);
     }
 
@@ -260,29 +275,29 @@ class VardeTesterTest {
     void claimOnlyAndDrainOnlyIsolateOneStageOfMultiTopicPipeline() {
         VardeTester tester = ext.tester();
 
-        try (VardeTester.Hold _ = tester.claimOnly(Step1Topic.class)) {
-            ext.varde().push(TaskDraft.of(Step1Topic.class, "o-1", "one"));
-            tester.drain(Step1Topic.class);
+        try (VardeTester.Hold _ = tester.claimOnly(STEP1_TOPIC)) {
+            ext.varde().push(TaskDraft.of(STEP1_TOPIC, "o-1", "one"));
+            tester.drain(STEP1_TOPIC);
 
             assertThat(step1Handled).containsExactly("one");
             assertThat(step2Handled).isEmpty();
-            assertThat(ext.varde().admin().topic(Step2Topic.class).stats().ready()).isEqualTo(1);
-            tester.assertPushed(Step2Topic.class, 1);
-            assertThat(tester.pushedPayloads(Step2Topic.class)).containsExactly("from-step-1:one");
+            assertThat(ext.varde().admin().topic(STEP2_TOPIC).stats().ready()).isEqualTo(1);
+            tester.assertPushed(STEP2_TOPIC, 1);
+            assertThat(tester.pushedPayloads(STEP2_TOPIC)).containsExactly("from-step-1:one");
         }
 
         // Once the Hold closes, Step2Topic resumes and processes the queued downstream task
-        tester.drain(Step2Topic.class);
+        tester.drain(STEP2_TOPIC);
         assertThat(step2Handled).containsExactly("from-step-1:one");
 
         // drainOnly convenience also isolates Step1Topic
         tester.clearCaptured();
-        try (VardeTester.Hold _ = tester.claimOnly(Step1Topic.class)) {
-            ext.varde().push(TaskDraft.of(Step1Topic.class, "o-2", "two"));
-            tester.drainOnly(Step1Topic.class);
+        try (VardeTester.Hold _ = tester.claimOnly(STEP1_TOPIC)) {
+            ext.varde().push(TaskDraft.of(STEP1_TOPIC, "o-2", "two"));
+            tester.drainOnly(STEP1_TOPIC);
             assertThat(step2Handled).containsExactly("from-step-1:one");
-            tester.assertPushed(Step1Topic.class, 1);
-            tester.assertPushed(Step2Topic.class, 1);
+            tester.assertPushed(STEP1_TOPIC, 1);
+            tester.assertPushed(STEP2_TOPIC, 1);
         }
         tester.awaitIdle();
         assertThat(step2Handled).containsExactly("from-step-1:one", "from-step-1:two");
@@ -295,13 +310,13 @@ class VardeTesterTest {
         }
 
         VardeTester tester = ext.tester();
-        tester.deliverTwice(IdempotentTopic.class);
+        tester.deliverTwice(IDEMPOTENT_TOPIC);
         try {
-            ext.varde().push(TaskDraft.of(IdempotentTopic.class, "idem-1", "x"));
-            tester.drain(IdempotentTopic.class);
-            tester.drain(Step2Topic.class);
+            ext.varde().push(TaskDraft.of(IDEMPOTENT_TOPIC, "idem-1", "x"));
+            tester.drain(IDEMPOTENT_TOPIC);
+            tester.drain(STEP2_TOPIC);
         } finally {
-            tester.deliverOnce(IdempotentTopic.class);
+            tester.deliverOnce(IDEMPOTENT_TOPIC);
         }
 
         // Handler ran TWICE with identical idempotencyKey and failures == 0
@@ -318,7 +333,7 @@ class VardeTesterTest {
         }
 
         // Staged downstream push committed ONCE (first delivery was rolled back!)
-        tester.assertPushed(Step2Topic.class, 1);
+        tester.assertPushed(STEP2_TOPIC, 1);
         assertThat(step2Handled).containsExactly("after-idempotent");
     }
 
@@ -329,16 +344,16 @@ class VardeTesterTest {
         }
         VardeTester tester = ext.tester();
 
-        VardeAdmin.TaskSummary task = tester.assertIdempotent(IdempotentTopic.class, "idem-2", "x",
+        VardeAdmin.TaskSummary task = tester.assertIdempotent(IDEMPOTENT_TOPIC, "idem-2", "x",
             () -> assertThat(ledgerRows("idem-2")).isEqualTo(1));
 
         assertThat(task.state()).isEqualTo("succeeded");
         assertThat(idempotentKeys).hasSize(2).first().isEqualTo(idempotentKeys.get(1));
-        tester.assertPushed(Step2Topic.class, 1);
+        tester.assertPushed(STEP2_TOPIC, 1);
 
         // Only that task was delivered twice
-        ext.varde().push(TaskDraft.of(IdempotentTopic.class, "idem-3", "x"));
-        tester.drain(IdempotentTopic.class);
+        ext.varde().push(TaskDraft.of(IDEMPOTENT_TOPIC, "idem-3", "x"));
+        tester.drain(IDEMPOTENT_TOPIC);
         assertThat(idempotentKeys).hasSize(3);
     }
 
@@ -346,7 +361,7 @@ class VardeTesterTest {
     void assertIdempotentFailsWhenAnEffectHappensTwice() {
         VardeTester tester = ext.tester();
 
-        assertThatThrownBy(() -> tester.assertIdempotent(SendsEmailTopic.class, "mail-1", "hello",
+        assertThatThrownBy(() -> tester.assertIdempotent(SENDS_EMAIL_TOPIC, "mail-1", "hello",
             () -> assertThat(emailsSent).hasValue(1)))
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("Task 'mail-1' on 'tester-sends-email' is not idempotent")
@@ -357,7 +372,7 @@ class VardeTesterTest {
     @Test
     void simulatedCrashNeedsANewTask() {
         VardeTester tester = ext.tester();
-        TaskDraft<String> draft = TaskDraft.builder(SendsEmailTopic.class, "mail-2").payload("x")
+        TaskDraft<String> draft = TaskDraft.builder(SENDS_EMAIL_TOPIC, "mail-2").payload("x")
             .dedupKey("mail-2", Duration.ofHours(1)).build();
         tester.runWithSimulatedCrashBeforeCommit(draft);
         assertThat(emailsSent).hasValue(2);
@@ -381,22 +396,22 @@ class VardeTesterTest {
     @Test
     void pushCaptureIgnoresRolledBackTransactionsAndSupportsAssertions() throws Exception {
         VardeTester tester = ext.tester();
-        tester.assertNothingPushed(Step2Topic.class);
+        tester.assertNothingPushed(STEP2_TOPIC);
 
         // Explicit-connection push that rolls back (never calls afterCommit) -> NOT captured
         try (Connection conn = ext.dataSource().getConnection()) {
             conn.setAutoCommit(false);
-            ext.varde().on(conn).push(TaskDraft.of(Step2Topic.class, "rolled-back", "x"));
+            ext.varde().on(conn).push(TaskDraft.of(STEP2_TOPIC, "rolled-back", "x"));
             conn.rollback();
         }
-        tester.assertNothingPushed(Step2Topic.class);
+        tester.assertNothingPushed(STEP2_TOPIC);
 
         // Committed push IS captured
-        ext.varde().push(TaskDraft.of(Step2Topic.class, "committed-1", "hello"));
-        tester.assertPushed(Step2Topic.class, 1);
-        assertThat(tester.pushedIdentifiers(Step2Topic.class)).containsExactly("committed-1");
-        assertThat(tester.pushedPayloads(Step2Topic.class)).containsExactly("hello");
-        assertThatThrownBy(() -> tester.assertPushed(Step2Topic.class, 2))
+        ext.varde().push(TaskDraft.of(STEP2_TOPIC, "committed-1", "hello"));
+        tester.assertPushed(STEP2_TOPIC, 1);
+        assertThat(tester.pushedIdentifiers(STEP2_TOPIC)).containsExactly("committed-1");
+        assertThat(tester.pushedPayloads(STEP2_TOPIC)).containsExactly("hello");
+        assertThatThrownBy(() -> tester.assertPushed(STEP2_TOPIC, 2))
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("committed-1");
     }
@@ -425,8 +440,8 @@ class VardeTesterTest {
             externalExt.beforeEach(null);
             try {
                 assertThat(externalExt.dataSource()).isSameAs(externalPool);
-                externalExt.varde().push(TaskDraft.of(ExtDsTopic.class, "k1", "shared"));
-                externalExt.tester().drain(ExtDsTopic.class);
+                externalExt.varde().push(TaskDraft.of(EXT_DS_TOPIC, "k1", "shared"));
+                externalExt.tester().drain(EXT_DS_TOPIC);
                 assertThat(handled).containsExactly("shared");
             } finally {
                 externalExt.afterEach(null);
@@ -455,8 +470,8 @@ class VardeTesterTest {
             }).build()) {
                 varde.start();
                 try (VardeTester tester = VardeTester.of(varde)) {
-                    varde.push(ExtDsTopic.class, "k", "slow");
-                    tester.drain(ExtDsTopic.class);
+                    varde.push(EXT_DS_TOPIC, "k", "slow");
+                    tester.drain(EXT_DS_TOPIC);
                     assertThat(handled).containsExactly("slow");
                 }
             }

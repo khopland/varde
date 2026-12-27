@@ -1,12 +1,13 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.Test;
@@ -20,8 +21,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ClockRewindLeaseTest {
 
-    @VardeName("rewind-lease")
+    static final TopicRef<String> REWIND_LEASE_TOPIC = TopicRef.of("rewind-lease", String.class);
     interface RewindLeaseTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return REWIND_LEASE_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             o.concurrency(1).batchSize(1);

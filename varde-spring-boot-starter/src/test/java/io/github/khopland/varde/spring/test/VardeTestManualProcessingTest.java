@@ -9,8 +9,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTester;
 
@@ -41,18 +41,29 @@ class VardeTestManualProcessingTest {
         }
     }
 
-    @VardeName("vt-manual-first")
+    static final TopicRef<String> FIRST = TopicRef.of("vt-manual-first", String.class);
+    static final TopicRef<String> SECOND = TopicRef.of("vt-manual-second", String.class);
+
     static class FirstHandler extends FastHandler {
+        @Override
+        public TopicRef<String> topic() {
+            return FIRST;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             HANDLED.add("first:" + task.payload());
-            task.push(SecondHandler.class, task.identifier(), task.payload());
+            task.push(SECOND, task.identifier(), task.payload());
             return Decision.success();
         }
     }
 
-    @VardeName("vt-manual-second")
     static class SecondHandler extends FastHandler {
+        @Override
+        public TopicRef<String> topic() {
+            return SECOND;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             HANDLED.add("second:" + task.payload());
@@ -72,25 +83,25 @@ class VardeTestManualProcessingTest {
     @Order(1)
     void tasksOnlyRunWhileTheirTopicIsDrained() throws Exception {
         assertThat(tester.isManualProcessing()).isTrue();
-        varde.push(TaskDraft.of(FirstHandler.class, "a", "a"));
+        varde.push(TaskDraft.of(FIRST, "a", "a"));
 
         // Workers are polling every 20 ms and were woken by the push, yet nothing is claimed
         Thread.sleep(300);
         assertThat(HANDLED).isEmpty();
-        VardeAssertions.assertThat(tester).topic(FirstHandler.class).hasReady(1);
+        VardeAssertions.assertThat(tester).topic(FIRST).hasReady(1);
 
-        tester.drain(FirstHandler.class);
+        tester.drain(FIRST);
         assertThat(HANDLED).containsExactly("first:a");
 
         // The downstream push stays queued after drain returns: no race with the second worker
         Thread.sleep(300);
-        VardeAssertions.assertThat(tester).topic(SecondHandler.class)
+        VardeAssertions.assertThat(tester).topic(SECOND)
             .hasReady(1)
             .hasNoActive()
             .hasNoDeadLetters()
             .wasPushed(1);
 
-        tester.drain(SecondHandler.class);
+        tester.drain(SECOND);
         assertThat(HANDLED).containsExactly("first:a", "second:a");
     }
 
@@ -98,15 +109,15 @@ class VardeTestManualProcessingTest {
     @Order(2)
     void manualModeSurvivesResetAndClaimOnlyHolds() throws Exception {
         assertThat(tester.isManualProcessing()).isTrue();
-        try (VardeTester.Hold _ = tester.claimOnly(FirstHandler.class)) {
-            varde.push(TaskDraft.of(FirstHandler.class, "b", "b"));
+        try (VardeTester.Hold _ = tester.claimOnly(FIRST)) {
+            varde.push(TaskDraft.of(FIRST, "b", "b"));
             tester.awaitIdle();
             assertThat(HANDLED).containsExactly("first:b");
         }
         // Closing the hold returns to "hold everything", not to free-running workers
         Thread.sleep(300);
         assertThat(HANDLED).containsExactly("first:b");
-        VardeAssertions.assertThat(tester).topic(SecondHandler.class).hasReady(1);
+        VardeAssertions.assertThat(tester).topic(SECOND).hasReady(1);
     }
 
     @SpringBootApplication

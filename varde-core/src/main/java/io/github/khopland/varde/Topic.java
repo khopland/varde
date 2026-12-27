@@ -9,7 +9,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Lightweight executable producer handle bound to a {@link Varde} instance and a typed topic.
  *
- * <p>Obtained via {@link Varde#topic(Class)} for fluent pushing, batching, draft building, explicit
+ * <p>Obtained via {@link Varde#topic(TopicRef)} for fluent pushing, batching, draft building, explicit
  * JDBC connections ({@link #on(Connection)}), and explicit task staging ({@link #from(Task)}).
  *
  * <p>When called inside an active {@link TopicScope}, push methods automatically stage downstream

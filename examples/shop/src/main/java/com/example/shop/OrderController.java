@@ -43,7 +43,7 @@ public class OrderController {
         jdbc.update("INSERT INTO orders (id, product, email, cents, status) VALUES (?, ?, ?, ?, ?)",
             order.id(), order.product(), order.email(), order.cents(), reserved ? "RESERVED" : "SOLD_OUT");
         if (reserved) {
-            varde.push(Checkout.class, order.id(), order);
+            varde.push(Checkout.TOPIC, order.id(), order);
         }
         return order;
     }

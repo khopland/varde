@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -16,7 +18,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -29,17 +30,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class LaneBlockingTest {
 
-    @VardeName("lb-none")
-    interface NoneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> NONE_TOPIC = TopicRef.of("lb-none", String.class);
+    interface NoneTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return NONE_TOPIC; }
+    }
 
-    @VardeName("lb-dead")
-    interface DeadOnlyTopic extends TopicHandler<String> {}
+    static final TopicRef<String> DEAD_ONLY_TOPIC = TopicRef.of("lb-dead", String.class);
+    interface DeadOnlyTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DEAD_ONLY_TOPIC; }
+    }
 
-    @VardeName("lb-dead-susp")
-    interface DeadAndSuspendedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> DEAD_AND_SUSPENDED_TOPIC = TopicRef.of("lb-dead-susp", String.class);
+    interface DeadAndSuspendedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DEAD_AND_SUSPENDED_TOPIC; }
+    }
 
-    @VardeName("lb-upgrade")
-    interface UpgradeTopic extends TopicHandler<String> {}
+    static final TopicRef<String> UPGRADE_TOPIC = TopicRef.of("lb-upgrade", String.class);
+    interface UpgradeTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return UPGRADE_TOPIC; }
+    }
 
     private final AtomicBoolean failBoom = new AtomicBoolean(true);
     private final AtomicBoolean suspendPark = new AtomicBoolean(true);
@@ -133,12 +142,12 @@ class LaneBlockingTest {
     @Test
     void noneLaneBlockingLetsLaterTasksProceedPastDeadLetterAndSuspended() {
         Varde varde = ext.varde();
-        long dead = varde.push(TaskDraft.of(NoneTopic.class, "k1", "boom")).taskId();
-        long afterDead = varde.push(TaskDraft.of(NoneTopic.class, "k1", "v2")).taskId();
-        long suspended = varde.push(TaskDraft.of(NoneTopic.class, "k2", "park")).taskId();
-        long afterSuspended = varde.push(TaskDraft.of(NoneTopic.class, "k2", "v2")).taskId();
+        long dead = varde.push(TaskDraft.of(NONE_TOPIC, "k1", "boom")).taskId();
+        long afterDead = varde.push(TaskDraft.of(NONE_TOPIC, "k1", "v2")).taskId();
+        long suspended = varde.push(TaskDraft.of(NONE_TOPIC, "k2", "park")).taskId();
+        long afterSuspended = varde.push(TaskDraft.of(NONE_TOPIC, "k2", "v2")).taskId();
 
-        ext.tester().drain(NoneTopic.class);
+        ext.tester().drain(NONE_TOPIC);
 
         assertThat(state(dead)).isEqualTo("dead_letter");
         assertThat(state(afterDead)).isEqualTo("succeeded");
@@ -150,13 +159,13 @@ class LaneBlockingTest {
     @Test
     void onDeadLetterBlocksKeyUntilRevivedDiscardedOrReplacedWhileAllowingOtherKeysAndSuspended() {
         Varde varde = ext.varde();
-        long deadA = varde.push(TaskDraft.of(DeadOnlyTopic.class, "A", "boom")).taskId();
-        long waitingA = varde.push(TaskDraft.of(DeadOnlyTopic.class, "A", "a2")).taskId();
-        long otherB = varde.push(TaskDraft.of(DeadOnlyTopic.class, "B", "b1")).taskId();
-        long suspendedS = varde.push(TaskDraft.of(DeadOnlyTopic.class, "S", "park")).taskId();
-        long afterSuspendedS = varde.push(TaskDraft.of(DeadOnlyTopic.class, "S", "s2")).taskId();
+        long deadA = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "A", "boom")).taskId();
+        long waitingA = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "A", "a2")).taskId();
+        long otherB = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "B", "b1")).taskId();
+        long suspendedS = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "S", "park")).taskId();
+        long afterSuspendedS = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "S", "s2")).taskId();
 
-        ext.tester().drain(DeadOnlyTopic.class);
+        ext.tester().drain(DEAD_ONLY_TOPIC);
 
         assertThat(state(deadA)).isEqualTo("dead_letter");
         assertThat(state(waitingA)).isEqualTo("ready");
@@ -167,7 +176,7 @@ class LaneBlockingTest {
         // Unblock A by reviving it: revived task (priority 1) runs BEFORE waitingA.
         failBoom.set(false);
         assertThat(varde.admin().tasks(deadA).revive()).isEqualTo(1);
-        ext.tester().drain(DeadOnlyTopic.class);
+        ext.tester().drain(DEAD_ONLY_TOPIC);
 
         assertThat(varde.admin().find(deadA)).isEmpty();
         assertThat(state(waitingA)).isEqualTo("succeeded");
@@ -175,30 +184,30 @@ class LaneBlockingTest {
 
         // Unblock C by discarding it.
         failBoom.set(true);
-        long deadC = varde.push(TaskDraft.of(DeadOnlyTopic.class, "C", "boom")).taskId();
-        long waitingC = varde.push(TaskDraft.of(DeadOnlyTopic.class, "C", "c2")).taskId();
-        ext.tester().drain(DeadOnlyTopic.class);
+        long deadC = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "C", "boom")).taskId();
+        long waitingC = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "C", "c2")).taskId();
+        ext.tester().drain(DEAD_ONLY_TOPIC);
         assertThat(state(waitingC)).isEqualTo("ready");
 
         assertThat(varde.admin().tasks(deadC).discard()).isEqualTo(1);
-        ext.tester().drain(DeadOnlyTopic.class);
+        ext.tester().drain(DEAD_ONLY_TOPIC);
         assertThat(state(waitingC)).isEqualTo("succeeded");
 
         // REPLACE_WAITING cancels waitingD but leaves deadD blocking the lane; REPLACE clears both and runs.
-        long deadD = varde.push(TaskDraft.of(DeadOnlyTopic.class, "D", "boom")).taskId();
-        long waitingD = varde.push(TaskDraft.of(DeadOnlyTopic.class, "D", "d2")).taskId();
-        ext.tester().drain(DeadOnlyTopic.class);
+        long deadD = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "D", "boom")).taskId();
+        long waitingD = varde.push(TaskDraft.of(DEAD_ONLY_TOPIC, "D", "d2")).taskId();
+        ext.tester().drain(DEAD_ONLY_TOPIC);
         assertThat(state(waitingD)).isEqualTo("ready");
 
-        long freshD = varde.push(TaskDraft.builder(DeadOnlyTopic.class, "D")
+        long freshD = varde.push(TaskDraft.builder(DEAD_ONLY_TOPIC, "D")
             .payload("d3").insertion(Insertion.REPLACE_WAITING).build()).taskId();
-        ext.tester().drain(DeadOnlyTopic.class);
+        ext.tester().drain(DEAD_ONLY_TOPIC);
         assertThat(state(waitingD)).isEqualTo("cancelled");
         assertThat(state(deadD)).isEqualTo("dead_letter");
         assertThat(state(freshD)).isEqualTo("ready");
 
-        long replacedD = varde.replace(DeadOnlyTopic.class, "D", "d4").taskId();
-        ext.tester().drain(DeadOnlyTopic.class);
+        long replacedD = varde.replace(DEAD_ONLY_TOPIC, "D", "d4").taskId();
+        ext.tester().drain(DEAD_ONLY_TOPIC);
         assertThat(state(deadD)).isEqualTo("cancelled");
         assertThat(state(freshD)).isEqualTo("cancelled");
         assertThat(state(replacedD)).isEqualTo("succeeded");
@@ -208,13 +217,13 @@ class LaneBlockingTest {
     @Test
     void onDeadLetterAndSuspendedBlocksOnBothAndUnblocksOnResumeCancelOrReplace() {
         Varde varde = ext.varde();
-        long suspA = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "A", "park")).taskId();
-        long waitingA = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "A", "a2")).taskId();
-        long deadD = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "D", "boom")).taskId();
-        long waitingD = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "D", "d2")).taskId();
-        long otherB = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "B", "b1")).taskId();
+        long suspA = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "A", "park")).taskId();
+        long waitingA = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "A", "a2")).taskId();
+        long deadD = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "D", "boom")).taskId();
+        long waitingD = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "D", "d2")).taskId();
+        long otherB = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "B", "b1")).taskId();
 
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
 
         assertThat(state(suspA)).isEqualTo("suspended");
         assertThat(state(waitingA)).isEqualTo("ready");
@@ -225,38 +234,38 @@ class LaneBlockingTest {
         // Unblock A by resuming it: resumed task runs BEFORE waitingA.
         suspendPark.set(false);
         assertThat(varde.admin().tasks(suspA).resume()).isEqualTo(1);
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(suspA)).isEqualTo("succeeded");
         assertThat(state(waitingA)).isEqualTo("succeeded");
         assertThat(handled).containsSubsequence("both:A=park", "both:A=a2");
 
         // Unblock C via cancelling the suspended task.
         suspendPark.set(true);
-        long suspC = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "C", "park")).taskId();
-        long waitingC = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "C", "c2")).taskId();
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        long suspC = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "C", "park")).taskId();
+        long waitingC = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "C", "c2")).taskId();
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(waitingC)).isEqualTo("ready");
 
         assertThat(varde.admin().tasks(suspC).cancel()).isEqualTo(1);
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(suspC)).isEqualTo("cancelled");
         assertThat(state(waitingC)).isEqualTo("succeeded");
 
         // REPLACE_WAITING keeps suspended blocker in place; REPLACE clears it and unblocks.
-        long suspE = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "E", "park")).taskId();
-        long waitingE = varde.push(TaskDraft.of(DeadAndSuspendedTopic.class, "E", "e2")).taskId();
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        long suspE = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "E", "park")).taskId();
+        long waitingE = varde.push(TaskDraft.of(DEAD_AND_SUSPENDED_TOPIC, "E", "e2")).taskId();
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(waitingE)).isEqualTo("ready");
 
-        long freshE = varde.push(TaskDraft.builder(DeadAndSuspendedTopic.class, "E")
+        long freshE = varde.push(TaskDraft.builder(DEAD_AND_SUSPENDED_TOPIC, "E")
             .payload("e3").insertion(Insertion.REPLACE_WAITING).build()).taskId();
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(waitingE)).isEqualTo("cancelled");
         assertThat(state(suspE)).isEqualTo("suspended");
         assertThat(state(freshE)).isEqualTo("ready");
 
-        long replacedE = varde.replace(DeadAndSuspendedTopic.class, "E", "e4").taskId();
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        long replacedE = varde.replace(DEAD_AND_SUSPENDED_TOPIC, "E", "e4").taskId();
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(suspE)).isEqualTo("cancelled");
         assertThat(state(freshE)).isEqualTo("cancelled");
         assertThat(state(replacedE)).isEqualTo("succeeded");
@@ -264,7 +273,7 @@ class LaneBlockingTest {
         // Dead letter D is still blocked until discarded.
         assertThat(state(waitingD)).isEqualTo("ready");
         assertThat(varde.admin().tasks(deadD).discard()).isEqualTo(1);
-        ext.tester().drain(DeadAndSuspendedTopic.class);
+        ext.tester().drain(DEAD_AND_SUSPENDED_TOPIC);
         assertThat(state(waitingD)).isEqualTo("succeeded");
     }
 
@@ -301,9 +310,9 @@ class LaneBlockingTest {
                 .filter(t -> t.name().equals("lb-upgrade")).findFirst().orElseThrow();
             assertThat(after.laneBlocking()).isEqualTo(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
-            long dead = upgraded.push(TaskDraft.of(UpgradeTopic.class, "K", "boom")).taskId();
-            long waiting = upgraded.push(TaskDraft.of(UpgradeTopic.class, "K", "k2")).taskId();
-            long other = upgraded.push(TaskDraft.of(UpgradeTopic.class, "M", "m1")).taskId();
+            long dead = upgraded.push(TaskDraft.of(UPGRADE_TOPIC, "K", "boom")).taskId();
+            long waiting = upgraded.push(TaskDraft.of(UPGRADE_TOPIC, "K", "k2")).taskId();
+            long other = upgraded.push(TaskDraft.of(UPGRADE_TOPIC, "M", "m1")).taskId();
 
             awaitState(upgraded, dead, "dead_letter");
             awaitState(upgraded, other, "succeeded");

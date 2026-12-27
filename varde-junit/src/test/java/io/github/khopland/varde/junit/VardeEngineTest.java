@@ -1,5 +1,9 @@
 package io.github.khopland.varde.junit;
 
+
+
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -26,7 +30,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.junit.jupiter.api.Test;
@@ -39,23 +42,35 @@ class VardeEngineTest {
 
     record OrderItem(String sku, int qty) {}
 
-    @VardeName("orders")
-    interface OrdersTopic extends TopicHandler<List<OrderItem>> {}
+    static final TopicRef<List<OrderItem>> ORDERS_TOPIC = TopicRef.of("orders", new TypeRef<List<OrderItem>>() {});
+    interface OrdersTopic extends TopicHandler<List<OrderItem>> {
+        @Override default TopicRef<List<OrderItem>> topic() { return ORDERS_TOPIC; }
+    }
 
-    @VardeName("singular-events")
-    interface SingularEventsTopic extends TopicHandler<String> {}
+    static final TopicRef<String> SINGULAR_EVENTS_TOPIC = TopicRef.of("singular-events", String.class);
+    interface SingularEventsTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SINGULAR_EVENTS_TOPIC; }
+    }
 
-    @VardeName("blocked-lane")
-    interface BlockedLaneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> BLOCKED_LANE_TOPIC = TopicRef.of("blocked-lane", String.class);
+    interface BlockedLaneTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return BLOCKED_LANE_TOPIC; }
+    }
 
-    @VardeName("singular-ordered")
-    interface SingularOrderedTopic extends TopicHandler<String> {}
+    static final TopicRef<String> SINGULAR_ORDERED_TOPIC = TopicRef.of("singular-ordered", String.class);
+    interface SingularOrderedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return SINGULAR_ORDERED_TOPIC; }
+    }
 
-    @VardeName("parallel-batch")
-    interface ParallelBatchTopic extends TopicHandler<String> {}
+    static final TopicRef<String> PARALLEL_BATCH_TOPIC = TopicRef.of("parallel-batch", String.class);
+    interface ParallelBatchTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return PARALLEL_BATCH_TOPIC; }
+    }
 
-    @VardeName("wake-on-conn")
-    interface WakeOnConnTopic extends TopicHandler<String> {}
+    static final TopicRef<String> WAKE_ON_CONN_TOPIC = TopicRef.of("wake-on-conn", String.class);
+    interface WakeOnConnTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return WAKE_ON_CONN_TOPIC; }
+    }
 
     private final Map<String, List<Integer>> orderedByKey = new ConcurrentHashMap<>();
     private final AtomicInteger orderedSucceeded = new AtomicInteger();
@@ -224,14 +239,14 @@ class VardeEngineTest {
     void genericTypeRefPayloadCommitHookVirtualThreadAndReplay() throws Exception {
         List<OrderItem> items = List.of(new OrderItem("SKU-1", 2), new OrderItem("SKU-2", 5));
         PushResult res = varde.varde().push(
-            TaskDraft.builder(OrdersTopic.class, "order-42")
+            TaskDraft.builder(ORDERS_TOPIC, "order-42")
                 .payload(items)
                 .header("traceId", "t-999")
                 .build()
         );
         assertThat(res.status()).isEqualTo(PushResult.Status.ENQUEUED);
 
-        varde.awaitIdle(OrdersTopic.class, Duration.ofSeconds(5));
+        varde.awaitIdle(ORDERS_TOPIC, Duration.ofSeconds(5));
 
         assertThat(ranOnVirtualThread.get()).isTrue();
         assertThat(lastClaimToken.get()).isEqualTo(1);
@@ -249,14 +264,14 @@ class VardeEngineTest {
         }
 
         // Verify replay joins task_outcome + task_body and re-executes exact original generic payload
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10);
+        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.SUCCEEDED);
 
         var replayedId = varde.varde().admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt());
         assertThat(replayedId).isPresent();
 
-        varde.awaitIdle(OrdersTopic.class, Duration.ofSeconds(5));
+        varde.awaitIdle(ORDERS_TOPIC, Duration.ofSeconds(5));
         assertThat(receivedOrders).hasSize(2);
         assertThat(receivedOrders.get(1)).isEqualTo(items);
     }
@@ -265,11 +280,11 @@ class VardeEngineTest {
     void singularNeverRunsTwoTasksOfAnIdentifierAtOnce() {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < 60; i++) {
-            drafts.add(TaskDraft.of(SingularEventsTopic.class, "customer-" + (i % 5), "ev-" + i));
+            drafts.add(TaskDraft.of(SINGULAR_EVENTS_TOPIC, "customer-" + (i % 5), "ev-" + i));
         }
         varde.varde().pushAll(drafts);
 
-        varde.awaitIdle(SingularEventsTopic.class, Duration.ofSeconds(10));
+        varde.awaitIdle(SINGULAR_EVENTS_TOPIC, Duration.ofSeconds(10));
 
         assertThat(singularProcessed.get()).isEqualTo(60);
         assertThat(singularOverlapViolations.get()).isZero();
@@ -277,40 +292,40 @@ class VardeEngineTest {
 
     @Test
     void deadLetterDoesNotBlockLaneAndCanBeRevived() throws Exception {
-        PushResult poison = varde.varde().push(TaskDraft.of(BlockedLaneTopic.class, "case-1", "poison"));
-        varde.varde().push(TaskDraft.of(BlockedLaneTopic.class, "case-1", "after-poison"));
-        varde.varde().push(TaskDraft.of(BlockedLaneTopic.class, "case-2", "other-case"));
+        PushResult poison = varde.varde().push(TaskDraft.of(BLOCKED_LANE_TOPIC, "case-1", "poison"));
+        varde.varde().push(TaskDraft.of(BLOCKED_LANE_TOPIC, "case-1", "after-poison"));
+        varde.varde().push(TaskDraft.of(BLOCKED_LANE_TOPIC, "case-2", "other-case"));
 
-        varde.awaitIdle(BlockedLaneTopic.class, Duration.ofSeconds(5));
+        varde.awaitIdle(BLOCKED_LANE_TOPIC, Duration.ofSeconds(5));
         assertThat(blockedLaneProcessed).containsExactlyInAnyOrder("other-case", "after-poison");
-        assertThat(varde.varde().admin().topic(BlockedLaneTopic.class).stats().deadLetter()).isEqualTo(1);
+        assertThat(varde.varde().admin().topic(BLOCKED_LANE_TOPIC).stats().deadLetter()).isEqualTo(1);
 
         // Fix bug and revive dead letter -> poison succeeds too!
         failPoison.set(false);
         assertThat(varde.varde().admin().tasks(poison.taskId()).revive()).isEqualTo(1);
 
-        varde.awaitIdle(BlockedLaneTopic.class, Duration.ofSeconds(5));
+        varde.awaitIdle(BLOCKED_LANE_TOPIC, Duration.ofSeconds(5));
         assertThat(blockedLaneProcessed).containsExactlyInAnyOrder("other-case", "poison", "after-poison");
-        assertThat(varde.varde().admin().topic(BlockedLaneTopic.class).deadLetters(10)).isEmpty();
+        assertThat(varde.varde().admin().topic(BLOCKED_LANE_TOPIC).deadLetters(10)).isEmpty();
     }
 
     @Test
     void movableClockPromotesDelayedTasksAndExpiresTtl() throws InterruptedException {
         varde.varde().push(
-            TaskDraft.builder(OrdersTopic.class, "delayed-1")
+            TaskDraft.builder(ORDERS_TOPIC, "delayed-1")
                 .payload(List.of(new OrderItem("FUTURE", 1)))
                 .delay(Duration.ofMinutes(10))
                 .build()
         );
         varde.varde().push(
-            TaskDraft.builder(OrdersTopic.class, "expiring-1")
+            TaskDraft.builder(ORDERS_TOPIC, "expiring-1")
                 .payload(List.of(new OrderItem("EXPIRED", 1)))
                 .delay(Duration.ofMinutes(30))
                 .ttl(Duration.ofMinutes(5))
                 .build()
         );
 
-        assertThat(varde.varde().admin().topic(OrdersTopic.class).stats().scheduled()).isEqualTo(2);
+        assertThat(varde.varde().admin().topic(ORDERS_TOPIC).stats().scheduled()).isEqualTo(2);
         assertThat(receivedOrders).isEmpty();
 
         // Advance Postgres clock by 11 minutes -> delayed-1 promotes and runs, expiring-1 expires via TTL!
@@ -319,13 +334,13 @@ class VardeEngineTest {
         // pass skips it (SKIP LOCKED), so the topic briefly shows nothing ready or active before the
         // promotion commits. Wait for both terminal outcomes instead.
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10).size() < 2) {
+        while (System.nanoTime() < deadline && varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10).size() < 2) {
             Thread.sleep(15);
         }
 
         assertThat(receivedOrders).hasSize(1);
         assertThat(receivedOrders.getFirst().getFirst().sku()).isEqualTo("FUTURE");
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(OrdersTopic.class).recentOutcomes(10);
+        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
         assertThat(outcomes).extracting(VardeAdmin.CompletedTask::outcome)
             .containsExactlyInAnyOrder(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.EXPIRED);
     }
@@ -335,14 +350,14 @@ class VardeEngineTest {
         CountDownLatch release = new CountDownLatch(1);
         // Pause by pushing delayed tasks with the same dedupKey
         PushResult r1 = varde.varde().push(
-            TaskDraft.builder(OrdersTopic.class, "d-1")
+            TaskDraft.builder(ORDERS_TOPIC, "d-1")
                 .dedupKey("invoice-100")
                 .delay(Duration.ofHours(1))
                 .payload(List.of(new OrderItem("A", 1)))
                 .build()
         );
         PushResult r2 = varde.varde().push(
-            TaskDraft.builder(OrdersTopic.class, "d-2")
+            TaskDraft.builder(ORDERS_TOPIC, "d-2")
                 .dedupKey("invoice-100")
                 .delay(Duration.ofHours(1))
                 .payload(List.of(new OrderItem("B", 2)))
@@ -362,7 +377,7 @@ class VardeEngineTest {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int seq = 0; seq < perKey; seq++) {
             for (int k = 0; k < keys; k++) {
-                drafts.add(TaskDraft.of(SingularOrderedTopic.class, "key-" + k, "key-" + k + ":" + seq));
+                drafts.add(TaskDraft.of(SINGULAR_ORDERED_TOPIC, "key-" + k, "key-" + k + ":" + seq));
             }
         }
         varde.varde().pushAll(drafts);
@@ -383,7 +398,7 @@ class VardeEngineTest {
     void claimedBatchRunsInParallelButNeverAboveConcurrency() throws Exception {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int i = 0; i < 9; i++) {
-            drafts.add(TaskDraft.of(ParallelBatchTopic.class, "p-" + i, "p-" + i));
+            drafts.add(TaskDraft.of(PARALLEL_BATCH_TOPIC, "p-" + i, "p-" + i));
         }
         varde.varde().pushAll(drafts);
 
@@ -399,15 +414,15 @@ class VardeEngineTest {
             && System.nanoTime() < listenDeadline) {
             Thread.sleep(10);
         }
-        varde.varde().push(TaskDraft.of(WakeOnConnTopic.class, "w-0", "warmup"));
-        varde.awaitIdle(WakeOnConnTopic.class, Duration.ofSeconds(5));
+        varde.varde().push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-0", "warmup"));
+        varde.awaitIdle(WAKE_ON_CONN_TOPIC, Duration.ofSeconds(5));
         assertThat(wakeHandled).containsExactly("warmup");
         wakeHandled.clear();
 
         try (Connection conn = varde.dataSource().getConnection()) {
             conn.setAutoCommit(false);
             Varde.Pusher pusher = varde.varde().on(conn);
-            pusher.push(TaskDraft.of(WakeOnConnTopic.class, "w-1", "in-tx"));
+            pusher.push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-1", "in-tx"));
             conn.commit();
 
             Thread.sleep(500);
@@ -419,7 +434,7 @@ class VardeEngineTest {
 
         try (Connection conn = varde.dataSource().getConnection()) {
             conn.setAutoCommit(true);
-            varde.varde().on(conn).push(TaskDraft.of(WakeOnConnTopic.class, "w-2", "auto-commit"));
+            varde.varde().on(conn).push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-2", "auto-commit"));
             awaitContains(wakeHandled, "auto-commit", Duration.ofSeconds(8));
         }
     }

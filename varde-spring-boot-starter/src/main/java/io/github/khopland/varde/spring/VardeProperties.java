@@ -55,7 +55,6 @@ public class VardeProperties {
     private @Nullable Integer maxDbInFlight;
     private int maxPayloadBytes = 0;
     private boolean dedicatedHeartbeatPool = true;
-    private List<String> mdcHeaders = new ArrayList<>();
     private final Headers headers = new Headers();
     /** Whether this node runs tasks (worker) or only pushes them (producer-only). */
     private Mode mode = Mode.WORKER;
@@ -80,14 +79,6 @@ public class VardeProperties {
 
     public void setDedicatedHeartbeatPool(boolean dedicatedHeartbeatPool) {
         this.dedicatedHeartbeatPool = dedicatedHeartbeatPool;
-    }
-
-    public List<String> getMdcHeaders() {
-        return mdcHeaders;
-    }
-
-    public void setMdcHeaders(List<String> mdcHeaders) {
-        this.mdcHeaders = mdcHeaders != null ? new ArrayList<>(mdcHeaders) : new ArrayList<>();
     }
 
     public Headers getHeaders() {

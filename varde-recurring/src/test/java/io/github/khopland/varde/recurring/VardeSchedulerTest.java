@@ -1,5 +1,7 @@
 package io.github.khopland.varde.recurring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -25,9 +27,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -41,10 +41,10 @@ import static java.time.temporal.ChronoUnit.MILLIS;
 
 class VardeSchedulerTest {
 
-    @VardeName("ticks")
-    interface TicksTopic extends TopicSpec<String> {}
+    static final TopicRef<String> TICKS_TOPIC = TopicRef.of("ticks", String.class);
 
-    private static final class TicksHandler implements TicksTopic, TopicHandler<String> {
+    private static final class TicksHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return TICKS_TOPIC; }
 
         private final AtomicInteger ran = new AtomicInteger();
         private final List<Instant> scheduledFor = new CopyOnWriteArrayList<>();
@@ -80,7 +80,7 @@ class VardeSchedulerTest {
     @Test
     void resumingAfterDaysWaitsForTheNextRegularTimeAndKeepsTheGrid() throws Exception {
         registerHourly("hourly");
-        scheduler.register(RecurringSchedule.cron("half-past", TicksTopic.class, "half-past", "x", "30 * * * *", ZoneOffset.UTC));
+        scheduler.register(RecurringSchedule.cron("half-past", TICKS_TOPIC, "half-past", "x", "30 * * * *", ZoneOffset.UTC));
         Instant firstHourly = nextFireAt("hourly");
 
         scheduler.pause("hourly");
@@ -117,7 +117,7 @@ class VardeSchedulerTest {
     /** The dashboard cannot evaluate cron, so it leaves this marker for the scheduler (see UiQueries). */
     @Test
     void aCronScheduleResumedFromTheDashboardGetsItsNextTimeWithoutFiring() throws Exception {
-        scheduler.register(RecurringSchedule.cron("yearly", TicksTopic.class, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC));
+        scheduler.register(RecurringSchedule.cron("yearly", TICKS_TOPIC, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC));
         Instant next = nextFireAt("yearly");
         execute("UPDATE varde.schedule SET next_fire_at = 'epoch', updated_at = now()");
 
@@ -157,12 +157,12 @@ class VardeSchedulerTest {
         ext.advanceClock(Duration.ofMinutes(200)); // three times were missed: one task makes up for them
         assertThat(scheduler.fireDueOnce()).isEqualTo(1);
         ticks.fails = true;
-        ext.tester().drain(TicksTopic.class);
+        ext.tester().drain(TICKS_TOPIC);
 
         ticks.fails = false;
         assertThat(ext.varde().admin().topic("ticks").tasks(
             ext.varde().admin().topic("ticks").deadLetters(1).getFirst().taskId()).revive()).isEqualTo(1);
-        ext.tester().drain(TicksTopic.class);
+        ext.tester().drain(TICKS_TOPIC);
         assertThat(ticks.scheduledFor).containsExactly(due, due);
 
         Instant next = nextFireAt("hourly");
@@ -170,18 +170,18 @@ class VardeSchedulerTest {
         assertThat(scheduler.fireDueOnce()).isEqualTo(1);
         ext.advanceClock(Duration.ofHours(1));
         assertThat(scheduler.fireDueOnce()).isEqualTo(1); // merges into the one that still waits
-        ext.tester().drain(TicksTopic.class);
+        ext.tester().drain(TICKS_TOPIC);
         assertThat(ticks.scheduledFor).containsExactly(due, due, next.plus(Duration.ofHours(1)));
 
-        ext.varde().push(TicksTopic.class, "by-hand", "x");
-        ext.tester().drain(TicksTopic.class);
+        ext.varde().push(TICKS_TOPIC, "by-hand", "x");
+        ext.tester().drain(TICKS_TOPIC);
         assertThat(ticks.scheduledFor).last().isEqualTo(Instant.MIN);
     }
 
     @Test
     void aFiringThatFailedFirstIsStillForTheTimeItWasDue() throws Exception {
         RecurringSchedule<String> yearly =
-            RecurringSchedule.cron("yearly", TicksTopic.class, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC);
+            RecurringSchedule.cron("yearly", TICKS_TOPIC, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC);
         scheduler.register(yearly);
         Instant due = Instant.parse("2020-01-01T00:00:00Z");
         // Resumed from the dashboard late in 2019, so the scheduler works the time out itself
@@ -192,19 +192,19 @@ class VardeSchedulerTest {
         scheduler.register(yearly); // a node that starts meanwhile doesn't forget it
         ext.advanceClock(Duration.ofSeconds(61));
         assertThat(scheduler.fireDueOnce()).isEqualTo(1);
-        ext.tester().drain(TicksTopic.class);
+        ext.tester().drain(TICKS_TOPIC);
         assertThat(ticks.scheduledFor).containsExactly(due);
     }
 
     @Test
     void anotherCronExpressionForgetsTheTimeThatTheOldOneMissed() throws Exception {
-        scheduler.register(RecurringSchedule.cron("s", TicksTopic.class, "s", "x", "0 * * * *", ZoneOffset.UTC));
+        scheduler.register(RecurringSchedule.cron("s", TICKS_TOPIC, "s", "x", "0 * * * *", ZoneOffset.UTC));
         execute("UPDATE varde.schedule SET phase_at = next_fire_at - interval '5 hours'"); // as after a failed firing
-        scheduler.register(RecurringSchedule.cron("s", TicksTopic.class, "s", "x", "30 * * * *", ZoneOffset.UTC));
+        scheduler.register(RecurringSchedule.cron("s", TICKS_TOPIC, "s", "x", "30 * * * *", ZoneOffset.UTC));
         Instant due = nextFireAt("s");
         ext.advanceClock(Duration.ofMinutes(61));
         assertThat(scheduler.fireDueOnce()).isEqualTo(1);
-        ext.tester().drain(TicksTopic.class);
+        ext.tester().drain(TICKS_TOPIC);
         assertThat(ticks.scheduledFor).containsExactly(due);
     }
 
@@ -294,7 +294,7 @@ class VardeSchedulerTest {
     }
 
     private void registerHourly(String name) {
-        scheduler.register(RecurringSchedule.fixedRate(name, TicksTopic.class, name, "x", Duration.ofHours(1)));
+        scheduler.register(RecurringSchedule.fixedRate(name, TICKS_TOPIC, name, "x", Duration.ofHours(1)));
     }
 
     private interface Condition {

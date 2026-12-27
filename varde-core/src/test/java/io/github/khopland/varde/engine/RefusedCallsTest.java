@@ -10,15 +10,12 @@ import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.RateLimitConflictException;
-import io.github.khopland.varde.VardeAdmin.RateLimitOverride;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.time.Duration;
 import java.time.Instant;
@@ -165,8 +162,7 @@ class RefusedCallsTest {
         assertThat(admin.cluster().outcomeCounts(now, now)).isEmpty();
     }
 
-    @VardeName("mail")
-    private static final class Mail implements TopicSpec<String> {}
+    private static final TopicRef<String> MAIL = TopicRef.of("mail", String.class);
 
     @Test
     void aPayloadHasALimitForAdminsToo() throws Exception {
@@ -178,9 +174,9 @@ class RefusedCallsTest {
         assertThat(admin.tasks(task).cancel()).isEqualTo(1);
         TestDb.update(ds, "UPDATE varde.task_outcome SET outcome = 6 WHERE task_id = " + task);
 
-        refused(tooLong, () -> admin.reviveWithPayload(Mail.class, task, "x".repeat(101)));
+        refused(tooLong, () -> admin.reviveWithPayload(MAIL, task, "x".repeat(101)));
         assertThat(admin.topic("mail").deadLetters(10)).hasSize(1);
-        long revived = admin.reviveWithPayload(Mail.class, task, null).orElseThrow();
+        long revived = admin.reviveWithPayload(MAIL, task, null).orElseThrow();
         assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE payload IS NULL AND task_id = " + revived)).isEqualTo(1);
         assertThat(admin.tasks(revived).cancel()).isEqualTo(1);
     }
@@ -218,31 +214,6 @@ class RefusedCallsTest {
         refused("Unknown topic: nowhere", () -> admin.topic("nowhere").setConcurrency(1));
         assertThat(mail.concurrency()).isEmpty();
         assertThat(mail.clearConcurrency()).isFalse();
-    }
-
-    @Test
-    void aRateLimitMakesSense() {
-        refused("topic must not be blank", () -> admin.topic(" "));
-        TopicAdmin mail = admin.topic("mail");
-        refused("permits must be >= 1", () -> mail.setRateLimit(0, Duration.ofSeconds(1), 1));
-        refused("per must be >= 1ms", () -> mail.setRateLimit(1, Duration.ofNanos(999_999), 1));
-        refused("per must be at most", () -> mail.setRateLimit(1, RateLimitOverride.MAX_PER.plusMillis(1), 1));
-        refused("burst must be >= 1", () -> mail.setRateLimit(1, Duration.ofSeconds(1), 0));
-        refused("expectedRevision must be >= 0", () -> mail.setRateLimit(1, Duration.ofSeconds(1), 1, null, -1L));
-        refused("expectedRevision must be >= 0", () -> mail.clearRateLimit(-1L));
-        refused("Unknown topic: nowhere", () -> admin.topic("nowhere").setRateLimit(1, Duration.ofSeconds(1), 1));
-        assertThat(mail.rateLimit()).isEmpty();
-        assertThat(mail.clearRateLimit()).isFalse();
-        assertThat(mail.clearRateLimit(3L)).as("there is none, so none to disagree about").isFalse();
-
-        assertThat(mail.setRateLimit(1, Duration.ofMillis(1), 1, null, 0L).burst()).isEqualTo(1);
-        assertThat(admin.cluster().rateLimits()).extracting(RateLimitOverride::topic).containsExactly("mail");
-        assertThat(mail.setRateLimit(1, RateLimitOverride.MAX_PER, 1).per()).isEqualTo(RateLimitOverride.MAX_PER.truncatedTo(ChronoUnit.MILLIS));
-        assertThatThrownBy(() -> mail.setRateLimit(2, Duration.ofSeconds(1), 1, null, 0L)).isInstanceOf(VardeException.class)
-            .hasMessageContaining("has revision").hasMessageContaining("expected 0");
-        assertThatThrownBy(() -> mail.clearRateLimit(0L)).isInstanceOf(RateLimitConflictException.class).hasMessageContaining("expected 0");
-        assertThat(mail.clearRateLimit()).isTrue();
-        assertThat(admin.cluster().rateLimits()).isEmpty();
     }
 
     @Test

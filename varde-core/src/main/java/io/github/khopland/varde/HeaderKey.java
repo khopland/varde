@@ -50,6 +50,11 @@ public final class HeaderKey<T> {
         return new HeaderKey<>(name, Objects.requireNonNull(encoder, "encoder"), Objects.requireNonNull(decoder, "decoder"), null);
     }
 
+    /** A string header key (shorthand for {@link #ofString(String)}). */
+    public static HeaderKey<String> of(String name) {
+        return ofString(name);
+    }
+
     public static HeaderKey<String> ofString(String name) {
         return of(name, value -> value, value -> value);
     }

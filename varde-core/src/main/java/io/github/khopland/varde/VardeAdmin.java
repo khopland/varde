@@ -1,7 +1,5 @@
 package io.github.khopland.varde;
 
-import io.github.khopland.varde.extension.SpecResolver;
-
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -17,7 +15,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Looks at and changes what is in the queue, on every node and for tasks of any kind: {@link Varde#admin()}.
  *
- * <p>{@link #topic(Class)} has what concerns one topic, {@link #tasks} what can be done to tasks, by their ids or by a
+ * <p>{@link #topic(TopicRef)} has what concerns one topic, {@link #tasks} what can be done to tasks, by their ids or by a
  * bounded {@link Selector}, {@link #batches()} what concerns batches, {@link #cluster()} what can be read about all topics
  * and nodes, and this interface the rest:
  *
@@ -54,9 +52,9 @@ public interface VardeAdmin {
     /** Who did what by hand, and when. */
     AdminHistory history();
 
-    /** One topic: its tasks, its history, its rate limit, and whether it is paused. */
-    default TopicAdmin topic(Class<? extends TopicSpec<?>> topic) {
-        return topic(SpecResolver.topicName(topic));
+    /** One topic: its tasks, its history, and whether it is paused. */
+    default TopicAdmin topic(TopicRef<?> topic) {
+        return topic(Objects.requireNonNull(topic, "topic").name());
     }
 
     /** One topic by name, also one that this node knows nothing about. */
@@ -116,7 +114,7 @@ public interface VardeAdmin {
      *
      * @return the new task id, or empty if {@code taskId} is not a dead letter of {@code topic}
      */
-    <T> Optional<Long> reviveWithPayload(Class<? extends TopicSpec<T>> topic, long taskId, @Nullable T newPayload);
+    <T> Optional<Long> reviveWithPayload(TopicRef<T> topic, long taskId, @Nullable T newPayload);
 
     /**
      * Revives a dead letter with another payload, given as it is stored: bytes in the format {@code contentType} names,
@@ -317,20 +315,6 @@ public interface VardeAdmin {
         OUTCOME
     }
 
-    /** One persisted live rate-limit override from {@code varde.topic.rate_limit}. */
-    record RateLimitOverride(
-        String topic,
-        int permits,
-        Duration per,
-        int burst,
-        Instant updatedAt,
-        @Nullable String updatedBy,
-        long revision
-    ) {
-        /** The longest {@link #per()} an override may have: what fits in a {@code long} of nanoseconds (~292 years). */
-        public static final Duration MAX_PER = Duration.ofNanos(Long.MAX_VALUE);
-    }
-
     /**
      * The concurrency that {@link TopicAdmin#setConcurrency} has set for a topic.
      *
@@ -344,16 +328,6 @@ public interface VardeAdmin {
     ) {
         /** The highest {@link #perNode()}, so that a slip of the finger does not take every node down. */
         public static final int MAX_PER_NODE = 10_000;
-    }
-
-    /** Thrown when a rate-limit update or delete fails an optimistic-concurrency revision check. */
-    final class RateLimitConflictException extends VardeException {
-
-        private static final long serialVersionUID = 1L;
-
-        public RateLimitConflictException(String message) {
-            super(message);
-        }
     }
 
     /** A task for {@link TopicAdmin#pushRaw}: what it carries is up to the caller. */
@@ -514,8 +488,8 @@ public interface VardeAdmin {
             return new Builder(Checks.notBlank(topic, "topic"));
         }
 
-        public static Builder builder(Class<? extends TopicSpec<?>> topic) {
-            return builder(SpecResolver.topicName(topic));
+        public static Builder builder(TopicRef<?> topic) {
+            return builder(Objects.requireNonNull(topic, "topic").name());
         }
 
         /** This selector with a new {@link #afterTaskId()} cursor. */

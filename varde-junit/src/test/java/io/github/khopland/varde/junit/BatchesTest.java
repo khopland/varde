@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -16,10 +18,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -30,17 +29,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Fan-in batches: one onComplete task once every member has finished, however each one ended. */
 class BatchesTest {
 
-    @VardeName("batch-member")
-    interface MemberTopic extends TopicHandler<String> {}
+    static final TopicRef<String> MEMBER_TOPIC = TopicRef.of("batch-member", String.class);
 
-    @VardeName("batch-other")
-    interface OtherTopic extends TopicHandler<String> {}
+    static final TopicRef<String> OTHER_TOPIC = TopicRef.of("batch-other", String.class);
 
-    @VardeName("batch-done")
-    interface DoneTopic extends TopicHandler<String> {}
+    static final TopicRef<String> DONE_TOPIC = TopicRef.of("batch-done", String.class);
 
-    @VardeName("batch-ephemeral")
-    interface EphemeralTopic extends TopicSpec<String> {}
+    static final TopicRef<String> EPHEMERAL_TOPIC = TopicRef.of("batch-ephemeral", String.class);
 
     private final List<Task<String>> completions = new CopyOnWriteArrayList<>();
     private final List<String> memberRuns = new CopyOnWriteArrayList<>();
@@ -48,7 +43,7 @@ class BatchesTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
-        .handler((MemberTopic) task -> {
+        .topic(MEMBER_TOPIC, task -> {
             memberRuns.add(task.identifier());
             String payload = task.payload() != null ? task.payload() : "ok";
             return switch (payload) {
@@ -59,20 +54,20 @@ class BatchesTest {
                     // Follow-ups into the task's own batch, after the batch was sealed
                     Long batchId = task.batchId();
                     assertThat(batchId).isNotNull();
-                    task.push(TaskDraft.builder(MemberTopic.class, task.identifier() + "-child-1")
+                    task.push(TaskDraft.builder(MEMBER_TOPIC, task.identifier() + "-child-1")
                         .payload("ok").batch(batchId).build());
-                    task.push(TaskDraft.builder(OtherTopic.class, task.identifier() + "-child-2")
+                    task.push(TaskDraft.builder(OTHER_TOPIC, task.identifier() + "-child-2")
                         .payload("ok").batch(batchId).build());
                     yield Decision.success();
                 }
                 default -> Decision.success();
             };
         })
-        .handler((OtherTopic) task -> {
+        .topic(OTHER_TOPIC, task -> {
             memberRuns.add(task.identifier());
             return failOthers.get() ? Decision.deadLetter(new IllegalStateException("other")) : Decision.success();
         })
-        .handler((DoneTopic) task -> {
+        .topic(DONE_TOPIC, task -> {
             completions.add(task);
             return Decision.success();
         }));
@@ -82,11 +77,11 @@ class BatchesTest {
     }
 
     private long openBatch(String name) {
-        return batches().create(name).onComplete(DoneTopic.class, name + "-done", "payload-" + name).open();
+        return batches().create(name).onComplete(DONE_TOPIC, name + "-done", "payload-" + name).open();
     }
 
     private static TaskDraft<String> member(long batchId, String identifier, String payload) {
-        return TaskDraft.builder(MemberTopic.class, identifier).payload(payload).batch(batchId).build();
+        return TaskDraft.builder(MEMBER_TOPIC, identifier).payload(payload).batch(batchId).build();
     }
 
     private BatchInfo info(long batchId) {
@@ -111,16 +106,16 @@ class BatchesTest {
         VardeAssertions.assertThat(ext).batch(batchId).hasTotal(5).hasPending(5);
 
         // Members finishing before the seal do not complete the batch
-        ext.tester().drain(MemberTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isOpen().hasPending(0);
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).isEmpty();
 
         assertThat(batches().seal(batchId)).isTrue();
         assertThat(batches().seal(batchId)).isFalse();
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).hasSize(1);
         Task<String> done = completions.getFirst();
         assertThat(done.identifier()).isEqualTo("import-done");
@@ -136,10 +131,10 @@ class BatchesTest {
         assertThat(batches().seal(batchId)).isTrue();
         VardeAssertions.assertThat(ext).batch(batchId).isSealed();
 
-        ext.tester().drain(MemberTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
         assertThat(info(batchId).completedAt()).isNotNull();
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).hasSize(1);
     }
 
@@ -150,11 +145,11 @@ class BatchesTest {
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         Batches.Pushed oneShot = batches().pushAll("empty-too", List.<TaskDraft<String>>of(),
-            TaskDraft.of(DoneTopic.class, "empty-too-done", "x"));
+            TaskDraft.of(DONE_TOPIC, "empty-too-done", "x"));
         assertThat(oneShot.results()).isEmpty();
         VardeAssertions.assertThat(ext).batch(oneShot.batchId()).isCompleted();
 
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).extracting(Task::identifier)
             .containsExactlyInAnyOrder("empty-done", "empty-too-done");
         assertThat(completions).allSatisfy(t -> VardeAssertions.assertThat(t.batchSummary()).hasTotal(0));
@@ -172,7 +167,7 @@ class BatchesTest {
             member(batchId, "cancel", "cancel"),
             member(batchId, "admin-cancelled", "ok")));
         long adminCancelled = pushed.get(5).taskId();
-        varde.push(TaskDraft.builder(MemberTopic.class, "expires").payload("ok").batch(batchId)
+        varde.push(TaskDraft.builder(MEMBER_TOPIC, "expires").payload("ok").batch(batchId)
             .delay(Duration.ofMinutes(5)).ttl(Duration.ofMinutes(1)).build());
         assertThat(batches().seal(batchId)).isTrue();
 
@@ -180,10 +175,10 @@ class BatchesTest {
         VardeAssertions.assertThat(ext).batch(batchId).hasCancelled(1).hasPending(6);
 
         // Draining moves the clock past the delay; the TTL runs out first, so housekeeping expires that member
-        ext.tester().drain(MemberTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).hasSize(1);
         VardeAssertions.assertThat(completions.getFirst().batchSummary())
             .hasName("mixed").hasTotal(7).hasCounts(2, 1, 2, 1, 1);
@@ -197,16 +192,16 @@ class BatchesTest {
         ext.varde().push(member(batchId, "parent", "fan-out"));
         assertThat(batches().seal(batchId)).isTrue();
 
-        ext.tester().drainOnly(MemberTopic.class);
+        ext.tester().drainOnly(MEMBER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId)
             .isSealed()
             .hasTotal(3)
             .hasSucceeded(2)
             .hasPending(1);
 
-        ext.tester().drain(OtherTopic.class);
+        ext.tester().drain(OTHER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         VardeAssertions.assertThat(completions.getFirst().batchSummary())
             .hasName("fan-out").hasTotal(3).allSucceeded();
     }
@@ -215,22 +210,22 @@ class BatchesTest {
     void aRevivedDeadLetterRejoinsItsRunningBatch() {
         Varde varde = ext.varde();
         long batchId = openBatch("revive");
-        long other = varde.push(TaskDraft.builder(OtherTopic.class, "flaky").payload("x").batch(batchId).build())
+        long other = varde.push(TaskDraft.builder(OTHER_TOPIC, "flaky").payload("x").batch(batchId).build())
             .taskId();
         varde.push(member(batchId, "slow", "ok"));
         assertThat(batches().seal(batchId)).isTrue();
 
-        ext.tester().drainOnly(OtherTopic.class);
+        ext.tester().drainOnly(OTHER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(1).hasPending(1);
 
         assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
         VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(0).hasPending(2);
 
         failOthers.set(false);
-        ext.tester().drain(OtherTopic.class);
-        ext.tester().drain(MemberTopic.class);
+        ext.tester().drain(OTHER_TOPIC);
+        ext.tester().drain(MEMBER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(DONE_TOPIC);
         VardeAssertions.assertThat(completions.getFirst().batchSummary())
             .hasName("revive").hasTotal(2).allSucceeded();
     }
@@ -239,15 +234,15 @@ class BatchesTest {
     void aDeadLetterOfAFinishedBatchIsRevivedOnItsOwn() {
         Varde varde = ext.varde();
         long batchId = openBatch("done-revive");
-        long other = varde.push(TaskDraft.builder(OtherTopic.class, "flaky").payload("x").batch(batchId).build())
+        long other = varde.push(TaskDraft.builder(OTHER_TOPIC, "flaky").payload("x").batch(batchId).build())
             .taskId();
         batches().seal(batchId);
-        ext.tester().drain(OtherTopic.class);
+        ext.tester().drain(OTHER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
 
         assertThat(varde.admin().tasks(other).revive()).isEqualTo(1);
         failOthers.set(false);
-        ext.tester().drain(OtherTopic.class);
+        ext.tester().drain(OTHER_TOPIC);
         VardeAssertions.assertThat(ext).batch(batchId).hasDeadLettered(1).hasSucceeded(0).hasPending(0);
     }
 
@@ -261,8 +256,8 @@ class BatchesTest {
         VardeAssertions.assertThat(ext).batch(batchId).isCancelled().hasCancelled(2).hasPending(0);
         assertThat(batches().seal(batchId)).isFalse();
 
-        ext.tester().drain(MemberTopic.class);
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(memberRuns).isEmpty();
         assertThat(completions).isEmpty();
         assertThatThrownBy(() -> ext.varde().push(member(batchId, "late", "ok")))
@@ -284,12 +279,12 @@ class BatchesTest {
         assertThat(info(batchId).total()).isZero();
         assertThat(batches().get(987_654L)).isEmpty();
 
-        assertThatThrownBy(() -> TaskDraft.builder(MemberTopic.class, "x").batch(1).dedupKey("k").build())
+        assertThatThrownBy(() -> TaskDraft.builder(MEMBER_TOPIC, "x").batch(1).dedupKey("k").build())
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> TaskDraft.builder(MemberTopic.class, "x").batch(1).coalesce().build())
+        assertThatThrownBy(() -> TaskDraft.builder(MEMBER_TOPIC, "x").batch(1).coalesce().build())
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> batches().create("x")
-            .onComplete(TaskDraft.builder(DoneTopic.class, "x").delay(Duration.ofSeconds(1)).build()))
+            .onComplete(TaskDraft.builder(DONE_TOPIC, "x").delay(Duration.ofSeconds(1)).build()))
             .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -308,14 +303,14 @@ class BatchesTest {
         try (Connection conn = ext.dataSource().getConnection()) {
             conn.setAutoCommit(false);
             Varde.Pusher pusher = varde.on(conn);
-            committed = pusher.batches().create("tx").onComplete(DoneTopic.class, "tx-done", "p").open();
+            committed = pusher.batches().create("tx").onComplete(DONE_TOPIC, "tx-done", "p").open();
             pusher.push(member(committed, "a", "ok"));
             assertThat(pusher.batches().seal(committed)).isTrue();
             conn.commit();
             pusher.afterCommit();
         }
-        ext.tester().drain(MemberTopic.class);
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).extracting(Task::identifier).containsExactly("tx-done");
     }
 
@@ -323,25 +318,25 @@ class BatchesTest {
     void oneShotPushAllSpansTopicsAndKeepsResultOrder() {
         failOthers.set(false);
         Batches.Pushed pushed = batches().pushAll("one-shot", List.of(
-                TaskDraft.of(MemberTopic.class, "m1", "ok"),
-                TaskDraft.of(OtherTopic.class, "o1", "ok"),
-                TaskDraft.of(MemberTopic.class, "m2", "ok")),
-            TaskDraft.of(DoneTopic.class, "one-shot-done", "p"));
+                TaskDraft.of(MEMBER_TOPIC, "m1", "ok"),
+                TaskDraft.of(OTHER_TOPIC, "o1", "ok"),
+                TaskDraft.of(MEMBER_TOPIC, "m2", "ok")),
+            TaskDraft.of(DONE_TOPIC, "one-shot-done", "p"));
         assertThat(pushed.results()).hasSize(3).allSatisfy(r ->
             assertThat(r.status()).isEqualTo(PushResult.Status.ENQUEUED));
         VardeAssertions.assertThat(ext).batch(pushed.batchId()).isSealed().hasTotal(3);
 
-        ext.tester().drain(MemberTopic.class);
-        ext.tester().drain(OtherTopic.class);
-        ext.tester().drain(DoneTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
+        ext.tester().drain(OTHER_TOPIC);
+        ext.tester().drain(DONE_TOPIC);
         assertThat(completions).hasSize(1);
         assertThat(identifiersOf(pushed.results())).containsExactly("m1", "o1", "m2");
     }
 
     @Test
     void plainTasksNeverTouchBatchState() throws SQLException {
-        ext.varde().pushAll(List.of(TaskDraft.of(MemberTopic.class, "p1", "ok"), TaskDraft.of(MemberTopic.class, "p2", "dead")));
-        ext.tester().drain(MemberTopic.class);
+        ext.varde().pushAll(List.of(TaskDraft.of(MEMBER_TOPIC, "p1", "ok"), TaskDraft.of(MEMBER_TOPIC, "p2", "dead")));
+        ext.tester().drain(MEMBER_TOPIC);
         assertThat(count("SELECT count(*) FROM varde.task_batch")).isZero();
         assertThat(count("SELECT count(*) FROM varde.task_outcome WHERE batch_id IS NOT NULL")).isZero();
     }
@@ -367,16 +362,16 @@ class BatchesTest {
     @Test
     void onCompleteRejectsFairnessKeyAndPushAllValidatesBeforeCreatingBatch() throws SQLException {
         assertThatThrownBy(() -> batches().create("bad-fk")
-            .onComplete(TaskDraft.builder(DoneTopic.class, "d").fairnessKey("tenant-1").build()))
+            .onComplete(TaskDraft.builder(DONE_TOPIC, "d").fairnessKey("tenant-1").build()))
             .isInstanceOf(IllegalArgumentException.class);
 
         long before = count("SELECT count(*) FROM varde.task_batch");
         assertThatThrownBy(() -> batches().pushAll("bad-member",
             List.of(
-                TaskDraft.of(MemberTopic.class, "ok", "ok"),
-                TaskDraft.builder(MemberTopic.class, "dup").payload("ok").dedupKey("k").build()
+                TaskDraft.of(MEMBER_TOPIC, "ok", "ok"),
+                TaskDraft.builder(MEMBER_TOPIC, "dup").payload("ok").dedupKey("k").build()
             ),
-            TaskDraft.of(DoneTopic.class, "done", "p")))
+            TaskDraft.of(DONE_TOPIC, "done", "p")))
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(count("SELECT count(*) FROM varde.task_batch")).isEqualTo(before);
     }
@@ -384,19 +379,19 @@ class BatchesTest {
     @Test
     void onCompleteDeliveredAfterTargetTopicDeletedAndRecreated() throws SQLException {
         // Cache EphemeralTopic's id, then delete it so the cached id is stale before creating the batch
-        ext.varde().push(TaskDraft.of(EphemeralTopic.class, "prime", "p"));
-        assertThat(ext.varde().cancelPending(EphemeralTopic.class, "prime")).isEqualTo(1);
-        assertThat(ext.varde().admin().topic(EphemeralTopic.class).delete()).isPresent();
+        ext.varde().push(TaskDraft.of(EPHEMERAL_TOPIC, "prime", "p"));
+        assertThat(ext.varde().cancelPending(EPHEMERAL_TOPIC, "prime")).isEqualTo(1);
+        assertThat(ext.varde().admin().topic(EPHEMERAL_TOPIC).delete()).isPresent();
 
         long batchId = batches().create("recreated-target")
-            .onComplete(TaskDraft.of(EphemeralTopic.class, "recreated-done", "p"))
+            .onComplete(TaskDraft.of(EPHEMERAL_TOPIC, "recreated-done", "p"))
             .open();
         ext.varde().push(member(batchId, "m1", "ok"));
         assertThat(batches().seal(batchId)).isTrue();
-        ext.tester().drain(MemberTopic.class);
+        ext.tester().drain(MEMBER_TOPIC);
 
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
-        VardeAssertions.assertThat(ext).task(EphemeralTopic.class, "recreated-done").isReady();
+        VardeAssertions.assertThat(ext).task(EPHEMERAL_TOPIC, "recreated-done").isReady();
     }
 
     private List<String> identifiersOf(List<PushResult> results) {

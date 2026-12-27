@@ -1,5 +1,7 @@
 package io.github.khopland.varde.micrometer;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,7 +20,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import io.micrometer.core.instrument.Gauge;
@@ -177,8 +178,9 @@ class MicrometerPolishRegressionTest {
             }
         });
 
-        @VardeName("obs.child")
+        final TopicRef<String> CHILD_HANDLER_TOPIC = TopicRef.of("obs.child", String.class);
         final class ChildHandler implements TopicHandler<String> {
+            @Override public TopicRef<String> topic() { return CHILD_HANDLER_TOPIC; }
             @Override
             public Decision handle(Task<String> task) {
                 return Decision.success();
@@ -186,11 +188,12 @@ class MicrometerPolishRegressionTest {
         }
 
         AtomicInteger attempts = new AtomicInteger();
-        @VardeName("obs.parent")
+        final TopicRef<String> PARENT_HANDLER_TOPIC = TopicRef.of("obs.parent", String.class);
         final class ParentHandler implements TopicHandler<String> {
+            @Override public TopicRef<String> topic() { return PARENT_HANDLER_TOPIC; }
             @Override
             public Decision handle(Task<String> task) {
-                task.push(ChildHandler.class, "child-" + attempts.incrementAndGet(), "v");
+                task.push(CHILD_HANDLER_TOPIC, "child-" + attempts.incrementAndGet(), "v");
                 if (attempts.get() == 1) {
                     // First attempt fails -> staged push must be marked errored, NOT a happy completed span
                     return Decision.retryAfter(Duration.ZERO, new IllegalStateException("retry once"));
@@ -206,12 +209,12 @@ class MicrometerPolishRegressionTest {
         ext.beforeEach(null);
         try {
             // Direct push starts and stops once SQL completes with no error
-            ext.varde().push(TaskDraft.of(ParentHandler.class, "p1", "go"));
-            ext.tester().drain(ParentHandler.class);
+            ext.varde().push(TaskDraft.of(PARENT_HANDLER_TOPIC, "p1", "go"));
+            ext.tester().drain(PARENT_HANDLER_TOPIC);
             // Advance clock so the retry scheduled on attempt 1 is promoted and runs attempt 2
             ext.advanceClock(Duration.ofSeconds(1));
-            ext.tester().drain(ParentHandler.class);
-            ext.tester().drain(ChildHandler.class);
+            ext.tester().drain(PARENT_HANDLER_TOPIC);
+            ext.tester().drain(CHILD_HANDLER_TOPIC);
 
             // 1 direct push + 2 staged pushes (attempt 1 rolled back, attempt 2 committed) = 3 push observations
             assertThat(startedPushes).hasSize(3);

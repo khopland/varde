@@ -1,24 +1,16 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.BatchHandler;
-import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Batches;
-import io.github.khopland.varde.KeyTopicHandler;
-import io.github.khopland.varde.Pipeline;
-import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
-import io.github.khopland.varde.TaskHandler;
-import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -30,7 +22,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -96,53 +87,38 @@ public final class VardeEngine implements Varde {
     // ---- topics ----
 
     @Override
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    public void register(TopicSpec<?> handler) {
-        Class<?> type = SpecResolver.unwrapProxy(handler.getClass());
-        TaskHandler<?> single = null;
-        BatchHandler<?> batch = null;
-        Consumer<TopicOptions.Builder> configurer;
-        switch (handler) {
-            case TopicHandler h -> {
-                single = task -> h.handle(task);
-                configurer = h::configure;
-            }
-            case KeyTopicHandler h -> {
-                single = task -> h.handle(task.identifier());
-                configurer = h::configure;
-            }
-            case BatchTopicHandler h -> {
-                batch = tasks -> h.handle(tasks);
-                configurer = h::configure;
-            }
-            case PipelineHandler h -> {
-                batch = Pipeline.of(h);
-                configurer = h::configure;
-            }
-            default -> throw new IllegalArgumentException(handler.getClass().getName()
-                + " must implement TopicHandler, KeyTopicHandler, BatchTopicHandler, or PipelineHandler");
-        }
-        SpecResolver.TopicDescriptor<?> topic =
-            SpecResolver.resolveTopicRaw(handler.topicSpec() != null ? handler.topicSpec() : handler.getClass());
-        lifecycle.register(new InternalTopic(topic.name(), topic.payloadType(), null, configurer, single, batch),
-            handler.topicSpec() != null ? "a handler for " + handler.topicSpec().getName() : "the handler " + type.getName());
+    public <T> void register(io.github.khopland.varde.TopicHandler<T> handler) {
+        Objects.requireNonNull(handler, "handler");
+        io.github.khopland.varde.TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
+        lifecycle.register(
+            InternalTopic.configured(ref.name(), ref.payloadType(), handler::configure, handler::handle),
+            handler.getClass().getName());
     }
 
     @Override
-    public void registerProducer(Class<? extends TopicSpec<?>> topic) {
-        SpecResolver.TopicDescriptor<?> resolved = SpecResolver.resolveTopicRaw(Objects.requireNonNull(topic, "topic"));
-        lifecycle.register(InternalTopic.producerOnly(resolved.name(), resolved.payloadType(), null), producer(topic));
+    public <T> void register(io.github.khopland.varde.BatchTopicHandler<T> handler) {
+        Objects.requireNonNull(handler, "handler");
+        io.github.khopland.varde.TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
+        lifecycle.register(
+            InternalTopic.configuredBatch(ref.name(), ref.payloadType(), handler::configure, handler.asBatchHandler()),
+            handler.getClass().getName());
     }
 
     @Override
-    public void registerProducer(Class<? extends TopicSpec<?>> topic, Consumer<TopicOptions.Builder> options) {
+    public void registerProducer(io.github.khopland.varde.TopicRef<?> topic) {
+        Objects.requireNonNull(topic, "topic");
+        lifecycle.register(
+            InternalTopic.producerOnly(topic.name(), topic.payloadType(), null),
+            "registerProducer(" + topic.name() + ")");
+    }
+
+    @Override
+    public void registerProducer(io.github.khopland.varde.TopicRef<?> topic, java.util.function.Consumer<TopicOptions.Builder> options) {
+        Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(options, "options");
-        SpecResolver.TopicDescriptor<?> resolved = SpecResolver.resolveTopicRaw(Objects.requireNonNull(topic, "topic"));
-        lifecycle.register(new InternalTopic<>(resolved.name(), resolved.payloadType(), null, options, null, null), producer(topic));
-    }
-
-    private static String producer(Class<?> topic) {
-        return "registerProducer(" + topic.getSimpleName() + ".class)";
+        lifecycle.register(
+            new InternalTopic<>(topic.name(), topic.payloadType(), null, options, null, null),
+            "registerProducer(" + topic.name() + ")");
     }
 
     @Override
@@ -329,9 +305,25 @@ public final class VardeEngine implements Varde {
 
     // ---- wake-ups ----
 
+    /** The schema-wrapped {@link DataSource} used by this engine. */
+    public DataSource schemaDataSource() {
+        return dataSource;
+    }
+
     /** Tells the topic's workers, here and on other nodes, that it has tasks to run. */
     public void announceReady(String topic) {
         announceNamed(topic, false);
+    }
+
+    /** Tells the topic's workers, here and on other nodes, that a claim gate or pause may now allow claims. */
+    public void announceGate(String topic) {
+        announceNamed(topic, true);
+    }
+
+    void notifyTopicDeleted(Connection conn, String topic) throws SQLException {
+        for (TopicExtension extension : config.extensions()) {
+            extension.onTopicDeleted(conn, topic);
+        }
     }
 
     void announceNamed(String topic, boolean gate) {

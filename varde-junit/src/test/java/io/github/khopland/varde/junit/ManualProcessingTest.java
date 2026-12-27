@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -13,7 +15,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -26,24 +27,27 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ManualProcessingTest {
 
-    @VardeName("manual-up")
+    static final TopicRef<String> UP_TOPIC = TopicRef.of("manual-up", String.class);
     interface UpTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return UP_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             fast(o);
         }
     }
 
-    @VardeName("manual-down")
+    static final TopicRef<String> DOWN_TOPIC = TopicRef.of("manual-down", String.class);
     interface DownTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return DOWN_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             fast(o);
         }
     }
 
-    @VardeName("manual-flaky")
+    static final TopicRef<String> FLAKY_TOPIC = TopicRef.of("manual-flaky", String.class);
     interface FlakyTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return FLAKY_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder o) {
             fast(o);
@@ -60,7 +64,7 @@ class ManualProcessingTest {
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
         .handler((UpTopic) task -> {
             handled.add("up:" + task.payload());
-            task.push(DownTopic.class, task.identifier(), task.payload());
+            task.push(DOWN_TOPIC, task.identifier(), task.payload());
             return Decision.success();
         })
         .handler((DownTopic) task -> {
@@ -104,33 +108,33 @@ class ManualProcessingTest {
     @Test
     void nothingRunsUntilTheTestDrainsTheTopic() throws Exception {
         assertThat(ext.tester().isManualProcessing()).isTrue();
-        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
+        ext.varde().push(TaskDraft.of(UP_TOPIC, "a", "a"));
 
         // Pushes wake the workers and they poll every 10 ms, but every topic is held
         Thread.sleep(300);
         ext.tester().awaitIdle();
         assertThat(handled).isEmpty();
-        assertThat(admin().topic(UpTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(UP_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
     }
 
     @Test
     void drainRunsOnlyTheDrainedTopicAndDownstreamWorkStaysQueued() throws Exception {
-        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
-        ext.tester().drain(UpTopic.class);
+        ext.varde().push(TaskDraft.of(UP_TOPIC, "a", "a"));
+        ext.tester().drain(UP_TOPIC);
         assertThat(handled).containsExactly("up:a");
 
         Thread.sleep(300);
         assertThat(handled).containsExactly("up:a");
-        assertThat(admin().topic(DownTopic.class).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(DOWN_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
 
-        ext.tester().drain(DownTopic.class);
+        ext.tester().drain(DOWN_TOPIC);
         assertThat(handled).containsExactly("up:a", "down:a");
     }
 
     @Test
     void retriesWaitForTheNextDrainEvenAfterTheClockMoves() throws Exception {
-        ext.varde().push(TaskDraft.of(FlakyTopic.class, "f", "f"));
-        try (VardeTester.Hold _ = ext.tester().claimOnly(FlakyTopic.class)) {
+        ext.varde().push(TaskDraft.of(FLAKY_TOPIC, "f", "f"));
+        try (VardeTester.Hold _ = ext.tester().claimOnly(FLAKY_TOPIC)) {
             ext.tester().awaitIdle();
         }
         // Seen once in ~460 CPU-starved runs: the retry ran again at once despite its 10 min delay.
@@ -141,19 +145,19 @@ class ManualProcessingTest {
         ext.advanceClock(Duration.ofMinutes(11));
         Thread.sleep(300);
         assertThat(handled).as(this::dbState).containsExactly("flaky:0");
-        assertThat(admin().topic(FlakyTopic.class).stats().ready()).isEqualTo(1);
+        assertThat(admin().topic(FLAKY_TOPIC).stats().ready()).isEqualTo(1);
 
-        ext.tester().drain(FlakyTopic.class);
+        ext.tester().drain(FLAKY_TOPIC);
         assertThat(handled).containsExactly("flaky:0", "flaky:1");
     }
 
     @Test
     void resetKeepsManualModeAndCanBeSwitchedOff() throws Exception {
-        ext.varde().push(TaskDraft.of(UpTopic.class, "a", "a"));
+        ext.varde().push(TaskDraft.of(UP_TOPIC, "a", "a"));
         ext.tester().reset();
         assertThat(ext.tester().isManualProcessing()).isTrue();
 
-        ext.varde().push(TaskDraft.of(UpTopic.class, "b", "b"));
+        ext.varde().push(TaskDraft.of(UP_TOPIC, "b", "b"));
         Thread.sleep(300);
         assertThat(handled).isEmpty();
 

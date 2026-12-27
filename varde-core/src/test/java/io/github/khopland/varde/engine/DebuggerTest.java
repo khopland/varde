@@ -7,8 +7,8 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -55,16 +55,27 @@ class DebuggerTest {
         assertThat(Debugger.started(List.of(argument))).isFalse();
     }
 
-    @VardeName("usual")
+    private static final TopicRef<String> USUAL = TopicRef.of("usual", String.class);
+    private static final TopicRef<String> STRICT = TopicRef.of("strict", String.class);
+
     private static class Usual implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return USUAL;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();
         }
     }
 
-    @VardeName("strict")
     private static final class Strict extends Usual {
+        @Override
+        public TopicRef<String> topic() {
+            return STRICT;
+        }
+
         @Override
         public void configure(TopicOptions.Builder options) {
             options.batchDeadline(TopicOptions.DEFAULT_BATCH_DEADLINE).executionTimeout(Duration.ofSeconds(5));

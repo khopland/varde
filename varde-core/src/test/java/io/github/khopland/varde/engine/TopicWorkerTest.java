@@ -1,8 +1,8 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
@@ -334,7 +334,7 @@ class TopicWorkerTest {
                 return Decision.success();
             }));
         if (kind.equals("context")) {
-            node.batchContext(context(topic, new Context()));
+            node.claimContext(context(topic, new Context()));
         }
         try (VardeEngine varde = (VardeEngine) node.build()) {
             ref.set(varde);
@@ -345,10 +345,10 @@ class TopicWorkerTest {
         }
     }
 
-    private static class Context implements BatchContext {}
+    private static class Context implements ClaimContext {}
 
-    private static BatchContextRegistration<Context> context(String topic, Context context) {
-        return BatchContextRegistration.<Context>builder("context", (_, _) -> context).bind(Context.class).topicNames(topic).build();
+    private static ClaimContextRegistration<Context> context(String topic, Context context) {
+        return ClaimContextRegistration.<Context>builder("context", (_, _) -> context).bind(Context.class).topicNames(topic).build();
     }
 
     @Test
@@ -356,7 +356,7 @@ class TopicWorkerTest {
         AtomicInteger runs = new AtomicInteger();
         AtomicReference<String> how = new AtomicReference<>("throws");
         TopicOptions options = options(o -> o.batchDeadline(Duration.ofMillis(300)));
-        BatchContextRegistration<Context> registration = BatchContextRegistration.<Context>builder("context", (_, _) -> {
+        ClaimContextRegistration<Context> registration = ClaimContextRegistration.<Context>builder("context", (_, _) -> {
             if (how.get().equals("throws")) {
                 throw new IllegalArgumentException("does not open");
             }
@@ -366,7 +366,7 @@ class TopicWorkerTest {
         try (VardeEngine varde = start(node(InternalTopic.of("unopened", TestDb.STRING, options, _ -> {
             runs.incrementAndGet();
             return Decision.success();
-        })).batchContext(registration))) {
+        })).claimContext(registration))) {
             push(varde, "unopened", "k");
             assertThat(error(next())).hasMessage("does not open");
             how.set("hangs");
@@ -392,7 +392,7 @@ class TopicWorkerTest {
             }
         };
         try (VardeEngine _ = start(node(InternalTopic.of(topic, TestDb.STRING, options, _ -> Decision.success()))
-                .batchContext(context(topic, context)))) {
+                .claimContext(context(topic, context)))) {
             for (int i = 0; i < 2; i++) {
                 assertThat(error(next())).hasMessageContaining(hangs ? "deadline" : "can not judge");
             }

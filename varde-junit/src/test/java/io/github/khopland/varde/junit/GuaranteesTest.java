@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -33,7 +35,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -48,19 +49,23 @@ class GuaranteesTest {
 
     private static final Duration LIMIT = Duration.ofSeconds(30);
 
-    @VardeName("promised")
+    static final TopicRef<String> PROMISED_TOPIC = TopicRef.of("promised", String.class);
     interface PromisedTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return PROMISED_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder options) {
             options.pollInterval(Duration.ofMillis(20)).retryPolicy(quick());
         }
     }
 
-    @VardeName("follow-up")
-    interface FollowUpTopic extends TopicHandler<String> {}
+    static final TopicRef<String> FOLLOW_UP_TOPIC = TopicRef.of("follow-up", String.class);
+    interface FollowUpTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return FOLLOW_UP_TOPIC; }
+    }
 
-    @VardeName("in-line")
+    static final TopicRef<String> IN_LINE_TOPIC = TopicRef.of("in-line", String.class);
     interface InLineTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return IN_LINE_TOPIC; }
         @Override
         default void configure(TopicOptions.Builder options) {
             options.ordering(Ordering.SINGULAR).concurrency(6).batchSize(4).pollInterval(Duration.ofMillis(20)).retryPolicy(quick());
@@ -141,7 +146,7 @@ class GuaranteesTest {
             conn.setAutoCommit(false);
             for (int i = 0; i < 40; i++) {
                 Varde.Pusher pusher = varde.on(conn);
-                pusher.push(TaskDraft.of(PromisedTopic.class, "order-" + i, "p"));
+                pusher.push(TaskDraft.of(PROMISED_TOPIC, "order-" + i, "p"));
                 if (i % 3 == 0) {
                     conn.rollback();
                 } else {
@@ -182,7 +187,7 @@ class GuaranteesTest {
             task.onCommit(conn -> write(conn, "dead " + task.identifier()));
             return Decision.success();
         });
-        dying.pushAll(IntStream.range(0, 4).mapToObj(i -> TaskDraft.of(PromisedTopic.class, "order-" + i, "p")).toList());
+        dying.pushAll(IntStream.range(0, 4).mapToObj(i -> TaskDraft.of(PROMISED_TOPIC, "order-" + i, "p")).toList());
         await(() -> !started.isEmpty());
         dead.set(true);
         node(db.dataSource(), (PromisedTopic) task -> {
@@ -206,7 +211,7 @@ class GuaranteesTest {
         Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
         Varde varde = node(db.dataSource(), (PromisedTopic) task -> {
             int attempt = attempts.computeIfAbsent(task.identifier(), _ -> new AtomicInteger()).incrementAndGet();
-            task.push(TaskDraft.of(FollowUpTopic.class, task.identifier(), "p"));
+            task.push(TaskDraft.of(FOLLOW_UP_TOPIC, task.identifier(), "p"));
             task.onCommit(conn -> write(conn, task.identifier()));
             return switch (attempt) {
                 case 1 -> Decision.retry(new IllegalStateException("the handler fails after all"));
@@ -227,7 +232,7 @@ class GuaranteesTest {
             return Decision.success();
         });
         List<String> orders = IntStream.range(10, 40).mapToObj(i -> "order-" + i).toList();
-        varde.pushAll(orders.stream().map(order -> TaskDraft.of(PromisedTopic.class, order, "p")).toList());
+        varde.pushAll(orders.stream().map(order -> TaskDraft.of(PROMISED_TOPIC, order, "p")).toList());
         await(() -> written().size() >= orders.size() && ran.size() >= orders.size());
         drain();
         assertThat(attempts.values()).allSatisfy(count -> assertThat(count).hasValue(4));
@@ -261,7 +266,7 @@ class GuaranteesTest {
         List<TaskDraft<String>> drafts = new ArrayList<>();
         for (int turn = 0; turn < 12; turn++) {
             for (int key = 0; key < 8; key++) {
-                drafts.add(TaskDraft.of(InLineTopic.class, "key-" + key, "turn-" + turn));
+                drafts.add(TaskDraft.of(IN_LINE_TOPIC, "key-" + key, "turn-" + turn));
             }
         }
         nodes.getFirst().pushAll(drafts);
@@ -301,7 +306,7 @@ class GuaranteesTest {
             String identifier = "reminder-" + i;
             Instant at = start.plusMillis(100 + 20L * i);
             due.put(identifier, at);
-            varde.push(TaskDraft.builder(PromisedTopic.class, identifier).payload("p").runAt(at).build());
+            varde.push(TaskDraft.builder(PROMISED_TOPIC, identifier).payload("p").runAt(at).build());
         }
         await(() -> ran.size() == 40);
         assertThat(early).isEmpty();

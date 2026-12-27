@@ -1,8 +1,9 @@
 package io.github.khopland.varde.extension;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Map;
 
-import io.github.khopland.varde.BatchContextRegistration;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeObserver;
 
@@ -83,14 +84,14 @@ public interface TopicExtension {
     }
 
     /**
-     * Optional {@link BatchContextRegistration} exposed to handlers on {@code topic} via
+     * Optional {@link ClaimContextRegistration} exposed to handlers on {@code topic} via
      * {@link io.github.khopland.varde.Task#context(Class)}, or {@code null} if none applies.
      *
      * <p>Evaluated once per worker topic after {@link #onStart(ExtensionContext)} when
      * {@link #appliesTo(String, TopicOptions)} returns {@code true}, so the factory may use
      * resources initialized during startup. Any filter on the returned registration is also honored.
      */
-    default @Nullable BatchContextRegistration<?> batchContext(String topic, TopicOptions options) {
+    default @Nullable ClaimContextRegistration<?> claimContext(String topic, TopicOptions options) {
         return null;
     }
 
@@ -124,6 +125,12 @@ public interface TopicExtension {
      * use this to freeze their own registries and register driver topics.
      */
     default void onBeforeStart(InternalTopicRegistrar registrar) {}
+
+    /**
+     * Hook invoked inside {@link io.github.khopland.varde.TopicAdmin#delete()} on the same database transaction
+     * when a topic is deleted, so an extension can clean up its own tables for {@code topic}.
+     */
+    default void onTopicDeleted(Connection conn, String topic) throws SQLException {}
 
     /**
      * Lifecycle hook invoked during {@link io.github.khopland.varde.Varde#close()} after workers

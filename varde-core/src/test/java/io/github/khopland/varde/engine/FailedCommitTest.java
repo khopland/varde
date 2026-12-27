@@ -1,8 +1,8 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
@@ -166,10 +166,10 @@ class FailedCommitTest {
 
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
-    void aBatchContextsHookFailsOnlyTheTasksItFailsFor(boolean whenAsked) throws Exception {
+    void aClaimContextsHookFailsOnlyTheTasksItFailsFor(boolean whenAsked) throws Exception {
         String topic = "context-" + whenAsked;
         TestDb.seed(ds, topic, options(10), "bad", "good");
-        final class Context implements BatchContext {
+        final class Context implements ClaimContext {
             @Override
             public CommitHook onCommit(List<? extends Task<?>> succeeded) {
                 if (whenAsked) {
@@ -184,8 +184,8 @@ class FailedCommitTest {
                 }
             }
         }
-        try (Varde varde = node(topic, 10, _ -> Decision.success()).batchContext(
-                BatchContextRegistration.builder("context", (_, _) -> new Context()).bind(Context.class).topicNames(topic).build()).build()) {
+        try (Varde varde = node(topic, 10, _ -> Decision.success()).claimContext(
+                ClaimContextRegistration.builder("context", (_, _) -> new Context()).bind(Context.class).topicNames(topic).build()).build()) {
             varde.start();
             DeadLetterTask dead = awaitDeadLetter(varde, topic);
             assertThat(dead.identifier()).isEqualTo("bad");

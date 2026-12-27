@@ -205,11 +205,11 @@ final class UiJson {
         return write(list);
     }
 
-    static String rateLimits(List<VardeAdmin.RateLimitOverride> list) {
+    static String rateLimits(List<UiQueries.RateLimitRow> list) {
         return write(list.stream().map(UiJson::toRateLimit).toList());
     }
 
-    static String rateLimit(VardeAdmin.RateLimitOverride r) {
+    static String rateLimit(UiQueries.RateLimitRow r) {
         return write(toRateLimit(r));
     }
 
@@ -221,8 +221,8 @@ final class UiJson {
         return write(list);
     }
 
-    private static RateLimitDto toRateLimit(VardeAdmin.RateLimitOverride r) {
-        return new RateLimitDto(r.topic(), r.permits(), r.per().toMillis(), r.burst(), r.updatedAt());
+    private static RateLimitDto toRateLimit(UiQueries.RateLimitRow r) {
+        return new RateLimitDto(r.topic(), r.permits(), r.perMs(), r.burst(), r.updatedAt());
     }
 
     private static JsonNode parseRawJson(String rawJson) {

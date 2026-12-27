@@ -26,11 +26,11 @@ Checked with db-scheduler 17.3.
 
 | db-scheduler | Varde |
 |---|---|
-| [`TaskDescriptor`](https://github.com/kagkarlsson/db-scheduler#one-time-task) with a name and a data class | A [`TopicHandler<T>`](tasks.md#handlers) with `@VardeName` |
+| [`TaskDescriptor`](https://github.com/kagkarlsson/db-scheduler#one-time-task) with a name and a data class | A [`TopicRef<T>`](tasks.md#topics-and-handlers) and a [`TopicHandler<T>`](tasks.md#topics-and-handlers) |
 | Instance id | The identifier, with `dedupKey(id)` if it has to be unique |
 | `scheduleIfNotExists(instance.scheduledTo(time))` | `varde.topic(...).draft(id, data).runAt(time).dedupKey(id).push()` |
 | `scheduleBatch(...)` | [`varde.pushAll(...)`](tasks.md#pushing), or a [batch](tasks.md#batches) if something has to happen when all are done |
-| `cancel(instance)` | `varde.cancelPending(ReminderHandler.class, id)` |
+| `cancel(instance)` | `varde.cancelPending(REMINDER, id)` |
 | [`onFailure(FailureHandler)`](https://github.com/kagkarlsson/db-scheduler#task-configuration) | [`RetryPolicy`](tasks.md#decisions). `maxRetries(4)` doesn't count the first try, so it is `attempts(5)` |
 | `thenRemove()` after the last retry | A dead letter |
 | [`Schedules.cron(...)`](https://github.com/kagkarlsson/db-scheduler#schedules), with seconds first | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring), without seconds: `0 0 3 * * *` becomes `0 3 * * *` |
@@ -68,14 +68,20 @@ public void placeOrder(Order order) {
 
 ```java
 // After
+static final TopicRef<Reminder> REMINDER = TopicRef.of("payment-reminder", Reminder.class);
+
 @Component
-@VardeName("payment-reminder")
 class ReminderHandler implements TopicHandler<Reminder> {
 
     private final Mails mails;
 
     ReminderHandler(Mails mails) {
         this.mails = mails;
+    }
+
+    @Override
+    public TopicRef<Reminder> topic() {
+        return REMINDER;
     }
 
     @Override
@@ -95,7 +101,7 @@ class ReminderHandler implements TopicHandler<Reminder> {
 @Transactional
 public void placeOrder(Order order) {
     orders.save(order);
-    varde.topic(ReminderHandler.class)
+    varde.topic(REMINDER)
         .draft(order.id(), new Reminder(order.id(), order.email()))
         .delay(Duration.ofDays(3))
         .dedupKey(order.id())
@@ -116,12 +122,18 @@ Task<Void> nightlyReportTask(Reports reports) {
 
 ```java
 // After
+static final TopicRef<Void> NIGHTLY_REPORT = TopicRef.keyOnly("nightly-report");
+
 @Component
-@VardeName("nightly-report")
-class NightlyReportHandler implements KeyTopicHandler {
+class NightlyReportHandler implements TopicHandler<Void> {
     // ...
     @Override
-    public Decision handle(String identifier) {
+    public TopicRef<Void> topic() {
+        return NIGHTLY_REPORT;
+    }
+
+    @Override
+    public Decision handle(Task<Void> task) {
         reports.send();
         return Decision.success();
     }
@@ -129,7 +141,7 @@ class NightlyReportHandler implements KeyTopicHandler {
 
 @Bean
 RecurringSchedule<Void> nightlyReport() {
-    return RecurringSchedule.cron("nightly-report", NightlyReportHandler.class, "nightly-report",
+    return RecurringSchedule.cron("nightly-report", NIGHTLY_REPORT, "nightly-report",
         "0 3 * * *", ZoneId.of("Europe/Oslo"));
 }
 ```

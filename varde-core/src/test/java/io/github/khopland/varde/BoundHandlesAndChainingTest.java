@@ -62,36 +62,21 @@ class BoundHandlesAndChainingTest {
             .build();
     }
 
-    @VardeName("bh-orders")
-    interface BhOrders extends TopicSpec<String> {}
-    @VardeName("bh-notify")
-    interface BhNotify extends KeyTopicSpec {}
-    @VardeName("bh-conn-typed")
-    interface BhConnTyped extends TopicSpec<String> {}
-    @VardeName("bh-conn-key")
-    interface BhConnKey extends KeyTopicSpec {}
-    @VardeName("bh-chain-a")
-    interface BhChainA extends TopicSpec<String> {}
-    @VardeName("bh-chain-b")
-    interface BhChainB extends TopicSpec<String> {}
-    @VardeName("bh-chain-c")
-    interface BhChainC extends KeyTopicSpec {}
-    @VardeName("bh-escape-src")
-    interface BhEscapeSrc extends TopicSpec<String> {}
-    @VardeName("bh-escape-dst")
-    interface BhEscapeDst extends TopicSpec<String> {}
-    @VardeName("bh-escape-hook")
-    interface BhEscapeHook extends KeyTopicSpec {}
-    @VardeName("bh-outside-t")
-    interface BhOutsideT extends TopicSpec<String> {}
-    @VardeName("bh-outside-k")
-    interface BhOutsideK extends KeyTopicSpec {}
-    @VardeName("bh-batch-in")
-    interface BhBatchIn extends TopicSpec<String> {}
-    @VardeName("bh-batch-out")
-    interface BhBatchOut extends KeyTopicSpec {}
-    @VardeName("bh-freeze-late")
-    interface BhFreezeLate extends TopicSpec<String> {}
+    static final TopicRef<String> BH_ORDERS = TopicRef.of("bh-orders", String.class);
+    static final TopicRef<Void> BH_NOTIFY = TopicRef.keyOnly("bh-notify");
+    static final TopicRef<String> BH_CONN_TYPED = TopicRef.of("bh-conn-typed", String.class);
+    static final TopicRef<Void> BH_CONN_KEY = TopicRef.keyOnly("bh-conn-key");
+    static final TopicRef<String> BH_CHAIN_A = TopicRef.of("bh-chain-a", String.class);
+    static final TopicRef<String> BH_CHAIN_B = TopicRef.of("bh-chain-b", String.class);
+    static final TopicRef<Void> BH_CHAIN_C = TopicRef.keyOnly("bh-chain-c");
+    static final TopicRef<String> BH_ESCAPE_SRC = TopicRef.of("bh-escape-src", String.class);
+    static final TopicRef<String> BH_ESCAPE_DST = TopicRef.of("bh-escape-dst", String.class);
+    static final TopicRef<Void> BH_ESCAPE_HOOK = TopicRef.keyOnly("bh-escape-hook");
+    static final TopicRef<String> BH_OUTSIDE_T = TopicRef.of("bh-outside-t", String.class);
+    static final TopicRef<Void> BH_OUTSIDE_K = TopicRef.keyOnly("bh-outside-k");
+    static final TopicRef<String> BH_BATCH_IN = TopicRef.of("bh-batch-in", String.class);
+    static final TopicRef<Void> BH_BATCH_OUT = TopicRef.keyOnly("bh-batch-out");
+    static final TopicRef<String> BH_FREEZE_LATE = TopicRef.of("bh-freeze-late", String.class);
 
     @Test
     void topicAndKeyTopicSupportAllDirectOperationsAndPreStartRegistration() throws Exception {
@@ -101,7 +86,8 @@ class BoundHandlesAndChainingTest {
         List<String> receivedKeys = new CopyOnWriteArrayList<>();
         CountDownLatch keysDone = new CountDownLatch(5);
 
-        class OrdersHandler implements BhOrders, TopicHandler<String> {
+        class OrdersHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_ORDERS; }
             @Override
             public Decision handle(Task<String> task) {
                 receivedOrders.put(task.identifier(), task.payload() != null ? task.payload() : "");
@@ -112,10 +98,11 @@ class BoundHandlesAndChainingTest {
                 return Decision.success();
             }
         }
-        class NotifyHandler implements BhNotify, KeyTopicHandler {
+        class NotifyHandler implements TopicHandler<Void> {
+            @Override public TopicRef<Void> topic() { return BH_NOTIFY; }
             @Override
-            public Decision handle(String key) {
-                receivedKeys.add(key);
+            public Decision handle(Task<Void> task) {
+                receivedKeys.add(task.identifier());
                 keysDone.countDown();
                 return Decision.success();
             }
@@ -123,16 +110,16 @@ class BoundHandlesAndChainingTest {
 
         try (Varde varde = newEngine()) {
             // Handles created BEFORE start() and handlers registered before start() (zero circular dependency)
-            Topic<String> orders = varde.topic(BhOrders.class);
-            Topic<Void> notifications = varde.topic(BhNotify.class);
+            Topic<String> orders = varde.topic(BH_ORDERS);
+            Topic<Void> notifications = varde.topic(BH_NOTIFY);
 
             varde.register(new OrdersHandler());
             varde.register(new NotifyHandler());
             varde.start();
 
             // Pause briefly to verify replace, coalesce, dedup, and cancelPending deterministically
-            varde.admin().topic(BhOrders.class).pause();
-            varde.admin().topic(BhNotify.class).pause();
+            varde.admin().topic(BH_ORDERS).pause();
+            varde.admin().topic(BH_NOTIFY).pause();
 
             PushResult first = orders.push("o-1", "v1");
             assertThat(first).isNotNull();
@@ -161,7 +148,7 @@ class BoundHandlesAndChainingTest {
             assertThat(deduped.status()).isEqualTo(PushResult.Status.DEDUPLICATED);
 
             orders.draft("o-delayed", "later").delay(Duration.ofHours(1)).push();
-            assertThat(varde.admin().topic(BhOrders.class).stats().scheduled()).isEqualTo(1);
+            assertThat(varde.admin().topic(BH_ORDERS).stats().scheduled()).isEqualTo(1);
             assertThat(orders.cancelPending("o-delayed")).isEqualTo(1);
 
             List<PushResult> batchRes = orders.pushAll(List.of(
@@ -183,8 +170,8 @@ class BoundHandlesAndChainingTest {
             notifications.replaceKeys(List.of("order-2"));
             notifications.draft("order-4").header("k", "v").push();
 
-            varde.admin().topic(BhOrders.class).resume();
-            varde.admin().topic(BhNotify.class).resume();
+            varde.admin().topic(BH_ORDERS).resume();
+            varde.admin().topic(BH_NOTIFY).resume();
 
             assertThat(ordersDone.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(keysDone.await(5, TimeUnit.SECONDS)).isTrue();
@@ -210,7 +197,8 @@ class BoundHandlesAndChainingTest {
         CountDownLatch typedLatch = new CountDownLatch(2);
         CountDownLatch keyLatch = new CountDownLatch(2);
 
-        class SlowTypedHandler implements BhConnTyped, TopicHandler<String> {
+        class SlowTypedHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_CONN_TYPED; }
             @Override
             public void configure(TopicOptions.Builder o) {
                 o.pollInterval(Duration.ofSeconds(30)).listeningPollInterval(Duration.ofSeconds(30));
@@ -222,22 +210,23 @@ class BoundHandlesAndChainingTest {
                 return Decision.success();
             }
         }
-        class SlowKeyHandler implements BhConnKey, KeyTopicHandler {
+        class SlowKeyHandler implements TopicHandler<Void> {
+            @Override public TopicRef<Void> topic() { return BH_CONN_KEY; }
             @Override
             public void configure(TopicOptions.Builder o) {
                 o.pollInterval(Duration.ofSeconds(30)).listeningPollInterval(Duration.ofSeconds(30));
             }
             @Override
-            public Decision handle(String id) {
-                keySeen.add(id);
+            public Decision handle(Task<Void> task) {
+                keySeen.add(task.identifier());
                 keyLatch.countDown();
                 return Decision.success();
             }
         }
 
         try (Varde varde = newEngine()) {
-            Topic<String> typed = varde.topic(BhConnTyped.class);
-            Topic<Void> keyed = varde.topic(BhConnKey.class);
+            Topic<String> typed = varde.topic(BH_CONN_TYPED);
+            Topic<Void> keyed = varde.topic(BH_CONN_KEY);
             varde.register(new SlowTypedHandler());
             varde.register(new SlowKeyHandler());
             varde.start();
@@ -287,10 +276,11 @@ class BoundHandlesAndChainingTest {
         CountDownLatch failedHandled = new CountDownLatch(1);
 
         try (Varde varde = newEngine()) {
-            Topic<String> stepA = varde.topic(BhChainA.class);
-            Topic<String> stepB = varde.topic(BhChainB.class);
+            Topic<String> stepA = varde.topic(BH_CHAIN_A);
+            Topic<String> stepB = varde.topic(BH_CHAIN_B);
 
-            class HandlerA implements BhChainA, TopicHandler<String> {
+            class HandlerA implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_CHAIN_A; }
                 @Override
                 public Decision handle(Task<String> task) {
                     if ("fail-me".equals(task.identifier())) {
@@ -303,17 +293,19 @@ class BoundHandlesAndChainingTest {
                     return Decision.success();
                 }
             }
-            class HandlerB implements BhChainB, TopicHandler<String> {
+            class HandlerB implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_CHAIN_B; }
                 @Override
                 public Decision handle(Task<String> task) {
                     bId.set(task.id());
                     bParent.set(task.parentId());
                     bRoot.set(task.rootId());
                     bPayloads.add(task.payload() != null ? task.payload() : "");
-                    return Decision.next(BhChainC.class);
+                    return Decision.next(BH_CHAIN_C);
                 }
             }
-            class HandlerC implements BhChainC, TopicHandler<Void> {
+            class HandlerC implements TopicHandler<Void> {
+        @Override public TopicRef<Void> topic() { return BH_CHAIN_C; }
                 @Override
                 public Decision handle(Task<Void> task) {
                     cParent.set(task.parentId());
@@ -354,17 +346,18 @@ class BoundHandlesAndChainingTest {
         AtomicReference<Long> hookParent = new AtomicReference<>();
 
         try (Varde varde = newEngine()) {
-            Topic<String> dest = varde.topic(BhEscapeDst.class);
-            Topic<Void> hookDest = varde.topic(BhEscapeHook.class);
+            Topic<String> dest = varde.topic(BH_ESCAPE_DST);
+            Topic<Void> hookDest = varde.topic(BH_ESCAPE_HOOK);
 
-            class SrcHandler implements BhEscapeSrc, TopicHandler<String> {
+            class SrcHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_ESCAPE_SRC; }
                 @Override
                 public Decision handle(Task<String> task) throws Exception {
                     srcId.set(task.id());
                     Thread hopped = Thread.ofVirtual().start(() -> {
                         assertThat(TopicScope.isBound()).isFalse();
                         dest.from(task).sameKey("via-from-task");
-                        task.push(BhEscapeDst.class, "explicit-id", "via-task-push");
+                        task.push(BH_ESCAPE_DST, "explicit-id", "via-task-push");
                     });
                     hopped.join(3000);
 
@@ -372,7 +365,8 @@ class BoundHandlesAndChainingTest {
                     return Decision.success();
                 }
             }
-            class DstHandler implements BhEscapeDst, TopicHandler<String> {
+            class DstHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_ESCAPE_DST; }
                 @Override
                 public Decision handle(Task<String> task) {
                     dstEvents.add(task.identifier() + "=" + task.payload());
@@ -383,7 +377,8 @@ class BoundHandlesAndChainingTest {
                     return Decision.success();
                 }
             }
-            class HookHandler implements BhEscapeHook, TopicHandler<Void> {
+            class HookHandler implements TopicHandler<Void> {
+        @Override public TopicRef<Void> topic() { return BH_ESCAPE_HOOK; }
                 @Override
                 public Decision handle(Task<Void> task) {
                     hookParent.set(task.parentId());
@@ -397,7 +392,7 @@ class BoundHandlesAndChainingTest {
             varde.register(new HookHandler());
             varde.start();
 
-            varde.push(BhEscapeSrc.class, "hop-1", "go");
+            varde.push(BH_ESCAPE_SRC, "hop-1", "go");
             assertThat(dstLatch.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(hookLatch.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -414,8 +409,8 @@ class BoundHandlesAndChainingTest {
     @Test
     void sameKeyAndDecisionNextFailFastOutsideTopicScope() {
         try (Varde varde = newEngine()) {
-            Topic<String> t = varde.topic(BhOutsideT.class);
-            Topic<Void> k = varde.topic(BhOutsideK.class);
+            Topic<String> t = varde.topic(BH_OUTSIDE_T);
+            Topic<Void> k = varde.topic(BH_OUTSIDE_K);
 
             assertThat(TopicScope.isBound()).isFalse();
             assertThat(TopicScope.current()).isNull();
@@ -424,14 +419,15 @@ class BoundHandlesAndChainingTest {
             assertThatThrownBy(k::sameKey).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> Decision.next(t, "x")).isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> Decision.next(k)).isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(() -> Decision.next(BhOutsideT.class, "x")).isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(() -> Decision.next(BhOutsideK.class)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> Decision.next(BH_OUTSIDE_T, "x")).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> Decision.next(BH_OUTSIDE_K)).isInstanceOf(IllegalStateException.class);
         }
     }
 
     @Test
     void registeringHandlerAfterStartFailsFast() {
-        class LateHandler implements BhFreezeLate, TopicHandler<String> {
+        class LateHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_FREEZE_LATE; }
             @Override public Decision handle(Task<String> task) { return Decision.success(); }
         }
         try (Varde varde = newEngine()) {
@@ -449,20 +445,22 @@ class BoundHandlesAndChainingTest {
         CountDownLatch outDone = new CountDownLatch(2);
         AtomicBoolean scopeWasUnboundInBatch = new AtomicBoolean();
 
-        class BatchInHandler implements BhBatchIn, BatchTopicHandler<String> {
+        class BatchInHandler implements BatchTopicHandler<String> {
+        @Override public TopicRef<String> topic() { return BH_BATCH_IN; }
             @Override
             public Map<Long, Decision> handle(List<Task<String>> batch) {
                 scopeWasUnboundInBatch.set(!TopicScope.isBound());
                 Map<Long, Decision> decisions = new LinkedHashMap<>();
                 for (Task<String> task : batch) {
                     inIds.put(task.identifier(), task.id());
-                    Decision d = TopicScope.call(task, () -> Decision.next(BhBatchOut.class));
+                    Decision d = TopicScope.call(task, () -> Decision.next(BH_BATCH_OUT));
                     decisions.put(task.id(), d);
                 }
                 return decisions;
             }
         }
-        class BatchOutHandler implements BhBatchOut, TopicHandler<Void> {
+        class BatchOutHandler implements TopicHandler<Void> {
+        @Override public TopicRef<Void> topic() { return BH_BATCH_OUT; }
             @Override
             public Decision handle(Task<Void> task) {
                 if (task.parentId() != null) {
@@ -478,7 +476,7 @@ class BoundHandlesAndChainingTest {
             varde.register(new BatchOutHandler());
             varde.start();
 
-            varde.topic(BhBatchIn.class).pushAll(List.of(Topic.Entry.of("bk-1", "v1"), Topic.Entry.of("bk-2", "v2")));
+            varde.topic(BH_BATCH_IN).pushAll(List.of(Topic.Entry.of("bk-1", "v1"), Topic.Entry.of("bk-2", "v2")));
             assertThat(outDone.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(scopeWasUnboundInBatch.get()).isTrue();
             assertThat(parentByKey.get("bk-1")).isEqualTo(inIds.get("bk-1"));

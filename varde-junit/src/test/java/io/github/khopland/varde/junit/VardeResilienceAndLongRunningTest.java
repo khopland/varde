@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -12,13 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
-import io.github.khopland.varde.extension.SpecResolver;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -37,11 +37,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class VardeResilienceAndLongRunningTest {
 
-    @VardeName("long-job")
-    interface LongJobTopic extends TopicHandler<String> {}
+    static final TopicRef<String> LONG_JOB_TOPIC = TopicRef.of("long-job", String.class);
+    interface LongJobTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return LONG_JOB_TOPIC; }
+    }
 
-    @VardeName("retry-cancel")
-    interface RetryCancelTopic extends TopicHandler<String> {}
+    static final TopicRef<String> RETRY_CANCEL_TOPIC = TopicRef.of("retry-cancel", String.class);
+    interface RetryCancelTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return RETRY_CANCEL_TOPIC; }
+    }
 
     private final CountDownLatch jobStarted = new CountDownLatch(1);
     private final CountDownLatch cancelObserved = new CountDownLatch(1);
@@ -130,7 +134,7 @@ class VardeResilienceAndLongRunningTest {
 
     @Test
     void aNodeThatLostItsLeaseInterruptsItsTasksAndRunsThemAgainAsANewNode() throws Exception {
-        PushResult task = ext.varde().push(TaskDraft.of(LongJobTopic.class, "lease-1", "payload"));
+        PushResult task = ext.varde().push(TaskDraft.of(LONG_JOB_TOPIC, "lease-1", "payload"));
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         ext.simulateLeaseLoss();
@@ -142,13 +146,13 @@ class VardeResilienceAndLongRunningTest {
             Thread.sleep(10);
         }
         assertThat(ext.varde().admin().tasks(task.taskId()).cancel()).isEqualTo(1);
-        ext.awaitIdle(LongJobTopic.class, Duration.ofSeconds(10));
+        ext.awaitIdle(LONG_JOB_TOPIC, Duration.ofSeconds(10));
         assertThat(ext.varde().admin().find(task.taskId()).orElseThrow().claims()).isEqualTo(2);
     }
 
     @Test
     void longRunningTaskReceivesCooperativeCancel() throws Exception {
-        PushResult res = ext.varde().push(TaskDraft.of(LongJobTopic.class, "job-1", "payload"));
+        PushResult res = ext.varde().push(TaskDraft.of(LONG_JOB_TOPIC, "job-1", "payload"));
         assertThat(jobStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Request cancellation while running -> delivered on next nodeTick
@@ -159,16 +163,16 @@ class VardeResilienceAndLongRunningTest {
 
     @Test
     void failOnCancelRequestedTaskHonorsCancellationInsteadOfRetrying() throws Exception {
-        PushResult res = ext.varde().push(TaskDraft.of(RetryCancelTopic.class, "rc-1", "x"));
+        PushResult res = ext.varde().push(TaskDraft.of(RETRY_CANCEL_TOPIC, "rc-1", "x"));
         assertThat(retryFirstStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
         // Mark cancel_requested_at on the active task, then let attempt 1 fail -> M4 honors cancellation!
         assertThat(ext.varde().admin().tasks(res.taskId()).cancel()).isEqualTo(1);
         proceedRetry.countDown();
 
-        ext.awaitIdle(RetryCancelTopic.class, Duration.ofSeconds(5));
+        ext.awaitIdle(RETRY_CANCEL_TOPIC, Duration.ofSeconds(5));
         assertThat(retryAttempts.get()).isEqualTo(1);
-        var outcomes = ext.varde().admin().topic(RetryCancelTopic.class).recentOutcomes(5);
+        var outcomes = ext.varde().admin().topic(RETRY_CANCEL_TOPIC).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
         assertThat(outcomes.getFirst().outcome()).isEqualTo(io.github.khopland.varde.VardeAdmin.Outcome.CANCELLED);
     }
@@ -178,7 +182,7 @@ class VardeResilienceAndLongRunningTest {
         int topicId;
         try (Connection conn = ext.dataSource().getConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT id FROM varde.topic WHERE name = ?")) {
-            ps.setString(1, SpecResolver.topicName(LongJobTopic.class));
+            ps.setString(1, LONG_JOB_TOPIC.name());
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
                 topicId = rs.getInt(1);

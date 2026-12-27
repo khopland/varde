@@ -8,6 +8,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 
 import org.springframework.stereotype.Component;
@@ -20,10 +21,17 @@ import org.springframework.stereotype.Component;
 @Component
 public class OrderFulfillmentHandler implements TopicHandler<Topics.OrderPlaced> {
 
+    public static final TopicRef<Topics.OrderPlaced> TOPIC = TopicRef.of("order-fulfillment", Topics.OrderPlaced.class);
+
     private final Varde varde;
 
     public OrderFulfillmentHandler(Varde varde) {
         this.varde = varde;
+    }
+
+    @Override
+    public TopicRef<Topics.OrderPlaced> topic() {
+        return TOPIC;
     }
 
     @Override
@@ -45,7 +53,7 @@ public class OrderFulfillmentHandler implements TopicHandler<Topics.OrderPlaced>
             }
         });
         // Automatically staged onto the current task via TopicScope — commits atomically with full lineage!
-        varde.push(OrderNotificationHandler.class, order.orderId());
+        varde.push(OrderNotificationHandler.TOPIC, order.orderId());
         return Decision.success();
     }
 }

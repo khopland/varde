@@ -8,20 +8,26 @@ import java.util.List;
 import java.util.Objects;
 
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Pipeline;
-import io.github.khopland.varde.PipelineHandler;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.pipeline.Pipeline;
+import io.github.khopland.varde.pipeline.PipelineHandler;
 
 import org.springframework.stereotype.Component;
 
 /** Saves the products in the lines of a file, each a {@code sku;name;cents}, a few hundred with one round trip. */
 @Component
-@VardeName("product-lines")
 public class ProductLines implements PipelineHandler<String> {
 
+    public static final TopicRef<String> TOPIC = TopicRef.of("product-lines", String.class);
+
     record Product(String sku, String name, int cents) {}
+
+    @Override
+    public TopicRef<String> topic() {
+        return TOPIC;
+    }
 
     @Override
     public void configure(TopicOptions.Builder options) {

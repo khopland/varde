@@ -1,13 +1,12 @@
 package io.github.khopland.varde.ui;
 
+
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicSpec;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -31,15 +30,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** What an operator reads and does through the dashboard's API. */
 final class UiOperationsTest {
 
-    @VardeName("uo-mail")
-    interface Mail extends TopicHandler<String> {}
+    static final TopicRef<String> MAIL = TopicRef.of("uo-mail", String.class);
 
-    @VardeName("uo-done")
-    interface Done extends TopicSpec<String> {}
+    static final TopicRef<String> DONE = TopicRef.of("uo-done", String.class);
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
-        .handler((Mail) task -> "bad".equals(task.payload())
+        .topic(MAIL, task -> "bad".equals(task.payload())
             ? Decision.deadLetter(new IllegalStateException("no such address")) : Decision.success()));
 
     private VardeUiServer server;
@@ -70,7 +67,7 @@ final class UiOperationsTest {
     void showsBatchesAndCancelsOne() throws Exception {
         long first = ext.varde().batches().create("import-1").open();
         long second = ext.varde().batches().create("import-2").open();
-        ext.varde().push(TaskDraft.builder(Mail.class, "a").payload("ok").batch(second).build());
+        ext.varde().push(TaskDraft.builder(MAIL, "a").payload("ok").batch(second).build());
 
         assertThat(get("batches")).contains("import-1", "import-2");
         assertThat(get("batches?before=" + second)).contains("import-1").doesNotContain("import-2");
@@ -86,10 +83,10 @@ final class UiOperationsTest {
     @Test
     void previewsAndChangesTheTasksThatAFilterFinds() throws Exception {
         for (String who : List.of("anna", "bo")) {
-            ext.varde().push(Mail.class, who, "bad");
+            ext.varde().push(MAIL, who, "bad");
         }
-        ext.varde().push(Mail.class, "carl", "ok");
-        ext.tester().drain(Mail.class);
+        ext.varde().push(MAIL, "carl", "ok");
+        ext.tester().drain(MAIL);
 
         assertThat(get("topics/uo-mail/preview?errorContains=no+such+address")).startsWith("{\"count\":2");
         assertThat(get("topics/uo-mail/preview?errorContains=timeout")).startsWith("{\"count\":0");
@@ -98,8 +95,8 @@ final class UiOperationsTest {
         assertThat(get("topics/uo-mail/preview?scope=outcome&from=" + hourAgo)).startsWith("{\"count\":1");
         assertThat(get("topics/uo-mail/preview?scope=outcome&to=" + hourAgo)).startsWith("{\"count\":0");
 
-        long waiting = ext.varde().push(Mail.class, "dora", "ok").taskId();
-        ext.varde().push(Mail.class, "erik", "ok");
+        long waiting = ext.varde().push(MAIL, "dora", "ok").taskId();
+        ext.varde().push(MAIL, "erik", "ok");
         assertThat(get("topics/uo-mail/preview?scope=queue&afterTaskId=" + waiting)).startsWith("{\"count\":1").contains("erik");
         assertThat(post("topics/uo-mail/tasks/cancel?identifier=dora")).isEqualTo("{\"cancelled\":1}");
         assertThat(get("topics/uo-mail/tasks")).contains("erik").doesNotContain("dora");
@@ -109,7 +106,7 @@ final class UiOperationsTest {
     void pausesAndResumesASchedule() throws Exception {
         try (VardeScheduler scheduler = new VardeScheduler(
                  ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO)) {
-            scheduler.register(RecurringSchedule.fixedRate("night+shift", Mail.class, "x", "ok", Duration.ofHours(1)));
+            scheduler.register(RecurringSchedule.fixedRate("night+shift", MAIL, "x", "ok", Duration.ofHours(1)));
             assertThat(post("schedules/night%2Bshift/pause")).isEqualTo("{\"paused\":true}");
             assertThat(scheduler.find("night+shift").orElseThrow().paused()).isTrue();
             assertThat(get("schedules")).contains("\"name\":\"night+shift\"", "\"paused\":true");
@@ -124,7 +121,7 @@ final class UiOperationsTest {
     void runsAScheduleNowAlsoWhilePaused() throws Exception {
         try (VardeScheduler scheduler = new VardeScheduler(
                  ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), ext::clockOffset)) {
-            scheduler.register(RecurringSchedule.fixedRate("night+shift", Mail.class, "x", "ok", Duration.ofHours(1))
+            scheduler.register(RecurringSchedule.fixedRate("night+shift", MAIL, "x", "ok", Duration.ofHours(1))
                 .withHeaders(Map.of("tenant", "acme")));
             scheduler.pause("night+shift");
             Instant next = scheduler.find("night+shift").orElseThrow().nextFireAt();
@@ -191,14 +188,14 @@ final class UiOperationsTest {
     }
 
     private long raw(String contentType, byte[] payload) {
-        return ext.varde().admin().topic(Done.class).pushRaw(
+        return ext.varde().admin().topic(DONE).pushRaw(
             new ManualTask("raw", contentType, payload, Map.of(), Insertion.APPEND, null, false, null));
     }
 
     @Test
     void bulkActionsOnDeadLettersTouchOnlyWhatThePreviewCounts() throws Exception {
-        ext.varde().push(TaskDraft.of(Mail.class, "a", "bad"));
-        ext.tester().drain(Mail.class);
+        ext.varde().push(TaskDraft.of(MAIL, "a", "bad"));
+        ext.tester().drain(MAIL);
 
         assertThat(get("topics/uo-mail/preview?scope=dead_letter&errorContains=other")).contains("\"count\":0");
         assertThat(post("topics/uo-mail/dead-letters/discard?errorContains=other")).contains("\"discarded\":0");

@@ -3,81 +3,73 @@
 A **topic** is a named queue. A **task** is one row in it, with an identifier (your business key), a payload and
 optional headers. A **handler** runs a topic's tasks and returns a **decision**.
 
-## Handlers
+## Topics and handlers
 
-Implement one of these, as a Spring bean or through `Varde.Builder.handler(...)`:
+A topic is identified by a `TopicRef<T>` constant — one place for the topic name in Postgres and its payload type:
+
+```java
+public final class Topics {
+    public static final TopicRef<OrderPlaced> ORDERS = TopicRef.of("orders", OrderPlaced.class);
+    public static final TopicRef<Void> NOTIFY_ORDER = TopicRef.keyOnly("notify-order");
+}
+```
+
+Register handlers inline on `Varde.Builder` (or via a `VardeConfigurer` bean in Spring), or as `TopicHandler<T>` /
+`BatchTopicHandler<T>` Spring beans:
 
 | Interface | Use it for |
 |---|---|
-| `TopicHandler<T>` | One task at a time |
-| `KeyTopicHandler` | Tasks with an identifier and no payload |
+| `TopicHandler<T>` | One task at a time (use `TopicRef<Void>` / `TopicRef.keyOnly(...)` for key-only tasks) |
 | `BatchTopicHandler<T>` | A whole claimed batch at once |
 | `PipelineHandler<T>` | Named per-task and batch steps built with `Pipeline.Builder` or `Pipeline.forTopic(...)`; see [pipelines](pipelines.md) |
 
-They are all `@FunctionalInterface`s: `configure(...)` is optional. You can also bind a `TopicSpec` interface inline with
-`TopicHandler.forTopic(...)`, `KeyTopicHandler.forTopic(...)`, `BatchTopicHandler.forTopic(...)`, or
-`Pipeline.forTopic(...)`, and group related handlers into one `@Bean` or `Varde.Builder.handlers(...)` call with
-`TopicHandlers.of(...)`:
+Inline registration with `VardeConfigurer` (Spring) or `Varde.Builder`:
 
 ```java
 @Bean
-TopicHandlers orderHandlers(OrderService orders) {
-    return TopicHandlers.of(
-        TopicHandler.forTopic(PersistOrderTopic.class)
-            .configure(opts -> opts.concurrency(8).batchSize(50))
-            .handle(task -> orders.persist(task.payload())),
-        KeyTopicHandler.forTopic(NotifyOrderTopic.class, orders::notifyKey)
-    );
+VardeConfigurer orderHandlers(OrderService orders) {
+    return varde -> varde
+        .topic(Topics.ORDERS, opts -> opts.concurrency(8).batchSize(50),
+            task -> orders.persist(task.payload()))
+        .topic(Topics.NOTIFY_ORDER,
+            task -> orders.notifyKey(task.identifier()));
 }
 ```
 
-### Methods as handlers
-
-With Spring, a method of a bean can be the handler of a topic — either directly by name (paired with a lightweight
-`TopicRef<T>` constant for type-safe pushing) or via a `TopicSpec` interface:
+Or as standalone `@Component` / `@Bean` classes:
 
 ```java
-@Service
-class Emails {
-    static final TopicRef<Signup> WELCOME = TopicRef.of("welcome-email", Signup.class);
+@Component
+public class OrdersHandler implements TopicHandler<OrderPlaced> {
+    @Override
+    public TopicRef<OrderPlaced> topic() {
+        return Topics.ORDERS;
+    }
 
-    @VardeTask(name = "welcome-email", ordering = Ordering.SINGULAR, concurrency = 4, maxAttempts = 5)
-    @Transactional
-    void sendWelcome(Signup signup) { ... }
+    @Override
+    public Decision handle(Task<OrderPlaced> task) {
+        return orders.persist(task.payload());
+    }
 }
-
-varde.push(Emails.WELCOME, signup.userId(), signup);
 ```
 
-`@VardeTask(SendWelcomeEmail.class)` with a `TopicSpec` interface works too, and `@VardeName("welcome-email")` can be
-placed on the method instead of `name = "..."`. Varde never derives a topic name silently from a Java method name, so
-renaming a method cannot orphan queued tasks in production.
+**Names.** Postgres stores the topic name from `TopicRef`. Because the name lives in `TopicRef`, renaming or moving
+handler classes never orphans queued tasks.
 
-The method takes the payload, the `Task`, both or neither, and returns nothing, which succeeds, or a `Decision`. What it
-throws fails the attempt. Calls go through the bean's proxy, so `@Transactional` and other advice apply. Inline options
-on `@VardeTask` (`ordering`, `laneBlocking`, `concurrency`, `batchSize`, `maxConcurrencyPerKey`,
-`maxAttempts`, `replaceable`, `executionTimeout`, `settingsVersion`) override `varde.defaults.*` and are themselves
-overridden by `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than the
-payload's, fails the start. For full options in code, batches and pipelines, write a handler class.
-
-**Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
-`OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
-and leaves queued tasks on the old one. Put `@VardeName("...")` on anything you run in production.
-
-**Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
-TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers
-it with `builder.producerTopic(OrdersTopic.class)`, which never overwrites the consumer's settings.
+**Producer and consumer in different services.** Put the `TopicRef<T>` constants in a shared module. The producer
+pushes with `varde.push(Topics.ORDERS, ...)` (or declares `builder.producerTopic(Topics.ORDERS)`), which never
+overwrites the consumer's settings.
 
 **Registration** ends at `varde.start()`; registering later throws.
 
 ## Pushing
 
 ```java
-varde.push(OrdersHandler.class, "order-42", order);       // always a new task
-varde.coalesce(StatsHandler.class, "customer-7", stats);  // merge into one that is waiting and never ran
-varde.replace(PricesHandler.class, "sku-1", price);       // cancel ready/scheduled/suspended and dead letters, then add this
+varde.push(Topics.ORDERS, "order-42", order);       // always a new task
+varde.coalesce(Topics.STATS, "customer-7", stats);  // merge into one that is waiting and never ran
+varde.replace(Topics.PRICES, "sku-1", price);       // cancel ready/scheduled/suspended and dead letters, then add this
 
-varde.topic(OrdersHandler.class).draft("order-42", order)
+varde.topic(Topics.ORDERS).draft("order-42", order)
     .delay(Duration.ofMinutes(10))
     .ttl(Duration.ofHours(1))
     .header("source", "web")
@@ -423,7 +415,7 @@ recognized.
 | `settingsVersion` | 0 | See below |
 
 Tasks claimed together run in parallel, and a slow one does not hold back the others or the next claim. Topics with a
-[`BatchContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
+[`ClaimContext`](pipelines.md#batch-contexts) are the exception: there, the whole batch commits together.
 
 **Choosing `concurrency`.** It applies to each topic on each node, so two nodes make up to 32 calls at once by default.
 A handler that waits on another service gets through about as many more tasks as you raise it by. One that uses the
@@ -434,7 +426,7 @@ or pipeline it is the setting to raise, but a batch handler that throws has its 
 
 **A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a
-[rate limit](#rate-limits-varde-resilience).
+[rate limit](#rate-limits-varde-ratelimit).
 
 `concurrency` can be [changed while nodes run](operations.md#change-the-concurrency).
 
@@ -466,14 +458,15 @@ workers between fairness keys instead: each claim looks at the next keys in turn
 tasks first, so a key with one task waiting soon runs, however long another key's backlog is.
 
 ```java
-TopicHandler.forTopic(ReportsTopic.class)
-    .configure(opts -> opts
+TopicHandler.of(
+    Topics.REPORTS,
+    opts -> opts
         .ordering(Ordering.FAIR)
         .maxConcurrencyPerKey(2)  // optional: at most 2 tasks per tenant at once, across all nodes
-        .concurrency(16))
-    .handle(task -> reports.render(task.payload()));
+        .concurrency(16),
+    task -> reports.render(task.payload()));
 
-varde.topic(ReportsTopic.class).draft("report-981", request)
+varde.topic(Topics.REPORTS).draft("report-981", request)
     .fairnessKey("tenant-7")      // optional: defaults to the identifier
     .push();
 ```
@@ -562,7 +555,7 @@ still waiting, the task that they merge into is for the later time. It is null f
 **Run now** in the [dashboard](operations.md#dashboard-varde-ui) and `VardeScheduler.triggerNow(name)` push a schedule's task at
 once, also while the schedule is paused. Its next time stays as it is, and the task is for the time it was pushed.
 
-## Rate limits (`varde-resilience`)
+## Rate limits (`varde-ratelimit`)
 
 A `RateLimit` works in front of the claim, so tasks it holds back stay queued. Register it as a bean or with
 `Varde.Builder.extension(...)`.

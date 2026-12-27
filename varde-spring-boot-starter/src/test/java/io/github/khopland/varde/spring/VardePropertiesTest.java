@@ -1,5 +1,7 @@
 package io.github.khopland.varde.spring;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
 import javax.sql.DataSource;
@@ -14,7 +16,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.engine.VardeEngine;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
@@ -29,8 +30,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Properties reach the engine: one that is bound but forgotten on the way would change nothing, and nobody would be told. */
 class VardePropertiesTest {
 
-    @VardeName("invoices")
+    static final TopicRef<String> INVOICES_HANDLER_TOPIC = TopicRef.of("invoices", String.class);
     static class InvoicesHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return INVOICES_HANDLER_TOPIC; }
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();
@@ -38,7 +40,6 @@ class VardePropertiesTest {
     }
 
     /** Says in code what the properties can change. */
-    @VardeName("invoices")
     static final class CarefulHandler extends InvoicesHandler {
         @Override
         public void configure(TopicOptions.Builder options) {
@@ -139,7 +140,7 @@ class VardePropertiesTest {
                     assertThat(new JdbcTemplate(db.dataSource())
                         .queryForList("SELECT name FROM billing_queue.node", String.class)).containsExactly("billing-7");
                     assertThat(varde.usesDirectListenConnection()).isFalse();
-                    assertThatThrownBy(() -> varde.push(TaskDraft.of(InvoicesHandler.class, "big", "far more than ten bytes")))
+                    assertThatThrownBy(() -> varde.push(TaskDraft.of(INVOICES_HANDLER_TOPIC, "big", "far more than ten bytes")))
                         .hasMessageContaining("10");
                 });
         }

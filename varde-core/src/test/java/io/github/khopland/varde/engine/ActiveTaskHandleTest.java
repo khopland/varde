@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.khopland.varde.BatchContext;
-import io.github.khopland.varde.BatchContextRegistration;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
@@ -258,12 +258,12 @@ class ActiveTaskHandleTest {
 
     // ---- contexts ----
 
-    private static BatchContextRegistration<?> context(String name, BatchContext context) {
-        return BatchContextRegistration.<BatchContext>builder(name, (_, _) -> context).bind(BatchContext.class).build();
+    private static ClaimContextRegistration<?> context(String name, ClaimContext context) {
+        return ClaimContextRegistration.<ClaimContext>builder(name, (_, _) -> context).bind(ClaimContext.class).build();
     }
 
-    private static BatchContext deciding(@Nullable Map<Long, Decision> decisions) {
-        return new BatchContext() {
+    private static ClaimContext deciding(@Nullable Map<Long, Decision> decisions) {
+        return new ClaimContext() {
             @Override
             @SuppressWarnings("NullAway") // what a careless context may return
             public Map<Long, Decision> apply(List<? extends Task<?>> tasks, Map<Long, Decision> before) {
@@ -289,7 +289,7 @@ class ActiveTaskHandleTest {
         assertThat(HEARD).as("not open yet").isEmpty();
         contexts.open(List.of(context("none", deciding(null)),
             context("first", deciding(Map.of(1L, new Decision.Filtered("one"), 2L, Decision.success()))), context("second", deciding(Map.of()))));
-        assertThat(one.findContext(BatchContext.class)).isPresent();
+        assertThat(one.findContext(ClaimContext.class)).isPresent();
         contexts.apply(d -> d);
         assertThat(one.decision).isEqualTo(new Decision.Filtered("one"));
         assertThat(two.decision).isEqualTo(new Decision.Filtered("two"));
@@ -309,7 +309,7 @@ class ActiveTaskHandleTest {
         TaskContexts<String> contexts = new TaskContexts<>("mail", List.of(one));
         contexts.open(List.of(context("wrong", deciding(Map.of(2L, Decision.success())))));
         assertThatThrownBy(() -> contexts.apply(d -> d)).isInstanceOf(IllegalStateException.class)
-            .hasMessage("BatchContext.apply returned decision for unknown task id 2");
+            .hasMessage("ClaimContext.apply returned decision for unknown task id 2");
     }
 
     @Test
@@ -317,7 +317,7 @@ class ActiveTaskHandleTest {
         CommitHook hook = _ -> {};
         ActiveTaskHandle<String> one = task(1, Map.of());
         TaskContexts<String> contexts = new TaskContexts<>("mail", List.of(one));
-        BatchContext hooked = new BatchContext() {
+        ClaimContext hooked = new ClaimContext() {
             @Override
             public @Nullable CommitHook onCommit(List<? extends Task<?>> succeeded) {
                 HEARD.add("asked about " + succeeded.size());
@@ -329,7 +329,7 @@ class ActiveTaskHandleTest {
                 HEARD.add("committed " + succeeded.size());
             }
         };
-        contexts.open(List.of(context("none", new BatchContext() {}), context("hooked", hooked)));
+        contexts.open(List.of(context("none", new ClaimContext() {}), context("hooked", hooked)));
         assertThat(contexts.commitHooks(List.of(one))).containsExactly(hook);
         contexts.afterCommit(List.of(one));
         contexts.afterCommit(List.of());

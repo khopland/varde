@@ -3,9 +3,8 @@ package io.github.khopland.varde.junit;
 import java.util.List;
 import java.util.Objects;
 
-import io.github.khopland.varde.TopicSpec;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.extension.SpecResolver;
 
 import org.assertj.core.api.AbstractAssert;
 import org.jspecify.annotations.Nullable;
@@ -82,13 +81,12 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
         return this;
     }
 
-    /** Asserts that the lineage's topics (in task-id order) match the given topic specs. */
-    @SafeVarargs
-    public final LineageAssert containsTopics(Class<? extends TopicSpec<?>>... expectedTopics) {
+    /** Asserts that the lineage's topics (in task-id order) match the given topics. */
+    public LineageAssert containsTopics(TopicRef<?>... expectedTopics) {
         Objects.requireNonNull(expectedTopics, "expectedTopics");
         String[] names = new String[expectedTopics.length];
         for (int i = 0; i < expectedTopics.length; i++) {
-            names[i] = SpecResolver.topicName(Objects.requireNonNull(expectedTopics[i], "expectedTopics[" + i + "]"));
+            names[i] = Objects.requireNonNull(expectedTopics[i], "expectedTopics[" + i + "]").name();
         }
         return containsTopicNames(names);
     }

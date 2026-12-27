@@ -38,13 +38,13 @@ public class ImportController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public BatchInfo upload(BufferedReader file) throws IOException {
         long batch = varde.batches().create("products")
-            .onComplete(ImportDone.class, "products", null)
+            .onComplete(ImportDone.TOPIC, "products", null)
             .open();
         try {
             List<TaskDraft<String>> chunk = new ArrayList<>();
             int number = 0;
             for (String line = file.readLine(); line != null; line = file.readLine()) {
-                chunk.add(TaskDraft.builder(ProductLines.class, "line-" + ++number).payload(line).batch(batch).build());
+                chunk.add(TaskDraft.builder(ProductLines.TOPIC, "line-" + ++number).payload(line).batch(batch).build());
                 if (chunk.size() == CHUNK) {
                     varde.pushAll(chunk);
                     chunk.clear();

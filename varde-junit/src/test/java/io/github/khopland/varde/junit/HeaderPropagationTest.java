@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+
+import io.github.khopland.varde.TopicRef;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -11,8 +13,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -26,20 +26,20 @@ class HeaderPropagationTest {
     private static final HeaderKey<UUID> REQUEST = HeaderKey.ofUuid("request");
     private static final HeaderKey<Long> LOCAL = HeaderKey.ofLong("local");
 
-    @VardeName("headers-hop")
-    interface HopTopic extends TopicSpec<String> {}
+    static final TopicRef<String> HOP_TOPIC = TopicRef.of("headers-hop", String.class);
 
-    private static final class HopHandler implements HopTopic, TopicHandler<String> {
+    private static final class HopHandler implements TopicHandler<String> {
+        @Override public TopicRef<String> topic() { return HOP_TOPIC; }
         private final Map<String, Map<String, String>> seen = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public Decision handle(Task<String> task) {
             seen.put(task.identifier(), task.headers());
             switch (task.identifier()) {
-                case "1" -> task.push(HopTopic.class, "2", "x");
+                case "1" -> task.push(HOP_TOPIC, "2", "x");
                 case "2" -> task.pushAll(List.of(
-                    TaskDraft.of(HopTopic.class, "3", "x"),
-                    TaskDraft.of(HopTopic.class, "other", "x").toBuilder().header(HeaderKey.TENANT_ID, "globex").build()));
+                    TaskDraft.of(HOP_TOPIC, "3", "x"),
+                    TaskDraft.of(HOP_TOPIC, "other", "x").toBuilder().header(HeaderKey.TENANT_ID, "globex").build()));
                 default -> { }
             }
             return Decision.success();
@@ -57,8 +57,8 @@ class HeaderPropagationTest {
         UUID request = UUID.randomUUID();
         TopicScope.runWithHeader(HeaderKey.TENANT_ID, "acme", () ->
             TopicScope.runWithHeader(REQUEST, request, () ->
-                TopicScope.runWithHeader(LOCAL, 7L, () -> ext.varde().push(HopTopic.class, "1", "x"))));
-        ext.tester().drain(HopTopic.class);
+                TopicScope.runWithHeader(LOCAL, 7L, () -> ext.varde().push(HOP_TOPIC, "1", "x"))));
+        ext.tester().drain(HOP_TOPIC);
 
         Map<String, String> inherited = Map.of("tenant-id", "acme", "request", request.toString());
         assertThat(hops.seen.get("1")).containsAllEntriesOf(inherited).containsEntry("local", "7");
@@ -69,8 +69,8 @@ class HeaderPropagationTest {
 
     @Test
     void withoutHeadersNothingIsAdded() {
-        ext.varde().push(HopTopic.class, "1", "x");
-        ext.tester().drain(HopTopic.class);
+        ext.varde().push(HOP_TOPIC, "1", "x");
+        ext.tester().drain(HOP_TOPIC);
         assertThat(hops.seen).hasSize(4);
         assertThat(hops.seen.get("3")).isEmpty();
     }

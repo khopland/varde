@@ -24,15 +24,9 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.Workflow;
-import io.github.khopland.varde.workflow.RunHandle;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowHandler;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
 
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -45,8 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Verifies zero-circular-dependency Spring Boot auto-discovery for the Handler-Class SPI:
  * {@link TopicHandler}, {@link KeyTopicHandler}, {@link BatchTopicHandler}, {@link FeedHandler},
- * {@link WorkflowHandler}, and YAML defaults/overrides across topics,
- * feeds, and workflows.
+ * and YAML defaults/overrides across topics and feeds.
  */
 @SpringBootTest(
     classes = VardeBindingAutoConfigTest.TestApp.class,
@@ -58,9 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "varde.topics.audit-log.concurrency=1",
         "varde.topics.audit-log.batch-size=4",
         "varde.feed.defaults.poll-interval=30s",
-        "varde.feed.feeds.spring-items.page-size=15",
-        "varde.workflow.defaults.retention=14d",
-        "varde.workflow.workflows.spring-greet.concurrency=2"
+        "varde.feed.feeds.spring-items.page-size=15"
     }
 )
 @VardeTest
@@ -74,9 +65,6 @@ class VardeBindingAutoConfigTest {
     VardeFeeds feeds;
 
     @Autowired
-    VardeWorkflows flows;
-
-    @Autowired
     FakeRepo repo;
 
     @Autowired
@@ -84,9 +72,6 @@ class VardeBindingAutoConfigTest {
 
     @Autowired
     BatchReportHandler batchReportHandler;
-
-    @Autowired
-    SpringNotifyWorkflow notifyWorkflow;
 
     @Autowired
     VardeTester tester;
@@ -108,16 +93,10 @@ class VardeBindingAutoConfigTest {
     }
 
     @Test
-    void autoDiscoversFeedHandlerAndWorkflowHandlers() throws Exception {
-        RunHandle<String> greet = flows.start(SpringGreetWorkflow.class, "req-1", "world");
-        assertThat(greet.await(Duration.ofSeconds(10))).isEqualTo("hello world");
-
-        RunHandle<Void> notify = flows.start(SpringNotifyWorkflow.class, "n-1", "ping");
-        notify.await(Duration.ofSeconds(10));
-        assertThat(notifyWorkflow.received()).contains("ping");
-
+    void autoDiscoversFeedHandler() throws Exception {
         assertThat(feeds.isRegistered("spring-items")).isTrue();
-        // The feed already polled at startup, and the per-test reset may have removed what it pushed: start over
+        // The feed polls at startup, and the per-test reset may have removed what it pushed: start over once it is done
+        tester.awaitIdle();
         feeds.of(SpringItemsFeed.class).reset();
         tester.awaitIdle();
         tester.drain(OrderHandler.class);
@@ -126,7 +105,7 @@ class VardeBindingAutoConfigTest {
     }
 
     @Test
-    void appliesDefaultsAndPerTopicFeedAndWorkflowYamlOverrides() {
+    void appliesDefaultsAndPerTopicFeedYamlOverrides() {
         VardeEngine engine = (VardeEngine) varde;
 
         // OrderHandler inherits global varde.defaults.*
@@ -149,11 +128,6 @@ class VardeBindingAutoConfigTest {
             .orElseThrow();
         assertThat(itemsFeed.options().pollInterval()).isEqualTo(Duration.ofSeconds(30));
         assertThat(itemsFeed.options().pageSize()).isEqualTo(15);
-
-        // Workflow driver topic reflects varde.workflow.workflows.spring-greet.concurrency=2
-        TopicOptions greetDriverOpts = engine.registeredTopicOptions("workflow.spring-greet");
-        assertThat(greetDriverOpts).isNotNull();
-        assertThat(greetDriverOpts.concurrency()).isEqualTo(2);
     }
 
     /** Producer repository depending on {@link Varde} — zero dependency on handler beans. */
@@ -268,29 +242,6 @@ class VardeBindingAutoConfigTest {
         }
     }
 
-    @VardeName("spring-greet")
-    static final class SpringGreetWorkflow implements WorkflowHandler<String, String> {
-        @Override
-        public String run(String input, Flow flow) {
-            return "hello " + input;
-        }
-    }
-
-    @VardeName("spring-notify")
-    static final class SpringNotifyWorkflow implements WorkflowHandler<String, Void> {
-        private final List<String> received = new CopyOnWriteArrayList<>();
-
-        @Override
-        public @Nullable Void run(String input, Flow flow) {
-            flow.step("record", () -> received.add(input));
-            return null;
-        }
-
-        List<String> received() {
-            return received;
-        }
-    }
-
     @SpringBootApplication
     static class TestApp {
 
@@ -317,16 +268,6 @@ class VardeBindingAutoConfigTest {
         @Bean
         SpringItemsFeed springItemsFeed() {
             return new SpringItemsFeed();
-        }
-
-        @Bean
-        SpringGreetWorkflow springGreetWorkflow() {
-            return new SpringGreetWorkflow();
-        }
-
-        @Bean
-        SpringNotifyWorkflow springNotifyWorkflow() {
-            return new SpringNotifyWorkflow();
         }
     }
 }

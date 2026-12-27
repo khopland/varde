@@ -14,7 +14,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -77,9 +76,6 @@ class VardeAddonsAutoConfigTest {
 
     @Autowired
     VardeUiServer uiServer;
-
-    @Autowired
-    VardeWorkflows flows;
 
     @Test
     void autoConfiguresDedicatedHeartbeatPoolRecurringSchedulerAndUiServer() throws Exception {
@@ -157,8 +153,7 @@ class VardeAddonsAutoConfigTest {
     }
 
     @Test
-    void uiServerGetsTheVardeWorkflowsBeanSoWorkflowAdminActionsWork() throws Exception {
-        assertThat(flows).isNotNull();
+    void uiServerSaysWhatItHasAndUiConfigurersAreCalled() throws Exception {
         String base = "http://127.0.0.1:" + uiServer.port();
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> caps = client.send(
@@ -168,19 +163,8 @@ class VardeAddonsAutoConfigTest {
             HttpResponse.BodyHandlers.ofString()
         );
         assertThat(caps.statusCode()).isEqualTo(200);
-        assertThat(caps.body()).contains("\"flow\":true");
+        assertThat(caps.body()).contains("\"recurring\":true");
 
-        // An admin action on an unknown run reaches VardeWorkflows instead of answering 404 for a missing route
-        HttpResponse<String> cancel = client.send(
-            HttpRequest.newBuilder(URI.create(base + "/api/flows/runs/" + java.util.UUID.randomUUID() + "/cancel"))
-                .header("X-Test-User", "admin")
-                .header("X-Varde-Csrf", "1")
-                .POST(HttpRequest.BodyPublishers.noBody())
-                .build(),
-            HttpResponse.BodyHandlers.ofString()
-        );
-        assertThat(cancel.statusCode()).isEqualTo(200);
-        assertThat(cancel.body()).contains("false");
         assertThat(UI_CONFIGURED.get()).isTrue();
     }
 

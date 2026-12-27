@@ -33,7 +33,7 @@ final class HeaderMdcObserver implements VardeObserver {
     /** Leaves alone what the task has no header for: another observer may have put it there. */
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
-        return open(task.headers(), false);
+        return open(task.headers());
     }
 
     /** Has the headers that are the same for the whole batch, so that none is logged for a task it is not of. */
@@ -41,19 +41,14 @@ final class HeaderMdcObserver implements VardeObserver {
     public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
         Map<String, String> shared = new HashMap<>(tasks.getFirst().headers());
         tasks.forEach(task -> shared.entrySet().removeIf(e -> !Objects.equals(e.getValue(), task.headers().get(e.getKey()))));
-        return open(shared, false);
+        return open(shared);
     }
 
-    @Override
-    public Scope openHeaderScope(Map<String, String> headers) {
-        return open(headers, true);
-    }
-
-    private Scope open(Map<String, String> headers, boolean clearOthers) {
+    private Scope open(Map<String, String> headers) {
         Map<String, @Nullable String> previous = new HashMap<>();
         mdcKeys.forEach((header, mdcKey) -> {
             String value = headers.get(header);
-            if (value != null || clearOthers) {
+            if (value != null) {
                 previous.put(mdcKey, MDC.get(mdcKey));
                 put(mdcKey, value);
             }

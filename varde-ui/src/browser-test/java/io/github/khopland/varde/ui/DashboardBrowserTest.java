@@ -22,11 +22,6 @@ import io.github.khopland.varde.feed.test.MemoryFeed;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.WorkflowOptions;
-import io.github.khopland.varde.workflow.WorkflowTester;
 import io.github.khopland.varde.ui.Visitor.Call;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -65,7 +60,6 @@ class DashboardBrowserTest {
         PAGES.put("Topics", "ship");
         PAGES.put("Tasks", "order-1");
         PAGES.put("Task lineage", "Recent trees:");
-        PAGES.put("Flows", "Execution graph");
         PAGES.put("Feeds", "1 partition(s)");
         PAGES.put("Schedules", "nightly-report");
         PAGES.put("Batches", "import-1");
@@ -111,34 +105,15 @@ class DashboardBrowserTest {
         public void onEntry(String entry, FeedContext context) {}
     }
 
-    @VardeName("approved")
-    private record Approved(String by) {}
-
-    @VardeName("refund")
-    private static final class RefundWorkflow implements WorkflowHandler<String, String> {
-        @Override
-        public void configure(WorkflowOptions.Builder options) {
-            options.retryPolicy(RetryPolicy.none());
-        }
-
-        @Override
-        public String run(String input, Flow flow) {
-            flow.step("look up", () -> "card " + input);
-            flow.await("approval", Approved.class);
-            return "done";
-        }
-    }
-
     private static Playwright playwright;
     private static Browser browser;
 
     private final BankFeed bank = new BankFeed();
     private final VardeFeeds feeds = VardeFeeds.builder().handler(bank).build();
-    private final VardeWorkflows flows = VardeWorkflows.builder().handlers(new RefundWorkflow()).build();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(feeds).configure(flows).handler(new ChargeHandler()).handler(new ShipHandler()));
+        .configure(b -> b.configure(feeds).handler(new ChargeHandler()).handler(new ShipHandler()));
 
     private VardeUiServer server;
 
@@ -154,7 +129,7 @@ class DashboardBrowserTest {
         playwright.close();
     }
 
-    /** Something for every page: a dead letter, a queue that anna has paused, a batch, a workflow, a feed and a schedule. */
+    /** Something for every page: a dead letter, a queue that anna has paused, a batch, a feed and a schedule. */
     @BeforeEach
     void startServer() throws Exception {
         ext.varde().push(ChargeHandler.class, "card-1", SECRET);
@@ -162,7 +137,6 @@ class DashboardBrowserTest {
         ext.varde().push(ShipHandler.class, "order-1", SECRET);
         long batch = ext.varde().batches().create("import-1").open();
         ext.varde().push(TaskDraft.of(ShipHandler.class, "order-2", SECRET).toBuilder().batch(batch).build());
-        WorkflowTester.of(flows, ext.tester()).drive(flows.start(RefundWorkflow.class, "refund-7", SECRET));
         bank.payments.append(SECRET);
         try (var _ = ext.tester().claimOnly("feed.bank")) {
             ext.tester().awaitIdle();
@@ -176,7 +150,7 @@ class DashboardBrowserTest {
             st.execute("UPDATE " + ext.varde().schema() + ".run_queue SET run_at = run_at - interval '5 minutes'");
         }
 
-        server = VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).workflows(flows).feeds(feeds).users(request ->
+        server = VardeUiServer.builder(ext.varde(), ext.dataSource()).port(0).feeds(feeds).users(request ->
             switch (request.getRequestHeaders().getFirst("X-Forwarded-User")) {
                 case "kari" -> UiUser.operator("kari");
                 case "bob" -> UiUser.viewer("bob");
@@ -232,9 +206,6 @@ class DashboardBrowserTest {
             kari.open("Overview", "the card was refused").main().getByText("the card was refused").click();
             assertThat(kari.dialog()).containsText(SECRET);
             kari.closeDialog();
-            kari.open("Flows", "Execution graph").page.getByRole(AriaRole.TAB, new Page.GetByRoleOptions().setName("Timeline")).click();
-            kari.main().getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("look up")).click();
-            assertThat(kari.main().getByText("card " + SECRET)).isVisible();
             kari.open("Feeds", "1 partition(s)").button("Peek entries").click();
             kari.button("Beginning").click();
             assertThat(kari.dialog()).containsText(SECRET);
@@ -330,9 +301,6 @@ class DashboardBrowserTest {
             assertThat(kari.button("nightly-report", "Resume")).isVisible();
             kari.open("Feeds", "1 partition(s)").button("Pause").click();
             assertThat(kari.button("Resume")).isVisible();
-            kari.open("Flows", "Execution graph").button("Terminate").click();
-            kari.button("Confirm terminate").click();
-            assertThat(kari.main()).containsText("TERMINATED");
 
             kari.open("Topics", "ship").button("Who did what").click();
             assertThat(kari.dialog()).containsText("the ERP is down");
@@ -340,7 +308,7 @@ class DashboardBrowserTest {
             changes = changes(kari);
             assertThat(kari.complaints).isEmpty();
         }
-        assertThat(changes).hasSize(10).allMatch(call -> call.status() == 200);
+        assertThat(changes).hasSize(9).allMatch(call -> call.status() == 200);
 
         String before = database();
         try (Visitor bob = bob()) {

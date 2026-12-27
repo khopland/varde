@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
  * {@code cardNumber}), and string values matching JWTs or Bearer tokens. Masking is type-preserving ({@code "[REDACTED]"}
  * for strings, {@code 0} for numbers) so typed Java records still deserialize during local replay.
  *
- * <p>For workflows that compare identifiers across steps, use {@link Builder#pseudonymize(String)} so identical values
+ * <p>For handlers that compare identifiers, use {@link Builder#pseudonymize(String)} so identical values
  * map to the same deterministic token ({@code "redacted-<8 hex chars>"}).
  */
 public interface ReproRedactor {

@@ -288,7 +288,7 @@ public interface Varde extends AutoCloseable {
     }
 
     /**
-     * Internal/SPI hook for companion modules ({@code varde-feed}, {@code varde-workflow}) to register
+     * Internal/SPI hook for companion modules ({@code varde-feed}) to register
      * framework-managed topics before {@link #start()}.
      */
     <T> void registerInternal(InternalTopic<T> topic);
@@ -656,8 +656,7 @@ public interface Varde extends AutoCloseable {
         }
 
         /**
-         * Hands these headers on: from a task to those it pushes, and from a workflow run to its children and tasks, unless a
-         * draft sets the header itself. Those with a {@linkplain HeaderKey#withMdcKey key for the MDC} are in the logging
+         * Hands these headers on: from a task to those it pushes, unless a draft sets the header itself. Those with a {@linkplain HeaderKey#withMdcKey key for the MDC} are in the logging
          * context while the task runs. Can be called several times.
          */
         public Builder propagateHeaders(HeaderKey<?>... keys) {
@@ -688,7 +687,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Applies a reusable module configurer (e.g. {@code VardeFeeds}, {@code VardeWorkflows}) to this builder. */
+        /** Applies a reusable module configurer (e.g. {@code VardeFeeds}) to this builder. */
         public Builder configure(Consumer<? super Builder> configurer) {
             Objects.requireNonNull(configurer, "configurer").accept(this);
             return this;
@@ -754,7 +753,7 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
-        /** Internal/SPI registration for companion modules ({@code varde-feed}, {@code varde-workflow}). */
+        /** Internal/SPI registration for companion modules ({@code varde-feed}). */
         public Builder internalTopic(InternalTopic<?> topic) {
             Objects.requireNonNull(topic, "topic");
             topics.add(varde -> varde.registerInternal(topic));

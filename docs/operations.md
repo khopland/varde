@@ -38,11 +38,11 @@ Postgres hides what the sessions of other users do from an ordinary user. If the
 been open, run `GRANT pg_read_all_stats TO <Varde's user>`.
 
 It reads the first 1,000 waiting tasks of each topic. That took 8 ms with 200,000 tasks in 20 topics, and takes up to
-10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Feeds, schedules and workflow runs have pages of their own.
+10 seconds if the database hardly answers, or 3 more if the pool is used up as well. Feeds and schedules have pages of their own.
 
 ### Diagnostic codes
 
-Startup errors (`VardeSetupException`), runtime errors (`UnreadablePayloadException`, `CodeChangedException`, `CheckpointException`),
+Startup errors (`VardeSetupException`), runtime errors (`UnreadablePayloadException`),
 `VardeHealth`, and `Diagnosis.Finding` attach a structured `Diagnostic` with a stable code, side-by-side comparisons, and
 copy-pasteable fixes. Spring Boot's `VardeSetupFailureAnalyzer` renders ANSI colors when `spring.output.ansi.enabled` is active
 and plain text in logs.
@@ -51,10 +51,9 @@ and plain text in logs.
 |---|---|---|
 | `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.3 schema, `E106` missing DB privileges |
 | `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic |
-| `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E302` lambda without topic spec, `E303` invalid `TopicSpec`, `E304` `@VardeTask`/`@VardeScheduled` signature mismatch, `E305` `@VardeWorkflow` signature mismatch, `E306` `@Transactional` on `@VardeWorkflow`, `E307` late bean registration, `E308` missing `varde-recurring` |
+| `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E302` lambda without topic spec, `E303` invalid `TopicSpec`, `E304` `@VardeTask`/`@VardeScheduled` signature mismatch, `E307` late bean registration, `E308` missing `varde-recurring` |
 | `VRD-E401`–`VRD-E499` | Codecs & Payloads | `E401` no `PayloadCodec` registered, `E402` unreadable payload, `E403` payload exceeds `maxPayloadBytes` |
 | `VRD-E501`–`VRD-E599` | Transactions | `E501` active transaction bound to a different `DataSource` |
-| `VRD-E601`–`VRD-E699` | Workflows & Replay | `E601` non-deterministic replay (`STUCK`), `E602` generic step return missing `TypeRef`, `E603` `TypeRef` read mismatch, `E604` `Flow` misuse, `E605` misplaced `compensate()` |
 | `VRD-W101`–`VRD-W599` | Runtime Health & Diagnosis | `W101` cleanup blocked, `W201` rolling-deploy topic drift, `W202` no node handles topic, `W501` `maxDbInFlight > maximumPoolSize`, `W502` connection pool waits, `W503` `LISTEN` notifications deaf |
 
 ## `VardeAdmin`
@@ -157,7 +156,7 @@ the history has the name given with such a call, or none.
   revived or replayed task goes on under a new id, and both ids tell of it.
 
 A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as reviving dead letters
-automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing or running a schedule or changing a workflow run is only in the
+automatically. Feeds have [their own history](feeds.md#operating-feeds), and pausing or running a schedule is only in the
 [dashboard's log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
 30 days). With zero, none are written.
 
@@ -270,7 +269,7 @@ and concurrency.
 With `varde-ui` on the classpath in a Spring Boot web application, the dashboard mounts inside your own server at `/varde`
 (`varde.ui.path`). It auto-enables in `dev` mode when `spring-boot-devtools` is on the classpath — which Spring Boot strips
 from packaged production JARs — and stays off otherwise unless you set `varde.ui.enabled=true`. It shows
-[what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, workflows, feeds, schedules, nodes and
+[what is wrong](#something-is-wrong), topics, tasks and their lineage, batches, feeds, schedules, nodes and
 indexes, and how far running tasks have come ([`reportProgress`](tasks.md#timeouts-and-progress)). You can revive, discard,
 cancel, run, suspend and resume tasks, one at a time or in bulk, edit a dead letter's payload and revive it, check whether
 dead letters' payloads still decode, pause topics, feeds and schedules, run a schedule now, cancel batches, set rate limits,
@@ -296,29 +295,8 @@ send its request on the standalone server, start the JVM with `-Dsun.net.httpser
 
 **Any other HTTP framework (Ktor, Javalin, Jakarta Servlet, Helidon, Quarkus, etc.):** Build a transport-agnostic `VardeUi`
 with `VardeUi.builder(varde, dataSource).basePath("/varde").build()`, pass requests through your framework's own auth
-middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`. Workflow runs need
-`.workflows(workflows)` and live feed actions need `.feeds(feeds)`. The Spring starter passes both when those modules are
-on the classpath.
-
-### Workflow runs
-
-The workflow page shows a run's steps in a graph and on a timeline, in the order the run did them. After them come the steps
-where the run goes on: the server goes through the run with the code it has, as `WorkflowAdmin.replay` does, to find them. A run
-that failed or is stuck carries its error on the step it ended at. Open a step to see what it read (the run's input, or the
-signal it waited for) and what it stored.
-
-Operators can also:
-
-- **Send a signal** to a run that has not ended: choose one of the signals that its workflow waits for, and give its payload as
-  JSON, which the server reads with the codec of the signal's class. With a deduplication key, a second signal with the same key
-  is dropped.
-- **Reset to a step** an ended or stuck run, from the step in the graph or on the timeline: it opens again as if it had done
-  only the steps before that one (`WorkflowAdmin.resetToStep`).
-- **Download a snapshot** of the run, to check new code against it in a test (see
-  [workflows](workflows.md#testing-new-code-against-runs-in-production)). It holds payloads, so viewers can't.
-
-If the code of the dashboard's node does not fit the run, as when a step was added before one that the run has done, the page
-says what is wrong.
+middleware, and call `vardeUi.handle(new UiRequest(...))` with the resolved `UiUser`. Live feed actions need
+`.feeds(feeds)`, which the Spring starter passes when `varde-feed` is on the classpath.
 
 ### Who may do what
 
@@ -328,7 +306,7 @@ Shiro, Pac4j, custom JWT/session filters, or a reverse proxy) protects `/varde/*
 signed-in person may do:
 
 - `UiUser.operator(name)`: may change things and see payloads.
-- `UiUser.viewer(name)`: read-only, and task/workflow/feed payloads and the log lines of failed attempts are hidden
+- `UiUser.viewer(name)`: read-only, and task and feed payloads and the log lines of failed attempts are hidden
   (identifiers, headers and errors are still shown, so keep personal data out of those).
 - `null`: API requests are refused with HTTP 403.
 
@@ -373,7 +351,7 @@ the [history](#who-did-what), in the database.
 With the Spring starter:
 
 - `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
-  `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui`, `feeds`, `workflows`, and `schedules`
+  `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui`, `feeds` and `schedules`
   sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics), and simple topic actions. Expose
   it like any other.
 - `/actuator/info` includes a zero-DB-query `varde` section (`version`, `schema`, `mode`, `running`, `healthy`,
@@ -382,10 +360,10 @@ With the Spring starter:
   `ApplicationReadyEvent` with the actual bound port.
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application, with `/varde/admin/feeds` when
   `varde-feed` runs (status, partition controls, peek, cursor/time seek, replay start/cancel, skip failing, dedup clear,
-  reset, complete) and `/varde/admin/flows` when `varde-workflow` runs. It has no security of its own, so cover the path
-  with yours. `varde.admin.path` moves all three, and `varde.admin.query-timeout` (default `10s`) bounds each of their
+  reset, complete). It has no security of its own, so cover the path
+  with yours. `varde.admin.path` moves both, and `varde.admin.query-timeout` (default `10s`) bounds each of their
   queries.
-  - All three answer an unknown task, run or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
+  - Both answer an unknown task or feed with `404 Not Found`, bad input with `400 Bad Request`, and an
     action that does not apply now, such as feed actions before the feeds start, with `409 Conflict`.
   - The actions under `/varde/admin/topics/{topic}` that change tasks take either `taskIds` or filters (`identifier`,
     `headers`, `createdAfter`, `createdBefore`, `limit`). With `taskIds` they touch only those, so an empty list changes
@@ -452,9 +430,7 @@ not, so mask those yourself with `mask`, or with `withRedactor(...)` in Java.
 - **Which lines:** those that your log levels let through, from the thread that runs the handler, its `onCommit` hooks, and threads
   that you gave the scope with [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler). In a batch, each failed task gets
   the lines of the whole batch.
-- **Not kept:** the lines of an attempt whose node died, since they were only in its memory. A workflow run that fails has its error
-  in the run, not as a failed attempt, so it has no lines either. Runs whose steps are tried again, or that end as `STUCK` or
-  `COMPENSATION_FAILED`, have them.
+- **Not kept:** the lines of an attempt whose node died, since they were only in its memory.
 - **Who sees them:** in the dashboard, only users who may see payloads. An exported [repro](testing.md#production-repro-replay)
   keeps time, level and logger but masks the messages, unless its `ReproRedactor` has `logMessages(...)`.
 
@@ -522,9 +498,6 @@ of those that don't answer are left out. To also surface paused feeds or
 non-completed paused partitions after a grace period, configure `healthOnPause` (`IGNORE` by default, `DEGRADED`, or
 `DOWN`) and `pauseGracePeriod` (or `varde.feed.defaults.*` / `varde.feed.feeds.<name>.*`).
 
-With `varde-workflow`, a `vardeWorkflow` indicator counts runs by status. It is `DOWN` while any run is `STUCK` or
-`COMPENSATION_FAILED`, since those wait for an operator, and lists up to ten of them.
-
 ## Metrics and tracing (`varde-micrometer`)
 
 With Spring, add `varde-micrometer` next to the starter and Micrometer, and these are registered for you. Without Spring:
@@ -544,14 +517,13 @@ queueMetrics.bindTo(registry);
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
 `maxRefreshInterval` and resets once a refresh succeeds. `VardeFeedMetrics` (`varde.feed.lag` and the other partition
-gauges) and `VardeWorkflowMetrics` (`varde.workflow.runs`) work the same way, with the same `builder(...)` settings,
-`refreshNow()`, `lastRefreshDuration()`, `nextRefreshDelay()` and meter-name constants; close them on shutdown too.
-Under Spring the `varde.metrics.queue-*` properties apply to all three. Like the queue's oldest-task ages,
+gauges) works the same way, with the same `builder(...)` settings,
+`refreshNow()`, `lastRefreshDuration()`, `nextRefreshDelay()` and meter-name constants; close it on shutdown too.
+Under Spring the `varde.metrics.queue-*` properties apply to both. Like the queue's oldest-task ages,
 `varde.feed.cursor.age.seconds` is measured against the database's clock when the snapshot was taken, not the JVM's.
 
 For feeds without Spring, pass `new MicrometerFeedObserver(registry)` and `new ObservationFeedObserver(observationRegistry)`
-to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkflowObserver(registry)` and
-`new ObservationWorkflowObserver(observationRegistry)` to `VardeWorkflows.Builder.observer(...)`. For recurring schedules, pass
+to `VardeFeeds.Builder.observer(...)`. For recurring schedules, pass
 `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
 `new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters, deadLetterGuards)` to `registry`.
 
@@ -567,14 +539,12 @@ to `VardeFeeds.Builder.observer(...)`. For workflows, pass `new MicrometerWorkfl
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.feed.lag`, `varde.feed.failing` | Feeds that fall behind or stop |
 | `varde.feed.poll.duration`, `varde.feed.polls`, `varde.feed.entries.*` | Feed poll latency, outcomes (`processed`, `empty`, `failed`, `skipped`, `stopped`), and raw/accepted/ingested/rejected entry counts |
-| `varde.workflow.runs.attention` | Workflow runs that are stuck |
-| `varde.workflow.activations`, `varde.workflow.activation.duration`, `varde.workflow.steps`, `varde.workflow.step.duration` | Workflow activation and step latency, counts, and outcomes |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
 | `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips`, `varde.resilience.adaptive.*` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, topics that a `DeadLetterGuard` paused, and the limits of `AdaptiveConcurrency` |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks and feeds that keep
-failing, new dead letters, stuck workflow runs, failing schedules, and nodes that lose the database. Both are for Prometheus.
+failing, new dead letters, failing schedules, and nodes that lose the database. Both are for Prometheus.
 Import the first in Grafana, add the second to `rule_files`, and set the limits to what your topics promise. The dashboard
 shows average times. For percentiles, turn histograms on for `varde.queue.wait` and `varde.task.duration`; with Spring that is
 `management.metrics.distribution.percentiles-histogram.varde.queue.wait=true`.
@@ -583,13 +553,12 @@ Every node reports the whole queue, so take the highest value of a gauge over th
 
 `ObservationVardeObserver` carries a trace from the push to the handler. Its spans are called `push orders` and
 `process orders`, and have the `messaging.*` attributes that OpenTelemetry has for queues. `ObservationFeedObserver` creates a
-`varde.feed.poll` observation per poll, and `ObservationWorkflowObserver` creates `varde.workflow.activation` and
-`varde.workflow.step` observations for workflow activations and live steps.
+`varde.feed.poll` observation per poll.
 
 An observer of your own can't disturb what it observes: what it throws is logged at debug level and otherwise ignored.
 
 `Varde.close()` can be followed by `start()`, and so can a Spring context's `stop()`, such as when CRaC takes a checkpoint: the
-node then starts again under a new id, with its feeds, schedules, workflows and dashboard.
+node then starts again under a new id, with its feeds, schedules and dashboard.
 
 ## Tracing with OpenTelemetry (`varde-opentelemetry`)
 

@@ -15,7 +15,7 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * JDBC helpers for Varde's own extension modules ({@code varde-feed}, {@code varde-workflow}, {@code varde-recurring},
+ * JDBC helpers for Varde's own extension modules ({@code varde-feed}, {@code varde-recurring},
  * {@code varde-resilience}). Internal: not part of the public API.
  *
  * <p>A transaction commits when its work returns and rolls back on any throwable, which is rethrown as it is; a

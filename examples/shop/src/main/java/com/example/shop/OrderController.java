@@ -5,8 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
-import com.example.shop.OrderFlow.Order;
-import io.github.khopland.varde.workflow.VardeWorkflows;
+import io.github.khopland.varde.Varde;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,22 +26,25 @@ public class OrderController {
     public record Request(String product, String email, int cents) {}
 
     private final JdbcTemplate jdbc;
-    private final VardeWorkflows workflows;
+    private final Varde varde;
 
-    public OrderController(JdbcTemplate jdbc, VardeWorkflows workflows) {
+    public OrderController(JdbcTemplate jdbc, Varde varde) {
         this.jdbc = jdbc;
-        this.workflows = workflows;
+        this.varde = varde;
     }
 
-    /** The order and the start of its workflow are committed together, or neither is. */
+    /** The order, the piece from the stock and the task that charges for it are committed together, or none of them is. */
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Transactional
     public Order place(@RequestBody Request request) {
         Order order = new Order(UUID.randomUUID().toString(), request.product(), request.email(), request.cents());
-        jdbc.update("INSERT INTO orders (id, product, email, cents, status) VALUES (?, ?, ?, ?, 'PLACED')",
-            order.id(), order.product(), order.email(), order.cents());
-        workflows.start(OrderFlow.class, order.id(), order);
+        boolean reserved = jdbc.update("UPDATE stock SET pieces = pieces - 1 WHERE product = ? AND pieces > 0", order.product()) == 1;
+        jdbc.update("INSERT INTO orders (id, product, email, cents, status) VALUES (?, ?, ?, ?, ?)",
+            order.id(), order.product(), order.email(), order.cents(), reserved ? "RESERVED" : "SOLD_OUT");
+        if (reserved) {
+            varde.push(Checkout.class, order.id(), order);
+        }
         return order;
     }
 
@@ -58,12 +60,6 @@ public class OrderController {
 
     @GetMapping("/{id}")
     public Map<String, Object> show(@PathVariable String id) {
-        return Map.of("order", jdbc.queryForMap("SELECT * FROM orders WHERE id = ?", id),
-            "workflow", workflows.run(OrderFlow.class, id).orElseThrow().status());
-    }
-
-    @PostMapping("/{id}/cancel")
-    public Map<String, Object> cancel(@PathVariable String id) {
-        return Map.of("cancelling", workflows.run(OrderFlow.class, id).orElseThrow().cancel("The customer changed their mind"));
+        return jdbc.queryForMap("SELECT * FROM orders WHERE id = ?", id);
     }
 }

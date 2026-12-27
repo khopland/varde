@@ -1,13 +1,5 @@
 {
   "reflection": [
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$CountsDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$RunDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$JournalDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$StateDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$SignalDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$RunDetailDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$ReplayDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.FlowsUiHandler$SnapshotDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$TopicRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DeadLetterRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

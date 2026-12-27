@@ -74,7 +74,7 @@ export function DiagnosisPage() {
         <p className="text-xs text-muted-foreground">
           Checked {formatRelativeTime(diagnosis.at)} by the node <span className="font-mono">{diagnosis.node}</span>. What is
           said about connections, notifications, rate limits and settings holds for that node. Others may differ, so open their
-          dashboards too if this does not explain what you see. Feeds, schedules and flows have pages of their own.
+          dashboards too if this does not explain what you see. Feeds and schedules have pages of their own.
         </p>
       )}
     </div>

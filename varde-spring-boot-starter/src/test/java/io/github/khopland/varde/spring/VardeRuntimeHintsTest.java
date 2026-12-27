@@ -89,9 +89,7 @@ class VardeRuntimeHintsTest {
             "io/github/khopland/varde/db/V002__varde_recurring.sql",
             "io/github/khopland/varde/db/V003__varde_feed.sql",
             "io/github/khopland/varde/feed/sql/advance.sql",
-            "io/github/khopland/varde/db/V004__varde_workflow.sql",
             "io/github/khopland/varde/db/V005__varde_resilience.sql",
-            "io/github/khopland/varde/db/V007__varde_workflow_headers.sql",
             "io/github/khopland/varde/ui/static/index.html");
 
         for (String path : representativePaths) {
@@ -135,7 +133,7 @@ class VardeRuntimeHintsTest {
         List<String> names = registerHints().reflection().typeHints().map(hint -> hint.getType().getName())
             .filter(name -> !name.startsWith("io.agroal.")).toList(); // Quarkus's pool, which isn't on the class path here
 
-        assertThat(names).hasSizeGreaterThan(100).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
+        assertThat(names).hasSizeGreaterThan(90).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
     }
 
     /** Quarkus turns off what GraalVM does for a {@link ServiceLoader}. */
@@ -145,7 +143,7 @@ class VardeRuntimeHintsTest {
         List<String> providers = ServiceLoader.load(SchemaScripts.class).stream().map(found -> found.type().getName()).toList();
 
         assertThat(RuntimeHintsPredicates.resource().forResource("META-INF/services/" + SchemaScripts.class.getName())).accepts(hints);
-        assertThat(providers).hasSize(5).allMatch(name -> RuntimeHintsPredicates.reflection().onType(TypeReference.of(name))
+        assertThat(providers).hasSize(4).allMatch(name -> RuntimeHintsPredicates.reflection().onType(TypeReference.of(name))
             .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS).test(hints));
     }
 
@@ -160,10 +158,8 @@ class VardeRuntimeHintsTest {
         List<Class<?>> owners = List.of(
             VardeAdminController.class,
             VardeFeedAdminController.class,
-            VardeWorkflowAdminController.class,
             Class.forName("io.github.khopland.varde.ui.UiJson"),
-            Class.forName("io.github.khopland.varde.ui.UiQueries"),
-            Class.forName("io.github.khopland.varde.ui.FlowsUiHandler"));
+            Class.forName("io.github.khopland.varde.ui.UiQueries"));
 
         List<String> records = new ArrayList<>();
         for (Class<?> owner : owners) {
@@ -187,8 +183,7 @@ class VardeRuntimeHintsTest {
             VardeFeedAdminController.SeekRequest.class.getName(),
             VardeFeedAdminController.ReplayRequest.class.getName(),
             "io.github.khopland.varde.ui.UiJson$TopicRow",
-            "io.github.khopland.varde.ui.UiQueries$Capabilities",
-            "io.github.khopland.varde.ui.FlowsUiHandler$RunDto");
+            "io.github.khopland.varde.ui.UiQueries$Capabilities");
         records.add("io.github.khopland.varde.feed.web.SequenceJsonFormat$Document");
         records.add("io.github.khopland.varde.feed.web.PublishedEntry");
         // What the dashboard writes without a record of its own around it
@@ -231,7 +226,7 @@ class VardeRuntimeHintsTest {
         try {
             Resource[] files = new PathMatchingResourcePatternResolver(loader)
                 .getResources("classpath*:META-INF/native-image/io.github.khopland.varde/*/reachability-metadata.json");
-            assertThat(files).as("modules with metadata").hasSize(7);
+            assertThat(files).as("modules with metadata").hasSize(6);
             for (Resource file : files) {
                 add(JsonMapper.shared().readTree(file.getContentAsByteArray()), hints);
             }

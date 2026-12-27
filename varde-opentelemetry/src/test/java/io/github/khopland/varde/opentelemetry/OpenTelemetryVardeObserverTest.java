@@ -180,10 +180,6 @@ class OpenTelemetryVardeObserverTest {
 
         try (VardeObserver.Scope _ = withBaggage.openExecutionScope(acme, Map.of())) {
             assertThat(baggage()).isEqualTo(Map.of("tenant-id", "acme", "actor-id", "kari"));
-            try (VardeObserver.Scope _ = withBaggage.openHeaderScope(Map.of("tenant-id", "globex"))) {
-                assertThat(baggage()).isEqualTo(Map.of("tenant-id", "globex"));
-            }
-            assertThat(baggage()).containsEntry("tenant-id", "acme");
         }
         try (VardeObserver.Scope _ = withBaggage.openBatchExecutionScope("t", List.of(acme, globex), List.of(Map.of(), Map.of()))) {
             assertThat(baggage()).isEqualTo(Map.of("actor-id", "kari"));

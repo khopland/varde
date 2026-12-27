@@ -28,12 +28,12 @@ cd "$(dirname "$0")/.."
 
 # About equally long each. A new module goes in the shortest
 if [ "$sql_only" = "true" ]; then
-  streams="varde-workflow,varde-resilience varde-feed,varde-feed-test,varde-recurring"
+  streams="varde-resilience,varde-feed,varde-recurring varde-feed-test"
   more="varde-feed-web" # which varde-feed-test needs
 else
   streams="varde-spring-boot-starter,varde-ui,varde-micrometer,varde-feed-kafka,varde-feed-rabbitmq,varde-feed-sqs
-    varde-workflow,varde-resilience,varde-feed,varde-feed-web
-    varde-feed-test,varde-recurring,varde-opentelemetry,varde-kotlin,varde-compiler"
+    varde-resilience,varde-feed,varde-feed-web,varde-recurring
+    varde-feed-test,varde-opentelemetry,varde-kotlin"
   more=""
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac

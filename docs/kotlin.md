@@ -85,26 +85,6 @@ val invoices = pipeline(Invoices::class) {
 its own. `java { ... }` gives the Java `Pipeline.TopicBuilder` for what the builder lacks, such as `prefetch` and batch
 steps. See [pipelines](pipelines.md).
 
-## Workflows
-
-With `varde-workflow` on the class path:
-
-```kotlin
-interface Greeting : WorkflowSpec<String, String>
-
-val greeting = Workflow.forSpec(Greeting::class.java)
-    .configure { it.batchSize(50) }
-    .method { name, flow ->
-        val lines = flow.stepOf<List<Line>>("lines") { orders.lines(name) }
-        val labels = flow.mapParallel("line", lines, 4) { branch, line -> branch.stepOf<Label>("label") { printer.label(line) } }
-        flow.sleep(Duration.ofHours(1))
-        flow.suspendStepOf<String>("greet") { mail.greet(name, labels) }
-    }
-```
-
-A [workflow](workflows.md) uses `Flow` as in Java. `stepOf` and `transactOf` take the type of the result from the type argument, so a
-list or a map needs no `TypeRef`. `suspendStepOf` is for code that suspends.
-
 ## Testing
 
 `VardeExtension` and `VardeTester` work as in Java. A JUnit extension in Kotlin is a `@JvmField`:
@@ -116,8 +96,8 @@ val ext: VardeExtension = VardeExtension.create().configure { it.handler(orders)
 ```
 
 With `varde-junit` and `assertj-core` on the test classpath, `varde-kotlin` adds reified extensions on
-`VardeAssertions` and `WorkflowAssertions` (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
-`withError<IllegalStateException>()`, `isWaitingFor<Approval>()`):
+`VardeAssertions` (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
+`withError<IllegalStateException>()`):
 
 ```kotlin
 VardeAssertions.assertThat(ext)

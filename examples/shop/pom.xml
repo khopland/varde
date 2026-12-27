@@ -56,10 +56,6 @@
     </dependency>
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-workflow</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-feed-web</artifactId>
     </dependency>
     <dependency>

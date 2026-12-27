@@ -3,7 +3,6 @@ package io.github.khopland.varde.spring;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTestClock;
@@ -37,7 +36,6 @@ class VardeClasspathOptionalityTest {
         .withConfiguration(AutoConfigurations.of(
             VardeHeartbeatPoolAutoConfiguration.class,
             VardeObservabilityAutoConfiguration.class,
-            VardeWorkflowAutoConfiguration.class,
             VardeAutoConfiguration.class,
             VardeMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
@@ -55,7 +53,6 @@ class VardeClasspathOptionalityTest {
                 ObservationRegistry.class,
                 VardeScheduler.class,
                 VardeUiServer.class,
-                VardeWorkflows.class,
                 tools.jackson.databind.json.JsonMapper.class
             ))
             .run(ctx -> {
@@ -68,7 +65,6 @@ class VardeClasspathOptionalityTest {
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(JacksonPayloadCodecs.class);
-                assertThat(ctx).doesNotHaveBean(VardeWorkflows.class);
             });
     }
 
@@ -107,28 +103,12 @@ class VardeClasspathOptionalityTest {
     }
 
     @Test
-    void uiServerBootsWithoutVardeFlow() {
-        runner
-            .withPropertyValues("varde.ui.enabled=true", "varde.ui.port=0")
-            .withClassLoader(new FilteredClassLoader(VardeWorkflows.class))
-            .run(ctx -> {
-                assertThat(ctx).hasNotFailed();
-                assertThat(ctx).hasSingleBean(VardeUiServer.class);
-                assertThat(ctx).doesNotHaveBean(VardeWorkflows.class);
-                assertThat(ctx).doesNotHaveBean("vardeUiFlowsCustomizer");
-            });
-    }
-
-    @Test
-    void testSupportLoadsWithoutVardeFlowOrFeed() {
+    void testSupportLoadsWithoutVardeFeed() {
         testSupportRunner
-            .withClassLoader(new FilteredClassLoader(
-                VardeWorkflows.class, io.github.khopland.varde.feed.VardeFeeds.class))
+            .withClassLoader(new FilteredClassLoader(io.github.khopland.varde.feed.VardeFeeds.class))
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 assertThat(ctx).hasSingleBean(VardeTester.class);
-                assertThat(ctx).doesNotHaveBean(io.github.khopland.varde.workflow.WorkflowTester.class);
-                assertThat(ctx).doesNotHaveBean("vardeWorkflowsTestHook");
                 assertThat(ctx).doesNotHaveBean("vardeFeedsTestHook");
             });
     }

@@ -3,8 +3,8 @@ package io.github.khopland.varde.ui;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Part of the dashboard's API. Workflows and feeds have their own, so that {@link VardeUiServer} runs without those modules
- * on the classpath.
+ * Part of the dashboard's API. Feeds have their own, so that {@link VardeUiServer} runs without that module on the
+ * classpath.
  */
 interface UiEndpoint {
 

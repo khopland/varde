@@ -78,13 +78,9 @@ jobs:
         if: matrix.with == 'release'
         run: |
           version=$(mvn -B -ntp help:evaluate -Dexpression=varde.api.baseline -q -DforceStdout)
-          jars=()
-          for module in varde-core varde-workflow; do
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$module.jar" \
-              "https://repo1.maven.org/maven2/io/github/khopland/varde/$module/$version/$module-$version.jar"
-            jars+=("$RUNNER_TEMP/$module.jar")
-          done
-          echo "OTHER=--other-version=$(IFS=:; echo "${jars[*]}")" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/varde-core.jar" \
+            "https://repo1.maven.org/maven2/io/github/khopland/varde/varde-core/$version/varde-core-$version.jar"
+          echo "OTHER=--other-version=$RUNNER_TEMP/varde-core.jar" >> "$GITHUB_ENV"
       - name: Install PgBouncer
         if: matrix.with == 'pgbouncer'
         run: |

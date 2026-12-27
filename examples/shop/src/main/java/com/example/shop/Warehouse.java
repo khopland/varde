@@ -1,34 +1,29 @@
 package com.example.shop;
 
-import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
-import com.example.shop.OrderFlow.Order;
-import com.example.shop.OrderFlow.Packed;
+import com.example.shop.ShippedOrders.Shipped;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 
 import org.springframework.stereotype.Component;
 
-/** Packs one piece of each product at a time, and tells the order when it is done. */
+/** Packs one piece of each product at a time, first come, first served, and tells the customer. */
 @Component
-public class Warehouse implements TopicHandler<Warehouse.Request> {
+public class Warehouse implements TopicHandler<Order> {
 
-    public record Request(UUID run) {}
+    private final ShippedOrders shippedOrders;
 
-    private final VardeWorkflows workflows;
-
-    public Warehouse(VardeWorkflows workflows) {
-        this.workflows = workflows;
+    public Warehouse(ShippedOrders shippedOrders) {
+        this.shippedOrders = shippedOrders;
     }
 
-    static TaskDraft<Request> pack(UUID run, Order order) {
-        return TaskDraft.of(Warehouse.class, order.product(), new Request(run));
+    static TaskDraft<Order> pack(Order order) {
+        return TaskDraft.of(Warehouse.class, order.product(), order);
     }
 
     @Override
@@ -37,10 +32,17 @@ public class Warehouse implements TopicHandler<Warehouse.Request> {
     }
 
     @Override
-    public Decision handle(Task<Request> task) throws InterruptedException {
+    public Decision handle(Task<Order> task) throws InterruptedException {
+        Order order = task.payload();
+        String parcel = "parcel-" + task.id();
         Thread.sleep(ThreadLocalRandom.current().nextInt(10, 50));
-        // Sent when this task completes, in the same transaction, so the order hears about it exactly once
-        task.onCommit(conn -> workflows.on(conn).signal(task.payload().run(), new Packed("parcel-" + task.id())));
+        // Published if and only if this task completes
+        task.onCommit(conn -> {
+            Sql.update(conn, "UPDATE orders SET status = 'SHIPPED' WHERE id = ?", order.id());
+            shippedOrders.on(conn).append(order.id(), new Shipped(order.product(), order.cents(), parcel));
+        });
+        task.push(TaskDraft.of(CustomerMail.class, order.id(),
+            new CustomerMail.Mail(order.email(), "Your parcel " + parcel + " is on its way")));
         return Decision.success();
     }
 }

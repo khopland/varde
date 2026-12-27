@@ -34,7 +34,7 @@ final class UiQueries {
     private UiQueries() {}
 
     /** What there is to show, and what the user may do. */
-    record Capabilities(boolean flow, boolean feed, boolean recurring, boolean feedAdmin, boolean writable, boolean payloads,
+    record Capabilities(boolean feed, boolean recurring, boolean feedAdmin, boolean writable, boolean payloads,
                         String user) {}
 
     record TaskPayload(

@@ -280,12 +280,6 @@ public final class VardeUiServer implements AutoCloseable {
             return users(request -> authorizer.test(request) ? UiUser.operator("dashboard") : null);
         }
 
-        /** Shows the runs of {@code workflows} and lets operators change them. Without this the dashboard has no workflows. */
-        public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
-            ui.workflows(workflows);
-            return this;
-        }
-
         /** Mounts {@code /api/feeds/*} live feed admin endpoints (seek, replay, peek, skip-failing, reset) backed by {@code feeds}. */
         public Builder feeds(io.github.khopland.varde.feed.VardeFeeds feeds) {
             ui.feeds(feeds);

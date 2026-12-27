@@ -180,7 +180,7 @@ class OnceTest {
                 step(task, "step-" + i, "x");
             }
             assertThatThrownBy(() -> step(task, "one-more", "x"))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("varde-workflow");
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("follow-up tasks");
             task.onCommit(_ -> {
                 try {
                     step(task, "in-hook", "x");

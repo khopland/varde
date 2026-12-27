@@ -7,6 +7,19 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** `varde-workflow` is gone, and so is all that the other modules had for it: `VardeWorkflow*` in the starter and
+  `varde-micrometer`, `varde.workflow.*` properties and meters, the dashboard's Flows page, `/varde/admin/flows`, and
+  `workflow(...) { }` in `varde-kotlin`. It was experimental. Varde is a task queue, and stays one.
+  - **Before you upgrade, let the runs that are under way finish, or cancel them.** Nothing goes on with them afterwards.
+  - Instead, let each step be a task that [pushes the next one](docs/tasks.md#follow-up-tasks) as it completes, with a delay if it
+    should wait. A handler that calls a few systems can use [`task.once`](docs/tasks.md#steps-that-run-once), and one that makes
+    one call for many tasks a [pipeline](docs/pipelines.md). [`examples/shop`](examples/shop) was a workflow and is now three
+    topics. For long processes that wait for events, use a workflow engine; see [the comparison](docs/comparison.md).
+  - The table `varde.workflow_run` stays until you drop it, and so do the topics called `workflow.<name>`, which the dashboard and
+    `TopicAdmin.delete()` can delete.
+  - If Flyway runs Varde's scripts, it misses `V004__varde_workflow.sql` and fails. Add
+    `ignoreMigrationPatterns("versioned:missing")`; see [schema migration](docs/configuration.md#schema-migration).
+- **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
 - `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
   ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
   another topic. New nodes and topics now get random ids: `node 1483920577` rather than `node 12`. Existing topics keep theirs.
@@ -20,20 +33,16 @@ schema; the release's section says what changed and what to do about it.
     it is used, and the connection that listens is opened outside of it.
   - `varde-core`: the stack traces kept with failures leave out Quarkus and the classes that it makes around beans.
   - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
-- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on workflow runs that had an error to
-  show, and on dead-letter groups and downloaded repro bundles. The types they are written with were not registered.
-- `varde-junit`, `varde-workflow`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes) and
-  [workflows](docs/workflows.md#crashes-and-failing-steps).
+- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on dead-letter groups and
+  downloaded repro bundles. The types they are written with were not registered.
+- `varde-junit`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes).
   - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
     commit of the handler, `saveCursor`, `once`, and the calls that you mark with `CrashPoints`. A failure names the place.
-    `WorkflowTester` has the same for workflows, and `VardeTester.crashTest()` has settings.
-  - `WorkflowTester.assertCompensates` lets each step fail in turn, and checks that what had completed is undone in reverse order.
+    `VardeTester.crashTest()` has settings.
   - `VardeTester.withChaos` runs a test with duplicate deliveries, lost leases, late starts and JDBC errors. A failure prints the
     seed that repeats those decisions.
   - `@VardeTest` puts a proxy around the application's `DataSource` beans to see their statements;
     `varde.test.observe-data-source=false` turns it off.
-- `varde-workflow`: `WorkflowTester.runToEnd` moves the clock at once when a message that is due waits for a delayed one before it.
-  It used to wait for that in real time.
 - `varde-junit`: `VardeTester.drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
   without a connection pool.
 - `varde-core`, `varde-ui`: **dead letters by cause, and reviving them slowly**.
@@ -46,7 +55,7 @@ schema; the release's section says what changed and what to do about it.
     `run_at` (preserving `SINGULAR` lane order with `lane_slot = -copy_id`) with multi-page chaining and a revive-rate
     selector in `varde-ui`.
     See [operations](docs/operations.md#dead-letters-by-cause-and-reviving-them-slowly).
-- `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
+- `varde-core`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
   breakpoint, the next start on the same machine takes its tasks over at once. What you have set yourself still applies, and
@@ -71,21 +80,21 @@ schema; the release's section says what changed and what to do about it.
     existing Spring JDBC / Spring Data JDBC beans. They run inside Varde's completion transaction, without holding a
     connection while handlers run.
   - **DevTools & Actuator polish**: logs the clickable live `varde-ui` URL on `ApplicationReadyEvent` (embedded MVC and
-    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/feed/workflow/schedule
+    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/feed/schedule
     sections, per-topic `info` + HTTP 404 on unknown topics, adds a zero-DB-query `VardeInfoContributor` for
     `/actuator/info`, applies fast local lifecycle defaults when Spring Boot DevTools is on the classpath
     (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
     node lease immediately.
 - `varde-core`: `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
-  doesn't make the call again. For handlers with two or three calls; workflows stay the tool for more. `varde-kotlin` has
+  doesn't make the call again. For handlers with two or three calls. `varde-kotlin` has
   `onceOf` and `suspendOnce`. See [tasks](docs/tasks.md#steps-that-run-once).
 - `varde-core`: `PayloadUpcasters` turns payloads of older releases into the current type before a handler sees them. Topics that
   have them store the version in the content type, as `json;v=2`; nothing changes for others. Spring takes them as beans.
   Have all nodes on this version before you add the first ones, since nodes on 0.3.0 don't check the version of a payload. See
   [tasks](docs/tasks.md#changing-a-payload-type).
-- `varde-core`, `varde-workflow`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
-  those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up tasks, to
-  workflow runs, their children and their tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
+- `varde-core`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
+  those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up
+  tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
   in the MDC (`varde.headers.mdc`) and, if you choose so, in the OpenTelemetry baggage (`varde.headers.baggage`). See
   [tasks](docs/tasks.md#headers-that-follow-the-work).
 - `varde-core`: `TopicScope.capture()` gives the threads of a handler its task, its MDC and its trace, for a `StructuredTaskScope`
@@ -94,37 +103,23 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `task.push(...)` and `task.onCommit(...)` throw `IllegalStateException` in a thread that is still running when its
   handler has returned. Until now, what they staged was silently dropped, or committed if it came just in time. Wait for the
   threads of a handler before it returns.
-- **Breaking:** the experimental record `StartOptions` has a new last component `headers`. The constructor without it stays.
-- `varde-workflow`: a new schema script, `V007__varde_workflow_headers.sql`, adds a column to `varde.workflow_run`. Nodes on 0.3.0
-  keep working with it, but runs that they start have no headers.
-- `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **replay a production failure in a
-  test**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
-  `WorkflowAdmin.exportRepro`, and the dashboard's **Export repro** buttons (configurable via `ReproRedactor`,
+- `varde-core`, `varde-junit`, `varde-ui`, `varde-spring-boot-starter`: **replay a production failure in a
+  test**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`
+  and the dashboard's **Export repro** button (configurable via `ReproRedactor`,
   `ReproOptions`, and `varde.ui.allow-unredacted-repro`). Replay them locally in JUnit with frozen clocks
-  and zero external calls via `VardeRepro.replay(...)` (plus `VardeTestClock.setTo` / `VardeTester.setClock`) and
-  `WorkflowRepro.of(...).replay(bundle)` (supporting `fromFailure()`, `fromStep(...)`, `overrideStep(...)`, and
-  `stopAfter(...)`). See [testing](docs/testing.md#production-repro-replay).
-- `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile 
-  time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/
-  `Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns
-  without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & 
-  `@Transactional` checks, raw/type-variable `TypeRef`, and missing/duplicate `@VardeName`.
-  See [compiler](docs/compiler.md).
-- `varde-core`, `varde-workflow`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
-  with stable codes `VRD-E101`..`VRD-E605` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
+  and zero external calls via `VardeRepro.replay(...)` (plus `VardeTestClock.setTo` / `VardeTester.setClock`). See [testing](docs/testing.md#production-repro-replay).
+- `varde-core`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
+  with stable codes `VRD-E101`..`VRD-E501` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
   documentation anchors) across startup failures (`VardeSetupException`, `VardeSetupFailureAnalyzer` with optional ANSI color),
-  payload decode errors (`UnreadablePayloadException`), workflow replay errors (`CodeChangedException` / `CheckpointException` /
-  `WorkflowError`), `VardeHealth`, `Diagnosis.Finding`, Actuator health indicators, and the dashboard's **Diagnosis** page.
+  payload decode errors (`UnreadablePayloadException`), `VardeHealth`, `Diagnosis.Finding`, Actuator health indicators, and the dashboard's **Diagnosis** page.
   `SchemaMigrator` now also verifies PostgreSQL 15+ (`VRD-E102`) and reports insufficient migration privileges (`VRD-E106`).
   See [operations](docs/operations.md#diagnostic-codes).
-- **Breaking:** `Diagnosis.Finding`, `VardeHealth`, and `WorkflowError` each gain a trailing `@Nullable Diagnostic` /
+- **Breaking:** `Diagnosis.Finding` and `VardeHealth` each gain a trailing `@Nullable Diagnostic` /
   `List<Diagnostic>` record component (with backward-compatible constructors preserved).
-- `varde-junit`, `varde-workflow`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)` and
-  `WorkflowAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
-  `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, `Decision`, and workflow runs/outcomes (`isWaitingFor`,
-  `executedSteps`, `compensated`, `completedWith`, `failedWith`), with automatic lazy DB state diagnostics on failure.
+- `varde-junit`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
+  `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, and `Decision`, with automatic lazy DB state diagnostics on failure.
   `varde-kotlin` adds reified inline extensions (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
-  `withError<E>()`, `isWaitingFor<Sig>()`). See [testing](docs/testing.md#fluent-assertj-assertions).
+  `withError<E>()`). See [testing](docs/testing.md#fluent-assertj-assertions).
 - `varde-core`: a long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with
   the `task.onCommit` hooks and follow-up tasks staged so far, or in the Spring transaction that is open. The next attempt finds
   it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so
@@ -138,43 +133,6 @@ schema; the release's section says what changed and what to do about it.
   is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
   [tasks](docs/tasks.md#recurring-schedules-varde-recurring).
 - `varde-ui`: **Run now** on the Schedules page pushes a schedule's task at once, like `VardeScheduler.triggerNow`.
-- **Breaking:** `varde-workflow`, `varde-kotlin`: **a workflow is now a plain method**, with `if`, loops and variables between its
-  steps, instead of a chain of steps in a builder. Implement `WorkflowHandler<I, O>`, whose method is now `run(input, flow)`, or give
-  a lambda to `Workflow.forSpec(...).method(...)`, and do the work with the `Flow` that it gets: `step`, `transact`, `sleep`,
-  `await`, `fork`, `race`, `mapParallel`, `child`, `compensate` and more. When a run goes on, the method runs again and gets back
-  what its steps recorded. If it makes other calls than before, the run is `STUCK` before it does anything, and the error says which
-  step and lines differ; `replay` finds this in a test, as `CODE_CHANGED`. See
-  [workflows](docs/workflows.md#workflows-as-plain-methods).
-  - **Before you deploy it, let the runs that the builder has started finish, or cancel them.** A plain method can seldom go on with
-    what they recorded, and then they are `STUCK`. Or give the new workflow another name, and keep nodes with the old release until
-    the old runs are done.
-  - Gone with the builder: `Workflow.Context`, `Key` and `Run`, `WorkflowDecision`, `VoidWorkflowHandler` (use
-    `WorkflowHandler<I, Void>`), `WorkflowAdmin.stepGraph` with `StepDescriptor` and the starter's
-    `/varde/admin/flows/workflows/{workflow}/graph`, `WorkflowRunner.runBatch`, and in Kotlin `workflow(...) { }`.
-  - Nothing replaces the steps that made one call for many runs (`stepBatch`, `transactBatch`, `prefetch` and others) and
-    `clearState`. For the first, use a [pipeline](docs/pipelines.md). The other steps have these counterparts:
-
-    | Builder | `Flow` |
-    |---|---|
-    | `doStep`, `sameKey` | `step`, `push` |
-    | `when`, `apply` | `if`, and a method that takes the `Flow` |
-    | `with` and `WorkflowDecision` | `return`, `throw` and `throw flow.continueAsNew(next)` |
-    | `parallel` | `fork` and `joinAll` |
-    | `awaitChild` | `join()` on what `startChild` returns |
-    | `where` | `awaitAny` with `Wait.signalWhere` |
-    | `onTimeout`, `onError` | Catch `AwaitTimeoutException`, `StepFailedException` |
-    | `retry`, `timeout` | `StepOptions` |
-
-  - A list needs no `TypeRef` with `Flow.stepList("lines", Line.class, ...)` and `transactList`, and Kotlin has
-    `flow.stepOf<List<Line>>("lines") { ... }` and `suspendStepOf`.
-  - `WorkflowAdmin.retryFromFailure` tries all the steps again that made the method fail together, not only the first, when their
-    exceptions are suppressed ones of what it threw.
-- `varde-spring-boot-starter`: `@VardeWorkflow(spec = OrderFlow.class)` makes a method of a Spring bean such a workflow, and
-  `@VardeWorkflow("name")` does it without an interface.
-- `varde-workflow`: `Workflow.named(name, inputType, outputType)` builds a workflow without a class for it, and
-  `workflows.start(name, key, input, Receipt.class)` and `workflows.run(name, key, Receipt.class)` start and find its runs.
-- **Breaking:** `WorkflowAdmin.JournalEntry` has a new last component, `source`: the line of code that made the step.
-  The dashboard shows it. `CheckpointException` is no longer final.
 - Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(perNode, cluster)`, the
   dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
   Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
@@ -352,7 +310,7 @@ API is smaller, and the sections below say what replaces what is gone.
   [operations](docs/operations.md#fix-a-dead-letters-payload).
 - Workflow steps can change while runs are under way: `patched("change-id", steps)` runs the new steps in runs that get there
   with the new code, and nothing, or the old steps of `patched(id, steps, before)`, in runs that had already gone past. The run's
-  journal keeps the choice. See [workflows](docs/workflows.md#changing-a-workflow-while-runs-are-under-way).
+  journal keeps the choice. See [workflows](https://github.com/khopland/varde/blob/v0.3.0/docs/workflows.md#changing-a-workflow-while-runs-are-under-way).
 - Tests can check new workflow code against runs that are in production: `WorkflowAdmin.snapshot(runId)` or the dashboard gives
   a run's input and journal as text, and `WorkflowTester.replay(snapshot)` or `Workflow.runner(handler).replay(snapshot, codecs)`
   goes through it with the new code, without executing a step. `ReplayResult.assertCompatible()` fails if the code cannot read
@@ -363,7 +321,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - The dashboard's workflow page shows a run's steps on a timeline and in its graph, with the step where the run goes on or
   failed, and opens a step to show what it read and stored and the error it ended with. Operators can send a signal with a JSON
   payload and a deduplication key, reset an ended or stuck run to a step, and download a run's snapshot. The page warns when the
-  code of the node does not fit the run. See [operations](docs/operations.md#workflow-runs).
+  code of the node does not fit the run. See [operations](https://github.com/khopland/varde/blob/v0.3.0/docs/operations.md#workflow-runs).
 - **Producer-only nodes**, for a web tier whose tasks a separate worker deployment runs: `Varde.Builder.producerOnly()`, or
   `varde.mode=producer-only` with the starter. Such a node pushes tasks, manages batches and serves `VardeAdmin`, but starts
   no workers, opens no `LISTEN` connection, writes no row in `varde.node` and does no housekeeping. `VardeHealth.producerOnly()`
@@ -440,7 +398,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - Workflow runs that are active at the same time share round trips to the database, and so do starts, signals and lookups. A
   run takes all signals and child results that wait for it at once, branches of a run save their steps together, and a run
   that does not wait writes its last step and its end together. Results are stored compressed. See
-  [architecture](docs/architecture.md#workflows).
+  [architecture](https://github.com/khopland/varde/blob/v0.3.0/docs/architecture.md#workflows).
 - `step` and `doStep` run at the same time for the runs of a batch, as `stepConcurrent` did.
 - Cancelling a workflow run sends it a message, so `cancel` never waits for a step that is running. The run is `CANCELLED`
   once it has handled the message and undone its steps; a cancel that comes during the last step is too late.
@@ -1102,7 +1060,7 @@ by default.
   are journaled in Postgres and not repeated after a crash. Workflows have steps, exactly-once `transact`, durable
   sleeps, typed signals with timeouts, parallel branches, child workflows, compensations, `continueAsNew` and published
   state. `FlowAdmin` operates runs, `FlowTester` drives them on a test clock and replays them after every step, and
-  `VardeFlowMetrics` reports them. See [docs/workflows.md](docs/workflows.md).
+  `VardeFlowMetrics` reports them. See [docs/workflows.md](https://github.com/khopland/varde/blob/v0.3.0/docs/workflows.md).
 - `varde-core`, `varde-spring-boot-starter`: auto-discovered `BatchContext` plugins (`BatchContext`
   and `BatchContextRegistration`). Registering a `BatchContextRegistration` via
   `Varde.Builder.batchContext(...)` or as a Spring `@Bean` binds shared read/write helpers to

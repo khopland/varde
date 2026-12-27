@@ -71,15 +71,6 @@ groups:
           summary: 'Feed {{ $labels.feed }} has been behind for half an hour'
           description: '{{ $value }} entries of partition {{ $labels.partition }} are unread.'
 
-      - alert: VardeWorkflowsStuck
-        expr: max by (job) (varde_workflow_runs_attention) > 0
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: '{{ $value }} workflow runs of {{ $labels.job }} are stuck'
-          description: They have the status STUCK or COMPENSATION_FAILED and need someone to look at them.
-
       - alert: VardeScheduleFails
         expr: >-
           increase(varde_recurring_fire_failures_total[15m]) > 0

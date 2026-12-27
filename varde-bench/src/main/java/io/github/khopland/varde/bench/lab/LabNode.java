@@ -27,10 +27,6 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Workflow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.WorkflowSpec;
 
 /**
  * A node in a process of its own. Its handlers take a while, fail now and then, and write what they did to {@code lab.effect}
@@ -54,15 +50,15 @@ public final class LabNode {
     /** Sets the clock so many milliseconds ahead, and says how far off it is. */
     static final String CLOCK = "clock ";
 
+    /** Pushes {@link #LATE} with a delay of {@link #LONG_PAUSE} if its identifier is {@link #LONG}, or else a short one. */
+    static final String WAIT = "lab-wait";
+    static final String LATE = "lab-late";
+    static final String LONG = "long";
     /**
-     * What a run sleeps whose input is {@link #LONG}. A node may misjudge the time of the database by as long as an answer takes,
-     * at most the 10 seconds that the driver waits for one, so this is longer.
+     * A node may misjudge the time of the database by as long as an answer takes, at most the 10 seconds that the driver waits
+     * for one, so this is longer.
      */
     static final Duration LONG_PAUSE = Duration.ofSeconds(12);
-    static final String LONG = "long";
-
-    /** Two transactional steps with a pause between them. */
-    interface Flow extends WorkflowSpec<String, String> {}
 
     private LabNode() {}
 
@@ -72,10 +68,9 @@ public final class LabNode {
      */
     public static void main(String[] args) throws InterruptedException, IOException {
         String name = args[0];
-        VardeWorkflows workflows = VardeWorkflows.of(flow(name));
         HikariDataSource pool = pool(args[1], POOL);
         Thread.ofPlatform().name("lab-orders").daemon().start(() -> obey(pool));
-        Varde.Builder builder = builder(name, pool, pool(args[1], 2), workflows);
+        Varde.Builder builder = builder(name, pool, pool(args[1], 2));
         if (!args[2].isEmpty()) {
             builder.listenUrl(args[2]);
         }
@@ -155,16 +150,16 @@ public final class LabNode {
         return new HikariDataSource(config);
     }
 
-    static Varde.Builder builder(String name, HikariDataSource pool, HikariDataSource heartbeats, VardeWorkflows workflows) {
-        Varde.Builder builder = Varde.builder(pool).heartbeatDataSource(heartbeats).nodeName(name).migrateSchema(false)
+    static Varde.Builder builder(String name, HikariDataSource pool, HikariDataSource heartbeats) {
+        return Varde.builder(pool).heartbeatDataSource(heartbeats).nodeName(name).migrateSchema(false)
             .nodeLease(LEASE).heartbeatInterval(Duration.ofMillis(500)).shutdownDrainTimeout(Duration.ofSeconds(2))
             .internalTopic(topic(SINGLE, options(8).ordering(Ordering.SINGULAR), name))
             .internalTopic(topic(FAIR, options(8).ordering(Ordering.FAIR).maxConcurrencyPerKey(FAIR_LIMIT), name))
             .internalTopic(topic(PLAIN, options(16), name))
             .internalTopic(topic(FOLLOW, options(8), name))
+            .internalTopic(topic(WAIT, options(4), name))
+            .internalTopic(topic(LATE, options(4), name))
             .internalTopic(topic(DONE, options(4), name));
-        builder.configure(workflows);
-        return builder;
     }
 
     private static TopicOptions.Builder options(int concurrency) {
@@ -182,6 +177,9 @@ public final class LabNode {
         task.onCommit(conn -> effect(conn, topic, task.id(), task.identifier(), Long.parseLong(String.valueOf(task.payload())), node, start));
         if (topic.equals(PLAIN)) {
             task.push(TaskDraft.ofInternal(FOLLOW, TEXT, task.identifier(), Long.toString(task.id())));
+        } else if (topic.equals(WAIT)) {
+            Duration delay = task.identifier().equals(LONG) ? LONG_PAUSE : Duration.ofMillis(100);
+            task.push(TaskDraft.ofInternal(LATE, TEXT, task.identifier(), Long.toString(task.id())).toBuilder().delay(delay).build());
         }
         return Decision.success();
     }
@@ -195,27 +193,6 @@ public final class LabNode {
             case 3 -> throw new NoClassDefFoundError("simulated");
             default -> { }
         }
-    }
-
-    static WorkflowHandler<?, ?>[] flow(String node) {
-        return new WorkflowHandler<?, ?>[] {
-            Workflow.forSpec(Flow.class)
-                .method((input, flow) -> {
-                    flow.transactVoid("first", conn -> flowEffect(conn, "flow-first", flow.businessKey(), node));
-                    flow.step("work", () -> {
-                        work();
-                        return "worked";
-                    });
-                    flow.sleep("pause", LONG.equals(input) ? LONG_PAUSE : Duration.ofMillis(100));
-                    flow.transactVoid("second", conn -> flowEffect(conn, "flow-second", flow.businessKey(), node));
-                    return "worked";
-                })
-        };
-    }
-
-    private static void flowEffect(Connection conn, String step, String key, String node) throws SQLException {
-        long number = Long.parseLong(key);
-        effect(conn, step, number, key, number, node, LabClock.trueTime());
     }
 
     private static void effect(

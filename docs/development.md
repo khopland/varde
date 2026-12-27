@@ -127,9 +127,9 @@ mvn -pl varde-junit test -Dtest=SqlStateMachineRandomTest -Dvarde.random.seeds=c
 ## The failure lab
 
 `FailureLab` in `varde-bench` runs nodes in processes of their own on a real Postgres and breaks things at random, several at
-once. Meanwhile it pushes `SINGULAR`, `FAIR` and `FIFO` tasks, batches, follow-ups and workflows. Then it checks that every task
-took effect exactly once, in the order of its key and never beside more than its key allows, that every batch and workflow
-completed, that workflows slept when they should, and that every node works again without help.
+once. Meanwhile it pushes `SINGULAR`, `FAIR` and `FIFO` tasks, batches and follow-ups, some of them with a delay. Then it
+checks that every task took effect exactly once, in the order of its key and never beside more than its key allows, that every
+batch completed, that delays were kept, and that every node works again without help.
 
 | Fault | What happens |
 |---|---|
@@ -167,7 +167,7 @@ A seed gives the same faults, but not the same run: what the nodes do meanwhile 
 ## Native images
 
 `scripts/native-image.sh` makes a [native image](configuration.md#native-images) of `examples/shop`, starts it with a real
-Postgres, and uses a workflow, topics, a feed, a schedule, the dashboard and the metrics. The nightly job does the same. A build takes
+Postgres, and uses topics, a feed, a schedule, the dashboard and the metrics. The nightly job does the same. A build takes
 some minutes and about 6 GB of memory:
 
 ```bash

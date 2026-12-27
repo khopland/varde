@@ -46,7 +46,7 @@ final class OnceResults {
         if (result == null) {
             if (results.size() + running.size() >= MAX_STEPS) {
                 throw new IllegalStateException("A task can have " + MAX_STEPS + " steps with task.once, and '" + step
-                    + "' is one more. Use varde-workflow for work with many steps");
+                    + "' is one more. Split longer work into follow-up tasks");
             }
             if (!running.add(step)) {
                 throw new IllegalStateException("The step '" + step + "' runs already, on another thread or around this one");

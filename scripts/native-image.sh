@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds examples/shop as a GraalVM native image, runs it against a real Postgres, and uses what needs reflection, proxies or
-# resources: a workflow, topics, a feed, a schedule, the dashboard and metrics. It does so in the schema "varde", and in another one.
+# resources: topics, a feed, a schedule, the dashboard and metrics. It does so in the schema "varde", and in another one.
 #
 # Usage:
 #   mvn install -DskipTests            # the image is built from the modules in the local repository
@@ -64,7 +64,7 @@ place() {
 }
 
 status_is() {
-  curl -fsS "$web/orders/$1" | jq -e --arg status "$2" '.order.status == $status'
+  curl -fsS "$web/orders/$1" | jq -e --arg status "$2" '.status == $status'
 }
 
 postgres="$(docker run -d --rm -e POSTGRES_USER=shop -e POSTGRES_PASSWORD=shop -p 127.0.0.1::5432 postgres:17)"
@@ -80,10 +80,10 @@ for schema in varde other_schema; do
   eventually "the application is healthy" curl -fsS "$web/actuator/health"
   echo "[$schema] $(grep -o 'Started .*' "$work/shop.log")"
 
-  # A workflow with topics, signals and a step that charges. The payment provider fails one time in five, so it retries too
+  # A chain of tasks. The payment provider fails one time in five, so one of them retries too
   order="$(place 4900)"
   eventually "the order is shipped" status_is "$order" SHIPPED
-  # The card is declined, and what was done is undone
+  # The card is declined, and the piece goes back
   eventually "the expensive order is refused" status_is "$(place 200000)" REFUSED
 
   # It is in the feed that others read, and has been sent to the accounts
@@ -92,7 +92,7 @@ for schema in varde other_schema; do
   eventually "the accounts know the order" grep -q "To the accounts: 4900 cents for order $order" "$work/shop.log"
 
   # The dashboard, with a task that stays because its topic is paused
-  answers "capabilities" "$ui/api/capabilities" '.flow and .recurring'
+  answers "capabilities" "$ui/api/capabilities" '.feed and .recurring'
   curl -fsS "$ui/" -o "$work/index.html" || fail "the dashboard's page"
   script="$(grep -o 'assets/index-[^"]*\.js' "$work/index.html" | head -1)"
   curl -fsS "$ui/$script" -o /dev/null || fail "the dashboard's script"
@@ -115,12 +115,9 @@ for schema in varde other_schema; do
   answers "feeds" "$ui/api/feeds" '.[0] | .feedName == "shipped-orders-to-accounts" and .itemsIngested >= 1'
   answers "a feed" "$ui/api/feeds/shipped-orders-to-accounts" 'length > 0'
   answers "batches" "$ui/api/batches?running=false&limit=10" 'type == "array"'
-  answers "workflows" "$ui/api/flows/counts" '.[0].counts.COMPLETED >= 2'
-  answers "runs" "$ui/api/flows/runs?limit=5" '.[0].id'
-  answers "a run" "$ui/api/flows/runs/$(jq -r '.[0].id' "$work/answer")" '.. | strings | select(contains("charge"))'
 
   curl -fsS "$web/actuator/prometheus" -o "$work/metrics" || fail "metrics"
-  for metric in varde_task varde_feed varde_workflow hikaricp jvm_memory; do
+  for metric in varde_task varde_feed hikaricp jvm_memory; do
     grep -q "^$metric" "$work/metrics" || fail "no metrics that start with $metric"
   done
 

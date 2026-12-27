@@ -2,9 +2,7 @@ package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
-import io.github.khopland.varde.micrometer.VardeWorkflowMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
 import io.github.khopland.varde.resilience.AdaptiveConcurrency;
@@ -23,14 +21,14 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 
 /**
- * Registers the gauges of {@code varde-micrometer} ({@code varde.metrics.*}): queue depths for the engine, and feed and
- * workflow gauges when {@code varde-feed} and {@code varde-workflow} are in use. They refresh in the background.
+ * Registers the gauges of {@code varde-micrometer} ({@code varde.metrics.*}): queue depths for the engine, and feed
+ * gauges when {@code varde-feed} is in use. They refresh in the background.
  *
  * <p>The nested classes carry no {@code @Configuration}, so component scanning of this package never picks them up
  * ahead of the auto-configurations whose beans they need.
  */
 @AutoConfiguration(
-    after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeWorkflowAutoConfiguration.class},
+    after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class},
     afterName = {
         "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
         "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
@@ -75,25 +73,6 @@ public class VardeMetricsAutoConfiguration {
                 builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
             }
             VardeFeedMetrics metrics = builder.build();
-            metrics.bindTo(meterRegistry);
-            return metrics;
-        }
-    }
-
-    @ConditionalOnClass({VardeWorkflows.class, VardeWorkflowMetrics.class})
-    static class Flows {
-        @Bean
-        @ConditionalOnBean(VardeWorkflows.class)
-        @ConditionalOnMissingBean(VardeWorkflowMetrics.class)
-        VardeWorkflowMetrics vardeWorkflowMetrics(VardeWorkflows flows, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
-            VardeWorkflowMetrics.Builder builder = VardeWorkflowMetrics.builder(flows)
-                .refreshInterval(properties.getQueueRefreshInterval())
-                .queryTimeout(properties.getQueueQueryTimeout())
-                .backoffFactor(properties.getQueueBackoffFactor());
-            if (properties.getQueueMaxRefreshInterval() != null) {
-                builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
-            }
-            VardeWorkflowMetrics metrics = builder.build();
             metrics.bindTo(meterRegistry);
             return metrics;
         }

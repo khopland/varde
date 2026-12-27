@@ -15,7 +15,6 @@ import {
   Server,
   Stethoscope,
   Sun,
-  Workflow,
 } from 'lucide-react';
 import { api, IS_FIXTURES_MODE } from '@/api/client';
 import { useAppContext } from '@/lib/app-context';
@@ -79,7 +78,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       visible: true,
     },
     { to: '/dags', label: 'Task lineage', icon: GitBranch, visible: true },
-    { to: '/flows', label: 'Flows', icon: Workflow, visible: capabilities?.flows ?? false },
     { to: '/feeds', label: 'Feeds', icon: Radio, visible: capabilities?.feeds ?? false },
     { to: '/schedules', label: 'Schedules', icon: CalendarClock, visible: capabilities?.schedules ?? false },
     { to: '/batches', label: 'Batches', icon: Boxes, visible: true },

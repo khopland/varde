@@ -102,11 +102,9 @@ public final class VardeUi implements AutoCloseable {
     }
 
     private VardeUi(Builder b) {
-        UiEndpoint workflowsEndpoint = b.workflows == null ? null
-            : new FlowsUiHandler(b.workflows, b.reproRedactor, b.allowUnredactedRepro);
         UiEndpoint tasks = new TasksUiHandler(b.varde, SqlSchema.of(b.varde.schema()).wrap(b.dataSource),
-            workflowsEndpoint != null, b.feeds != null, b.reproRedactor, b.allowUnredactedRepro);
-        this.endpoints = Stream.of(workflowsEndpoint, b.feeds, tasks).filter(Objects::nonNull).toList();
+            b.feeds != null, b.reproRedactor, b.allowUnredactedRepro);
+        this.endpoints = Stream.of(b.feeds, tasks).filter(Objects::nonNull).toList();
         this.basePath = b.basePath;
         this.requestTimeout = b.requestTimeout;
         this.inFlightRequests = new Semaphore(b.maxConcurrentRequests);
@@ -353,7 +351,6 @@ public final class VardeUi implements AutoCloseable {
     public static final class Builder {
         private final Varde varde;
         private final DataSource dataSource;
-        private io.github.khopland.varde.workflow.@Nullable VardeWorkflows workflows;
         private @Nullable UiEndpoint feeds;
         private String basePath = "";
         private int maxConcurrentRequests = 8;
@@ -389,12 +386,6 @@ public final class VardeUi implements AutoCloseable {
                 throw new IllegalArgumentException("maxConcurrentRequests must be >= 1");
             }
             this.maxConcurrentRequests = maxConcurrentRequests;
-            return this;
-        }
-
-        /** Shows the runs of {@code workflows} and lets operators change them. Without this the dashboard has no workflows. */
-        public Builder workflows(io.github.khopland.varde.workflow.VardeWorkflows workflows) {
-            this.workflows = Objects.requireNonNull(workflows, "workflows");
             return this;
         }
 

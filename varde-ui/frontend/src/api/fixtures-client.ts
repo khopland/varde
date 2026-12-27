@@ -80,26 +80,6 @@ export const fixturesClient: ApiClient = {
     return { affected: fixtures.previewFixtureBulk(action, params).count };
   },
 
-  flowCounts: async () => fixtures.getFixtureFlowCounts(),
-  flows: async (params) => fixtures.getFixtureFlowRuns(params),
-  flowDetail: async (runId) => found(fixtures.getFixtureFlowDetail(runId), 'flow run'),
-  flowAction: async (runId, action, reason) => ({ updated: fixtures.mutateFixtureFlowAction(runId, action, reason) }),
-  flowResetToStep: async (runId, stepPath) => ({ updated: fixtures.resetFixtureFlowToStep(runId, stepPath) }),
-  flowSignal: async (runId, signal) => {
-    try {
-      return { delivery: fixtures.signalFixtureFlow(runId, signal) };
-    } catch (e) {
-      throw new ApiError(400, e instanceof Error ? e.message : 'bad signal');
-    }
-  },
-  flowSnapshot: async (runId) => found(fixtures.getFixtureFlowSnapshot(runId), 'flow run'),
-  flowRepro: async (runId) => ({
-    fileName: `flow-${runId.slice(0, 8)}.varde-repro.json`,
-    redactionProfile: 'default',
-    redactedPaths: [],
-    bundleJson: JSON.stringify({ format: 'varde-repro', version: 1, kind: 'workflow', runId }, null, 2),
-  }),
-
   feeds: async () => fixtures.getFixtureFeeds(),
   feedDetail: async (name) => found(fixtures.getFixtureFeedDetail(name), 'feed'),
   pauseFeed: async (name) => {

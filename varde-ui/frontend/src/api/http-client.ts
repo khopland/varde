@@ -11,14 +11,6 @@ import type {
   FeedDetail,
   FeedPeekPage,
   FeedSummary,
-  FlowAction,
-  FlowReplay,
-  FlowRunDetail,
-  FlowSignalDelivery,
-  FlowSignalRequest,
-  FlowSnapshot,
-  FlowRunSummary,
-  FlowWorkflowCounts,
   IndexStats,
   LogLine,
   NodeSummary,
@@ -108,49 +100,6 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
-interface RawFlowRun {
-  id: string;
-  workflow: string;
-  businessKey?: string | null;
-  revision?: number;
-  version: number;
-  generation?: number;
-  failedActivations?: number;
-  cancelRequested?: boolean;
-  status: string;
-  error: unknown;
-  parentRunId: string | null;
-  createdAt: string;
-  updatedAt: string;
-  finishedAt: string | null;
-}
-
-function adaptFlowRun(
-  r: RawFlowRun,
-  inputJson: string | null = null,
-  outputJson: string | null = null,
-): FlowRunSummary {
-  return {
-    runId: r.id,
-    flowName: r.workflow,
-    flowVersion: r.version,
-    revision: r.revision,
-    businessKey: r.businessKey ?? null,
-    generation: r.generation ?? 0,
-    failedActivations: r.failedActivations ?? 0,
-    cancelRequested: Boolean(r.cancelRequested),
-    state: r.status,
-    inputJson,
-    outputJson,
-    error: r.error ? JSON.stringify(r.error) : null,
-    parentRunId: r.parentRunId,
-    rootRunId: r.parentRunId ?? r.id,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-    completedAt: r.finishedAt,
-  };
-}
-
 /** The path of a feed action, or of that action on one partition when `partition` is given. */
 function feedPath(name: string, action: string, partition?: string): string {
   const feed = `/api/feeds/${encodeURIComponent(name)}`;
@@ -192,7 +141,6 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
 export const httpClient = {
   capabilities: async (): Promise<Capabilities> => {
     const raw = await request<{
-      flow: boolean;
       feed: boolean;
       feedAdmin?: boolean;
       recurring: boolean;
@@ -200,7 +148,6 @@ export const httpClient = {
       payloads: boolean;
     }>('/api/capabilities');
     return {
-      flows: raw.flow,
       feeds: raw.feed,
       feedAdmin: Boolean(raw.feedAdmin),
       schedules: raw.recurring,
@@ -712,110 +659,6 @@ export const httpClient = {
       if (step < batchSize) break;
     }
     return { affected: total };
-  },
-
-  flowCounts: async (): Promise<FlowWorkflowCounts[]> => {
-    return request<FlowWorkflowCounts[]>('/api/flows/counts');
-  },
-
-  flows: async (params: {
-    flowName?: string;
-    state?: string;
-    businessKey?: string;
-    limit?: number;
-  }): Promise<FlowRunSummary[]> => {
-    const raw = await request<RawFlowRun[]>(
-      `/api/flows/runs${qs({
-        workflow: params.flowName,
-        status: params.state,
-        businessKey: params.businessKey,
-        limit: params.limit ?? 50,
-      })}`,
-    );
-    return raw.map((r) => adaptFlowRun(r));
-  },
-
-  flowDetail: async (runId: string): Promise<FlowRunDetail> => {
-    const raw = await request<{
-      run: RawFlowRun;
-      inputText: string | null;
-      outputText: string | null;
-      journal: Array<{
-        stepPath: string;
-        branchPath: string;
-        kind: string;
-        name: string;
-        status: string;
-        durationMs: number;
-        payloadText: string | null;
-        createdAt: string;
-        source?: string | null;
-      }>;
-      state: Array<{ key: string; payloadText: string | null }>;
-      signals: Array<{
-        id: number;
-        name: string;
-        dedupKey: string | null;
-        payloadText: string | null;
-        receivedAt: string;
-        consumedAt: string | null;
-        consumedStepPath: string | null;
-      }>;
-      children: RawFlowRun[];
-      signalNames?: string[];
-      replay?: FlowReplay | null;
-    }>(`/api/flows/runs/${encodeURIComponent(runId)}`);
-    const stateMap: Record<string, string> = {};
-    for (const s of raw.state) {
-      stateMap[s.key] = s.payloadText ?? '';
-    }
-    return {
-      run: adaptFlowRun(raw.run, raw.inputText, raw.outputText),
-      events: raw.journal.map(({ name, payloadText, ...e }, i) => ({
-        ...e,
-        seq: i + 1,
-        stepName: name,
-        payloadJson: payloadText,
-      })),
-      state: stateMap,
-      signals: raw.signals.map(({ payloadText, ...s }) => ({ ...s, payloadJson: payloadText })),
-      children: raw.children.map((c) => adaptFlowRun(c)),
-      signalNames: raw.signalNames ?? [],
-      replay: raw.replay ?? null,
-    };
-  },
-
-  flowResetToStep: async (runId: string, stepPath: string): Promise<{ updated: boolean }> => {
-    return request<{ updated: boolean }>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/reset${qs({ step: stepPath })}`,
-      'POST',
-    );
-  },
-
-  flowSignal: async (runId: string, signal: FlowSignalRequest): Promise<{ delivery: FlowSignalDelivery }> => {
-    return request<{ delivery: FlowSignalDelivery }>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/signal${qs({
-        name: signal.name.trim(),
-        dedupKey: signal.dedupKey?.trim() || undefined,
-      })}`,
-      'POST',
-      signal.payloadJson.trim(),
-    );
-  },
-
-  flowSnapshot: async (runId: string): Promise<FlowSnapshot> => {
-    return request<FlowSnapshot>(`/api/flows/runs/${encodeURIComponent(runId)}/snapshot`);
-  },
-
-  flowRepro: async (runId: string): Promise<ReproExport> => {
-    return request<ReproExport>(`/api/flows/runs/${encodeURIComponent(runId)}/repro`);
-  },
-
-  flowAction: async (runId: string, action: FlowAction, reason?: string): Promise<{ updated: boolean }> => {
-    return request<{ updated: boolean }>(
-      `/api/flows/runs/${encodeURIComponent(runId)}/${action}${qs({ reason: reason?.trim() || undefined })}`,
-      'POST',
-    );
   },
 
   feeds: async (): Promise<FeedSummary[]> => {

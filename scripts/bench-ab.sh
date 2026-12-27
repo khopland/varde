@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Compares the database cost of two builds of varde-core and varde-workflow under the same harness: the `cost` mix
-# by default, or any scenario whose summary has per-unit metrics (`--scenario=singular-sweep`, `--scenario=workflow`).
+# Compares the database cost of two builds of varde-core under the same harness: the `cost` mix
+# by default, or any scenario whose summary has per-unit metrics (`--scenario=singular-sweep`).
 #
 #   scripts/bench-ab.sh [options] <base-ref> [<head-ref>]
 #
 # With one ref, B is this working tree (uncommitted changes included). The harness (varde-bench) comes from this
-# working tree, compiled against each side's jars, so both sides run exactly the same workload. When a
+# working tree, compiled against each side's jar, so both sides run exactly the same workload. When a
 # breaking API change keeps it from compiling against a side, that side runs the harness of its own ref instead,
 # with a warning: check that the two harnesses still describe the same workload. Runs alternate A B, B A, ... on one
 # Postgres, then `compare` prints a table and, with --fail, exits 1 if any gated metric got worse (see Compare.java for
@@ -13,9 +13,8 @@
 #
 # Options:
 #   --runs=N        runs per side (default 3; with 1 nothing is gated, as the noise is unknown)
-#   --scenario=S    cost (default), singular-sweep or workflow
-#   --tasks=N       tasks in the cost mix, measured tasks per sweep cell, or runs of the smallest workflow
-#                   (default: 20000, or 4000 for workflow)
+#   --scenario=S    cost (default) or singular-sweep
+#   --tasks=N       tasks in the cost mix, or measured tasks per sweep cell (default 20000)
 #   --arg=X         pass X on to the harness, e.g. --arg=--sweep-active=64,10k (repeatable)
 #   --out=DIR       where bundles and compare.md go (default target/bench-ab/<time>)
 #   --fail          exit 1 on a regression
@@ -30,7 +29,7 @@ set -euo pipefail
 
 runs=3
 scenario=cost
-tasks=""
+tasks=20000
 extra=()
 out=""
 fail=""
@@ -53,10 +52,6 @@ done
 if [[ ${#refs[@]} -lt 1 || ${#refs[@]} -gt 2 ]]; then
   echo "usage: $0 [--runs=N] [--tasks=N] [--fail] <base-ref> [<head-ref>]" >&2
   exit 2
-fi
-
-if [[ -z "$tasks" ]]; then
-  if [[ "$scenario" == workflow ]]; then tasks=4000; else tasks=20000; fi
 fi
 
 root=$(git rev-parse --show-toplevel)
@@ -93,16 +88,16 @@ harness="$root/varde-bench/target"
 # The harness goes on the classpath as target/classes, not varde-bench.jar: the jar's manifest Class-Path
 # names lib/varde-core-*.jar, which would shadow the jars under test on both sides.
 classes="$harness/classes"
-# Every library of a harness except the jars under test: $1 is its lib directory
+# Every library of a harness except the jar under test: $1 is its lib directory
 libs_in() {
-  find "$1" -name '*.jar' ! -name 'varde-core-*.jar' ! -name 'varde-workflow-*.jar' | sort | tr '\n' ':'
+  find "$1" -name '*.jar' ! -name 'varde-core-*.jar' | sort | tr '\n' ':'
 }
 # The main jar of module $2 built in tree $1
 jar_in() {
   find "$1/$2/target" -maxdepth 1 -name "$2-*.jar" ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -1
 }
 
-# Builds varde-core and varde-workflow at a ref (or "WORKTREE"), copies the jars to $work/side-$1 and sets $side_dir to
+# Builds varde-core at a ref (or "WORKTREE"), copies the jar to $work/side-$1 and sets $side_dir to
 # the source tree. Not called in $(...): the worktree must be registered in this shell for cleanup to remove it.
 side_dir=""
 build_side() {
@@ -111,16 +106,15 @@ build_side() {
     dir="$work/$(echo "$ref" | tr '/:' '__')"
     git -C "$root" worktree add --detach --quiet "$dir" "$ref"
     worktrees+=("$dir")
-    (cd "$dir" && mvn "${mvn_quiet[@]}" -pl varde-workflow -am package) >&2
+    (cd "$dir" && mvn "${mvn_quiet[@]}" -pl varde-core -am package) >&2
   fi
   side_dir=$dir
   mkdir -p "$work/side-$side"
   cp "$(jar_in "$dir" varde-core)" "$work/side-$side/varde-core.jar"
-  cp "$(jar_in "$dir" varde-workflow)" "$work/side-$side/varde-workflow.jar"
 }
-jars_of() { echo "$work/side-$1/varde-core.jar:$work/side-$1/varde-workflow.jar"; }
+jar_of() { echo "$work/side-$1/varde-core.jar"; }
 
-# Sets $harness_cp to the harness classpath (without the jars under test) for side $1, built in $2.
+# Sets $harness_cp to the harness classpath (without the jar under test) for side $1, built in $2.
 harness_cp=""
 warnings=()
 build_harness() {
@@ -129,7 +123,7 @@ build_harness() {
   if [[ "$dir" == "$root" ]]; then return; fi
   cp -R "$classes" "$out_classes"
   if find "$root/varde-bench/src/main/java" -name '*.java' -print0 \
-    | xargs -0 javac -nowarn -proc:none -d "$out_classes" -cp "$(jars_of "$side"):$libs" >"$work/harness-$side.log" 2>&1; then
+    | xargs -0 javac -nowarn -proc:none -d "$out_classes" -cp "$(jar_of "$side"):$libs" >"$work/harness-$side.log" 2>&1; then
     harness_cp="$out_classes:$libs"
     return
   fi
@@ -145,7 +139,7 @@ if [[ "$ref_a" == "WORKTREE" ]]; then wait "$harness_build"; fi
 build_side a "$ref_a"; dir_a=$side_dir
 if [[ "$ref_a" != "WORKTREE" ]]; then wait "$harness_build"; fi
 libs=$(libs_in "$harness/lib")
-# Same ref twice (an A/A run) reuses the jars
+# Same ref twice (an A/A run) reuses the jar
 if [[ "$ref_b" == "$ref_a" ]]; then cp -R "$work/side-a" "$work/side-b"; dir_b=$dir_a; else build_side b "$ref_b"; dir_b=$side_dir; fi
 build_harness a "$dir_a"; harness_a=$harness_cp
 if [[ "$dir_b" == "$dir_a" ]]; then harness_b=$harness_a; else build_harness b "$dir_b"; harness_b=$harness_cp; fi
@@ -172,7 +166,7 @@ run_side() {
   if [[ "$side" == a ]]; then ref=$ref_a; harness=$harness_a; else ref=$ref_b; harness=$harness_b; fi
   echo "==> Run $i, side $(echo "$side" | tr "[:lower:]" "[:upper:]") ($(label "$ref"))"
   VARDE_BENCH_CORE_LABEL="$(label "$ref")" VARDE_BENCH_GIT_COMMIT="$(commit "$ref")" \
-    java -cp "$harness$(jars_of "$side")" io.github.khopland.varde.bench.VardeBenchmark \
+    java -cp "$harness$(jar_of "$side")" io.github.khopland.varde.bench.VardeBenchmark \
       --scenario="$scenario" --tasks="$tasks" --jdbc-url="$BENCH_JDBC_URL" --user="${BENCH_USER:-}" \
       --password="${BENCH_PASSWORD:-}" --out="$out/$side-$i" "${extra[@]+"${extra[@]}"}" >"$out/$side-$i.log" 2>&1 \
     || { echo "run failed, see $out/$side-$i.log" >&2; tail -30 "$out/$side-$i.log" >&2; exit 1; }
@@ -190,7 +184,7 @@ done
 echo
 md_args=(--markdown="$out/compare.md")
 status=0
-java -cp "$classes:$libs$(jar_in "$root" varde-core):$(jar_in "$root" varde-workflow)" io.github.khopland.varde.bench.VardeBenchmark compare \
+java -cp "$classes:$libs$(jar_in "$root" varde-core)" io.github.khopland.varde.bench.VardeBenchmark compare \
   --a="$(IFS=,; echo "${a_dirs[*]}")" --b="$(IFS=,; echo "${b_dirs[*]}")" \
   --label-a="$(label "$ref_a")" --label-b="$(label "$ref_b")" "${md_args[@]}" $fail || status=$?
 for warning in "${warnings[@]+"${warnings[@]}"}"; do

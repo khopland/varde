@@ -1,8 +1,7 @@
 # Configuration
 
-Every property has an equivalent on `Varde.Builder`, `VardeFeeds.Builder` or `VardeWorkflows.Builder`. To reach those
-builders from Spring, define a `VardeConfigurer`, `VardeFeedConfigurer` or `VardeWorkflowConfigurer` bean. They run after the
-properties are applied, in `@Order`.
+Every property has an equivalent on `Varde.Builder` or `VardeFeeds.Builder`. To reach those builders from Spring, define a
+`VardeConfigurer` or `VardeFeedConfigurer` bean. They run after the properties are applied, in `@Order`.
 
 ## Engine
 
@@ -20,13 +19,13 @@ properties are applied, in `@Order`.
 | `varde.max-db-in-flight` | `16`, or the size of a smaller HikariCP or Agroal pool | Most database operations workers run at once |
 | `varde.max-payload-bytes` | `0` | Refuse larger payloads on push (`0` means no limit) |
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
-| `varde.headers.propagate` | `[]` | Task headers that go along to follow-up tasks and workflows; see [tasks](tasks.md#headers-that-follow-the-work) |
+| `varde.headers.propagate` | `[]` | Task headers that go along to follow-up tasks; see [tasks](tasks.md#headers-that-follow-the-work) |
 | `varde.headers.mdc.<header>` | unset | MDC key for one of those headers. `tenant-id`, `correlation-id` and `actor-id` have one already |
 | `varde.headers.baggage` | `[]` | Task headers to put in the [OpenTelemetry baggage](operations.md#tracing-with-opentelemetry-varde-opentelemetry), which is sent to the services a handler calls |
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |
 | `varde.heartbeat-interval` | `5s` | How often a node renews its lease |
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
-| `varde.debugging` | auto | Longer defaults for `node-lease` and for the deadlines of handlers and workflows, so that a handler can [wait at a breakpoint](tasks.md#breakpoints). Unset, they apply if a debugger started the JVM, or with DevTools if one can connect |
+| `varde.debugging` | auto | Longer defaults for `node-lease` and for the deadlines of handlers, so that a handler can [wait at a breakpoint](tasks.md#breakpoints). Unset, they apply if a debugger started the JVM, or with DevTools if one can connect |
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
@@ -51,7 +50,7 @@ Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics 
 (`enabled`, `max-failure-rate`, `max-idle-time`, `max-queue-size`, `failure-window`, `min-samples`). Set `enabled=false`
 on a topic to turn off an inherited default.
 
-A name or pattern that matches no topic fails at startup, as it does for feeds and workflows.
+A name or pattern that matches no topic fails at startup, as it does for feeds.
 
 **Log lines of failed attempts.** See [operations](operations.md#log-lines-of-a-failed-attempt).
 
@@ -69,8 +68,8 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 
 | Property | Default | Description |
 |---|---|---|
-| `varde.metrics.queue-gauges-enabled` | `true` | Publish queue, feed and workflow gauges |
-| `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes (at least `1s` for feed and workflow gauges) |
+| `varde.metrics.queue-gauges-enabled` | `true` | Publish queue and feed gauges |
+| `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes (at least `1s` for feed gauges) |
 | `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes; `0` turns it off |
 | `varde.metrics.queue-backoff-factor` | `4.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
 | `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |
@@ -97,12 +96,9 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.feed.keeper-interval` | `1m` | How often to look for new partitions, and to delete old deduplication keys, replays and published events |
 | `varde.feed.defaults.*`, `varde.feed.feeds.<name>.*` | unset | `page-size`, `poll-interval`, `concurrency`, `poison-policy`, `start-paused`, `dedup-retention`, `dedup-scope`, `health-on-error`, `health-grace-period`, `health-on-pause`, `pause-grace-period`, `max-consecutive-failures`, `retry.*` |
 | `varde.opentelemetry.enabled` | `true` | Trace with [`varde-opentelemetry`](operations.md#tracing-with-opentelemetry-varde-opentelemetry) when it and an `OpenTelemetry` bean are there |
-| `varde.workflow.enabled` | `true` | Configure `VardeWorkflows` |
-| `varde.workflow.run-prune-interval` | `1h` | How often a node looks for expired runs, which it then deletes 1,000 at a time |
-| `varde.workflow.defaults.*`, `varde.workflow.workflows.<name>.*` | unset | `concurrency`, `batch-size`, `step-concurrency`, `activation-deadline`, `retention`, `version`, `key-uniqueness`, `key-uniqueness-duration`, `retry.*` |
 
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeFeedProperties`
-(`varde.feed.*`), `VardeWorkflowProperties` (`varde.workflow.*`), `VardeUiProperties` (`varde.ui.*`),
+(`varde.feed.*`), `VardeUiProperties` (`varde.ui.*`),
 `VardeRecurringProperties` (`varde.recurring.*`), `VardeAdminProperties` (`varde.admin.*`) and
 `VardeMetricsProperties` (`varde.metrics.*`). Feed enums such as `poison-policy` and `health-on-error` bind to their
 types, so a misspelt value fails at startup and your IDE completes the values.
@@ -180,28 +176,27 @@ The Spring Boot starter works in a GraalVM native image, which you build
 [`examples/shop`](../examples/shop) is built and tried as one every night.
 
 What Varde itself needs is in its jars, for any framework or none. The starter also registers the payloads that it can see
-in the types of your beans: those of a `TopicHandler<Order>` and its relatives, a `WorkflowHandler<Order, Receipt>`, a
-`FeedHandler` and a `PublishedFeed`, and the topics of `@VardeTask` methods and the types of `@VardeWorkflow` methods,
-which it lets Spring call. What only appears inside a method, you register yourself:
+in the types of your beans: those of a `TopicHandler<Order>` and its relatives, a `FeedHandler` and a
+`PublishedFeed`, and the topics of `@VardeTask` methods, which it lets Spring call. What only appears inside a method, you register yourself:
 
 ```java
 @Configuration
-@RegisterReflectionForBinding({Packed.class, Receipt.class})
-class OrderFlowConfiguration { ... }
+@RegisterReflectionForBinding({Invoice.class, Receipt.class})
+class OrdersConfiguration { ... }
 ```
 
-These are the results of workflow steps, signals, handlers in a `TopicHandlers.of(...)`, and payloads of topics that this
+These are the results of [steps that run once](tasks.md#steps-that-run-once), handlers in a `TopicHandlers.of(...)`, and payloads of topics that this
 application only pushes to. A `FeedHandler` that is not a bean needs `@RegisterReflection`, or the application doesn't start.
 
 Without Spring, register all of these with your framework, or in
 [metadata](https://www.graalvm.org/latest/reference-manual/native-image/metadata/) of your own: payloads, results of steps, the
-interfaces that extend `TopicSpec` or `WorkflowSpec`, the methods of a `FeedHandler`, and a proxy for each `PublishedFeed`. In
+interfaces that extend `TopicSpec`, the methods of a `FeedHandler`, and a proxy for each `PublishedFeed`. In
 Quarkus, that is `@RegisterForReflection`, with `methods = true` for a `FeedHandler`, and `@RegisterForProxy`.
 
 ## Schema migration
 
 With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of
-`varde-recurring`, `varde-feed`, `varde-workflow` and `varde-resilience` when they are on the class path. Each script runs once, and its
+`varde-recurring`, `varde-feed` and `varde-resilience` when they are on the class path. Each script runs once, and its
 version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
 `Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
 
@@ -214,6 +209,10 @@ version is recorded in `varde.schema_version`. To do it yourself, set `varde.mig
 
   Add a module to a database Flyway has already migrated further, and its script has a lower version than the last one
   applied. Set `outOfOrder(true)` so Flyway applies it.
+
+  If you leave out a module whose script Flyway has applied, `migrate()` fails, since it looks for that script. This includes
+  `V004__varde_workflow.sql` of Varde 0.3, whose module is gone. Tell Flyway to do without it, with
+  `ignoreMigrationPatterns("versioned:missing")`.
 - **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`
   (`io/github/khopland/varde/db/liquibase/varde-changelog.xml`). It includes one changelog per script from each
   module's jar.

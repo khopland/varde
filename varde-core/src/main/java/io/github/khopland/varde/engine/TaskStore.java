@@ -294,21 +294,6 @@ final class TaskStore {
             .column("suspend_reasons", rows, EncodedPush::suspendReason);
     }
 
-    /** Whether {@link #append} can push {@code items}. */
-    static boolean isPlain(List<EncodedPush> items) {
-        return items.size() <= PushPath.CHUNK && items.stream().allMatch(
-            item -> item.insertion() == Insertion.APPEND && item.dedupKey() == null && item.batchId() == null);
-    }
-
-    /** Pushes new tasks with one statement, whose rows are for {@link #appended}. Returns none when the topic is gone. */
-    Db.Call append(int topicId, List<EncodedPush> items) {
-        return insert(PUSH, topicId, new Kind(Insertion.APPEND, false, null, false), items);
-    }
-
-    static List<PushResult> appended(Db.Results rs) throws SQLException {
-        return rs.list(row -> new PushResult(row.getLong("task_id"), PushResult.Status.ENQUEUED));
-    }
-
     /** Why a push inserted nothing. */
     private static SQLException refused(Connection conn, int topicId, Kind kind) throws SQLException {
         boolean topicExists;

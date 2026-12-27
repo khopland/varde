@@ -159,7 +159,7 @@ public final class TopicScope {
     }
 
     /**
-     * Runs {@code op}, in which every push and every workflow that starts gets the header {@code key}, unless it sets that
+     * Runs {@code op}, in which every push gets the header {@code key}, unless it sets that
      * header itself. For where work comes in, such as a web request:
      * {@code TopicScope.callWithHeader(HeaderKey.TENANT_ID, tenant, () -> service.placeOrder(order))}.
      *
@@ -177,19 +177,12 @@ public final class TopicScope {
     ) throws X {
         Map<String, String> all = new LinkedHashMap<>(headers());
         all.putAll(headers);
-        return callWithOnlyHeaders(all, op);
+        return ScopedValue.where(HEADERS, Map.copyOf(all)).call(op);
     }
 
     /** {@link #callWithHeader} for code that returns nothing. */
     public static <V, X extends Throwable> void runWithHeader(HeaderKey<V> key, V value, ScopedAction<X> action) throws X {
         callWithHeader(key, value, action);
-    }
-
-    /** For companion modules: like {@link #callWithHeaders}, but without the headers of a scope around this one. */
-    public static <R extends @Nullable Object, X extends Throwable> R callWithOnlyHeaders(
-        Map<String, String> headers, ScopedValue.CallableOp<R, X> op
-    ) throws X {
-        return ScopedValue.where(HEADERS, Map.copyOf(headers)).call(op);
     }
 
     /**

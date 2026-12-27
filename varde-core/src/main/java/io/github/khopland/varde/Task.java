@@ -44,7 +44,7 @@ public interface Task<T> {
     /**
      * Id of the dead-lettered task this task was revived from ({@link TaskAdmin#revive} and
      * {@link VardeAdmin#reviveWithPayload} give the revived task a new id), or null if it was not revived.
-     * Lets handlers carry per-task state (such as {@code varde-workflow} checkpoints) over to the revived task.
+     * Lets handlers carry per-task state over to the revived task.
      */
     default @Nullable Long revivedFrom() {
         return null;
@@ -159,7 +159,7 @@ public interface Task<T> {
      * threads can run different steps at the same time.
      *
      * <p>This is for the two or three calls of an ordinary task, with small results: 32 steps and 64 KB at most. A replayed task,
-     * or one that is revived with another payload, begins without results. For more, use {@code varde-workflow}.
+     * or one that is revived with another payload, begins without results. Split longer work into follow-up tasks.
      *
      * @param step the name of the step, which no other step of this task may have
      * @param type the type of the result, for which there must be a {@link PayloadCodec}

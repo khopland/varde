@@ -32,13 +32,12 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * Runs nodes in processes of their own on a Postgres, breaks things at random, and then checks that every task and workflow
- * step took effect exactly once and in order, and that every node works again:
+ * Runs nodes in processes of their own on a Postgres, breaks things at random, and then checks that every task
+ * took effect exactly once and in order, and that every node works again:
  *
  * <pre>
  *   java -cp varde-bench/target/varde-bench.jar io.github.khopland.varde.bench.lab.FailureLab --duration=5m --nodes=3 --seed=1
@@ -224,7 +223,6 @@ public final class FailureLab {
             CREATE SCHEMA lab;
             CREATE TABLE lab.round (round bigint PRIMARY KEY);
             CREATE TABLE lab.pushed (task_id bigint PRIMARY KEY, topic text, lane text, seq bigint, batch text);
-            CREATE TABLE lab.flow (key text PRIMARY KEY, input text);
             CREATE TABLE lab.effect (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, topic text, task_id bigint, lane text,
                 seq bigint, node text, started_at timestamptz, ended_at timestamptz DEFAULT clock_timestamp());
             CREATE INDEX ON lab.effect (topic, task_id);
@@ -248,16 +246,15 @@ public final class FailureLab {
         }
 
         void run() throws InterruptedException {
-            VardeWorkflows workflows = VardeWorkflows.of(LabNode.flow("producer"));
             try (HikariDataSource pool = LabNode.pool(postgres.url(postgres.port()), 4);
                  HikariDataSource heartbeats = LabNode.pool(postgres.url(postgres.port()), 1);
-                 Varde varde = LabNode.builder("producer", pool, heartbeats, workflows).processingEnabled(false).build()) {
+                 Varde varde = LabNode.builder("producer", pool, heartbeats).processingEnabled(false).build()) {
                 varde.start();
                 while (pushing) {
                     long[] before = seqs.clone();
                     try (Connection conn = pool.getConnection()) {
                         conn.setAutoCommit(false);
-                        push(conn, varde, workflows);
+                        push(conn, varde);
                         conn.commit();
                         acknowledged.put(rounds, Instant.now());
                     } catch (SQLException | RuntimeException e) {
@@ -275,7 +272,7 @@ public final class FailureLab {
             }
         }
 
-        private void push(Connection conn, Varde varde, VardeWorkflows workflows) throws SQLException {
+        private void push(Connection conn, Varde varde) throws SQLException {
             try (Statement st = conn.createStatement()) {
                 st.executeUpdate("INSERT INTO lab.round VALUES (" + rounds + ")");
             }
@@ -297,14 +294,11 @@ public final class FailureLab {
                     TaskDraft.ofInternal(LabNode.DONE, LabNode.TEXT, name, "0")).results(), name);
             }
             if (rounds % 5 == 0) {
-                String key = Long.toString(Instant.now().toEpochMilli() * 1_000 + rounds % 1_000);
-                // None of these in the end, or everything would wait for them
+                // No long ones in the end, or everything would wait for them
                 boolean mayPause = seconds(Instant.now()) + LabNode.LONG_PAUSE.toSeconds() < options.duration().toSeconds();
-                String input = mayPause && rounds % 25 == 0 ? LabNode.LONG : "short";
-                workflows.on(conn).start(LabNode.Flow.class, key, input);
-                try (Statement st = conn.createStatement()) {
-                    st.executeUpdate("INSERT INTO lab.flow VALUES ('" + key + "', '" + input + "')");
-                }
+                TaskDraft<String> wait = TaskDraft.ofInternal(LabNode.WAIT, LabNode.TEXT,
+                    mayPause && rounds % 25 == 0 ? LabNode.LONG : "short", "0");
+                book(conn, List.of(wait), List.of(varde.on(conn).push(wait)), null);
             }
         }
 
@@ -540,8 +534,7 @@ public final class FailureLab {
 
     /** A batch may complete half a minute after its last member, if the node that was to complete it has failed. */
     private static final String OPEN = """
-        SELECT (SELECT count(*) FROM varde.run_queue) + (SELECT count(*) FROM varde.workflow_run WHERE status NOT IN (3, 4, 5, 6))
-            + (SELECT count(*) FROM varde.task_batch WHERE state <> 2)""";
+        SELECT (SELECT count(*) FROM varde.run_queue) + (SELECT count(*) FROM varde.task_batch WHERE state <> 2)""";
 
     private void settle(LabPostgres postgres, List<Node> nodes, Instant healed) throws SQLException, InterruptedException {
         long end = System.nanoTime() + SETTLE.toNanos();
@@ -568,7 +561,7 @@ public final class FailureLab {
         long end = System.nanoTime() + DRAIN.toNanos();
         while (number(postgres, OPEN) > 0) {
             if (System.nanoTime() > end) {
-                problems.add(number(postgres, OPEN) + " tasks, batches and workflow runs are not done " + DRAIN + " after the last fault");
+                problems.add(number(postgres, OPEN) + " tasks and batches are not done " + DRAIN + " after the last fault");
                 return;
             }
             Thread.sleep(200);
@@ -580,13 +573,14 @@ public final class FailureLab {
             SELECT p.task_id FROM lab.pushed p WHERE NOT EXISTS
                 (SELECT 1 FROM lab.effect e WHERE e.topic = p.topic AND e.task_id = p.task_id)""");
         none(postgres, "tasks took effect more than once", """
-            SELECT topic, task_id FROM lab.effect WHERE topic NOT LIKE 'flow%' GROUP BY topic, task_id HAVING count(*) > 1""");
+            SELECT topic, task_id FROM lab.effect GROUP BY topic, task_id HAVING count(*) > 1""");
         none(postgres, "tasks took effect that were never pushed", """
-            SELECT e.task_id FROM lab.effect e WHERE e.topic IN ('lab-single', 'lab-fair', 'lab-plain')
+            SELECT e.task_id FROM lab.effect e WHERE e.topic IN ('lab-single', 'lab-fair', 'lab-plain', 'lab-wait')
                 AND NOT EXISTS (SELECT 1 FROM lab.pushed p WHERE p.task_id = e.task_id)""");
         none(postgres, "tasks did not push their follow-up exactly once", """
-            SELECT p.task_id FROM lab.effect p LEFT JOIN lab.effect f ON f.topic = 'lab-follow' AND f.seq = p.task_id
-            WHERE p.topic = 'lab-plain' GROUP BY p.task_id HAVING count(f.id) <> 1""");
+            SELECT p.task_id FROM lab.effect p LEFT JOIN lab.effect f ON f.seq = p.task_id
+                AND f.topic = CASE p.topic WHEN 'lab-plain' THEN 'lab-follow' ELSE 'lab-late' END
+            WHERE p.topic IN ('lab-plain', 'lab-wait') GROUP BY p.task_id HAVING count(f.id) <> 1""");
         none(postgres, "SINGULAR tasks ran before one that was pushed earlier", """
             SELECT id FROM (SELECT id, seq, lag(seq) OVER (PARTITION BY lane ORDER BY id) AS before
                 FROM lab.effect WHERE topic = 'lab-single') e WHERE before >= seq""");
@@ -602,16 +596,10 @@ public final class FailureLab {
                 AND e.topic = p.topic WHERE p.batch IS NOT NULL GROUP BY p.batch) b
             LEFT JOIN lab.effect d ON d.topic = 'lab-done' AND d.lane = b.batch
             GROUP BY b.batch, b.members HAVING count(d.id) <> 1 OR min(d.started_at) < b.members""");
-        none(postgres, "workflow runs did not do both steps once, in order", """
-            SELECT w.key FROM lab.flow w LEFT JOIN lab.effect f ON f.topic = 'flow-first' AND f.lane = w.key
-                LEFT JOIN lab.effect s ON s.topic = 'flow-second' AND s.lane = w.key
-            GROUP BY w.key HAVING count(f.id) <> 1 OR count(s.id) <> 1 OR min(s.id) < min(f.id)""");
-        none(postgres, "workflow runs hardly slept, although they should have for " + LabNode.LONG_PAUSE, """
-            SELECT w.key, s.started_at - f.ended_at AS slept FROM lab.flow w
-                JOIN lab.effect f ON f.topic = 'flow-first' AND f.lane = w.key
-                JOIN lab.effect s ON s.topic = 'flow-second' AND s.lane = w.key
-            WHERE w.input = '%s' AND s.started_at - f.ended_at < interval '1 second'""".formatted(LabNode.LONG));
-        none(postgres, "workflow runs did not succeed", "SELECT business_key, status FROM varde.workflow_run WHERE status <> 3");
+        none(postgres, "follow-ups hardly waited, although they should have for " + LabNode.LONG_PAUSE, """
+            SELECT p.task_id, f.started_at - p.ended_at AS waited FROM lab.effect p
+                JOIN lab.effect f ON f.topic = 'lab-late' AND f.seq = p.task_id
+            WHERE p.topic = 'lab-wait' AND p.lane = '%s' AND f.started_at - p.ended_at < interval '1 second'""".formatted(LabNode.LONG));
         none(postgres, "tasks became dead letters", "SELECT task_id FROM varde.task_outcome WHERE outcome = 6");
         long leases = waitForLeases(postgres, nodes.size(), Duration.ofSeconds(5));
         if (leases != nodes.size()) {
@@ -695,9 +683,8 @@ public final class FailureLab {
                 slow.append(String.format(Locale.ROOT, "- %s, %s until %.1f s: %d ms%n", fault.target(), fault.kind(), seconds(fault.to()), ms));
             }
         }
-        StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%nSeed %d: %d faults, %d tasks and %d workflow runs%n%n%-20s %6s %12s %12s%n",
-            options.seed(), all.size(), number(postgres, "SELECT count(*) FROM lab.effect WHERE topic NOT LIKE 'flow%'"),
-            number(postgres, "SELECT count(*) FROM lab.flow"), "fault", "times", "median (ms)", "longest (ms)"));
+        StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "%nSeed %d: %d faults, %d tasks%n%n%-20s %6s %12s %12s%n",
+            options.seed(), all.size(), number(postgres, "SELECT count(*) FROM lab.effect"), "fault", "times", "median (ms)", "longest (ms)"));
         recoveries.forEach((kind, times) -> {
             List<Long> sorted = times.stream().filter(ms -> ms >= 0).sorted().toList();
             out.append(String.format(Locale.ROOT, "%-20s %6d %12s %12s%n", kind, times.size(),

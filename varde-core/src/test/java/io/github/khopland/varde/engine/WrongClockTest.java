@@ -75,7 +75,7 @@ class WrongClockTest {
         ds.close();
     }
 
-    /** Workflows sleep and time out by this clock, and rate limits and circuit breakers wait by it. */
+    /** Rate limits and circuit breakers wait by this clock. */
     @ParameterizedTest
     @CsvSource({ "true, -7200", "true, 7200", "false, -7200", "false, 7200" })
     void extensionsSeeTheDatabasesClock(boolean processes, long ahead) throws Exception {

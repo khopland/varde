@@ -35,12 +35,11 @@ public final class VardeRepro {
 
     private VardeRepro() {}
 
-    /** Starts a replay builder for a {@link ReproBundle.Kind#TASK} bundle. */
+    /** Starts a replay builder for a {@link ReproBundle}. */
     public static TaskReplay replay(ReproBundle bundle) {
         Objects.requireNonNull(bundle, "bundle");
-        if (bundle.kind() != ReproBundle.Kind.TASK || bundle.task() == null) {
-            throw new IllegalArgumentException(
-                "Expected a TASK repro bundle, got " + bundle.kind() + " (use WorkflowRepro for workflow bundles)");
+        if (bundle.task() == null) {
+            throw new IllegalArgumentException("The repro bundle has no task");
         }
         return new TaskReplay(bundle, bundle.task());
     }

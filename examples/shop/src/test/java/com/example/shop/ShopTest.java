@@ -2,17 +2,12 @@ package com.example.shop;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
-import io.github.khopland.varde.workflow.RunHandle;
-import io.github.khopland.varde.workflow.RunStatus;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowTester;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -32,12 +27,6 @@ class ShopTest {
     OrderController orders;
 
     @Autowired
-    VardeWorkflows workflows;
-
-    @Autowired
-    WorkflowTester runs;
-
-    @Autowired
     VardeFeeds feeds;
 
     @Autowired
@@ -55,9 +44,8 @@ class ShopTest {
         int charged = payments.charged();
         String id = orders.place(new OrderController.Request("kettle", "ada@example.com", 4_900)).id();
 
-        assertThat(finish(id)).isEqualTo(RunStatus.COMPLETED);
+        assertThat(finish(id)).isEqualTo("SHIPPED");
         varde.assertPushed(CustomerMail.class, 1);
-        assertThat(status(id)).isEqualTo("SHIPPED");
         assertThat(pieces("kettle")).isEqualTo(before - 1);
         assertThat(payments.charged()).isEqualTo(charged + 1);
         await().untilAsserted(() -> assertThat(shippedOrders()).contains(id));
@@ -68,8 +56,7 @@ class ShopTest {
         int before = pieces("kettle");
         String id = orders.place(new OrderController.Request("kettle", "ada@example.com", 200_000)).id();
 
-        assertThat(finish(id)).isEqualTo(RunStatus.FAILED);
-        assertThat(status(id)).isEqualTo("REFUSED");
+        assertThat(finish(id)).isEqualTo("REFUSED");
         assertThat(pieces("kettle")).isEqualTo(before);
         varde.assertNothingPushed(CustomerMail.class);
         assertThat(shippedOrders()).doesNotContain(id);
@@ -80,19 +67,15 @@ class ShopTest {
         String first = orders.place(new OrderController.Request("last-lamp", "ada@example.com", 900)).id();
         String second = orders.place(new OrderController.Request("last-lamp", "bob@example.com", 900)).id();
 
-        assertThat(List.of(finish(first), finish(second))).containsExactlyInAnyOrder(RunStatus.COMPLETED, RunStatus.FAILED);
-        assertThat(List.of(status(first), status(second))).containsExactlyInAnyOrder("SHIPPED", "REFUSED");
+        assertThat(List.of(finish(first), finish(second))).containsExactly("SHIPPED", "SOLD_OUT");
         assertThat(pieces("last-lamp")).isZero();
     }
 
-    /** Lets the order and the warehouse work in turns. The clock moves so that a retry is due at once. */
-    private RunStatus finish(String order) {
-        RunHandle<String> run = workflows.run(OrderFlow.class, order).orElseThrow();
-        while (!runs.drive(run).isTerminal()) {
-            varde.drain(Warehouse.class);
-            varde.advanceClock(Duration.ofSeconds(10));
-        }
-        return run.status();
+    /** Lets the payments and then the warehouse do all they have. The clock moves by itself, so a retry is due at once. */
+    private String finish(String order) {
+        varde.drain(Checkout.class);
+        varde.drain(Warehouse.class);
+        return status(order);
     }
 
     private String shippedOrders() {

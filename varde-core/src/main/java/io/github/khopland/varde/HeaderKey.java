@@ -10,8 +10,7 @@ import org.jspecify.annotations.Nullable;
  * A header with a type, for {@link Task#header(HeaderKey)} and {@link TaskDraft.Builder#header(HeaderKey, Object)}.
  *
  * <p>Name the ones that follow a chain of work in {@link Varde.Builder#propagateHeaders}: a task then hands them on to the
- * tasks it pushes, and workflow runs to their children and tasks. A header with an {@link #withMdcKey MDC key} is also in
- * the logging context while such a task runs.
+ * tasks it pushes. A header with an {@link #withMdcKey MDC key} is also in the logging context while such a task runs.
  *
  * {@snippet :
  * static final HeaderKey<Long> SHOP = HeaderKey.ofLong("shop-id").withMdcKey("shopId");

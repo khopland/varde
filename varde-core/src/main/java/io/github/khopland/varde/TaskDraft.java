@@ -92,7 +92,7 @@ public record TaskDraft<T>(
         return new Builder<>(topic.name(), topic.payloadType(), identifier);
     }
 
-    /** Internal/SPI factory for companion modules ({@code varde-feed}, {@code varde-workflow}). */
+    /** Internal/SPI factory for companion modules ({@code varde-feed}). */
     public static <T> TaskDraft<T> ofInternal(
         String topicName,
         TypeRef<T> payloadType,
@@ -102,7 +102,7 @@ public record TaskDraft<T>(
         return builderInternal(topicName, payloadType, identifier).payload(payload).build();
     }
 
-    /** Internal/SPI builder factory for companion modules ({@code varde-feed}, {@code varde-workflow}). */
+    /** Internal/SPI builder factory for companion modules ({@code varde-feed}). */
     public static <T> Builder<T> builderInternal(String topicName, TypeRef<T> payloadType, String identifier) {
         return new Builder<>(topicName, payloadType, identifier);
     }

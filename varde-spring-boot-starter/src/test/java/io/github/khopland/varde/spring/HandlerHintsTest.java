@@ -11,10 +11,6 @@ import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.PublishedFeed;
 import io.github.khopland.varde.feed.source.FeedSource;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.Workflow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.WorkflowSpec;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.generate.DefaultGenerationContext;
@@ -39,10 +35,6 @@ class HandlerHintsTest {
 
     record Mail(String to) {}
 
-    record Trip(String from) {}
-
-    record Ticket(String number) {}
-
     record Event(String what) {}
 
     static class OrderHandler implements TopicHandler<Order> {
@@ -54,27 +46,12 @@ class HandlerHintsTest {
 
     interface MailTopic extends TopicSpec<List<Mail>> {}
 
-    interface TripFlow extends WorkflowSpec<Trip, Ticket> {}
-
     interface Events extends PublishedFeed<Event> {}
 
     /** Has the methods that a feed looks for, of which its beans override nothing themselves. */
     abstract static class ReaderBase implements FeedHandler<Event> {
         @Override
         public void onEntry(Event event, FeedContext ctx) {}
-    }
-
-    record Booking(List<Seat> seats) {}
-
-    record Seat(String row) {}
-
-    record Pass(String code) {}
-
-    static class Bookings {
-        @VardeWorkflow("bookings")
-        Pass book(Booking booking, Flow flow) {
-            return new Pass("1");
-        }
     }
 
     static class EventReader extends ReaderBase {
@@ -102,27 +79,16 @@ class HandlerHintsTest {
         }
 
         @Bean
-        WorkflowHandler<Trip, Ticket> trips() {
-            return Workflow.forSpec(TripFlow.class).method((_, _) -> new Ticket("1"));
-        }
-
-        @Bean
-        Bookings bookings() {
-            return new Bookings();
-        }
-
-        @Bean
         EventReader events() {
             return new EventReader();
         }
     }
 
     @Test
-    void registersThePayloadsOfHandlersAndWorkflowsThatAreBeans() {
+    void registersThePayloadsOfHandlersThatAreBeans() {
         RuntimeHints hints = hintsOf(Config.class);
 
-        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class, Trip.class, Ticket.class, Event.class,
-                Booking.class, Seat.class, Pass.class)) {
+        for (Class<?> payload : List.of(Order.class, Line.class, Mail.class, Event.class)) {
             assertThat(RuntimeHintsPredicates.reflection().onConstructorInvocation(payload.getDeclaredConstructors()[0]))
                 .accepts(hints);
             assertThat(RuntimeHintsPredicates.reflection().onMethodInvocation(payload.getRecordComponents()[0].getAccessor()))

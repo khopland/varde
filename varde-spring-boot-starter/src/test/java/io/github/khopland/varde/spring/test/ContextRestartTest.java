@@ -16,9 +16,6 @@ import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.ui.VardeUiServer;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -51,14 +48,6 @@ class ContextRestartTest {
 
     @VardeName("restart-task")
     interface RestartTopic extends TopicSpec<String> {}
-
-    static class RestartWorkflow implements WorkflowHandler<String, String> {
-        @Override
-        public String run(String input, Flow flow) {
-            flow.step("run", () -> RAN.add("workflow"));
-            return input;
-        }
-    }
 
     /** Always has one more entry. */
     @VardeName("restart-feed")
@@ -110,18 +99,12 @@ class ContextRestartTest {
         }
 
         @Bean
-        RestartWorkflow restartWorkflow() {
-            return new RestartWorkflow();
-        }
-
-        @Bean
         RestartFeed restartFeed() {
             return new RestartFeed();
         }
     }
 
     @Autowired Varde varde;
-    @Autowired VardeWorkflows workflows;
     @Autowired VardeUiServer ui;
     @Autowired ConfigurableApplicationContext context;
 
@@ -135,9 +118,8 @@ class ContextRestartTest {
             }
             RAN.clear();
             varde.push(RestartTopic.class, "k" + run, "task");
-            workflows.start(RestartWorkflow.class, "w" + run, "x");
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-            while (!RAN.containsAll(Set.of("task", "schedule", "workflow", "feed"))) {
+            while (!RAN.containsAll(Set.of("task", "schedule", "feed"))) {
                 assertThat(System.nanoTime()).as("start %d: only %s ran", run, RAN).isLessThan(deadline);
                 Thread.sleep(10);
             }

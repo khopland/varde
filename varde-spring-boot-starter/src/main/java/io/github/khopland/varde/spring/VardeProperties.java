@@ -136,7 +136,7 @@ public class VardeProperties {
 
     /** Task headers that follow a chain of work. */
     public static class Headers {
-        /** Names of the headers that tasks and workflow runs hand on to the work they start. */
+        /** Names of the headers that tasks hand on to the tasks they push. */
         private List<String> propagate = new ArrayList<>();
         /** Where those headers are in the MDC, by the name of the header. */
         private Map<String, String> mdc = new LinkedHashMap<>();

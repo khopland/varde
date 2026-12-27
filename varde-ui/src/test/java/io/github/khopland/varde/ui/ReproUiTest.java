@@ -4,20 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.ReproBundle;
-import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicSpec;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.VardeExtension;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.RunHandle;
-import io.github.khopland.varde.workflow.RunOutcome;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowOptions;
-import io.github.khopland.varde.workflow.WorkflowTester;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -30,39 +21,17 @@ import tools.jackson.databind.json.JsonMapper;
 class ReproUiTest {
 
     record OrderPayload(String orderId, String email) {}
-    record Customer(String name, boolean approved) {}
 
     interface OrdersTopic extends TopicSpec<OrderPayload> {}
 
-    @VardeName("checkout-repro")
-    static final class CheckoutFlow implements WorkflowHandler<OrderPayload, String> {
-        @Override
-        public void configure(WorkflowOptions.Builder options) {
-            options.retryPolicy(RetryPolicy.none());
-        }
-
-        @Override
-        public String run(OrderPayload order, Flow flow) {
-            Customer c = flow.step("load", () -> new Customer(order.orderId(), false));
-            return flow.step("charge", () -> {
-                if (!c.approved()) {
-                    throw new IllegalStateException("not approved");
-                }
-                return "charged:" + c.name();
-            });
-        }
-    }
-
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
-    private final VardeWorkflows flows = VardeWorkflows.of(new CheckoutFlow());
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create()
         .manualProcessing()
         .configure(b -> b
             .codecs(new JacksonPayloadCodecs(MAPPER))
-            .handler(TopicHandler.forTopic(OrdersTopic.class, _ -> Decision.deadLetter(new RuntimeException("boom"))))
-            .configure(flows));
+            .handler(TopicHandler.forTopic(OrdersTopic.class, _ -> Decision.deadLetter(new RuntimeException("boom")))));
 
     @Test
     void servesReproExports() throws Exception {
@@ -71,13 +40,8 @@ class ReproUiTest {
             .toBuilder().header("Authorization", "Bearer tok").build());
         ext.tester().drain(OrdersTopic.class);
 
-        WorkflowTester wt = WorkflowTester.of(flows, ext.tester());
-        RunHandle<String> run = wt.start(CheckoutFlow.class, "chk-1", new OrderPayload("ord-1", "secret@example.com"));
-        assertThat(wt.runToEnd(run)).isInstanceOf(RunOutcome.Failed.class);
-
         try (VardeUiServer server = VardeUiServer.builder(ext.varde(), ext.dataSource())
                 .port(0)
-                .workflows(flows)
                 .users(ex -> {
                     String role = ex.getRequestHeaders().getFirst("X-Test-Role");
                     if ("nopayload".equals(role)) {
@@ -111,14 +75,6 @@ class ReproUiTest {
                     URI.create(base + "/api/tasks/" + pushed.taskId() + "/repro?redact=none"))
                 .GET().build(), HttpResponse.BodyHandlers.ofString());
             assertThat(unredacted.statusCode()).isEqualTo(403);
-
-            // 4) Workflow repro export succeeds
-            HttpResponse<String> flowRepro = http.send(HttpRequest.newBuilder(
-                    URI.create(base + "/api/flows/runs/" + run.id() + "/repro"))
-                .GET().build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(flowRepro.statusCode()).isEqualTo(200);
-            ReproBundle parsedFlow = ReproBundle.fromJson(MAPPER.readTree(flowRepro.body()).get("bundleJson").asString());
-            assertThat(parsedFlow.workflow().workflowName()).isEqualTo("checkout-repro");
         }
     }
 }

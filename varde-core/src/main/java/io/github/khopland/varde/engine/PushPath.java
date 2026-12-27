@@ -232,11 +232,6 @@ final class PushPath {
         return new Pushed(prepared, topicId, results, woken);
     }
 
-    /** What {@link #announce} needs to know of a push that was sent along with other statements. */
-    Pushed pushed(Prepared prepared, int topicId, List<PushResult> results) {
-        return new Pushed(prepared, topicId, results, Set.of());
-    }
-
     private void emit(Prepared prepared, List<PushResult> results) {
         if (engine.eventsEnabled) {
             for (int i = 0; i < results.size(); i++) {

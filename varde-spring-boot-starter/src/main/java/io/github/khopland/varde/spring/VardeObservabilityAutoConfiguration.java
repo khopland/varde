@@ -1,13 +1,10 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.feed.FeedObserver;
-import io.github.khopland.varde.workflow.WorkflowObserver;
 import io.github.khopland.varde.micrometer.MicrometerFeedObserver;
-import io.github.khopland.varde.micrometer.MicrometerWorkflowObserver;
 import io.github.khopland.varde.micrometer.MicrometerSchedulerObserver;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationFeedObserver;
-import io.github.khopland.varde.micrometer.ObservationWorkflowObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 import io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver;
 import io.github.khopland.varde.recurring.SchedulerObserver;
@@ -35,7 +32,6 @@ import org.springframework.context.annotation.Bean;
     before = {
         VardeAutoConfiguration.class,
         VardeFeedAutoConfiguration.class,
-        VardeWorkflowAutoConfiguration.class,
         VardeRecurringAutoConfiguration.class
     },
     afterName = {
@@ -93,30 +89,6 @@ public class VardeObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(ObservationFeedObserver.class)
         ObservationFeedObserver vardeObservationFeedObserver(ObservationRegistry observationRegistry) {
             return new ObservationFeedObserver(observationRegistry);
-        }
-    }
-
-    /** Workflow activation and step metrics from {@link MicrometerWorkflowObserver}. */
-    @ConditionalOnClass({MeterRegistry.class, WorkflowObserver.class, MicrometerWorkflowObserver.class})
-    @ConditionalOnProperty(prefix = "varde.workflow", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class FlowMetrics {
-        @Bean
-        @ConditionalOnBean(MeterRegistry.class)
-        @ConditionalOnMissingBean(MicrometerWorkflowObserver.class)
-        MicrometerWorkflowObserver vardeMicrometerWorkflowObserver(MeterRegistry meterRegistry) {
-            return new MicrometerWorkflowObserver(meterRegistry);
-        }
-    }
-
-    /** Workflow activation and step observations from {@link ObservationWorkflowObserver}. */
-    @ConditionalOnClass({ObservationRegistry.class, WorkflowObserver.class, ObservationWorkflowObserver.class})
-    @ConditionalOnProperty(prefix = "varde.workflow", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class FlowObservations {
-        @Bean
-        @ConditionalOnBean(ObservationRegistry.class)
-        @ConditionalOnMissingBean(ObservationWorkflowObserver.class)
-        ObservationWorkflowObserver vardeObservationWorkflowObserver(ObservationRegistry observationRegistry) {
-            return new ObservationWorkflowObserver(observationRegistry);
         }
     }
 

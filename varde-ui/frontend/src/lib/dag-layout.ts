@@ -18,11 +18,7 @@ export interface DagNodeData extends Record<string, unknown> {
   meta?: string;
   progress?: number | null;
   error?: string | null;
-  kind?: 'task' | 'batch' | 'step' | 'flow' | 'wait';
   taskId?: number | null;
-  runId?: string | null;
-  /** The step of a workflow run that the node shows, as its `TimelineItem.key`. */
-  stepKey?: string | null;
 }
 
 export async function layoutDag(

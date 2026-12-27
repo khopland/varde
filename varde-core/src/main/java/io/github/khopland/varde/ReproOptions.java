@@ -3,8 +3,7 @@ package io.github.khopland.varde;
 import java.util.Objects;
 
 /**
- * Options controlling how a {@link ReproBundle} is exported by {@link VardeAdmin#exportRepro} or
- * {@code WorkflowAdmin.exportRepro}.
+ * Options controlling how a {@link ReproBundle} is exported by {@link VardeAdmin#exportRepro}.
  *
  * @param redactor       PII and secret scrubber applied to headers and JSON payloads
  * @param includeBinary  whether non-JSON, non-text binary payloads (such as {@code "bin"}) are base64-encoded into

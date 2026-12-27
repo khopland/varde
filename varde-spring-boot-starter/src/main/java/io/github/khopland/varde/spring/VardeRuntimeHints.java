@@ -29,11 +29,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.spring.VardeAdminController$DryRunResponse",
         "io.github.khopland.varde.spring.VardeFeedAdminController$PauseRequest",
         "io.github.khopland.varde.spring.VardeFeedAdminController$SeekRequest",
-        "io.github.khopland.varde.spring.VardeFeedAdminController$ReplayRequest",
-        "io.github.khopland.varde.spring.VardeWorkflowAdminController$RunsPage",
-        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ReasonRequest",
-        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ResetRequest",
-        "io.github.khopland.varde.spring.VardeWorkflowAdminController$ActionResult"
+        "io.github.khopland.varde.spring.VardeFeedAdminController$ReplayRequest"
     };
 
     @Override

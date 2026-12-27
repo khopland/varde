@@ -7,7 +7,6 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -33,10 +32,6 @@ import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
 import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.WorkflowObserver;
 
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
@@ -102,22 +97,13 @@ class MonitoringFilesTest {
         }
     }
 
-    @VardeName("greet")
-    static final class GreetWorkflow implements WorkflowHandler<String, String> {
-        @Override
-        public String run(String input, Flow flow) {
-            return flow.step("say", () -> "hi " + input);
-        }
-    }
-
     private final PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
     private final MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);
     private final VardeFeeds feeds = VardeFeeds.builder().autoStart(false).handler(new NumbersFeed()).build();
-    private final VardeWorkflows workflows = VardeWorkflows.of(new GreetWorkflow());
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(b -> b.configure(feeds).configure(workflows).handler(new MailHandler()).observer(observer));
+        .configure(b -> b.configure(feeds).handler(new MailHandler()).observer(observer));
 
     private String scraped = "";
 
@@ -131,9 +117,6 @@ class MonitoringFilesTest {
         for (FeedObserver.PollOutcome outcome : FeedObserver.PollOutcome.values()) {
             feedObserver.onPollCompleted(new FeedObserver.Poll("numbers", "0", false, outcome, 1, 1, 1, 1, 1));
         }
-        MicrometerWorkflowObserver workflowObserver = new MicrometerWorkflowObserver(registry);
-        workflowObserver.onStepCompleted("greet", new UUID(0, 1), "say", WorkflowObserver.StepOutcome.SUCCEEDED, 1);
-        workflowObserver.onActivationCompleted("greet", new UUID(0, 1), 1, WorkflowObserver.ActivationOutcome.COMPLETED, 1);
         MicrometerSchedulerObserver schedulerObserver = new MicrometerSchedulerObserver(registry);
         schedulerObserver.onFired("nightly", "mail", false, 1);
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
@@ -143,17 +126,13 @@ class MonitoringFilesTest {
             List.of(AdaptiveConcurrency.builder().targetLatency(Duration.ofSeconds(1)).build())).bindTo(registry);
         breaker.forceOpen("mail");
 
-        workflows.start(GreetWorkflow.class, "k-1", "Ada");
         feeds.start();
         try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build();
-             VardeFeedMetrics feed = new VardeFeedMetrics(feeds);
-             VardeWorkflowMetrics workflow = new VardeWorkflowMetrics(workflows)) {
+             VardeFeedMetrics feed = new VardeFeedMetrics(feeds)) {
             queue.bindTo(registry);
             feed.bindTo(registry);
-            workflow.bindTo(registry);
             queue.refreshNow();
             feed.refreshNow();
-            workflow.refreshNow();
             scraped = registry.scrape();
         }
     }

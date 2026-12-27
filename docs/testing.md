@@ -70,10 +70,9 @@ class OrderFlowTest {
 - **Faster defaults** apply (`varde.heartbeat-interval=200ms`, `varde.node-lease=2s`). They override `application.yml`,
   and test properties override them. In a [debugger](#breakpoints), the lease is an hour.
 - **Reset after each test** clears tasks, dead letters, outcomes, captured pushes and the clock, and resumes paused
-  topics, so tests share one Spring context. It also deletes workflow runs, feed positions and history (feeds then
+  topics, so tests share one Spring context. It also deletes feed positions and history (feeds then
   start again from their configured state). It does not touch your own tables. Turn it
   off with `resetAfterEach = false`.
-- **`WorkflowTester`** is a bean when `varde-workflow` is on the classpath.
 - **[Crash tests](#crashes) and [chaos](#chaos)** see the statements on your own `DataSource` beans too, through a proxy that keeps
   their class. `varde.test.observe-data-source=false` turns that off.
 
@@ -180,8 +179,7 @@ CrashPoints.mark("file written");                                        // or o
 
 `tester.crashTest()` has more settings. `only(4)` repeats one place, and `maxPoints` says how many are tried: 50, unless you set
 it, spread evenly if there are more. The report that a test returns has the ones left out in `skipped()`.
-`assertScenario(...)` does the same for work that takes several tasks. Workflows have
-[tests of their own](workflows.md#testing).
+`assertScenario(...)` does the same for work that takes several tasks.
 
 What a crash is here: an error is thrown at that place, and all that the attempt does after it on the database, or in a call that
 you marked, is refused. Its open transactions roll back. Two things differ from a node that really dies: `catch` and `finally`
@@ -216,12 +214,12 @@ tester.withChaos(Chaos.random(), () -> {
 |---|---|
 | `duplicateDeliveries` | Loses the commit of an attempt that is done, so the task runs again |
 | `lostLeases` | Takes the lease from the node, so all that it runs is interrupted and runs again |
-| `lateStarts` | Puts an attempt off for up to 10 seconds of the test's clock. Signals and timers of workflows come late |
+| `lateStarts` | Puts an attempt off for up to 10 seconds of the test's clock. |
 | `jdbcErrors` | Lets statements and commits of handlers and `onCommit` hooks fail with a deadlock |
 | `jitter` | Lets them wait a little, in real time |
 
 All but `jitter` are on, with a probability that you can set. `Chaos.seeded(42).nothing().jdbcErrors(0.5)` turns on only one. None
-uses up the attempts of a task. The retries of a workflow step do count the JDBC errors, of which a run gets at most two.
+uses up the attempts of a task.
 
 A failure prints the seed and what was done to which task. Repeat it with `Chaos.seeded(...)`, or with
 `-Dvarde.test.chaosSeed=...`, which replaces the seed of every `Chaos`.
@@ -265,14 +263,14 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 
-Workflows have [`WorkflowTester`](workflows.md#testing), and custom feed sources have test kits in `varde-feed-test`.
+Custom feed sources have test kits in `varde-feed-test`.
 
 ## Production Repro Replay
 
-Export a redacted, human-diffable `.varde-repro.json` bundle from production using `VardeAdmin.exportRepro(taskId)`,
-`WorkflowAdmin.exportRepro(runId)`, or the **Export repro** button in the dashboard (`varde-ui`). By default,
+Export a redacted, human-diffable `.varde-repro.json` bundle from production using `VardeAdmin.exportRepro(taskId)`
+or the **Export repro** button in the dashboard (`varde-ui`). By default,
 `ReproRedactor.defaults()` scrubs sensitive headers and JSON PII fields while preserving JSON types so records still
-deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when cross-step identifier equality matters). [Log lines](operations.md#log-lines-of-a-failed-attempt) keep
+deserialize cleanly (use `ReproRedactor.builder().pseudonymize(salt)` when it matters which identifiers are equal). [Log lines](operations.md#log-lines-of-a-failed-attempt) keep
 their time, level and logger, but not their message, unless you add `logMessages(FailureLogs::maskSecrets)` or a redactor of your own.
 
 What [steps that run once](tasks.md#steps-that-run-once) gave is left out of a bundle, so a replayed task runs them again. If the
@@ -287,14 +285,6 @@ ReproBundle bundle = ReproBundle.fromResource("repro/orders-4711.varde-repro.jso
 var outcome = VardeRepro.replay(bundle)
     .codecs(codecs)
     .handle(Order.class, new OrdersHandler(repo));
-
-// Workflow replay (earlier steps return journaled outputs; execution starts at the failure)
-ReproBundle wfBundle = ReproBundle.fromResource("repro/order-flow-order-42.varde-repro.json");
-var result = WorkflowRepro.of(new OrderFlow(mockCustomers, realPayments, mockOrders), codecs)
-    .fromFailure()
-    .overrideStep("load", patchedCustomer) // optional
-    .stopAfter("charge")                   // optional: halt before downstream steps
-    .replay(wfBundle);
 ```
 
 `VardeTestClock.setTo(Instant)` and `VardeTester.setClock(Instant)` also let Postgres-backed tests jump directly to

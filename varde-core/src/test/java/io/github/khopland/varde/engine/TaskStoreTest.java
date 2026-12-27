@@ -21,7 +21,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -407,10 +406,6 @@ class TaskStoreTest {
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", null)))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", 1L)))).as("the same dedup key").isFalse();
-
-        assertThat(TaskStore.isPlain(Collections.nCopies(PushPath.CHUNK, plain))).isTrue();
-        assertThat(TaskStore.isPlain(Collections.nCopies(PushPath.CHUNK + 1, plain))).isFalse();
-        assertThat(TaskStore.isPlain(List.of(plain, once))).isFalse();
     }
 
     /** Also when a later one could be written together with one before it. */

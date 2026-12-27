@@ -19,7 +19,7 @@ order matters).
 | `pushInterceptor(topic, options)` | Before a `TaskDraft` is encoded and inserted (producer and child pushes) | Header stamping (tenant, auth), validation, dedup-key normalization |
 | `batchContext(topic, options)` | Once per claimed batch, exposed via `Task.context(Class)` | Per-batch lookup caches, staged outbound calls |
 | `observer()` | Composed into the engine's `VardeObserver` | Post-commit `TaskEvent`s (`Completed`, `DeadLettered`, `LostClaim`), `system_meta` |
-| `onBeforeStart(registrar)` | Before topology freezes in `start()` | Registering internal driver topics (used by `varde-workflow` and `varde-feed`) |
+| `onBeforeStart(registrar)` | Before topology freezes in `start()` | Registering internal driver topics (used by `varde-feed`) |
 | `onStart(context)` / `onClose()` | Startup (before workers claim) and shutdown (after workers drain) | Creating state, background timers, accessing `dataSource()`, `clock()`, `varde()`, `admin()` |
 | `diagnostics()` | On `Varde.health()` | Informational key/value status under `VardeHealth.extensionDiagnostics()` |
 
@@ -126,8 +126,7 @@ interceptors so users only register one extension:
   an extension needs post-commit `TaskEvent`s (such as `TaskEvent.Completed`, `TaskEvent.DeadLettered`, or
   `TaskEvent.LostClaim`) or `system_meta` propagation.
   An observer that keeps something on the thread, such as a trace, should implement `captureContext()`, so that
-  [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads. `openHeaderScope(headers)` is
-  called around the code of a workflow run, with the headers of that run.
+  [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads.
 - **`batchContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
   the factory can use resources initialized at startup. Handlers reach it through `task.context(MyContext.class)`. See
   [pipelines and batches](pipelines.md#batch-contexts) for `BatchContext` details.

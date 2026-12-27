@@ -831,7 +831,7 @@ final class EngineAdmin implements VardeAdmin {
         );
         return Optional.of(new ReproBundle(
             ReproBundle.CURRENT_VERSION, ReproBundle.Kind.TASK, Instant.now(), now,
-            new ReproBundle.RedactionInfo(options.redactor().profile(), redactedPaths), taskData, null
+            new ReproBundle.RedactionInfo(options.redactor().profile(), redactedPaths), taskData
         ));
     }
 

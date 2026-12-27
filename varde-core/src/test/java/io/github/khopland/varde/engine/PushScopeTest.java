@@ -15,7 +15,6 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
-import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -24,7 +23,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -42,7 +40,6 @@ class PushScopeTest {
     private final List<String> heard = new CopyOnWriteArrayList<>();
     private PushInterceptor interceptor = (draft, _) -> draft;
     private @Nullable Transaction current;
-    private @Nullable ExtensionStore store;
 
     private static final class Transaction implements TransactionBinding.ActiveTransaction {
         private final Connection connection;
@@ -130,11 +127,6 @@ class PushScopeTest {
             @Override
             public String name() {
                 return "test";
-            }
-
-            @Override
-            public void onStart(ExtensionContext context) {
-                store = ExtensionStore.of(context);
             }
 
             @Override
@@ -245,20 +237,6 @@ class PushScopeTest {
             varde.push(draft("mail", "v"));
             assertThat(TestDb.show(transaction.connection, "synchronous_commit")).isEqualTo("on");
             transaction.end(true);
-        }
-    }
-
-    /** Its scope ends once it is prepared, since the extension writes it later and on another thread. */
-    @Test
-    void aPushOfAnExtension() throws Exception {
-        try (Varde varde = node().processingEnabled(false).build()) {
-            varde.start();
-            ExtensionStore extension = Objects.requireNonNull(store);
-            ExtensionStore.Push push = extension.prepare(draft("mail", "v"));
-            assertThat(heardNow()).containsExactly("open mail", "close");
-            extension.write(List.of(), List.of(push), _ -> "");
-            assertThat(heardNow()).isEmpty();
-            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE system_meta->>'trace' = 't1'")).isEqualTo(1);
         }
     }
 

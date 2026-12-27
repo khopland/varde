@@ -4,9 +4,9 @@
 
 The core's schema is one script,
 [V001](../varde-core/src/main/resources/io/github/khopland/varde/db/V001__varde_schema.sql): tables, indexes, a sequence
-and a view, with no functions. Companion modules (`varde-recurring`, `varde-feed`, `varde-workflow`, `varde-resilience`)
-each add scripts of their own to the same schema, which `SchemaMigrator` applies with the core's when the module is on
-the class path. A new script takes the next free number across all modules.
+and a view, with no functions. Companion modules (`varde-recurring`, `varde-feed`, `varde-resilience`) each add scripts of
+their own to the same schema, which `SchemaMigrator` applies with the core's when the module is on the class path. A new
+script takes the next free number across all modules. 4 and 7 are taken: they belonged to `varde-workflow`, which is gone.
 
 | Table | Holds |
 |---|---|
@@ -21,8 +21,7 @@ the class path. A new script takes the next free number across all modules.
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
 Companion module tables (only created when the module is on the class path): `rate_limit_bucket` (`varde-resilience`),
-`schedule` (`varde-recurring`), [`workflow_run`](#workflows) (`varde-workflow`), and `feed`, `feed_seen_key`
-and `feed_event` ([`varde-feed`](#feeds)).
+`schedule` (`varde-recurring`), and `feed`, `feed_seen_key` and `feed_event` ([`varde-feed`](#feeds)).
 
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
@@ -151,54 +150,6 @@ are both gone, and the page is read again.
 
 `FeedStatementPlanTest` checks what the hot statements read.
 
-## Workflows
-
-A run is one row in `workflow_run`. Its journal holds what it has done and received: the results of steps, signals, timers,
-children and published state. No index holds a column that changes while a run is open, so recording a step is a HOT update
-that writes no index.
-
-Each workflow has a `SINGULAR` topic `workflow.<name>` whose tasks are messages to runs, with the run's id as the key. The
-queue gives a run one message at a time, wakes it when a timer is due, and hands it over when a node dies. A message can
-carry a part of the journal, such as a signal or a child's result, so sending one is a plain push that never waits for the
-run's row.
-
-| Class | Job |
-|---|---|
-| `WorkflowDefinition` | A handler with its name, types and options |
-| `WorkflowDriver` | Handles a batch of messages: loads the runs together, with everything else that waits for them |
-| `Activation` | Takes one run from where it was to where it waits, fails or finishes |
-| `Strand` | The `Flow` of a workflow's method or of one of its branches: checks each call against the journal |
-| `Batch` | Runs that one thread each works on, with a common limit for their steps |
-| `Journal`, `RunRow` | A run in memory, and the format it is stored in |
-| `Flusher`, `RunStore` | Write everything that waits to be written, of all runs, in one round trip |
-| `RunWatcher` | Tells `await` callers that runs have finished |
-
-**Execute.** An activation runs the method from the top. A step that the journal has only gives its value back; any other is
-executed and added. Before a step's code runs, all the run has done is saved, and with it go the
-children it starts, the messages and tasks it sends, and the messages it has taken. A run that does not wait therefore
-writes its last step and its end together, and branches that wait for their turn to save share one update.
-
-**Replay.** A `Strand` has the entries that the journal had under its path
-when the activation began, in the order they were made, and each call must match the next one in kind and path. A call that has
-to wait leaves the method with an `Error`, which code that catches exceptions lets through; if the method swallows it, its next
-call throws it again. An entry also holds the line of the call. To find what to undo, the method runs once more and stops at the
-first call that is not recorded.
-
-**Fence.** Every update of a run names the `revision` it read and adds one. An update that finds another revision fails the
-whole write, so what a node writes after it has lost a run changes nothing.
-
-A node that was frozen may still read a run after another node has taken its message over, and then the revision is right. So
-a save takes messages that wait off the queue only while its node still holds the message it handles. Otherwise the other
-node could finish that message, and nothing would be left to wake the run.
-
-**Journal format.** New entries go in front of the others in the column `journal` as a chunk, so an update logs only the
-bytes that are new. When they take more than 1,200 bytes, they move to the first free one of the columns `part1` to `part6`.
-Postgres rewrites a value as a whole, but only when it changes, so the other parts cost nothing. When all six are in use, the
-last few are merged into one. Chunks from 256 bytes on are compressed. `JournalTest` covers the format.
-
-`WorkflowPlanTest` checks what these statements read among 80,000 runs, and `WorkflowStressTest` runs two nodes whose steps
-fail at random while their runs get signals.
-
 ## Correctness
 
 [Guarantees](guarantees.md) says what is promised. Two of the checks behind it:
@@ -211,8 +162,10 @@ fail at random while their runs get signals.
 
 - **At-least-once delivery.** A handler can run again if its node dies before the commit. Writes in `task.onCommit`
   happen once. [Guarantees](guarantees.md) lists every case.
-- **No stored results.** Write results with `task.onCommit`, or push them to the next topic. For results across steps,
-  use [`varde-workflow`](workflows.md).
+- **No stored results.** Write results with `task.onCommit`, or push them to the next topic.
+- **No workflow engine.** A task can push the next one, with a delay if it should wait, and
+  [save what its steps gave](tasks.md#steps-that-run-once). For long processes that wait for events, use an engine made for
+  them, such as those in [the comparison](comparison.md).
 - **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
   `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.

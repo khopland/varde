@@ -14,7 +14,6 @@ import {
   Search,
   Server,
   Stethoscope,
-  Workflow,
 } from 'lucide-react';
 import { api } from '@/api/client';
 import { useCapabilities } from '@/lib/use-capabilities';
@@ -118,15 +117,6 @@ export function CommandPalette() {
                 <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Task lineage</span>
               </Command.Item>
-              {capabilities?.flows && (
-                <Command.Item
-                  onSelect={() => go('/flows')}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 aria-selected:bg-accent"
-                >
-                  <Workflow className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Flows</span>
-                </Command.Item>
-              )}
               {capabilities?.feeds && (
                 <Command.Item
                   onSelect={() => go('/feeds')}

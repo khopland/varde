@@ -58,7 +58,6 @@ export function DagsPage() {
         state: t.state,
         meta: t.lockedBy ? `worker: ${t.lockedBy}` : formatRelativeTime(t.updatedAt),
         error: t.lastError,
-        kind: 'task',
         taskId: t.id,
       },
     }));

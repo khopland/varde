@@ -130,16 +130,6 @@ public final class EngineTestHooks {
         return tasks.isEmpty() ? null : new Here(asked, tasks);
     }
 
-    /** Runs code that belongs to {@code task} on a thread that has no {@link TopicScope}. */
-    void runFor(Task<?> task, Runnable code) {
-        TaskProbe asked = probe.get();
-        if (asked == null) {
-            code.run();
-        } else {
-            ScopedValue.where(HERE, new Here(asked, List.of(task))).run(code);
-        }
-    }
-
     /** See {@link TaskProbe#reached}. {@code name} goes where {@code place} has {@code %s}. */
     public static void reached(String place, String name) {
         Here here = here();

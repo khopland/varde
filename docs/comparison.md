@@ -27,7 +27,8 @@ transaction: send the mail, call the payment service, tell the next system.
 - **You run many more tasks than one Postgres can take.** The [benchmarks](benchmarks.md) show what a small one manages. Every
   task costs a few writes, so measure with your own payloads.
 - **Long processes with a lot of logic are the main thing**, not a queue. [Temporal](https://temporal.io) and
-  [DBOS](https://docs.dbos.dev) are built around that. Varde's [workflows](workflows.md) are experimental.
+  [DBOS](https://docs.dbos.dev) are built around that. Varde has tasks that [push the next one](tasks.md#follow-up-tasks) and
+  [steps that run once](tasks.md#steps-that-run-once), and nothing beyond that.
 
 ## Side by side
 
@@ -41,7 +42,7 @@ wrong or out of date.
 | Limit per customer or key | Yes, shared fairly | Not found | Paid edition | Yes | Paid edition |
 | Batch with a final task | Yes | Not found | Paid edition | With workflows | Paid edition |
 | Rate limits | Yes | Not found | Paid edition | Yes | Not found |
-| Workflows | Experimental | Chained by hand | Paid edition | Yes, its core | Paid edition |
+| Workflows | Chained by hand | Chained by hand | Paid edition | Yes, its core | Paid edition |
 | Dashboard | Yes | Not built in | Yes, more in the paid edition | Paid edition | Yes |
 | Databases | Postgres 15+ | Many | Many | Postgres | Postgres, SQLite |
 | First public | 2026 | 2015 | 2020 | 2025 | 2023 |

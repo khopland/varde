@@ -8,7 +8,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class ReproBundleTest {
@@ -104,7 +103,7 @@ class ReproBundleTest {
     }
 
     @Test
-    void taskAndWorkflowBundlesRoundTripThroughJson() {
+    void bundlesRoundTripThroughJson() {
         Instant now = Instant.parse("2026-12-26T10:15:30Z");
         ReproBundle.StoredValue payload = ReproBundle.StoredValue.fromBytes(
             "com.acme.Order", "json", "{\"id\":42}".getBytes(StandardCharsets.UTF_8),
@@ -118,29 +117,11 @@ class ReproBundleTest {
                 "boom", payload, Map.of("trace", "abc"), Map.of("cursor", "p2"),
                 List.of(new VardeAdmin.AttemptError(3, now.minusSeconds(5), "node-1", VardeAdmin.AttemptKind.DEAD_LETTER, "boom", "trace")),
                 List.of()
-            ),
-            null
+            )
         );
         String json = taskBundle.toJson();
         assertThat(ReproBundle.fromJson(json)).isEqualTo(taskBundle);
         assertThat(taskBundle.suggestedFileName()).isEqualTo("orders-4711.varde-repro.json");
-
-        UUID runId = UUID.fromString("0195a3f2-0000-7000-8000-000000000001");
-        ReproBundle workflowBundle = new ReproBundle(
-            ReproBundle.CURRENT_VERSION, ReproBundle.Kind.WORKFLOW, now, now,
-            new ReproBundle.RedactionInfo("default", List.of("$.workflow.input.email")),
-            null,
-            new ReproBundle.WorkflowData(
-                runId, "order-flow", "order-42", "STUCK", 4L, 0, 2, null, null, null,
-                now.minusSeconds(30), now.minusSeconds(2), false, null,
-                new ReproBundle.ErrorData("java.lang.IllegalStateException", "bad state", "stack"),
-                payload, null,
-                List.of(new ReproBundle.JournalEntryData("load", "STEP", "OK", now.minusSeconds(20), 12, "@Orders.java:10", null, payload)),
-                List.of(), Map.of("tenant-id", "acme")
-            )
-        );
-        assertThat(ReproBundle.fromJson(workflowBundle.toJson())).isEqualTo(workflowBundle);
-        assertThat(workflowBundle.suggestedFileName()).isEqualTo("order-flow-order-42.varde-repro.json");
 
         assertThatThrownBy(() -> ReproBundle.fromJson("{\"format\":\"other\",\"version\":1}"))
             .isInstanceOf(IllegalArgumentException.class);

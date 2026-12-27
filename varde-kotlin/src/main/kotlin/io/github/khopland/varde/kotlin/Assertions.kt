@@ -9,8 +9,6 @@ import io.github.khopland.varde.junit.TaskSummaryAssert
 import io.github.khopland.varde.junit.TestTaskAssert
 import io.github.khopland.varde.junit.TopicAssert
 import io.github.khopland.varde.junit.VardeAssert
-import io.github.khopland.varde.workflow.WorkflowOutcomeAssert
-import io.github.khopland.varde.workflow.WorkflowRunAssert
 import org.jetbrains.annotations.ApiStatus.Experimental
 
 /** Scopes assertions to topic [S]: `assertThat(ext).topic<Orders>()`. */
@@ -84,33 +82,3 @@ public inline fun <reified E : Throwable> DecisionAssert.isRetryWithCause(): Dec
 @Experimental
 public inline fun <reified E : Throwable> DecisionAssert.isDeadLetterWithCause(): DecisionAssert =
     isDeadLetterWithCause(E::class.java)
-
-/** Asserts that this workflow run is waiting for signal type [Sig]. */
-@Experimental
-public inline fun <reified Sig : Any, O : Any> WorkflowRunAssert<O>.isWaitingFor(): WorkflowRunAssert<O> =
-    isWaitingFor(Sig::class.java)
-
-/** Asserts that this workflow run failed with exception type [E]. */
-@Experimental
-public inline fun <reified E : Throwable, O : Any> WorkflowRunAssert<O>.failedWith(): WorkflowRunAssert<O> =
-    failedWith(E::class.java)
-
-/** Asserts that this workflow run failed with exception type [E] and message containing [messageContains]. */
-@Experimental
-public inline fun <reified E : Throwable, O : Any> WorkflowRunAssert<O>.failedWith(messageContains: String): WorkflowRunAssert<O> =
-    failedWith(E::class.java, messageContains)
-
-/** Asserts that this workflow run has published state of type [V] equal to [expected]. */
-@Experimental
-public inline fun <reified V : Any, O : Any> WorkflowRunAssert<O>.publishedState(expected: V): WorkflowRunAssert<O> =
-    publishedState(V::class.java, expected)
-
-/** Asserts that this workflow outcome failed with exception type [E]. */
-@Experimental
-public inline fun <reified E : Throwable, O : Any> WorkflowOutcomeAssert<O>.failedWith(): WorkflowOutcomeAssert<O> =
-    failedWith(E::class.java)
-
-/** Asserts that this workflow outcome failed with exception type [E] and message containing [messageContains]. */
-@Experimental
-public inline fun <reified E : Throwable, O : Any> WorkflowOutcomeAssert<O>.failedWith(messageContains: String): WorkflowOutcomeAssert<O> =
-    failedWith(E::class.java, messageContains)

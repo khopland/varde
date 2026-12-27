@@ -1,7 +1,6 @@
 package com.example.shop;
 
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -11,28 +10,31 @@ import org.springframework.stereotype.Component;
 @Component
 public class Payments {
 
-    public record Receipt(String id, int cents) {}
+    /** Trying again does not help. */
+    public static final class Declined extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Declined() {
+            super("The card was declined");
+        }
+    }
 
     private static final int MOST_CENTS = 100_000;
 
-    private final Map<String, Receipt> receipts = new ConcurrentHashMap<>();
+    private final Map<String, Integer> charges = new ConcurrentHashMap<>();
 
-    public Receipt charge(String idempotencyKey, int cents) throws InterruptedException {
+    public void charge(String idempotencyKey, int cents) throws InterruptedException {
         Thread.sleep(ThreadLocalRandom.current().nextInt(20, 200));
         if (ThreadLocalRandom.current().nextInt(5) == 0) {
             throw new IllegalStateException("The payment provider is away");
         }
         if (cents > MOST_CENTS) {
-            throw new OrderFlowConfiguration.Refused("The card was declined");
+            throw new Declined();
         }
-        return receipts.computeIfAbsent(idempotencyKey, _ -> new Receipt(UUID.randomUUID().toString(), cents));
-    }
-
-    public void refund(Receipt receipt) {
-        receipts.values().remove(receipt);
+        charges.putIfAbsent(idempotencyKey, cents);
     }
 
     public int charged() {
-        return receipts.size();
+        return charges.size();
     }
 }

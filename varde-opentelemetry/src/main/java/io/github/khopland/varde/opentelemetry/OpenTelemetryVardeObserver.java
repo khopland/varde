@@ -153,11 +153,6 @@ public final class OpenTelemetryVardeObserver implements VardeObserver {
     }
 
     @Override
-    public Scope openHeaderScope(Map<String, String> headers) {
-        return baggageHeaders.isEmpty() ? Scope.NOOP : attach(withBaggage(Context.current(), headers, true));
-    }
-
-    @Override
     public ContextSnapshot captureContext() {
         Context context = Context.current();
         return () -> attach(context);

@@ -46,8 +46,6 @@
     <module>varde-feed-rabbitmq</module>
     <module>varde-feed-sqs</module>
     <module>varde-feed-test</module>
-    <module>varde-workflow</module>
-    <module>varde-compiler</module>
     <module>varde-micrometer</module>
     <module>varde-opentelemetry</module>
     <module>varde-kotlin</module>
@@ -170,16 +168,6 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-feed</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-workflow</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-compiler</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

@@ -19,12 +19,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Self-contained, human-diffable JSON snapshot of a production task or workflow run ({@code .varde-repro.json}),
- * exported by {@link VardeAdmin#exportRepro} or {@code WorkflowAdmin.exportRepro} and replayed locally in JUnit.
+ * Self-contained, human-diffable JSON snapshot of a production task ({@code .varde-repro.json}),
+ * exported by {@link VardeAdmin#exportRepro} and replayed locally in JUnit.
  */
 public record ReproBundle(
     int version,
@@ -32,8 +31,7 @@ public record ReproBundle(
     Instant exportedAt,
     Instant dbClock,
     RedactionInfo redaction,
-    @Nullable TaskData task,
-    @Nullable WorkflowData workflow
+    @Nullable TaskData task
 ) {
     public static final String FORMAT = "varde-repro";
     public static final int CURRENT_VERSION = 1;
@@ -49,14 +47,10 @@ public record ReproBundle(
         if (kind == Kind.TASK && task == null) {
             throw new IllegalArgumentException("Task repro bundle must include task data");
         }
-        if (kind == Kind.WORKFLOW && workflow == null) {
-            throw new IllegalArgumentException("Workflow repro bundle must include workflow data");
-        }
     }
 
     public enum Kind {
-        TASK,
-        WORKFLOW
+        TASK
     }
 
     /** Audit record of what redaction ran when this bundle was exported. */
@@ -171,67 +165,10 @@ public record ReproBundle(
         }
     }
 
-    /** Captured error of a workflow run. */
-    public record ErrorData(String type, @Nullable String message, @Nullable String stackTrace) {}
-
-    /** One entry from a workflow run's journal. */
-    public record JournalEntryData(
-        String path,
-        String kind,
-        String status,
-        Instant at,
-        int durationMs,
-        @Nullable String name,
-        @Nullable String ref,
-        @Nullable StoredValue value
-    ) {}
-
-    /** A queued message waiting in {@code workflow.<name>} for this run at export time. */
-    public record WaitingMessageData(
-        long taskId,
-        Instant createdAt,
-        List<JournalEntryData> entries
-    ) {
-        public WaitingMessageData {
-            entries = List.copyOf(entries);
-        }
-    }
-
-    /** Captured production state of a workflow run from {@code workflow_run} and waiting queue messages. */
-    public record WorkflowData(
-        UUID runId,
-        String workflowName,
-        String businessKey,
-        String status,
-        long revision,
-        int generation,
-        int workflowVersion,
-        @Nullable UUID parentRunId,
-        @Nullable String parentWorkflow,
-        @Nullable Instant startsAt,
-        Instant createdAt,
-        Instant updatedAt,
-        boolean cancelRequested,
-        @Nullable String cancelReason,
-        @Nullable ErrorData error,
-        StoredValue input,
-        @Nullable StoredValue output,
-        List<JournalEntryData> journal,
-        List<WaitingMessageData> waitingMessages,
-        Map<String, String> headers
-    ) {
-        public WorkflowData {
-            headers = copyMap(headers);
-            journal = List.copyOf(journal);
-            waitingMessages = List.copyOf(waitingMessages);
-        }
-    }
-
     /** Suggested download filename, e.g. {@code orders-4711.varde-repro.json}. */
     public String suggestedFileName() {
         String raw = switch (kind) {
             case TASK -> Objects.requireNonNull(task).topic() + "-" + task.taskId();
-            case WORKFLOW -> Objects.requireNonNull(workflow).workflowName() + "-" + workflow.businessKey();
         };
         String safe = raw.replaceAll("[^A-Za-z0-9._-]+", "_");
         return safe.substring(0, Math.min(safe.length(), 100)) + ".varde-repro.json";
@@ -249,8 +186,7 @@ public record ReproBundle(
                 .put("profile", redaction.profile())
                 .put("redactedPaths", new Arr(redaction.redactedPaths().stream().<Value>map(Str::new).toList()))
                 .build())
-            .put("task", task == null ? null : encodeTask(task))
-            .put("workflow", workflow == null ? null : encodeWorkflow(workflow));
+            .put("task", task == null ? null : encodeTask(task));
         return ReproJson.writePretty(root.build());
     }
 
@@ -273,15 +209,13 @@ public record ReproBundle(
                 readStringList(redactionObj.arrOrNull("redactedPaths"))
             );
         Obj taskObj = root.objOrNull("task");
-        Obj workflowObj = root.objOrNull("workflow");
         return new ReproBundle(
             version,
             kind,
             exportedAt,
             dbClock,
             redaction,
-            taskObj == null ? null : decodeTask(taskObj),
-            workflowObj == null ? null : decodeWorkflow(workflowObj)
+            taskObj == null ? null : decodeTask(taskObj)
         );
     }
 
@@ -474,126 +408,6 @@ public record ReproBundle(
             decodeStringMap(o.objOrNull("headers")),
             o.stringOrNull("discardReason"),
             o.stringOrNull("discardedBy")
-        );
-    }
-
-    private static Obj encodeWorkflow(WorkflowData w) {
-        return Obj.builder()
-            .put("runId", w.runId().toString())
-            .put("workflowName", w.workflowName())
-            .put("businessKey", w.businessKey())
-            .put("status", w.status())
-            .put("revision", w.revision())
-            .put("generation", w.generation())
-            .put("workflowVersion", w.workflowVersion())
-            .put("parentRunId", w.parentRunId() == null ? null : w.parentRunId().toString())
-            .put("parentWorkflow", w.parentWorkflow())
-            .put("startsAt", w.startsAt() == null ? null : w.startsAt().toString())
-            .put("createdAt", w.createdAt().toString())
-            .put("updatedAt", w.updatedAt().toString())
-            .put("cancelRequested", w.cancelRequested())
-            .put("cancelReason", w.cancelReason())
-            .put("error", w.error() == null ? null : Obj.builder()
-                .put("type", w.error().type())
-                .put("message", w.error().message())
-                .put("stackTrace", w.error().stackTrace())
-                .build())
-            .put("input", encodeStoredValue(w.input()))
-            .put("output", w.output() == null ? null : encodeStoredValue(w.output()))
-            .put("journal", new Arr(w.journal().stream().<Value>map(ReproBundle::encodeJournalEntry).toList()))
-            .put("waitingMessages", new Arr(w.waitingMessages().stream().<Value>map(m -> Obj.builder()
-                .put("taskId", m.taskId())
-                .put("createdAt", m.createdAt().toString())
-                .put("entries", new Arr(m.entries().stream().<Value>map(ReproBundle::encodeJournalEntry).toList()))
-                .build()).toList()))
-            .put("headers", encodeStringMap(w.headers()))
-            .build();
-    }
-
-    private static WorkflowData decodeWorkflow(Obj o) {
-        Obj errObj = o.objOrNull("error");
-        ErrorData error = errObj == null ? null
-            : new ErrorData(errObj.requireString("type"), errObj.stringOrNull("message"), errObj.stringOrNull("stackTrace"));
-        Obj inputObj = o.objOrNull("input");
-        if (inputObj == null) {
-            throw new IllegalArgumentException("Workflow repro bundle is missing 'input'");
-        }
-        Obj outputObj = o.objOrNull("output");
-        List<JournalEntryData> journal = new ArrayList<>();
-        Arr journalArr = o.arrOrNull("journal");
-        if (journalArr != null) {
-            for (Value item : journalArr.items()) {
-                journal.add(decodeJournalEntry(item.asObj()));
-            }
-        }
-        List<WaitingMessageData> waiting = new ArrayList<>();
-        Arr waitingArr = o.arrOrNull("waitingMessages");
-        if (waitingArr != null) {
-            for (Value item : waitingArr.items()) {
-                Obj m = item.asObj();
-                List<JournalEntryData> entries = new ArrayList<>();
-                Arr mEntries = m.arrOrNull("entries");
-                if (mEntries != null) {
-                    for (Value entryVal : mEntries.items()) {
-                        entries.add(decodeJournalEntry(entryVal.asObj()));
-                    }
-                }
-                waiting.add(new WaitingMessageData(
-                    m.requireLong("taskId"),
-                    Instant.parse(m.requireString("createdAt")),
-                    entries
-                ));
-            }
-        }
-        String parentRunId = o.stringOrNull("parentRunId");
-        return new WorkflowData(
-            UUID.fromString(o.requireString("runId")),
-            o.requireString("workflowName"),
-            o.requireString("businessKey"),
-            o.requireString("status"),
-            o.requireLong("revision"),
-            o.requireInt("generation"),
-            o.requireInt("workflowVersion"),
-            parentRunId == null ? null : UUID.fromString(parentRunId),
-            o.stringOrNull("parentWorkflow"),
-            instantOrNull(o.stringOrNull("startsAt")),
-            Instant.parse(o.requireString("createdAt")),
-            Instant.parse(o.requireString("updatedAt")),
-            o.boolOrFalse("cancelRequested"),
-            o.stringOrNull("cancelReason"),
-            error,
-            decodeStoredValue(inputObj),
-            outputObj == null ? null : decodeStoredValue(outputObj),
-            journal,
-            waiting,
-            decodeStringMap(o.objOrNull("headers"))
-        );
-    }
-
-    private static Obj encodeJournalEntry(JournalEntryData e) {
-        return Obj.builder()
-            .put("path", e.path())
-            .put("kind", e.kind())
-            .put("status", e.status())
-            .put("at", e.at().toString())
-            .put("durationMs", e.durationMs())
-            .put("name", e.name())
-            .put("ref", e.ref())
-            .put("value", e.value() == null ? null : encodeStoredValue(e.value()))
-            .build();
-    }
-
-    private static JournalEntryData decodeJournalEntry(Obj o) {
-        Obj valObj = o.objOrNull("value");
-        return new JournalEntryData(
-            o.requireString("path"),
-            o.requireString("kind"),
-            o.requireString("status"),
-            Instant.parse(o.requireString("at")),
-            o.requireInt("durationMs"),
-            o.stringOrNull("name"),
-            o.stringOrNull("ref"),
-            valObj == null ? null : decodeStoredValue(valObj)
         );
     }
 

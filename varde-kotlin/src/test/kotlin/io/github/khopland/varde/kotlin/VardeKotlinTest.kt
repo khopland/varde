@@ -8,13 +8,9 @@ import io.github.khopland.varde.VardeName
 import io.github.khopland.varde.junit.TestTask
 import io.github.khopland.varde.junit.VardeAssertions
 import io.github.khopland.varde.junit.VardeExtension
-import io.github.khopland.varde.workflow.Workflow
-import io.github.khopland.varde.workflow.WorkflowAssertions
-import io.github.khopland.varde.workflow.WorkflowSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.assertj.core.api.Assertions.assertThat
@@ -35,9 +31,6 @@ class VardeKotlinTest {
 
     @VardeName("kt-receipts")
     interface Receipts : TopicSpec<String>
-
-    @VardeName("kt-greeting")
-    interface Greeting : WorkflowSpec<String, String>
 
     /** Named after its class, as a handler written in Java would be: `ship-order`. */
     class ShipOrderHandler(private val shipped: MutableList<String>) : SuspendTopicHandler<String>() {
@@ -143,28 +136,7 @@ class VardeKotlinTest {
     }
 
     @Test
-    fun `a step of a workflow can suspend`() {
-        val greeting = Workflow.forSpec(Greeting::class.java)
-            .configure { it.batchSize(5) }
-            .method { input, flow -> flow.suspendStepOf<String>("greet") { delay(1); "hello $input" }.uppercase() }
-
-        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-1", "ada"))
-            .completedWith("HELLO ADA")
-    }
-
-    @Test
-    fun `a plain method takes the types of its steps from the type arguments`() {
-        val greeting = Workflow.forSpec(Greeting::class.java).method { input, flow ->
-            val names = flow.stepOf<Map<String, List<String>>>("names") { mapOf("all" to listOf(input, "bo")) }
-            val greetings = flow.mapParallel("name", names.getValue("all"), 1) { branch, name -> branch.stepOf<String>("greet") { "hi $name" } }
-            flow.race("first", { greetings.joinToString() }, { branch -> branch.await("never", Greeting::class.java).toString() })
-        }
-
-        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-3", "ada")).completedWith("hi ada, hi bo")
-    }
-
-    @Test
-    fun `reified AssertJ extensions assert on topics, tasks, and workflow outcomes`() {
+    fun `reified AssertJ extensions assert on topics and tasks`() {
         ext.varde().push<Invoices>("i-10", "open")
         ext.varde().push<Invoices>("i-11", "paid")
         ext.tester().drain(Invoices::class.java)
@@ -177,9 +149,5 @@ class VardeKotlinTest {
                 .task("i-11").filtered()
             .and()
             .hasNoDeadLetters()
-
-        val greeting = Workflow.forSpec(Greeting::class.java).method { input, flow -> flow.stepOf<String>("greet") { "hello $input" } }
-        WorkflowAssertions.assertThat(Workflow.runner(greeting).run("k-2", "ada"))
-            .completedWith("hello ada")
     }
 }

@@ -27,7 +27,7 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
 @Endpoint(id = "varde")
 public class VardeActuatorEndpoint {
 
-    /** Optional section contributed to {@link #overview()} by companion modules (UI, feeds, workflows, schedules). */
+    /** Optional section contributed to {@link #overview()} by companion modules (UI, feeds, schedules). */
     interface ActuatorSection {
         String key();
 

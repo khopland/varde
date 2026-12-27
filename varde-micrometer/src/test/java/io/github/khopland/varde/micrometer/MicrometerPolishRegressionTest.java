@@ -19,7 +19,6 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeName;
-import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.feed.FeedContext;
 import io.github.khopland.varde.feed.FeedHandler;
 import io.github.khopland.varde.feed.VardeFeeds;
@@ -27,12 +26,6 @@ import io.github.khopland.varde.feed.source.CursorCodec;
 import io.github.khopland.varde.feed.source.CursorSource;
 import io.github.khopland.varde.feed.source.FeedSource;
 import io.github.khopland.varde.feed.source.Page;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.WorkflowTester;
-import io.github.khopland.varde.workflow.RunHandle;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.junit.VardeExtension;
 
 import io.micrometer.core.instrument.Gauge;
@@ -40,7 +33,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -118,15 +110,12 @@ class MicrometerPolishRegressionTest {
     }
 
     @Test
-    void feedAndFlowMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
+    void feedMetricsSupportMultipleRegistriesAndSurviveDbErrors() {
         VardeExtension ext = VardeExtension.create();
-        VardeWorkflows flows = VardeWorkflows.builder()
-            .handlers(new SampleWorkflow())
-            .build();
         VardeFeeds feeds = VardeFeeds.builder()
             .handler(new SampleFeedHandler())
             .build();
-        ext.configure(b -> b.configure(flows).configure(feeds));
+        ext.configure(b -> b.configure(feeds));
         ext.beforeEach(null);
         try {
             SimpleMeterRegistry reg1 = new SimpleMeterRegistry();
@@ -136,26 +125,14 @@ class MicrometerPolishRegressionTest {
             feedMetrics.bindTo(reg1);
             feedMetrics.bindTo(reg2);
 
-            VardeWorkflowMetrics flowMetrics = new VardeWorkflowMetrics(flows, Duration.ofSeconds(30));
-            flowMetrics.bindTo(reg1);
-            flowMetrics.bindTo(reg2);
-
-            RunHandle<Void> run = flows.start(SampleWorkflow.class, "wf-1", "hello");
-            WorkflowTester.of(flows, ext.tester()).runToEnd(run);
             feedMetrics.refreshNow();
-            flowMetrics.refreshNow();
 
             assertThat(reg1.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
-            assertThat(reg1.get("varde.workflow.workflows").gauge().value()).isEqualTo(1.0);
-            assertThat(reg2.get("varde.workflow.workflows").gauge().value()).isEqualTo(1.0);
-            assertThat(reg1.find("varde.workflow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
-            assertThat(reg2.find("varde.workflow.runs").tag("workflow", "sample-wf").gauges()).isNotEmpty();
 
             // Even after closing the underlying pool, scraping metrics must never throw and break /actuator/prometheus
             ext.varde().close();
             feeds.close();
-            assertThat(reg1.get("varde.workflow.runs.attention").gauge().value()).isGreaterThanOrEqualTo(0.0);
             assertThat(reg2.get("varde.feed.count").gauge().value()).isEqualTo(1.0);
         } finally {
             ext.afterEach(null);
@@ -268,14 +245,6 @@ class MicrometerPolishRegressionTest {
                 .allMatch("00-11111111111111111111111111111111-2222222222222222-01"::equals);
         } finally {
             ext.afterEach(null);
-        }
-    }
-
-    @VardeName("sample-wf")
-    static final class SampleWorkflow implements WorkflowHandler<String, Void> {
-        @Override
-        public @Nullable Void run(String input, Flow flow) {
-            return null;
         }
     }
 

@@ -2,12 +2,10 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.UUID;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.junit.ExtensionHarness;
 import io.github.khopland.varde.junit.TestTask;
-import io.github.khopland.varde.workflow.WorkflowObserver;
 import io.github.khopland.varde.resilience.AdaptiveConcurrency;
 import io.github.khopland.varde.resilience.CircuitBreaker;
 import io.github.khopland.varde.resilience.DeadLetterGuard;
@@ -24,52 +22,6 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ModuleObservabilityTest {
-
-    @Test
-    void micrometerAndObservationWorkflowObserversRecordMetricsAndSpans() {
-        SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        MicrometerWorkflowObserver metrics = new MicrometerWorkflowObserver(registry);
-        UUID runId = UUID.randomUUID();
-
-        metrics.onStepCompleted("orders", runId, "charge", WorkflowObserver.StepOutcome.SUCCEEDED, 5_000_000L);
-        metrics.onStepCompleted("orders", runId, "charge", WorkflowObserver.StepOutcome.SKIPPED, 0L);
-        metrics.onActivationCompleted("orders", runId, 1L, WorkflowObserver.ActivationOutcome.COMPLETED, 12_000_000L);
-
-        assertThat(registry.get(MicrometerWorkflowObserver.ACTIVATIONS)
-            .tag("workflow", "orders").tag("outcome", "completed").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerWorkflowObserver.ACTIVATION_DURATION)
-            .tag("workflow", "orders").tag("outcome", "completed").timer().count()).isEqualTo(1L);
-        assertThat(registry.get(MicrometerWorkflowObserver.STEPS)
-            .tag("workflow", "orders").tag("step", "charge").tag("outcome", "succeeded").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerWorkflowObserver.STEPS)
-            .tag("workflow", "orders").tag("step", "charge").tag("outcome", "skipped").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get(MicrometerWorkflowObserver.STEP_DURATION)
-            .tag("workflow", "orders").tag("step", "charge").tag("outcome", "succeeded").timer().count()).isEqualTo(1L);
-
-        ObservationRegistry obsRegistry = ObservationRegistry.create();
-        List<String> started = new java.util.ArrayList<>();
-        obsRegistry.observationConfig().observationHandler(new ObservationHandler<>() {
-            @Override
-            public boolean supportsContext(Observation.Context context) {
-                return true;
-            }
-
-            @Override
-            public void onStart(Observation.Context context) {
-                started.add(context.getName());
-            }
-        });
-        ObservationWorkflowObserver obsObserver = new ObservationWorkflowObserver(obsRegistry);
-        try (WorkflowObserver.Scope act = obsObserver.openActivationScope("orders", runId, 1L);
-             WorkflowObserver.Scope step = obsObserver.openStepScope("orders", runId, "charge")) {
-            assertThat(act).isNotNull();
-            assertThat(step).isNotNull();
-        }
-        assertThat(started).containsExactly(
-            ObservationWorkflowObserver.ACTIVATION_OBSERVATION,
-            ObservationWorkflowObserver.STEP_OBSERVATION
-        );
-    }
 
     @Test
     void aThreadOfTheHandlerHasTheObservationOfTheTask() throws Exception {

@@ -54,7 +54,7 @@ public interface PublishedFeed<E> {
      *       where the task isn't known; use {@link #from(Task)} there.</li>
      * </ul>
      *
-     * <p>In a workflow, a {@link FeedHandler} and a {@code task.onCommit} hook this throws, since the event
+     * <p>In a {@link FeedHandler} and a {@code task.onCommit} hook this throws, since the event
      * would be repeated or lost; use {@link #on(Connection)} there. A {@code BatchTopicHandler} has no
      * current task; use {@link #from(Task)}.
      *

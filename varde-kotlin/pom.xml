@@ -12,7 +12,7 @@
 
   <artifactId>varde-kotlin</artifactId>
   <name>Varde Kotlin</name>
-  <description>Experimental. Kotlin extensions for Varde: reified pushes, builders for handlers, pipelines and workflows, and suspend handlers.</description>
+  <description>Experimental. Kotlin extensions for Varde: reified pushes, builders for handlers and pipelines, and suspend handlers.</description>
 
   <properties>
     <japicmp.skip>true</japicmp.skip>
@@ -23,12 +23,6 @@
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-core</artifactId>
-    </dependency>
-    <!-- The workflow builder, for applications that have varde-workflow -->
-    <dependency>
-      <groupId>io.github.khopland.varde</groupId>
-      <artifactId>varde-workflow</artifactId>
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jetbrains.kotlin</groupId>

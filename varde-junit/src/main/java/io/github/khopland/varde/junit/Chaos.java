@@ -58,8 +58,8 @@ public final class Chaos {
     }
 
     /**
-     * Puts an attempt off for up to 10 seconds of the test's clock, so that tasks, and the signals and timers of workflows,
-     * come late. Tasks may then run in another order, but not where Varde promises one, as for the signals to a run.
+     * Puts an attempt off for up to 10 seconds of the test's clock, so that tasks come late.
+     * Tasks may then run in another order, but not where Varde promises one.
      */
     public Chaos lateStarts(double probability) {
         lateStarts = checked(probability);

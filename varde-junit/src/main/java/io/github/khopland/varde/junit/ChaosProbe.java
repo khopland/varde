@@ -23,8 +23,8 @@ final class ChaosProbe implements JdbcProbe {
     private enum Kind { DUPLICATE, LOST_LEASE, LATE_START, JDBC_ERROR, JITTER }
 
     /**
-     * How often a kind may hit one task, so that it gets done. The steps of a workflow count their failures, whichever
-     * signal wakes the run, so errors from the database count for all tasks that have the same identifier.
+     * How often a kind may hit one task, so that it gets done. Errors from the database count for all tasks that
+     * have the same identifier.
      */
     private static final int MOST_PER_TASK = 2;
     private static final int MOST_LOST_LEASES = 3;
@@ -60,7 +60,7 @@ final class ChaosProbe implements JdbcProbe {
                 .replaceAll(id -> "#" + ids.computeIfAbsent(id.group(), _ -> ids.size() + 1));
         }
 
-        /** Also which of the tasks with this identifier it is: the signals to a workflow all have that of its run. */
+        /** Also which of the tasks with this identifier it is. */
         private synchronized String name(Task<?> task) {
             String identifier = identifier(task);
             List<Long> same = tasks.computeIfAbsent(identifier, _ -> new ArrayList<>());

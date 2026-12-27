@@ -2,7 +2,6 @@ package io.github.khopland.varde.spring;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,23 +10,16 @@ import javax.sql.DataSource;
 
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
-import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
-import io.github.khopland.varde.VardeName;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.feed.VardeFeeds;
-import io.github.khopland.varde.workflow.Flow;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowHandler;
-import io.github.khopland.varde.workflow.WorkflowOptions;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 import io.github.khopland.varde.micrometer.VardeFeedMetrics;
-import io.github.khopland.varde.micrometer.VardeWorkflowMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
@@ -35,7 +27,6 @@ import io.github.khopland.varde.ui.VardeUiServer;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.aot.hint.RuntimeHints;
@@ -57,7 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Regression tests for packaging metadata ({@code spring-configuration-metadata.json}),
  * {@code varde.enabled=false}, Multi-DataSource resolution across optional auto-configurations,
- * workflow YAML retry overrides, Native Image reflection hints, and {@code VardeMetricsAutoConfiguration}.
+ * Native Image reflection hints, and {@code VardeMetricsAutoConfiguration}.
  */
 class VardePackagingAndAutoConfigPolishTest {
 
@@ -76,7 +67,6 @@ class VardePackagingAndAutoConfigPolishTest {
                 "varde.schema",
                 "varde.auto-start",
                 "varde.topics",
-                "varde.workflow.workflows",
                 "varde.feed.feeds"
             );
         }
@@ -89,7 +79,6 @@ class VardePackagingAndAutoConfigPolishTest {
                 VardeHeartbeatPoolAutoConfiguration.class,
                 VardeObservabilityAutoConfiguration.class,
                 VardeFeedAutoConfiguration.class,
-                VardeWorkflowAutoConfiguration.class,
                 VardeAutoConfiguration.class,
                 VardeMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
@@ -107,14 +96,12 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(Varde.class);
                 assertThat(ctx).doesNotHaveBean(VardeHeartbeatPool.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeeds.class);
-                assertThat(ctx).doesNotHaveBean(VardeWorkflows.class);
                 assertThat(ctx).doesNotHaveBean(VardeScheduler.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeWorkflowMetrics.class);
             });
     }
 
@@ -148,47 +135,6 @@ class VardePackagingAndAutoConfigPolishTest {
     }
 
     @Test
-    void workflowYamlRetryOverridesPreserveHandlerRetryPolicy() {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(
-                    VardeWorkflowAutoConfiguration.class,
-                    VardeAutoConfiguration.class,
-                    VardeMetricsAutoConfiguration.class
-                ))
-                .withBean(DataSource.class, db::dataSource)
-                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
-                .withBean(CustomRetryWorkflow.class, CustomRetryWorkflow::new)
-                .withPropertyValues(
-                    "varde.dedicated-heartbeat-pool=false",
-                    "varde.workflow.workflows.custom-retry-wf.retry.initial-delay=3s",
-                    "varde.workflow.workflows.custom-retry-wf.retry.multiplier=4.0"
-                )
-                .run(ctx -> {
-                    assertThat(ctx).hasNotFailed();
-                    VardeWorkflows flows = ctx.getBean(VardeWorkflows.class);
-                    assertThat(ctx).hasSingleBean(VardeWorkflowMetrics.class);
-
-                    // Inspect the registered WorkflowOptions via reflection or behavior:
-                    // Handler configured attempts(9) + deadLetterAt(IllegalStateException.class);
-                    // YAML overrode initialDelay=3s and multiplier=4.0 -> both must be preserved!
-                    var defMethod = VardeWorkflows.class.getDeclaredMethod("definitions");
-                    defMethod.setAccessible(true);
-                    Object def = java.util.Objects.requireNonNull(((java.util.Map<?, ?>) defMethod.invoke(flows)).get("custom-retry-wf"));
-                    var optionsMethod = def.getClass().getDeclaredMethod("options");
-                    optionsMethod.setAccessible(true);
-                    WorkflowOptions opts = (WorkflowOptions) optionsMethod.invoke(def);
-                    RetryPolicy policy = opts.retryPolicy();
-                    assertThat(policy.initialDelay()).isEqualTo(Duration.ofSeconds(3));
-                    assertThat(policy.multiplier()).isEqualTo(4.0);
-                    assertThat(policy.maxAttempts()).isEqualTo(9);
-                    assertThat(policy.classify(new IllegalStateException("fatal")))
-                        .isEqualTo(RetryPolicy.FailureKind.DEAD_LETTER);
-                });
-        }
-    }
-
-    @Test
     void metricsAutoConfigurationsOrderAfterSimpleExportAndBackOffWithoutVardeMicrometer() {
         assertThat(VardeMetricsAutoConfiguration.class.getAnnotation(AutoConfiguration.class).afterName())
             .contains("org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration");
@@ -204,8 +150,7 @@ class VardePackagingAndAutoConfigPolishTest {
                 MicrometerVardeObserver.class,
                 ObservationVardeObserver.class,
                 VardeQueueMetrics.class,
-                VardeFeedMetrics.class,
-                VardeWorkflowMetrics.class
+                VardeFeedMetrics.class
             ))
             .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
             .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
@@ -218,7 +163,6 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
                 assertThat(ctx).doesNotHaveBean(VardeFeedMetrics.class);
-                assertThat(ctx).doesNotHaveBean(VardeWorkflowMetrics.class);
             });
     }
 
@@ -266,21 +210,6 @@ class VardePackagingAndAutoConfigPolishTest {
         DataSource appDataSource() {
             // Unreachable primary DataSource: if recurring/ui pick this instead of vardeDb, startup fails
             return new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/wrong");
-        }
-    }
-
-    @VardeName("custom-retry-wf")
-    static final class CustomRetryWorkflow implements WorkflowHandler<String, Void> {
-        @Override
-        public void configure(WorkflowOptions.Builder options) {
-            options.retryPolicy(RetryPolicy.standard()
-                .attempts(9)
-                .deadLetterAt(IllegalStateException.class));
-        }
-
-        @Override
-        public @Nullable Void run(String input, Flow flow) {
-            return null;
         }
     }
 }

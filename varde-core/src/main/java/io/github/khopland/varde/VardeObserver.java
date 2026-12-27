@@ -51,15 +51,6 @@ public interface VardeObserver {
     }
 
     /**
-     * Opens a scope for work that has propagated headers ({@link Varde.Builder#propagateHeaders}) but no task that carries
-     * them, such as a workflow run. An observer that shows some headers shows those in {@code headers}, and none of the
-     * others. Those of a task are in {@link Task#headers()} in {@link #openExecutionScope}.
-     */
-    default Scope openHeaderScope(Map<String, String> headers) {
-        return Scope.NOOP;
-    }
-
-    /**
      * What this observer has put on the current thread and other threads don't see, such as the span of the task, for
      * {@link TopicScope#capture()}. {@link ContextSnapshot#attach()} puts it on another thread without starting anything new.
      * The SLF4J MDC is captured already.

@@ -37,11 +37,6 @@ record CompositeObserver(List<VardeObserver> observers) implements VardeObserver
     }
 
     @Override
-    public Scope openHeaderScope(Map<String, String> headers) {
-        return new Scopes(open(observer -> observer.openHeaderScope(headers)), Map.of());
-    }
-
-    @Override
     public ContextSnapshot captureContext() {
         List<ContextSnapshot> snapshots = observers.stream().map(VardeObserver::captureContext)
             .filter(snapshot -> !snapshot.equals(ContextSnapshot.NOOP)).toList();

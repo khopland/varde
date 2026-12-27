@@ -9,13 +9,6 @@ import type {
   FeedDetail,
   FeedPeekPage,
   FeedSummary,
-  FlowAction,
-  FlowRunDetail,
-  FlowRunSummary,
-  FlowSignalDelivery,
-  FlowSignalRequest,
-  FlowSnapshot,
-  FlowWorkflowCounts,
   Diagnosis,
   IndexStats,
   NodeSummary,
@@ -34,7 +27,6 @@ const now = Date.now();
 const iso = (offsetSec: number) => new Date(now + offsetSec * 1000).toISOString();
 
 export const fixtureCapabilities: Capabilities = {
-  flows: true,
   feeds: true,
   feedAdmin: true,
   schedules: true,
@@ -242,110 +234,6 @@ const fixtureRateLimits: RateLimitEntry[] = [
 
 let fixtureConcurrencies: ConcurrencyEntry[] = [
   { topic: 'payments.authorize', perNode: null, cluster: 12, updatedAt: iso(-30), updatedBy: 'ola' },
-];
-
-const fixtureFlows: FlowRunDetail[] = [
-  {
-    run: {
-      runId: 'flw_01JRX8K2M9A4P0',
-      flowName: 'order-fulfillment',
-      flowVersion: 3,
-      state: 'WAITING',
-      inputJson: JSON.stringify({ orderId: 'ORD-88412', customerId: 'cust_901', amountNok: 14950 }),
-      outputJson: null,
-      error: null,
-      parentRunId: null,
-      rootRunId: 'flw_01JRX8K2M9A4P0',
-      createdAt: iso(-185),
-      updatedAt: iso(-15),
-      completedAt: null,
-    },
-    events: [
-      { stepPath: 'validate-order', branchPath: '', seq: 1, kind: 'STEP', status: 'OK', stepName: 'validate-order', payloadJson: JSON.stringify({ ok: true }), createdAt: iso(-178) },
-      { stepPath: 'authorize-payment', branchPath: '', seq: 2, kind: 'STEP', status: 'OK', stepName: 'authorize-payment', payloadJson: JSON.stringify({ authRef: 'vp_772189' }), createdAt: iso(-168) },
-      { stepPath: 'prepare[0]/reserve-inventory', branchPath: 'prepare[0]', seq: 3, kind: 'CHILD_START', status: 'OK', stepName: 'reserve-inventory', payloadJson: null, createdAt: iso(-167) },
-      { stepPath: 'prepare[1]/request-shipping-quote', branchPath: 'prepare[1]', seq: 4, kind: 'STEP', status: 'OK', stepName: 'request-shipping-quote', payloadJson: null, createdAt: iso(-165) },
-      { stepPath: 'await-warehouse-pack', branchPath: '', seq: 5, kind: 'SIGNAL', status: 'PENDING', stepName: 'await-warehouse-pack', payloadJson: JSON.stringify({ signal: 'warehouse.packed' }), createdAt: iso(-15) },
-    ],
-    state: {
-      paymentRef: '"vp_772189"',
-      warehouse: '"oslo-02"',
-      shippingCarrier: '"bring-parcel"',
-    },
-    signals: [
-      { id: 11, name: 'fraud.approved', payloadJson: JSON.stringify({ score: 0.02 }), receivedAt: iso(-170), consumedAt: iso(-169) },
-    ],
-    signalNames: ['fraud.approved', 'warehouse.packed'],
-    replay: { resumesAt: ['await-warehouse-pack'], patches: { 'fraud-check-v2': false }, problems: [] },
-    children: [
-      {
-        runId: 'flw_01JRX8K9B2C1D0',
-        flowName: 'inventory-reservation',
-        flowVersion: 1,
-        state: 'RUNNING',
-        inputJson: JSON.stringify({ warehouse: 'oslo-02', items: 4 }),
-        outputJson: null,
-        error: null,
-        parentRunId: 'flw_01JRX8K2M9A4P0',
-        rootRunId: 'flw_01JRX8K2M9A4P0',
-        createdAt: iso(-167),
-        updatedAt: iso(-4),
-        completedAt: null,
-      },
-    ],
-  },
-  {
-    run: {
-      runId: 'flw_01JRX7F1Q8Z2E9',
-      flowName: 'monthly-settlement',
-      flowVersion: 2,
-      state: 'COMPLETED',
-      inputJson: JSON.stringify({ period: '2026-03' }),
-      outputJson: JSON.stringify({ settledCount: 412, totalNok: 2890120 }),
-      error: null,
-      parentRunId: null,
-      rootRunId: 'flw_01JRX7F1Q8Z2E9',
-      createdAt: iso(-4200),
-      updatedAt: iso(-3910),
-      completedAt: iso(-3910),
-    },
-    events: [
-      { stepPath: 'fetch-ledger', branchPath: '', seq: 1, kind: 'STEP', status: 'OK', stepName: 'fetch-ledger', payloadJson: null, createdAt: iso(-4100) },
-      { stepPath: 'generate-payouts', branchPath: '', seq: 2, kind: 'STEP', status: 'OK', stepName: 'generate-payouts', payloadJson: null, createdAt: iso(-3980) },
-    ],
-    state: { settledCount: '412' },
-    signals: [],
-    children: [],
-    signalNames: [],
-    replay: { resumesAt: [], patches: {}, problems: [] },
-  },
-  {
-    run: {
-      runId: 'flw_01JRX9C4T7H3K2',
-      flowName: 'order-fulfillment',
-      flowVersion: 3,
-      state: 'FAILED',
-      businessKey: 'ORD-88430',
-      inputJson: JSON.stringify({ orderId: 'ORD-88430', customerId: 'cust_377', amountNok: 2390 }),
-      outputJson: null,
-      error: JSON.stringify({ type: 'java.lang.IllegalStateException', message: 'card declined: insufficient funds' }),
-      parentRunId: null,
-      rootRunId: 'flw_01JRX9C4T7H3K2',
-      createdAt: iso(-95),
-      updatedAt: iso(-90),
-      completedAt: iso(-90),
-    },
-    events: [
-      { stepPath: 'validate-order', branchPath: '', seq: 1, kind: 'STEP', status: 'OK', stepName: 'validate-order', durationMs: 42, payloadJson: JSON.stringify({ ok: true }), createdAt: iso(-94) },
-      { stepPath: 'fraud-check-v2', branchPath: '', seq: 2, kind: 'BRANCH', status: 'OK', stepName: 'fraud-check-v2', payloadJson: '0', createdAt: iso(-93) },
-      { stepPath: 'score', branchPath: '', seq: 3, kind: 'STEP', status: 'OK', stepName: 'score', durationMs: 310, payloadJson: JSON.stringify({ score: 0.11 }), createdAt: iso(-92) },
-    ],
-    state: {},
-    signals: [],
-    children: [],
-    signalNames: ['fraud.approved', 'warehouse.packed'],
-    replay: { resumesAt: ['authorize-payment'], patches: { 'fraud-check-v2': true }, problems: [] },
-  },
 ];
 
 const fixtureFeeds: Record<string, FeedDetail> = {
@@ -712,99 +600,6 @@ export function setFixtureConcurrency(topic: string, perNode: number | null, clu
 
 export function getFixtureRateLimits(): RateLimitEntry[] {
   return fixtureRateLimits;
-}
-
-export function getFixtureFlowCounts(): FlowWorkflowCounts[] {
-  const byWf = new Map<string, Record<string, number>>();
-  for (const f of fixtureFlows) {
-    const counts = byWf.get(f.run.flowName) ?? {};
-    counts[f.run.state] = (counts[f.run.state] ?? 0) + 1;
-    byWf.set(f.run.flowName, counts);
-  }
-  return Array.from(byWf.entries()).map(([workflow, counts]) => ({ workflow, counts }));
-}
-
-export function getFixtureFlowRuns(params: {
-  flowName?: string;
-  state?: string;
-  businessKey?: string;
-}): FlowRunSummary[] {
-  return fixtureFlows
-    .map((f) => f.run)
-    .filter((r) => {
-      if (params.flowName && r.flowName !== params.flowName) return false;
-      if (params.state && r.state !== params.state) return false;
-      if (params.businessKey && !(r.businessKey ?? '').toLowerCase().includes(params.businessKey.toLowerCase())) {
-        return false;
-      }
-      return true;
-    });
-}
-
-export function getFixtureFlowDetail(runId: string): FlowRunDetail | null {
-  return fixtureFlows.find((f) => f.run.runId === runId) ?? null;
-}
-
-export function mutateFixtureFlowAction(runId: string, action: FlowAction, reason?: string): boolean {
-  const target = fixtureFlows.find((f) => f.run.runId === runId);
-  if (!target) return false;
-  if (action === 'revive' || action === 'retry' || action === 'rerun') {
-    target.run.state = 'RUNNING';
-    target.run.error = null;
-    target.run.completedAt = null;
-    if (action === 'rerun') target.run.generation = (target.run.generation ?? 0) + 1;
-  } else if (action === 'cancel') {
-    target.run.cancelRequested = true;
-    target.run.state = 'CANCELLED';
-    target.run.completedAt = new Date().toISOString();
-  } else if (action === 'terminate') {
-    target.run.state = 'TERMINATED';
-    target.run.error = reason ? JSON.stringify({ message: reason }) : target.run.error;
-    target.run.completedAt = new Date().toISOString();
-  }
-  target.run.updatedAt = new Date().toISOString();
-  return true;
-}
-
-export function resetFixtureFlowToStep(runId: string, stepPath: string): boolean {
-  const target = fixtureFlows.find((f) => f.run.runId === runId);
-  if (!target || !['COMPLETED', 'FAILED', 'CANCELLED', 'TERMINATED', 'STUCK'].includes(target.run.state)) return false;
-  const at = target.events.findIndex((e) => e.stepPath === stepPath || e.stepPath.startsWith(`${stepPath}/`));
-  if (at >= 0) target.events = target.events.slice(0, at);
-  target.run.state = 'RUNNING';
-  target.run.error = null;
-  target.run.completedAt = null;
-  target.run.updatedAt = new Date().toISOString();
-  return true;
-}
-
-export function signalFixtureFlow(runId: string, signal: FlowSignalRequest): FlowSignalDelivery {
-  const target = fixtureFlows.find((f) => f.run.runId === runId);
-  if (!target) return 'NOT_FOUND';
-  if (['COMPLETED', 'FAILED', 'CANCELLED', 'TERMINATED'].includes(target.run.state)) return 'RUN_FINISHED';
-  if (!target.signalNames.includes(signal.name)) {
-    throw new Error(`No step of workflow '${target.run.flowName}' waits for signal '${signal.name}'`);
-  }
-  const dedupKey = signal.dedupKey?.trim() || null;
-  if (dedupKey && target.signals.some((s) => s.name === signal.name && s.dedupKey === dedupKey)) return 'DUPLICATE';
-  target.signals.push({
-    id: Math.max(0, ...target.signals.map((s) => s.id)) + 1,
-    name: signal.name,
-    dedupKey,
-    payloadJson: signal.payloadJson.trim() || null,
-    receivedAt: new Date().toISOString(),
-    consumedAt: null,
-  });
-  return 'DELIVERED';
-}
-
-export function getFixtureFlowSnapshot(runId: string): FlowSnapshot | null {
-  const target = fixtureFlows.find((f) => f.run.runId === runId);
-  if (!target) return null;
-  return {
-    fileName: `${target.run.flowName}-${target.run.businessKey ?? target.run.runId}.run`,
-    snapshot: `varde-run-snapshot 1\nworkflow ${target.run.flowName}\nrun ${target.run.runId}\nstatus ${target.run.state}\njournal\n(demo data)\n`,
-  };
 }
 
 export function getFixtureFeeds(): FeedSummary[] {

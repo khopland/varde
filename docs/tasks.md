@@ -59,7 +59,6 @@ on `@VardeTask` (`ordering`, `laneBlocking`, `concurrency`, `clusterConcurrency`
 `maxAttempts`, `replaceable`, `executionTimeout`, `settingsVersion`) override `varde.defaults.*` and are themselves
 overridden by `varde.topics.<name>.*`. A method that can't be a handler, such as one that takes another type than the
 payload's, fails the start. For full options in code, batches and pipelines, write a handler class.
-[`@VardeWorkflow`](workflows.md#workflows-as-plain-methods) does the same for a method with several steps.
 
 **Names.** The topic's name is the class name in kebab case without its `Handler` or `Topic` suffix, so
 `OrderFulfillmentHandler` is `order-fulfillment`. Postgres stores the name, so renaming the class starts a new topic
@@ -91,7 +90,7 @@ from applications that don't know the new one, and older nodes go on running its
   topic moves once you resume it. Its empty row stays as `orders~12`, and you can delete it.
 - The admin API, the dashboard and metrics only know the new name. Until older nodes have stopped, they don't follow a
   [rate limit](#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) that you set while running, but the one in their code.
-- Feeds and workflows have no aliases.
+- Feeds have no aliases.
 
 **Producer and consumer in different services.** Declare a shared `interface OrdersTopic extends
 TopicSpec<OrderPlaced> {}` and let the handler implement `OrdersTopic, TopicHandler<OrderPlaced>`. The producer registers
@@ -168,9 +167,8 @@ TopicScope.callWithHeader(HeaderKey.TENANT_ID, tenant, () -> chain.proceed(reque
 String tenant = task.requireHeader(HeaderKey.TENANT_ID);
 ```
 
-With Spring, name them in `varde.headers.propagate`. Follow-up tasks get these headers from the task that pushes them, and
-[workflow runs](workflows.md#starting-and-operating-runs) hand them on to their children and tasks. A header that a push sets
-itself wins. What isn't named there stays on its own task.
+With Spring, name them in `varde.headers.propagate`. Follow-up tasks get these headers from the task that pushes them. A
+header that a push sets itself wins. What isn't named there stays on its own task.
 
 `TENANT_ID`, `CORRELATION_ID` and `ACTOR_ID` are also in the MDC while a handler runs, as `tenantId`, `correlationId` and
 `actorId`. For a key of your own, use `HeaderKey.ofUuid("order-ref").withMdcKey("orderRef")`, or `varde.headers.mdc`. A handler
@@ -202,8 +200,6 @@ Varde varde = Varde.builder(ds).codecs(codecs).upcasters(upcasters).build(); // 
   payload as the old type without an error.
 - Once no task of a version is left, also not among the dead letters, remove its step. The others keep their numbers.
 - `TestTask.upcasted(...)` tests a chain; see [testing](testing.md#without-a-database).
-
-Steps of workflows are not versioned like this; see [changing a workflow](workflows.md#changing-a-workflow-while-runs-are-under-way).
 
 ## Follow-up tasks
 
@@ -374,7 +370,7 @@ public Decision handle(Task<ImportFile> task) {
   `RetryPolicy.notCounting(...)`.
 
 In a unit test, `TestTask` has `withCursor(...)`, `savedCursor()` and `requestShutdown()`. For work that is made of different
-steps rather than many rows, use a [workflow](workflows.md).
+steps rather than many rows, use [steps that run once](#steps-that-run-once) or [follow-up tasks](#follow-up-tasks).
 
 ### Steps that run once
 
@@ -398,7 +394,9 @@ The next attempt gets the saved results instead of running these steps again, af
 - A replayed task starts without results, and so does one that is revived with another payload. If you change the type of a
   result, change the step's name too.
 
-For more steps than this, waits, or undoing, use a [workflow](workflows.md).
+For more steps than this, or to wait between them, let each step be a task that pushes the next one. If a step fails for
+good, its handler can undo what came before, in `task.onCommit` or with a task of its own. [`examples/shop`](../examples/shop)
+gives the piece back that way when a card is declined.
 
 ### Several threads in one handler
 
@@ -434,9 +432,8 @@ be called more than once meanwhile, but their writes are committed once.
 
 A breakpoint usually stops every thread, so the heartbeats too. With the usual lease, the node would lose the task that you are
 looking at: its handler is interrupted when you go on, and the task starts over. So a node that is being debugged keeps its tasks
-for an hour without a heartbeat, and its handlers have a `batchDeadline` of a day, as workflows have an `activationDeadline`. It
-logs a line that says so. A `nodeLease`, a deadline, an `executionTimeout` or the timeout of a workflow step that you have set
-yourself still applies.
+for an hour without a heartbeat, and its handlers have a `batchDeadline` of a day. It logs a line that says so. A `nodeLease`,
+a deadline or an `executionTimeout` that you have set yourself still applies.
 
 - **It counts as being debugged** if a debugger started the JVM, as an IDE does, or if the JVM waited for one (`suspend=y`). With
   Spring Boot DevTools, an open debug port is enough. In production it isn't: a node that crashed there would hold its tasks for

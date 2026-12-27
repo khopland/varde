@@ -10,7 +10,6 @@ import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
-import io.github.khopland.varde.workflow.VardeWorkflows;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
@@ -54,7 +53,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * {@code varde.ui.path} (default {@code /varde}) so the application's authentication and authorization stack covers it.
  * In non-web applications (or when {@code varde.ui.standalone=true}), it starts the standalone {@link VardeUiServer}.
  */
-@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class, VardeWorkflowAutoConfiguration.class})
+@AutoConfiguration(after = {VardeAutoConfiguration.class, VardeFeedAutoConfiguration.class})
 @ConditionalOnClass(VardeUi.class)
 @ConditionalOnBean({Varde.class, DataSource.class})
 @Conditional(VardeUiAutoConfiguration.UiEnabledCondition.class)
@@ -341,27 +340,6 @@ public class VardeUiAutoConfiguration {
         default void customize(VardeUi.Builder builder) {}
 
         default void customize(VardeUiServer.Builder builder) {}
-    }
-
-    /** Mounts the workflow admin actions when {@code varde-workflow} is present; without it the class is never loaded. */
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(VardeWorkflows.class)
-    static class FlowsUiConfiguration {
-
-        @Bean
-        UiModuleCustomizer vardeUiFlowsCustomizer(ObjectProvider<VardeWorkflows> flows) {
-            return new UiModuleCustomizer() {
-                @Override
-                public void customize(VardeUi.Builder builder) {
-                    flows.ifAvailable(builder::workflows);
-                }
-
-                @Override
-                public void customize(VardeUiServer.Builder builder) {
-                    flows.ifAvailable(builder::workflows);
-                }
-            };
-        }
     }
 
     /** Mounts the live feed admin actions when {@code varde-feed} is present; without it the class is never loaded. */

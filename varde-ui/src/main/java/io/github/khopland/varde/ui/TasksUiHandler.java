@@ -23,7 +23,7 @@ import io.github.khopland.varde.VardeException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Everything but workflows and what only a running {@code VardeFeeds} can do: topics, tasks, batches, nodes, schedules, and
+ * Everything but what only a running {@code VardeFeeds} can do: topics, tasks, batches, nodes, schedules, and
  * the feeds that are in the database.
  */
 final class TasksUiHandler implements UiEndpoint {
@@ -37,7 +37,6 @@ final class TasksUiHandler implements UiEndpoint {
     private final Varde varde;
     private final DataSource dataSource;
     private final UiFeeds feeds;
-    private final boolean flows;
     private final boolean feedAdmin;
     private final ReproRedactor reproRedactor;
     private final boolean allowUnredactedRepro;
@@ -50,13 +49,12 @@ final class TasksUiHandler implements UiEndpoint {
     private record FoundTables(Tables tables, long readAtNanos) {}
 
     TasksUiHandler(
-        Varde varde, DataSource dataSource, boolean flows, boolean feedAdmin,
+        Varde varde, DataSource dataSource, boolean feedAdmin,
         ReproRedactor reproRedactor, boolean allowUnredactedRepro
     ) {
         this.varde = varde;
         this.dataSource = dataSource;
         this.feeds = new UiFeeds(dataSource, varde);
-        this.flows = flows;
         this.feedAdmin = feedAdmin;
         this.reproRedactor = reproRedactor;
         this.allowUnredactedRepro = allowUnredactedRepro;
@@ -82,7 +80,7 @@ final class TasksUiHandler implements UiEndpoint {
     public @Nullable UiAnswer get(UiCall call) {
         VardeAdmin admin = admin();
         return switch (call.route()) {
-            case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(flows, tables().feed(), tables().recurring(),
+            case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(tables().feed(), tables().recurring(),
                 feedAdmin, call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
             case "health" -> UiAnswer.ok(UiJson.health(varde.health()));
             case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));

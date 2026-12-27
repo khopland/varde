@@ -10,8 +10,6 @@ import io.github.khopland.varde.feed.VardeFeeds;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUi;
 import io.github.khopland.varde.ui.VardeUiServer;
-import io.github.khopland.varde.workflow.VardeWorkflows;
-import io.github.khopland.varde.workflow.WorkflowAdmin;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
@@ -31,14 +29,13 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Auto-configures the Spring MVC {@link VardeAdminController} (when {@code varde.admin.enabled=true} and Spring MVC
- * is on the classpath), with {@link VardeFeedAdminController} and {@link VardeWorkflowAdminController} when
- * {@code varde-feed} or {@code varde-workflow} is active, the Spring Boot Actuator {@link VardeActuatorEndpoint}
+ * is on the classpath), with {@link VardeFeedAdminController} when
+ * {@code varde-feed} is active, the Spring Boot Actuator {@link VardeActuatorEndpoint}
  * (when Spring Boot Actuator is on the classpath and {@code management.endpoint.varde.enabled} is not {@code false}),
  * and {@link VardeInfoContributor} under {@code /actuator/info}.
  */
 @AutoConfiguration(after = {
     VardeAutoConfiguration.class,
-    VardeWorkflowAutoConfiguration.class,
     VardeFeedAutoConfiguration.class,
     VardeRecurringAutoConfiguration.class,
     VardeUiAutoConfiguration.class
@@ -71,20 +68,6 @@ public class VardeAdminAutoConfiguration {
         @ConditionalOnMissingBean
         public VardeFeedAdminController vardeFeedAdminController(VardeFeeds feeds, VardeAdminProperties properties) {
             return new VardeFeedAdminController(feeds, properties.getQueryTimeout());
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({RestController.class, VardeWorkflows.class})
-    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-    @ConditionalOnBean(VardeWorkflows.class)
-    @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
-    static class MvcWorkflowAdminConfiguration {
-
-        @Bean
-        @ConditionalOnMissingBean
-        public VardeWorkflowAdminController vardeWorkflowAdminController(VardeWorkflows flows, VardeAdminProperties properties) {
-            return new VardeWorkflowAdminController(flows, properties.getQueryTimeout());
         }
     }
 
@@ -169,38 +152,6 @@ public class VardeAdminAutoConfiguration {
                         ? feeds.admin()
                         : feeds.admin().withQueryTimeout(properties.getQueryTimeout());
                     return feedAdmin.statuses();
-                }
-            };
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass({Endpoint.class, VardeWorkflows.class})
-    @ConditionalOnBean(VardeWorkflows.class)
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
-    static class ActuatorWorkflowSectionConfiguration {
-
-        @Bean
-        VardeActuatorEndpoint.ActuatorSection vardeActuatorWorkflowSection(VardeWorkflows flows, VardeAdminProperties properties) {
-            return new VardeActuatorEndpoint.ActuatorSection() {
-                @Override
-                public String key() {
-                    return "workflows";
-                }
-
-                @Override
-                public Object read() {
-                    WorkflowAdmin wfAdmin = properties.getQueryTimeout().isZero()
-                        ? flows.admin()
-                        : flows.admin().withQueryTimeout(properties.getQueryTimeout());
-                    Map<String, Object> summary = new LinkedHashMap<>();
-                    summary.put("registered", wfAdmin.registeredWorkflows());
-                    try {
-                        summary.put("statusCounts", wfAdmin.statusCounts());
-                    } catch (IllegalStateException ignored) {
-                        summary.put("statusCounts", Map.of());
-                    }
-                    return summary;
                 }
             };
         }

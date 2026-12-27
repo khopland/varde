@@ -2,10 +2,8 @@ package io.github.khopland.varde.compiler;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.TypeElement;
@@ -14,9 +12,8 @@ import javax.lang.model.type.TypeMirror;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Aggregated model of topics, workflows, signals, published states, and step result types
- * discovered across compilation rounds. Shared by duplicate-name checks, schema lockfile
- * generation, and opt-in typed client code generation.
+ * Aggregated model of topics, workflows, signals and step result types discovered across
+ * compilation rounds, for the rules that need all of them.
  */
 public final class DiscoveredModel {
 
@@ -33,7 +30,6 @@ public final class DiscoveredModel {
         private final @Nullable TypeMirror inputType;
         private final @Nullable TypeMirror outputType;
         private final Map<String, TypeMirror> signals = new LinkedHashMap<>();
-        private final Set<TypeMirror> publishedStates = new LinkedHashSet<>();
         private final List<TypeMirror> stepResultTypes = new ArrayList<>();
 
         public WorkflowEntry(
@@ -68,20 +64,12 @@ public final class DiscoveredModel {
             return signals;
         }
 
-        public Set<TypeMirror> publishedStates() {
-            return publishedStates;
-        }
-
         public List<TypeMirror> stepResultTypes() {
             return stepResultTypes;
         }
 
         public void addSignal(String name, TypeMirror signalType) {
             signals.putIfAbsent(name, signalType);
-        }
-
-        public void addPublishedState(TypeMirror stateType) {
-            publishedStates.add(stateType);
         }
 
         public void addStepResultType(TypeMirror resultType) {

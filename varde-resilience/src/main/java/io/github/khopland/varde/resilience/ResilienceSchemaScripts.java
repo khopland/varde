@@ -14,6 +14,6 @@ public final class ResilienceSchemaScripts implements SchemaScripts {
 
     @Override
     public List<String> scriptNames() {
-        return List.of("V005__varde_resilience.sql", "V009__varde_resilience_autopilot.sql");
+        return List.of("V005__varde_resilience.sql");
     }
 }

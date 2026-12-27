@@ -1,8 +1,8 @@
-# Compile-time linter, schema lockfile & typed clients (`varde-compiler`)
+# Compile-time linter (`varde-compiler`)
 
 > **Experimental.** `varde-compiler` is a zero-dependency `javac` annotation processor (Java 25+)
-> that catches workflow replay bugs, Spring annotation mistakes, and rolling-deploy payload breaks
-> at compile time—before a single test or pod starts.
+> that catches workflow replay bugs and Spring annotation mistakes at compile time—before a single
+> test or pod starts.
 
 ## Setup
 
@@ -26,11 +26,6 @@ runtime dependencies to your application.
     <compilerArgs>
       <!-- Optional: promote missing @VardeName warnings to errors -->
       <arg>-Avarde.severity.missing_name=ERROR</arg>
-      <!-- Optional: enable rolling-deploy payload schema lockfile checks -->
-      <arg>-Avarde.schema.lockfile=${project.basedir}/varde-schemas.lock.json</arg>
-      <arg>-Avarde.schema.mode=check</arg>
-      <!-- Optional: generate typed TopicSpec & WorkflowSpec clients -->
-      <arg>-Avarde.codegen=true</arg>
     </compilerArgs>
   </configuration>
 </plugin>
@@ -69,33 +64,3 @@ Every rule can be suppressed locally with `@SuppressWarnings("varde:<id>")` (or
 | `varde:duplicate-name` | `ERROR` | Two topics or two workflows in the same module resolving to the same persisted name. |
 | `varde:raw-type-ref` | `ERROR` | Raw `new TypeRef() {}` or unresolved type variable `new TypeRef<T>() {}`. |
 | `varde:non-serializable-payload` | `WARN` | Non-static inner classes or non-record payload/signal/step-result classes with neither a no-arg constructor nor `@JsonCreator`. |
-| `varde:schema-breaking-change` | `ERROR` | Breaking change against `varde-schemas.lock.json` under `-Avarde.schema.mode=check`. |
-
-## Payload schema lockfile (`varde-schemas.lock.json`)
-
-When `-Avarde.schema.lockfile=<path>` is set, `varde-compiler` extracts a canonical JSON snapshot
-of every discovered topic, workflow (input, output, signals, step results), and reachable Java
-`record`, POJO, `sealed` hierarchy, and `enum`—honoring `@JsonProperty`, `@JsonAlias`,
-`@JsonIgnore`, `@Nullable`, and `Optional`.
-
-1. Generate or refresh the lockfile and commit it to git:
-   ```bash
-   mvn compile -Avarde.schema.lockfile=varde-schemas.lock.json -Avarde.schema.mode=update
-   ```
-2. Check compatibility in CI (`-Avarde.schema.mode=check`, the default when a lockfile path is set):
-   - **Breaking (`ERROR`)**: removing or renaming a field without `@JsonAlias`, adding a
-     non-nullable field to an existing type, changing a field's type, removing an enum constant or
-     sealed subtype, or removing/renaming a persisted topic or workflow.
-   - **Safe**: adding a `@Nullable` or `Optional<T>` field, renaming a field while keeping
-     `@JsonAlias("oldName")`, or adding new topics/workflows/signals.
-
-## Opt-in typed clients (`-Avarde.codegen=true`)
-
-When `-Avarde.codegen=true` is enabled (optionally with `-Avarde.codegen.package=<pkg>`):
-
-- Each `TopicSpec<T>` interface gets a `<Spec>Client` wrapping `Varde` (`push`, `push(Connection, ...)`,
-  `coalesce`, `draft`).
-- Each `WorkflowSpec<I, O>` interface gets a `<Spec>Client` (`start`, `run`) and `<Spec>Run`
-  wrapping `RunHandle<O>`, with compile-time-checked `signal<SignalType>(...)` and
-  `query<StateType>()` methods discovered from the workflow's `flow.await(...)` and
-  `flow.publish(...)` calls.

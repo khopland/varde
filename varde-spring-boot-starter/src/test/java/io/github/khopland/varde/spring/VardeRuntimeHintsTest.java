@@ -20,7 +20,6 @@ import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.SchemaScripts;
-import io.github.khopland.varde.workflow.WorkflowAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
@@ -194,9 +193,7 @@ class VardeRuntimeHintsTest {
         records.add("io.github.khopland.varde.feed.web.PublishedEntry");
         // What the dashboard writes without a record of its own around it
         records.addAll(List.of("io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
-            VardeAdmin.DeadLetterGroup.class.getName(), VardeAdmin.PatchPreview.class.getName(),
-            WorkflowAdmin.ForkPreview.class.getName(), WorkflowAdmin.ForkResult.class.getName(),
-            WorkflowAdmin.PatchResult.class.getName()));
+            VardeAdmin.DeadLetterGroup.class.getName()));
         Set<String> all = new TreeSet<>();
         for (String name : records) {
             addWithWhatItHolds(Class.forName(name, false, getClass().getClassLoader()), all);

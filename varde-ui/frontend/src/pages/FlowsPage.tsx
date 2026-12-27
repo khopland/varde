@@ -415,13 +415,7 @@ export function FlowsPage() {
                 setSelectedRunId={setSelectedRunId}
                 setSelectedTaskId={setSelectedTaskId}
                 canMutate={canRunFlowActions}
-                seesPayloads={capabilities?.seesPayloads}
                 onResetToStep={setResetStep}
-                onForked={(newRunId) => {
-                  refreshRun(detail.run.runId);
-                  setSelectedRunId(newRunId);
-                }}
-                onPatched={() => refreshRun(detail.run.runId)}
               />
             </div>
           )}

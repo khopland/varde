@@ -25,8 +25,7 @@ final class CompilerTestHarness {
 
     record CompilationResult(
         boolean success,
-        List<Diagnostic<? extends JavaFileObject>> diagnostics,
-        Path generatedSourcesDir
+        List<Diagnostic<? extends JavaFileObject>> diagnostics
     ) {
         List<String> errors() {
             return diagnostics.stream()
@@ -40,14 +39,6 @@ final class CompilerTestHarness {
                 .filter(d -> d.getKind() == Diagnostic.Kind.WARNING || d.getKind() == Diagnostic.Kind.MANDATORY_WARNING)
                 .map(d -> d.getMessage(Locale.ROOT))
                 .toList();
-        }
-
-        String readGeneratedSource(String relativePath) {
-            try {
-                return Files.readString(generatedSourcesDir.resolve(relativePath), StandardCharsets.UTF_8);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
         }
     }
 
@@ -83,7 +74,7 @@ final class CompilerTestHarness {
                 JavaCompiler.CompilationTask task = compiler.getTask(null, fm, collector, options, null, units);
                 task.setProcessors(List.of(new VardeCompilerProcessor()));
                 boolean ok = Boolean.TRUE.equals(task.call());
-                return new CompilationResult(ok, List.copyOf(collector.getDiagnostics()), genDir);
+                return new CompilationResult(ok, List.copyOf(collector.getDiagnostics()));
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

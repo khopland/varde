@@ -27,7 +27,7 @@ import org.springframework.jdbc.datasource.SmartDataSource;
 
 /**
  * Adapts Varde's completion {@link Connection} as a Spring {@link SmartDataSource} whose connections are never closed,
- * committed, or rolled back by Spring JDBC / jOOQ / JPA callers. Uses a plain delegating wrapper rather than a JDK
+ * committed, or rolled back by Spring JDBC callers. Uses a plain delegating wrapper rather than a JDK
  * dynamic proxy so it needs no GraalVM Native Image proxy hints.
  */
 final class CommitConnectionDataSource extends AbstractDataSource implements SmartDataSource {

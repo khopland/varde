@@ -94,18 +94,6 @@ public final class Diagnostics {
         trees.printMessage(toKind(severity), format(rule, message, fix), path.getLeaf(), path.getCompilationUnit());
     }
 
-    public void reportGlobal(VardeRule rule, String message, @Nullable String fix) {
-        VardeRule.Severity severity = severityOf(rule);
-        if (severity == VardeRule.Severity.OFF) {
-            return;
-        }
-        messager.printMessage(toKind(severity), format(rule, message, fix));
-    }
-
-    public void note(String message) {
-        messager.printMessage(Diagnostic.Kind.NOTE, "[varde-compiler] " + message);
-    }
-
     private static Diagnostic.Kind toKind(VardeRule.Severity severity) {
         return severity == VardeRule.Severity.ERROR ? Diagnostic.Kind.ERROR : Diagnostic.Kind.WARNING;
     }

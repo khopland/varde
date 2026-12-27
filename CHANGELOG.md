@@ -20,10 +20,8 @@ schema; the release's section says what changed and what to do about it.
     it is used, and the connection that listens is opened outside of it.
   - `varde-core`: the stack traces kept with failures leave out Quarkus and the classes that it makes around beans.
   - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
-- `varde-resilience`: `PostgresLoadShedder` sees how busy the pool is also when Varde has a schema other than `varde`, where it
-  always saw an idle one. It knows Agroal too.
 - `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on workflow runs that had an error to
-  show, and on dead-letter groups, patch previews and downloaded repro bundles. The types they are written with were not registered.
+  show, and on dead-letter groups and downloaded repro bundles. The types they are written with were not registered.
 - `varde-workflow`, `varde-kotlin`: plain-method workflows can do what so far only the builder could. `Flow.race` gives the result
   of the first branch to end, `Flow.mapParallel` and `forEachParallel` run a branch for each item with a limit on how many at once,
   and `Flow.joinAll` waits for several forks. `Flow.stepList("lines", Line.class, ...)` and `transactList` need no `TypeRef`, and
@@ -44,30 +42,16 @@ schema; the release's section says what changed and what to do about it.
   It used to wait for that in real time.
 - `varde-junit`: `VardeTester.drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
   without a connection pool.
-- `varde-core`, `varde-ui`, `varde-resilience`: **Ops & Resilience Superpowers (Dead-Letter Grouping, Bulk JSON Patch,
-  Rate-Limited Revive & Immune System)**.
+- `varde-core`, `varde-ui`: **dead letters by cause, and reviving them slowly**.
   - **Dead-letter grouping & signature filtering**: stores a normalized `error_signature` (`<rootCause> @ <class.method>`)
     on dead letters (`V008__varde_dead_letter_signature.sql` with partial index `task_outcome_dead_sig_idx`), adds
     `TopicAdmin.deadLetterGroups(int)` and `VardeAdmin.Selector.Builder.errorSignature(String)`, and adds a clickable
     **Failure Groups** table in the `varde-ui` Tasks page.
-  - **Bulk JSON Patch with codec validation**: adds `JsonPatch` (RFC 6902 `ADD`, `REMOVE`, `REPLACE`, `MOVE`, `COPY` plus
-    `SET_IF_ABSENT`), `VardeAdmin.previewPatch(...)`, and `VardeAdmin.reviveWithPatch(...)` (`ABORT_BATCH` / `SKIP_INVALID`)
-    validating every patched payload against the topic's local `PayloadCodec`, plus a **Bulk JSON Patch & Revive** dialog
-    in `varde-ui`.
   - **Rate-limited bulk revive**: adds `VardeAdmin.ReviveOptions` (`atRate(rate, burst)`, `withStartAt(...)`),
     `VardeAdmin.ReviveResult`, and `TaskAdmin.revive(ReviveOptions)`, staggering revived copies into the future via
     `run_at` (preserving `SINGULAR` lane order with `lane_slot = -copy_id`) with multi-page chaining and a revive-rate
     selector in `varde-ui`.
-  - **Autonomous Immune System (`varde-resilience`, `V009__varde_resilience_autopilot.sql`)**:
-    - `PostgresLoadShedder`: polls Postgres dead tuples, active connections, WAL replay lag (with automatic fallback when
-      `pg_monitor` is absent), and HikariCP pool utilization with hysteresis, automatically throttling `FIFO` topics while
-      leaving `SINGULAR` lanes unprotected/zero-overhead.
-    - `CoordinatedBackoff`: broadcasts downstream `429 Retry-After` signals across cluster nodes via `varde.claim_backoff`
-      (1 s background sync, zero per-claim SQL, jittered resume, optional uncounted retry).
-    - `CanaryAutoRevive`: cluster-leased (`varde.canary_revive`) single-task canary probe on circuit close or periodic
-      schedule; enters exponential cooldown on failure and ramps remaining dead letters via rate-limited revive on success.
-    See [operations](docs/operations.md#dead-letter-grouping-bulk-json-patch--rate-limited-revive) and
-    [tasks](docs/tasks.md#immune-system-load-shedding-coordinated-backoff--canary-auto-revive).
+    See [operations](docs/operations.md#dead-letters-by-cause-and-reviving-them-slowly).
 - `varde-core`, `varde-workflow`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
   the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
   When a debugger started the JVM, the default lease is now an hour and handlers have a day. If you stop the program at a
@@ -88,11 +72,10 @@ schema; the release's section says what changed and what to do about it.
     `TopicRef.keyOnly(...)`) on `Varde`, `Task`, `TaskDraft`, and `Varde.Builder`. Payload types are inferred from
     method parameters and automatically registered for GraalVM Native Image AOT binding, with fail-fast validation on
     missing names or local payload-type mismatches.
-  - **Spring / jOOQ / JPA `onCommit` adapters**: `VardeCommitHooks.jdbcClient(...)` / `jdbcTemplate(...)`,
-    `VardeJooqCommitHooks.using(...)` / `dsl(...)`, auto-configured `VardeCommitTransaction.bind(...)` (binding Varde's
-    completion connection to `TransactionSynchronizationManager` for existing Spring JDBC / Spring Data JDBC beans), and
-    optional `VardeJpaCommitHooks.entityManager(...)` — all running strictly inside Varde's completion transaction
-    without holding a connection while handlers run.
+  - **Spring JDBC in `onCommit` hooks**: `VardeCommitHooks.jdbcClient(...)` / `jdbcTemplate(...)`, and the auto-configured
+    `VardeCommitTransaction.bind(...)`, which binds Varde's completion connection to `TransactionSynchronizationManager` for
+    existing Spring JDBC / Spring Data JDBC beans. They run inside Varde's completion transaction, without holding a
+    connection while handlers run.
   - **DevTools & Actuator polish**: logs the clickable live `varde-ui` URL on `ApplicationReadyEvent` (embedded MVC and
     standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/feed/workflow/schedule
     sections, per-topic `info` + HTTP 404 on unknown topics, adds a zero-DB-query `VardeInfoContributor` for
@@ -120,23 +103,19 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** the experimental record `StartOptions` has a new last component `headers`. The constructor without it stays.
 - `varde-workflow`: a new schema script, `V007__varde_workflow_headers.sql`, adds a column to `varde.workflow_run`. Nodes on 0.3.0
   keep working with it, but runs that they start have no headers.
-- `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **Time-Travel Production Replay
-  & Workflow Forking**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
+- `varde-core`, `varde-junit`, `varde-workflow`, `varde-ui`, `varde-spring-boot-starter`: **replay a production failure in a
+  test**. Export redacted, human-diffable `.varde-repro.json` bundles with `VardeAdmin.exportRepro`,
   `WorkflowAdmin.exportRepro`, and the dashboard's **Export repro** buttons (configurable via `ReproRedactor`,
-  `ReproOptions`, and `varde.ui.allow-unredacted-repro`). Replay production failures locally in JUnit with frozen clocks
+  `ReproOptions`, and `varde.ui.allow-unredacted-repro`). Replay them locally in JUnit with frozen clocks
   and zero external calls via `VardeRepro.replay(...)` (plus `VardeTestClock.setTo` / `VardeTester.setClock`) and
   `WorkflowRepro.of(...).replay(bundle)` (supporting `fromFailure()`, `fromStep(...)`, `overrideStep(...)`, and
-  `stopAfter(...)`). Recover production workflows with `WorkflowAdmin.previewFork`, `forkFromStep`, `previewPatch`, and
-  `patchAndResume` (plus `WorkflowAdmin.by(...)`, revision fencing, codec validation, compensation guards,
-  `AdminAction.Kind.FORK_WORKFLOW`/`PATCH_WORKFLOW` audit rows, and **Edit & fork** in the dashboard). See
-  [testing](docs/testing.md#production-repro-replay) and [workflows](docs/workflows.md#time-travel-forking--patching).
+  `stopAfter(...)`). See [testing](docs/testing.md#production-repro-replay).
 - `varde-compiler` (experimental): zero-dependency `javac` annotation processor catching workflow and task bugs at compile 
   time—non-determinism (`Instant.now()`, `UUID.randomUUID()`, `Random`, `Thread.sleep`, unordered `HashMap`/`HashSet`/`Map.of`/
   `Set.of` iteration driving `Flow`), `Flow` inside step lambdas or escaping threads/`fork`, untyped generic `flow.step` returns
   without `TypeRef`, misplaced `compensate`, `continueAsNew` checks, `@VardeWorkflow`/`@VardeTask`/`@VardeScheduled` signature & 
-  `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, missing/duplicate `@VardeName`,
-  build-time rolling-deploy payload schema lockfile (`varde-schemas.lock.json`), and opt-in typed push/workflow client 
-  generation (`-Avarde.codegen=true`). See [compiler](docs/compiler.md).
+  `@Transactional` checks, `Workflow.Builder` chain validation, raw/type-variable `TypeRef`, and missing/duplicate `@VardeName`.
+  See [compiler](docs/compiler.md).
 - `varde-core`, `varde-workflow`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
   with stable codes `VRD-E101`..`VRD-E605` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
   documentation anchors) across startup failures (`VardeSetupException`, `VardeSetupFailureAnalyzer` with optional ANSI color),

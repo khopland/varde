@@ -205,25 +205,12 @@ still read. `checkDecode(selector)` decodes their payloads with the codec of thi
 `POST /varde/admin/topics/{topic}/dead-letters/decode-check` does the same, and so does **Check payloads** in the dashboard's
 bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, with HTTP 409.
 
-### Dead-letter grouping, bulk JSON patch & rate-limited revive
+### Dead letters by cause, and reviving them slowly
 
 Every dead letter records a normalized `error_signature` (`<rootCauseClass> @ <class.method>`, without line numbers so
 rolling deploys keep one outage in one bucket). Group dead letters on a topic with
 `admin.topic(OrdersHandler.class).deadLetterGroups(100)` and scope any `Selector` to one bucket with
 `.errorSignature(sig)`.
-
-To repair a schema mismatch across many dead letters at once, preview an RFC 6902 `JsonPatch` (plus `setIfAbsent`)
-against this node's handler codec before reviving:
-
-```java
-JsonPatch patch = JsonPatch.of(JsonPatch.setIfAbsent("/currency", "\"USD\""));
-Selector sel = Selector.builder(OrdersHandler.class).errorSignature(sig).limit(200).build();
-VardeAdmin.PatchPreview preview = admin.previewPatch(sel, patch);
-if (preview.invalid() == 0) {
-    admin.reviveWithPatch(sel, patch, VardeAdmin.PatchFailureMode.ABORT_BATCH,
-        VardeAdmin.ReviveOptions.atRate(50.0));
-}
-```
 
 To avoid flooding downstream services during incident recovery, pass `ReviveOptions.atRate(50.0)` (or `atRate(50.0, 10)`)
 to `admin.tasks(sel).revive(options)`. Revived copies are staggered into the future via `run_at` (with `SINGULAR` lane

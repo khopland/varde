@@ -225,18 +225,20 @@ identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdm
 If a commit hook throws, or a follow-up can't be inserted, nothing of the transaction is kept and the attempt has failed,
 just as if the handler had thrown: the topic's `retryPolicy` decides whether and when it runs again.
 
-**Spring JDBC, jOOQ, and JPA commit hooks.** With `varde-spring-boot-starter`, you don't need raw JDBC inside
-`onCommit` — and no database connection is held while the handler itself runs:
+**Other libraries in commit hooks.** The connection that `onCommit` gets is an ordinary one, so a library that takes one
+works, such as jOOQ. Leave committing, rolling back and closing it to Varde:
 
-- `VardeCommitHooks.jdbcClient(jdbc -> ...)` and `VardeCommitHooks.jdbcTemplate(jdbc -> ...)` adapt Varde's completion
-  connection directly.
-- `VardeJooqCommitHooks.using(dsl, ctx -> ...)` and `VardeJooqCommitHooks.dsl(ctx -> ...)` run jOOQ on the same
-  completion connection (when `org.jooq:jooq` is on the classpath).
-- Inject the auto-configured `VardeCommitTransaction` bean and pass `commitTx.bind(() -> orderRepository.markPaid(...))`
-  so existing Spring JDBC / Spring Data JDBC beans join Varde's completion transaction without acquiring a second pool
-  connection.
-- `VardeJpaCommitHooks.entityManager(emf, em -> ...)` opens a short-lived flush-only Hibernate `EntityManager` on
-  Varde's completion connection (prefer `jdbcClient` or jOOQ on hot paths).
+```java
+task.onCommit(conn -> DSL.using(conn, SQLDialect.POSTGRES).update(ORDERS).set(ORDERS.PAID, true).execute());
+```
+
+Hibernate and JPA write only in a transaction that they manage themselves, so use SQL in the hook instead.
+
+For Spring JDBC, `varde-spring-boot-starter` has:
+
+- `VardeCommitHooks.jdbcClient(jdbc -> ...)` and `VardeCommitHooks.jdbcTemplate(jdbc -> ...)`, which use that connection.
+- The bean `VardeCommitTransaction`. With `commitTx.bind(() -> orderRepository.markPaid(...))`, existing Spring JDBC and Spring
+  Data JDBC beans write in Varde's transaction without a second connection from the pool.
 
 ## Batches
 
@@ -713,26 +715,6 @@ usage and waiters.
 
 Each of them applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
-
-#### Immune system: load shedding, coordinated backoff & canary auto-revive
-
-Three additional extensions in `varde-resilience` provide closed-loop autonomous protection:
-
-- **`PostgresLoadShedder`**: polls Postgres dead tuples on `varde.run_queue`, connection utilization, WAL replay lag
-  (falling back gracefully without `pg_monitor`), and pressure on a HikariCP or Agroal pool with hysteresis. Under `ELEVATED` or
-  `CRITICAL` pressure it throttles or defers `FIFO` topics while leaving `SINGULAR` (and `.protect(...)`) topics
-  untouched with zero claim-gate overhead.
-- **`CoordinatedBackoff`**: extracts downstream `429` / `Retry-After` durations from handler failures, optionally
-  rewrites them as uncounted retries, and publishes the pause window to `varde.claim_backoff` so all nodes in the cluster
-  pause claiming together and resume with jitter (zero SQL on the claim hot path).
-- **`CanaryAutoRevive`**: hooks `CircuitBreaker` (`HALF_OPEN -> CLOSED`) or a periodic interval, claims a cluster lease
-  in `varde.canary_revive`, and revives **1 dead letter** first as a probe. Only if that canary succeeds does it
-  ramp-revive the remaining dead letters in bounded rate-limited waves, aborting immediately if a circuit breaker,
-  `PostgresLoadShedder`, or `CoordinatedBackoff` trips.
-
-Recommended registration order when combining them:
-`PostgresLoadShedder` → `CoordinatedBackoff` → `CircuitBreaker` → `RateLimit` → `AdaptiveConcurrency` →
-`PrioritizingTaskLimiter` → `CanaryAutoRevive`.
 
 To write your own, implement `TopicExtension` (claim gates, interceptors, observers and batch contexts) and test it with
 `ExtensionHarness` from `varde-junit`. See [extensions](extensions.md).

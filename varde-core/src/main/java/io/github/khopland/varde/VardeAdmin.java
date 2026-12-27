@@ -164,62 +164,6 @@ public interface VardeAdmin {
         }
     }
 
-    /**
-     * Previews applying {@code patch} to the dead letters that {@code selector} picks and validates each patched
-     * payload against this node's handler codec without modifying any tasks.
-     *
-     * @throws IllegalStateException if this node does not run the topic's handler or Jackson is not on the classpath
-     */
-    default PatchPreview previewPatch(Selector selector, JsonPatch patch) {
-        throw new UnsupportedOperationException("previewPatch is not supported by this VardeAdmin implementation");
-    }
-
-    /**
-     * Applies {@code patch} to the dead letters that {@code selector} picks, validates each patched payload against
-     * this node's handler codec, and revives valid tasks using {@code options}.
-     *
-     * @throws IllegalStateException if this node does not run the topic's handler or Jackson is not on the classpath
-     */
-    default ReviveResult reviveWithPatch(
-        Selector selector, JsonPatch patch, PatchFailureMode mode, ReviveOptions options
-    ) {
-        throw new UnsupportedOperationException("reviveWithPatch is not supported by this VardeAdmin implementation");
-    }
-
-    /** How {@link #reviveWithPatch} handles dead letters whose payload cannot be patched or decoded. */
-    enum PatchFailureMode {
-        /** Abort the whole batch and revive nothing if any task fails patching or codec validation. */
-        ABORT_BATCH,
-        /** Revive every task that patches and decodes cleanly; leave invalid tasks as dead letters. */
-        SKIP_INVALID
-    }
-
-    /** One dead letter inspected by {@link #previewPatch}. */
-    record PatchSample(
-        long taskId,
-        String contentType,
-        @Nullable String beforeJson,
-        @Nullable String afterJson,
-        @Nullable String error
-    ) {
-        public boolean valid() {
-            return error == null;
-        }
-    }
-
-    /** Summary of {@link #previewPatch}. */
-    record PatchPreview(
-        int inspected,
-        int valid,
-        int invalid,
-        int skippedNonJson,
-        List<PatchSample> samples
-    ) {
-        public PatchPreview {
-            samples = List.copyOf(samples);
-        }
-    }
-
     /** Dead letters of a topic grouped by normalized error signature ({@link TopicAdmin#deadLetterGroups(int)}). */
     record DeadLetterGroup(
         String signature,
@@ -232,7 +176,7 @@ public interface VardeAdmin {
     ) {}
 
     /**
-     * Pacing options for {@link TaskAdmin#revive(ReviveOptions)} and {@link #reviveWithPatch}.
+     * Pacing options for {@link TaskAdmin#revive(ReviveOptions)}.
      *
      * @param ratePerSecond tasks revived per second, or {@code null} to revive immediately
      * @param burst         tasks released per tick when {@code ratePerSecond} is set ({@code >= 1})
@@ -272,16 +216,14 @@ public interface VardeAdmin {
     }
 
     /**
-     * Result of {@link TaskAdmin#revive(ReviveOptions)} or {@link #reviveWithPatch}.
+     * Result of {@link TaskAdmin#revive(ReviveOptions)}.
      *
-     * @param revived        how many dead letters were revived
-     * @param nextRunAt      suggested {@link ReviveOptions#startAt()} for the next page so chunks form one continuous ramp
-     * @param skippedTaskIds dead-letter task ids that were skipped (for example invalid payloads in {@link PatchFailureMode#SKIP_INVALID})
+     * @param revived   how many dead letters were revived
+     * @param nextRunAt suggested {@link ReviveOptions#startAt()} for the next page so chunks form one continuous ramp
      */
-    record ReviveResult(int revived, Instant nextRunAt, List<Long> skippedTaskIds) {
+    record ReviveResult(int revived, Instant nextRunAt) {
         public ReviveResult {
             Objects.requireNonNull(nextRunAt, "nextRunAt");
-            skippedTaskIds = List.copyOf(skippedTaskIds);
         }
     }
 

@@ -12,7 +12,7 @@
 
   <artifactId>varde-compiler</artifactId>
   <name>Varde Compiler</name>
-  <description>Experimental. Compile-time linter, payload schema lockfile checker, and opt-in typed client generator for Varde workflows and tasks.</description>
+  <description>Experimental. Compile-time linter for Varde workflows and tasks.</description>
 
   <properties>
     <japicmp.skip>true</japicmp.skip>
@@ -40,11 +40,6 @@
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-spring-boot-starter</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>tools.jackson.core</groupId>
-      <artifactId>jackson-databind</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

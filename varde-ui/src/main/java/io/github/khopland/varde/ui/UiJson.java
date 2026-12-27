@@ -243,12 +243,4 @@ final class UiJson {
     static String write(Object value) {
         return MAPPER.writeValueAsString(value);
     }
-
-    static JsonNode readTree(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (JacksonException e) {
-            throw new IllegalArgumentException("Invalid JSON: " + e.getMessage(), e);
-        }
-    }
 }

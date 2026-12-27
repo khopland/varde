@@ -1,17 +1,26 @@
 package io.github.khopland.varde.spring;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.RecordComponent;
 import java.lang.reflect.Type;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.ServiceLoader;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnostic;
+import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.SchemaScripts;
+import io.github.khopland.varde.workflow.WorkflowAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
@@ -20,6 +29,8 @@ import org.springframework.aot.hint.TypeReference;
 import org.springframework.aot.hint.predicate.RuntimeHintsPredicates;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -119,30 +130,30 @@ class VardeRuntimeHintsTest {
         }
     }
 
+    /** A renamed class would leave a dead hint and a broken native image. */
     @Test
-    void registersWorkflowAdminDtoReflectionHintsForClassesThatExist() throws ClassNotFoundException {
-        RuntimeHints hints = registerHints();
+    void namesOnlyClassesThatExist() {
+        List<String> names = registerHints().reflection().typeHints().map(hint -> hint.getType().getName())
+            .filter(name -> !name.startsWith("io.agroal.")).toList(); // Quarkus's pool, which isn't on the class path here
 
-        for (String name : VardeRuntimeHints.FLOW_DTO_TYPES) {
-            // Each name is real: a renamed class would leave a dead hint and a broken native image
-            Class.forName(name, false, getClass().getClassLoader());
-            assertThat(RuntimeHintsPredicates.reflection()
-                .onType(TypeReference.of(name))
-                .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
-                .as("reflection hint for %s", name)
-                .accepts(hints);
-        }
-        assertThat(VardeRuntimeHints.FLOW_DTO_TYPES).contains(
-            io.github.khopland.varde.workflow.WorkflowAdmin.RunInfo.class.getName(),
-            io.github.khopland.varde.workflow.WorkflowError.class.getName(),
-            io.github.khopland.varde.workflow.RunStatus.class.getName(),
-            VardeWorkflowAdminController.RunsPage.class.getName(),
-            VardeWorkflowAdminController.ResetRequest.class.getName());
+        assertThat(names).hasSizeGreaterThan(100).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
+    }
+
+    /** Quarkus turns off what GraalVM does for a {@link ServiceLoader}. */
+    @Test
+    void registersTheSchemaScriptsOfEveryModule() {
+        RuntimeHints hints = registerHints();
+        List<String> providers = ServiceLoader.load(SchemaScripts.class).stream().map(found -> found.type().getName()).toList();
+
+        assertThat(RuntimeHintsPredicates.resource().forResource("META-INF/services/" + SchemaScripts.class.getName())).accepts(hints);
+        assertThat(providers).hasSize(5).allMatch(name -> RuntimeHintsPredicates.reflection().onType(TypeReference.of(name))
+            .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS).test(hints));
     }
 
     /**
      * Every JSON record of the admin controllers and the dashboard server, found by reflection so new ones count, and
-     * the records of the core that the dashboard server writes as they are. Those of served feeds are listed.
+     * the records of the core that the dashboard server writes as they are, together with the records that they hold.
+     * Those of served feeds are listed.
      */
     @Test
     void registersEveryJsonRecordOfTheAdminControllersTheDashboardAndServedFeeds() throws ClassNotFoundException {
@@ -181,22 +192,80 @@ class VardeRuntimeHintsTest {
             "io.github.khopland.varde.ui.FlowsUiHandler$RunDto");
         records.add("io.github.khopland.varde.feed.web.SequenceJsonFormat$Document");
         records.add("io.github.khopland.varde.feed.web.PublishedEntry");
+        // What the dashboard writes without a record of its own around it
+        records.addAll(List.of("io.github.khopland.varde.ui.TasksUiHandler$ReproExportDto",
+            VardeAdmin.DeadLetterGroup.class.getName(), VardeAdmin.PatchPreview.class.getName(),
+            WorkflowAdmin.ForkPreview.class.getName(), WorkflowAdmin.ForkResult.class.getName(),
+            WorkflowAdmin.PatchResult.class.getName()));
+        Set<String> all = new TreeSet<>();
         for (String name : records) {
-            Class.forName(name, false, getClass().getClassLoader());
-            assertThat(RuntimeHintsPredicates.reflection()
-                .onType(TypeReference.of(name))
-                .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
-                .as("reflection hint for %s", name)
-                .accepts(hints);
+            addWithWhatItHolds(Class.forName(name, false, getClass().getClassLoader()), all);
         }
-        for (String name : VardeRuntimeHints.UI_DTO_TYPES) {
-            Class.forName(name, false, getClass().getClassLoader());
+        assertThat(all).contains(Diagnostic.class.getName(), Diagnostic.Location.class.getName());
+        assertThat(all).as("types without a reflection hint").allMatch(name -> RuntimeHintsPredicates.reflection()
+            .onType(TypeReference.of(name))
+            .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS)
+            .test(hints));
+    }
+
+    private static void addWithWhatItHolds(Type type, Set<String> found) {
+        switch (type) {
+            case ParameterizedType generic -> {
+                for (Type argument : generic.getActualTypeArguments()) {
+                    addWithWhatItHolds(argument, found);
+                }
+            }
+            case Class<?> known when known.isRecord() && known.getName().startsWith("io.github.khopland.varde.") -> {
+                if (found.add(known.getName())) {
+                    for (RecordComponent component : known.getRecordComponents()) {
+                        addWithWhatItHolds(component.getGenericType(), found);
+                    }
+                }
+            }
+            default -> {}
         }
     }
 
-    private RuntimeHints registerHints() {
+    /** The hints of the starter, and the metadata in the jars of the other modules in the same form. */
+    static RuntimeHints registerHints() {
         RuntimeHints hints = new RuntimeHints();
-        new VardeRuntimeHints().registerHints(hints, getClass().getClassLoader());
+        ClassLoader loader = VardeRuntimeHintsTest.class.getClassLoader();
+        new VardeRuntimeHints().registerHints(hints, loader);
+        try {
+            Resource[] files = new PathMatchingResourcePatternResolver(loader)
+                .getResources("classpath*:META-INF/native-image/io.github.khopland.varde/*/reachability-metadata.json");
+            assertThat(files).as("modules with metadata").hasSize(7);
+            for (Resource file : files) {
+                add(JsonMapper.shared().readTree(file.getContentAsByteArray()), hints);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
         return hints;
+    }
+
+    private static void add(JsonNode metadata, RuntimeHints hints) {
+        for (JsonNode resource : metadata.path("resources")) {
+            hints.resources().registerPattern(resource.required("glob").asString());
+        }
+        for (JsonNode entry : metadata.path("reflection")) {
+            JsonNode type = entry.required("type");
+            if (type.isObject()) {
+                hints.proxies().registerJdkProxy(type.required("proxy").valueStream()
+                    .map(name -> TypeReference.of(name.asString())).toArray(TypeReference[]::new));
+                continue;
+            }
+            List<MemberCategory> members = new ArrayList<>();
+            if (entry.path("allPublicMethods").asBoolean()) {
+                members.add(MemberCategory.INVOKE_PUBLIC_METHODS);
+            }
+            if (entry.path("allDeclaredFields").asBoolean()) {
+                members.add(MemberCategory.ACCESS_DECLARED_FIELDS);
+            }
+            if (entry.path("allDeclaredConstructors").asBoolean() || entry.at("/methods/0/name").asString().equals("<init>")) {
+                members.add(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS);
+            }
+            hints.reflection().registerType(TypeReference.of(type.asString()), members.toArray(MemberCategory[]::new));
+        }
     }
 }

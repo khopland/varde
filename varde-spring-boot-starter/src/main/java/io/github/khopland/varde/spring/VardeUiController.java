@@ -10,10 +10,12 @@ import io.github.khopland.varde.ui.UiUser;
 import io.github.khopland.varde.ui.VardeUi;
 
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.aot.hint.annotation.Reflective;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
  * Spring MVC controller hosting {@link VardeUi} inside the application's own servlet container at
@@ -21,10 +23,9 @@ import org.springframework.web.bind.annotation.RequestMethod;
  * filters (Spring Security, OIDC, session cookies, JWT filters, and so on) protect it automatically.
  *
  * <p>Intentionally not annotated with {@code @Controller} so component scanning never registers it when
- * {@link VardeUiAutoConfiguration} is disabled; Spring MVC's {@code RequestMappingHandlerMapping} detects the
- * class-level {@code @RequestMapping} when it is registered as a bean.
+ * {@link VardeUiAutoConfiguration} is disabled. Spring MVC doesn't find it by itself then, so the auto-configuration
+ * registers it with {@link #registerWith}.
  */
-@RequestMapping({"${varde.ui.path:/varde}", "${varde.ui.path:/varde}/**"})
 public class VardeUiController {
 
     private final VardeUi ui;
@@ -35,7 +36,18 @@ public class VardeUiController {
         this.userResolver = Objects.requireNonNull(userResolver, "userResolver");
     }
 
-    @RequestMapping(method = {RequestMethod.GET, RequestMethod.POST})
+    /** Sends the requests at the dashboard's path here. */
+    void registerWith(RequestMappingHandlerMapping mapping) {
+        RequestMappingInfo requests = RequestMappingInfo.paths(ui.basePath(), ui.basePath() + "/**")
+            .methods(RequestMethod.GET, RequestMethod.POST).options(mapping.getBuilderConfiguration()).build();
+        try {
+            mapping.registerMapping(requests, this, VardeUiController.class.getMethod("handle", HttpServletRequest.class));
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Reflective // Spring MVC calls it, also in a native image
     public ResponseEntity<byte[]> handle(HttpServletRequest request) throws IOException {
         String method = request.getMethod();
         String path = relativePath(request);

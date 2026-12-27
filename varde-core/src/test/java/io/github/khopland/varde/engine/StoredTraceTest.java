@@ -15,6 +15,19 @@ class StoredTraceTest {
     };
 
     @Test
+    void leavesOutQuarkusAndTheClassesItMakes() {
+        Exception e = thrown(new IllegalStateException("no stock"), Stream.of(
+            frame("io.agroal.pool.ConnectionPool", "getConnection", 1),
+            frame("io.quarkus.agroal.runtime.Pools", "get", 2),
+            frame("com.shop.Stock_Subclass", "take", 3),
+            frame("com.shop.Stock_ClientProxy", "take", 4),
+            frame("com.shop.Handler_handle_Invoker_1a2b", "invoke", 5),
+            HANDLER));
+        assertThat(StoredTrace.origin(e)).isEqualTo(frame("com.shop.Handler", "handle", 40));
+        assertThat(StoredTrace.of(e)).endsWith("\t... 3 more\n\tat com.shop.Handler.handle(Handler.java:40)\n\t... 2 more");
+    }
+
+    @Test
     void showsWhereItWasThrownAndTheApplicationsOwnLines() {
         Exception e = thrown(new IllegalStateException("no stock"), Stream.of(
             frame("java.util.Objects", "requireNonNull", 1),

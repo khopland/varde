@@ -494,8 +494,7 @@ class VardeProductionConfigAndObservabilityTest {
 
     @Test
     void runtimeHintsRegisterSqlUiAndHikariReflection() {
-        RuntimeHints hints = new RuntimeHints();
-        new VardeRuntimeHints().registerHints(hints, getClass().getClassLoader());
+        RuntimeHints hints = VardeRuntimeHintsTest.registerHints();
 
         assertThat(RuntimeHintsPredicates.resource()
             .forResource("io/github/khopland/varde/db/V001__varde_schema.sql")).accepts(hints);

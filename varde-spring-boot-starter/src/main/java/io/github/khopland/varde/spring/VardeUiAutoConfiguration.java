@@ -18,6 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionOutcome;
@@ -42,7 +44,7 @@ import org.springframework.core.io.ResourceLoader;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.StringUtils;
-import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
  * Auto-configures the Varde dashboard when {@code varde-ui} is on the classpath and either {@code varde.ui.enabled=true}
@@ -145,14 +147,14 @@ public class VardeUiAutoConfiguration {
         @ConditionalOnNotWebApplication
         static class NotWebApplication {}
 
-        @ConditionalOnMissingClass("org.springframework.web.bind.annotation.RequestMapping")
+        @ConditionalOnMissingClass("org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping")
         static class NoSpringMvc {}
     }
 
     /** Embedded Spring MVC dashboard mounted inside the application's own servlet container. */
     @Configuration(proxyBeanMethods = false)
     @Conditional(UiEnabledCondition.class)
-    @ConditionalOnClass({RequestMapping.class, HttpServletRequest.class})
+    @ConditionalOnClass({RequestMappingHandlerMapping.class, HttpServletRequest.class})
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     @ConditionalOnProperty(prefix = "varde.ui", name = "standalone", havingValue = "false", matchIfMissing = true)
     static class EmbeddedMvcConfiguration {
@@ -191,6 +193,15 @@ public class VardeUiAutoConfiguration {
             VardeUiUserResolver resolver = resolveUserResolver(
                 ui, userResolverProvider.getIfAvailable(), properties, resourceLoader.getClassLoader());
             return new VardeUiController(ui, resolver);
+        }
+
+        /** By name, since the Actuator may have another mapping of this type. */
+        @Bean
+        SmartInitializingSingleton vardeUiMapping(
+            VardeUiController controller,
+            @Qualifier("requestMappingHandlerMapping") ObjectProvider<RequestMappingHandlerMapping> mapping
+        ) {
+            return () -> mapping.ifAvailable(controller::registerWith);
         }
 
         @Bean

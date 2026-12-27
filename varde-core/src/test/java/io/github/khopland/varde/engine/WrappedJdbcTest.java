@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.security.NamePrincipal;
+import io.agroal.api.security.SimplePassword;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -134,6 +138,33 @@ class WrappedJdbcTest {
                 assertThat(PoolInfo.unpooled(either)).isFalse();
             }
         }
+    }
+
+    @Test
+    void knowsAgroalToo() throws SQLException {
+        try (AgroalDataSource pool = agroal(new SimplePassword("secret"), true); AgroalDataSource quiet = agroal(new Object(), false)) {
+            Properties all = new Properties();
+            all.setProperty("user", "me");
+            all.setProperty("password", "secret");
+            all.setProperty("sslmode", "require");
+            for (DataSource either : List.of(pool, SchemaJdbc.wrap(pool, OTHER))) {
+                assertThat(PoolInfo.maximumSize(either)).hasValue(7);
+                assertThat(PoolInfo.direct(either)).hasValue(new PoolInfo.Direct("jdbc:postgresql://db/app", all));
+                assertThat(PoolInfo.usage(either))
+                    .hasValue("The pool has at most 7 connections, of which 0 are in use now while 0 callers wait");
+                assertThat(ExtensionJdbc.poolUse(either)).hasValue(new ExtensionJdbc.PoolUse(7, 0, 0));
+            }
+            assertThat(ExtensionJdbc.poolUse(quiet)).as("without metrics").isEmpty();
+            assertThat(PoolInfo.usage(quiet)).as("without metrics").hasValue("The pool has at most 7 connections");
+            assertThat(PoolInfo.direct(quiet)).as("with a password that only Agroal can make").isEmpty();
+        }
+    }
+
+    private static AgroalDataSource agroal(Object credential, boolean metrics) throws SQLException {
+        return AgroalDataSource.from(new AgroalDataSourceConfigurationSupplier().metricsEnabled(metrics)
+            .connectionPoolConfiguration(pool -> pool.maxSize(7).connectionFactoryConfiguration(factory -> factory
+                .jdbcUrl("jdbc:postgresql://db/app").principal(new NamePrincipal("me")).credential(credential)
+                .jdbcProperty("sslmode", "require"))));
     }
 
     @Test

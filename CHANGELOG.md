@@ -7,6 +7,18 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Varde without Spring** got easier, such as in Quarkus. See [other frameworks](docs/configuration.md#other-frameworks), which has a
+  `TransactionBinding` for JTA.
+  - Every module: the jars bring the GraalVM metadata for what Varde itself needs in a native image. So far, only the Spring starter
+    registered it.
+  - `varde-core`: Varde knows the connection pool Agroal as it knows HikariCP. Its size limits `maxDbInFlight`, diagnosis tells how
+    it is used, and the connection that listens is opened outside of it.
+  - `varde-core`: the stack traces kept with failures leave out Quarkus and the classes that it makes around beans.
+  - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
+- `varde-resilience`: `PostgresLoadShedder` sees how busy the pool is also when Varde has a schema other than `varde`, where it
+  always saw an idle one. It knows Agroal too.
+- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on workflow runs that had an error to
+  show, and on dead-letter groups, patch previews and downloaded repro bundles. The types they are written with were not registered.
 - `varde-workflow`, `varde-kotlin`: plain-method workflows can do what so far only the builder could. `Flow.race` gives the result
   of the first branch to end, `Flow.mapParallel` and `forEachParallel` run a branch for each item with a limit on how many at once,
   and `Flow.joinAll` waits for several forks. `Flow.stepList("lines", Line.class, ...)` and `transactList` need no `TypeRef`, and

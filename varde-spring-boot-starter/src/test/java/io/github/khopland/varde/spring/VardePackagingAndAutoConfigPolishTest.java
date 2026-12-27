@@ -223,8 +223,7 @@ class VardePackagingAndAutoConfigPolishTest {
 
     @Test
     void runtimeHintsRegisterActuatorAndAdminDtos() {
-        RuntimeHints hints = new RuntimeHints();
-        new VardeRuntimeHints().registerHints(hints, getClass().getClassLoader());
+        RuntimeHints hints = VardeRuntimeHintsTest.registerHints();
 
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeHealth.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(Retention.class)).accepts(hints);

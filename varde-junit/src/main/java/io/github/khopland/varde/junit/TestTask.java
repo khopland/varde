@@ -83,6 +83,7 @@ public final class TestTask<T> implements Task<T> {
     private final Map<String, Optional<Object>> onceResults;
     private volatile boolean cancelRequested;
     private volatile boolean shuttingDown;
+    private volatile boolean committing;
     private volatile @Nullable String savedCursor;
     private volatile @Nullable String outcomeStep;
 
@@ -308,8 +309,13 @@ public final class TestTask<T> implements Task<T> {
     /** Runs the registered hooks on this connection, in order, as completion would. */
     public void runCommitHooks(Connection connection) throws SQLException {
         Objects.requireNonNull(connection, "connection");
-        for (CommitHook hook : commitHooks) {
-            hook.onCommit(connection);
+        committing = true;
+        try {
+            for (CommitHook hook : commitHooks) {
+                hook.onCommit(connection);
+            }
+        } finally {
+            committing = false;
         }
     }
 
@@ -492,6 +498,9 @@ public final class TestTask<T> implements Task<T> {
 
     @Override
     public void onCommit(CommitHook hook) {
+        if (committing) {
+            throw new IllegalStateException("task.onCommit can't be called while a commit hook runs");
+        }
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
     }
 

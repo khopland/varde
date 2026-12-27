@@ -10,7 +10,7 @@ LEFT JOIN (
            count(*) FILTER (WHERE x.stage = 2) AS scheduled,
            count(*) FILTER (WHERE x.stage = 3) AS suspended,
            count(*) FILTER (WHERE x.failures > 0) AS failing,
-           min(x.created_at) FILTER (WHERE x.stage = 0 AND x.node_id IS NULL) AS oldest_ready_at,
+           min(x.run_at) FILTER (WHERE x.stage = 0 AND x.node_id IS NULL) AS oldest_ready_at,
            min(x.first_failed_at) FILTER (WHERE x.failures > 0) AS oldest_failing_at
     FROM varde.run_queue x
     GROUP BY x.topic_id

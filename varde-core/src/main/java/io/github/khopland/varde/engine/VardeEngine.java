@@ -1,10 +1,13 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -22,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -87,25 +91,25 @@ public final class VardeEngine implements Varde {
     // ---- topics ----
 
     @Override
-    public <T> void register(io.github.khopland.varde.TopicHandler<T> handler) {
+    public <T> void register(TopicHandler<T> handler) {
         Objects.requireNonNull(handler, "handler");
-        io.github.khopland.varde.TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
+        TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
         lifecycle.register(
             InternalTopic.configured(ref.name(), ref.payloadType(), handler::configure, handler::handle),
             handler.getClass().getName());
     }
 
     @Override
-    public <T> void register(io.github.khopland.varde.BatchTopicHandler<T> handler) {
+    public <T> void register(BatchTopicHandler<T> handler) {
         Objects.requireNonNull(handler, "handler");
-        io.github.khopland.varde.TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
+        TopicRef<T> ref = Objects.requireNonNull(handler.topic(), "handler.topic()");
         lifecycle.register(
             InternalTopic.configuredBatch(ref.name(), ref.payloadType(), handler::configure, handler.asBatchHandler()),
             handler.getClass().getName());
     }
 
     @Override
-    public void registerProducer(io.github.khopland.varde.TopicRef<?> topic) {
+    public void registerProducer(TopicRef<?> topic) {
         Objects.requireNonNull(topic, "topic");
         lifecycle.register(
             InternalTopic.producerOnly(topic.name(), topic.payloadType(), null),
@@ -113,7 +117,7 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
-    public void registerProducer(io.github.khopland.varde.TopicRef<?> topic, java.util.function.Consumer<TopicOptions.Builder> options) {
+    public void registerProducer(TopicRef<?> topic, Consumer<TopicOptions.Builder> options) {
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(options, "options");
         lifecycle.register(

@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.security.Principal;
 import java.util.List;
+import java.util.Locale;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
@@ -222,7 +223,7 @@ public class VardeUiAutoConfiguration {
                 );
                 String modeLabel = userResolverProvider.getIfAvailable() != null
                     ? "custom"
-                    : resolveMode(properties, resourceLoader.getClassLoader()).name().toLowerCase(java.util.Locale.ROOT);
+                    : resolveMode(properties, resourceLoader.getClassLoader()).name().toLowerCase(Locale.ROOT);
                 log.info("Varde UI available at {} (mode={})", url, modeLabel);
             };
         }
@@ -317,7 +318,7 @@ public class VardeUiAutoConfiguration {
                     return;
                 }
                 String host = normalizeHost(ui.getHost());
-                String modeLabel = resolveMode(ui, resourceLoader.getClassLoader()).name().toLowerCase(java.util.Locale.ROOT);
+                String modeLabel = resolveMode(ui, resourceLoader.getClassLoader()).name().toLowerCase(Locale.ROOT);
                 log.info("Varde UI (standalone) available at http://{}:{} (mode={})", host, port, modeLabel);
             };
         }

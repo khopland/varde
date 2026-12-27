@@ -2,6 +2,8 @@ package io.github.khopland.varde.junit;
 
 
 import io.github.khopland.varde.TopicRef;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
@@ -56,6 +58,18 @@ class TestTaskAndDecisionAssertionsTest {
         assertThatThrownBy(() -> assertThat(task).stagedPush(DOWNSTREAM_TOPIC, "missing", "x"))
             .isInstanceOf(AssertionError.class)
             .hasMessageContaining("downstream/child-1(world)");
+    }
+
+    /** As in the engine, which would never run it. */
+    @Test
+    void aHookCantRegisterAnother() {
+        TestTask<String> task = TestTask.of("t-1", "x");
+        task.onCommit(_ -> task.onCommit(_ -> {}));
+        Connection unused = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Connection.class},
+            (_, _, _) -> null);
+
+        assertThatThrownBy(() -> task.runCommitHooks(unused)).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("onCommit");
     }
 
     @Test

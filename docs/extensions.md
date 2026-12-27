@@ -17,7 +17,7 @@ order matters).
 | `taskInterceptor(topic, options)` | Around `TaskHandler.handle`, inside `VardeObserver.Scope` and before `RetryPolicy` | Context binding, task decoration (`ForwardingTask`), exception mapping, failure tracking |
 | `batchInterceptor(topic, options)` | Around `BatchHandler.handle` | Same as `TaskInterceptor` for batch topics |
 | `pushInterceptor(topic, options)` | Before a `TaskDraft` is encoded and inserted (producer and child pushes) | Header stamping (tenant, auth), validation, dedup-key normalization |
-| `batchContext(topic, options)` | Once per claimed batch, exposed via `Task.context(Class)` | Per-batch lookup caches, staged outbound calls |
+| `claimContext(topic, options)` | Once per claimed batch, exposed via `Task.context(Class)` | Per-batch lookup caches, staged outbound calls |
 | `observer()` | Composed into the engine's `VardeObserver` | Post-commit `TaskEvent`s (`Completed`, `DeadLettered`, `LostClaim`), `system_meta` |
 | `onBeforeStart(registrar)` | Before topology freezes in `start()` | Registering topics of the extension's own |
 | `onStart(context)` / `onClose()` | Startup (before workers claim) and shutdown (after workers drain) | Creating state, background timers, accessing `dataSource()`, `clock()`, `varde()`, `admin()` |
@@ -127,7 +127,7 @@ interceptors so users only register one extension:
   `TaskEvent.LostClaim`) or `system_meta` propagation.
   An observer that keeps something on the thread, such as a trace, should implement `captureContext()`, so that
   [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads.
-- **`batchContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
+- **`claimContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
   the factory can use resources initialized at startup. Handlers reach it through `task.context(MyContext.class)`. See
   [pipelines and batches](pipelines.md#batch-contexts) for `ClaimContext` details.
 
@@ -137,13 +137,13 @@ interceptors so users only register one extension:
 
 ```java
 try (ExtensionHarness h = ExtensionHarness.of(myExtension).topic("orders").start()) {
-    TaskDraft<String> draft = h.push(TaskDraft.of(OrdersTopic.class, "order-1", "payload"));
+    TaskDraft<String> draft = h.push(TaskDraft.of(Topics.ORDERS, "order-1", "payload"));
     assertThat(draft.headers()).containsEntry("tenant", "acme");
 
     assertThat(h.claim("orders", 10, 5).claimed()).isEqualTo(5);
     h.finishBatch("orders", 5);
 
-    Task<String> task = TestTask.of(OrdersTopic.class, "order-1", "payload");
+    Task<String> task = TestTask.of(Topics.ORDERS, "order-1", "payload");
     assertThat(h.run("orders", task, t -> Decision.success())).isEqualTo(Decision.success());
 }
 ```

@@ -119,6 +119,20 @@ class WakeUpBusThrottleTest {
         TestDb.await(() -> topics().equals(List.of("1", "2")));
     }
 
+    /** Such as what a node gives back as it stops, when its timers have stopped already. */
+    @Test
+    void whatIsAnnouncedAfterTheEndStillGoesOut() throws Exception {
+        CountDownLatch busy = new CountDownLatch(1);
+        var _ = scheduler.submit(() -> busy.await(20, TimeUnit.SECONDS));
+        bus.announce(1, false);
+        bus.close();
+        scheduler.shutdownNow();
+        bus.announce(2, true);
+        assertThat(topics()).isEmpty();
+        bus.flushLast(ds);
+        TestDb.await(() -> new HashSet<>(topics()).equals(Set.of("1", "g2")));
+    }
+
     /** Postgres refuses a payload of 8,000 bytes, and then nobody would hear of any of these topics. */
     @Test
     void aPayloadIsNeverTooLong() throws Exception {

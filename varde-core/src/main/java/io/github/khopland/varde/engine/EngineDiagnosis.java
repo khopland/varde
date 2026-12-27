@@ -270,8 +270,8 @@ final class EngineDiagnosis {
                 "Look at why task " + other + " fails. The others of its key go on once it succeeds or is out of attempts. Run it now "
                 + "if the cause is gone, or cancel it.", topic.topic, other, topic.since);
             case GATE -> new Finding(Problem.GATE, waits + ". " + because,
-                "If the topic has a rate limit, it may be too low for what comes in. If its handler has a circuit breaker, that is open "
-                + "because what it calls fails, so look at the errors of the topic's latest tasks.", topic.topic, topic.taskId, topic.since);
+                "If the topic has a rate limit, it may be too low for what comes in. If an extension of your own holds it back, "
+                + "ask that why. The errors of the topic's latest tasks may tell.", topic.topic, topic.taskId, topic.since);
             case KEY_RUNNING, KEY_LIMIT, KEY_QUEUE -> backlog(topic, waits + ". " + because,
                 "Few tasks of the same key run at a time, whatever the number of nodes. If most tasks have that key, spread them over "
                 + "more keys, raise maxConcurrencyPerKey if the topic is FAIR, or make the handler faster.");

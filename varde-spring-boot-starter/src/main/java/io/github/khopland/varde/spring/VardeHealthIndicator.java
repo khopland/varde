@@ -9,8 +9,8 @@ import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;
 
 /**
- * Spring Boot 4 Actuator health indicator reporting Varde node liveness, fencing,
- * upcoming partition readiness, and rolling-deploy topic configuration drift.
+ * Spring Boot 4 Actuator health indicator that reports what {@link Varde#health()} says of this node: whether it
+ * runs, holds its lease, and has the topic settings that the database has.
  */
 public final class VardeHealthIndicator extends AbstractHealthIndicator {
 

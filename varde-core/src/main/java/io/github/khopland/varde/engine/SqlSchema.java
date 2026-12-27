@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,7 +112,7 @@ public final class SqlSchema {
     }
 
     /** {@code connection} with every SQL string rendered for this schema (unchanged for the default schema). */
-    public java.sql.Connection wrap(java.sql.Connection connection) {
+    public Connection wrap(Connection connection) {
         return SchemaJdbc.wrap(connection, this);
     }
 

@@ -283,32 +283,32 @@ public interface Task<T> {
 
     /** Stages a downstream task on {@code topic} with {@link Insertion#APPEND} (explicit escape hatch for {@link TopicScope}). */
     default <C> void push(Topic<C> topic, String identifier, @Nullable C payload) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier, payload);
+        Objects.requireNonNull(topic, "topic").from(this).push(identifier, payload);
     }
 
     /** Stages a downstream task on {@code topic} with {@link Insertion#REPLACE}. */
     default <C> void replace(Topic<C> topic, String identifier, @Nullable C payload) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier, payload);
+        Objects.requireNonNull(topic, "topic").from(this).replace(identifier, payload);
     }
 
     /** Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}. */
     default <C> void coalesce(Topic<C> topic, String identifier, @Nullable C payload) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier, payload);
+        Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier, payload);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#APPEND}. */
     default void push(Topic<Void> topic, String identifier) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).push(identifier);
+        Objects.requireNonNull(topic, "topic").from(this).push(identifier);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#REPLACE}. */
     default void replace(Topic<Void> topic, String identifier) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).replace(identifier);
+        Objects.requireNonNull(topic, "topic").from(this).replace(identifier);
     }
 
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
     default void coalesce(Topic<Void> topic, String identifier) {
-        java.util.Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier);
+        Objects.requireNonNull(topic, "topic").from(this).coalesce(identifier);
     }
 
     /**

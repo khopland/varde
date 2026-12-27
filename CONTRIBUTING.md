@@ -16,9 +16,9 @@ final VardeExtension ext = VardeExtension.create().configure(b -> b.handler(new 
 
 @Test
 void showsTheBug() {
-    ext.varde().push(MyHandler.class, "key", "payload");
-    ext.tester().drain(MyHandler.class);
-    ext.tester().assertSucceeded(MyHandler.class, "key");
+    ext.varde().push(MY_TOPIC, "key", "payload");
+    ext.tester().drain(MY_TOPIC);
+    ext.tester().assertSucceeded(MY_TOPIC, "key");
 }
 ```
 

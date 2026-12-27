@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -108,6 +109,24 @@ class WakeUpTest {
                 TaskDraft<String> at = draft("mail", "at").runAt(Instant.now().plus(HOUR)).build();
                 runs(varde, "soon", () -> varde.pushAll(List.of(at, at.toBuilder().identifier("soon").runAt(Instant.now().plus(SOON)).build())));
                 runs(varde, "soon", () -> varde.pushAll(List.of(at.toBuilder().identifier("soon").runAt(Instant.now().plus(SOON)).build(), at)));
+            }
+        }
+    }
+
+    /** Such as a command that pushes and is done, before the notification for its second push is due. */
+    @Test
+    void aPushOnANodeThatStopsAtOnce() throws Exception {
+        try (VardeEngine varde = start(node("worker").listenNotifications(true)
+                .internalTopic(topic("mail", o -> o.listeningPollInterval(HOUR))).internalTopic(topic("late", o -> o.listeningPollInterval(HOUR))))) {
+            TestDb.await(varde::isListening);
+            for (int i = 0; i < 20; i++) {
+                awaitIdle(varde);
+                try (VardeEngine command = start(node("command").listenNotifications(true).producerOnly())) {
+                    command.push(draft("mail", "first").build());
+                    command.push(draft("late", "second").build());
+                }
+                assertThat(Arrays.asList(ran.poll(10, TimeUnit.SECONDS), ran.poll(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder("first", "second");
             }
         }
     }

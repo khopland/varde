@@ -57,8 +57,8 @@ import org.opentest4j.TestAbortedException;
  *       {@link #assertNoDeadLetters()} and {@link #lineage(long)} assert on where tasks ended up.</li>
  *   <li>{@link #advanceClock(Duration)} moves the simulated DB clock when one is attached;
  *       {@link #onClockMove} keeps add-ons such as recurring schedules in step.</li>
- *   <li>{@link #reset()} quiesces workers and wipes queued, dead-lettered and completed tasks, captured
- *       pushes, {@code deliverTwice} state and the clock offset, so one engine can serve many tests.</li>
+ *   <li>{@link #reset()} quiesces workers and wipes queued, dead-lettered and completed tasks, pauses, limits set
+ *       by hand, captured pushes, {@code deliverTwice} state and the clock offset, so one engine can serve many tests.</li>
  *   <li>{@link #setManualProcessing(boolean)} holds every topic so work only runs inside {@code drain} /
  *       {@code drainOnly} / {@code claimOnly}, which makes intermediate-state assertions race-free.</li>
  * </ul>
@@ -517,7 +517,7 @@ public final class VardeTester implements AutoCloseable {
      * one email sent. A failure of {@code check} says that the handler is not idempotent.
      *
      * {@snippet :
-     * tester.assertIdempotent(ChargeHandler.class, "order-42", charge,
+     * tester.assertIdempotent(CHARGES, "order-42", charge,
      *     () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
      * }
      */
@@ -549,7 +549,7 @@ public final class VardeTester implements AutoCloseable {
      *
      * {@snippet :
      * tester.assertSurvivesEveryCrash(
-     *     run -> TaskDraft.of(ChargeHandler.class, "order-" + run, new Charge("order-" + run, 100)),
+     *     run -> TaskDraft.of(CHARGES, "order-" + run, new Charge("order-" + run, 100)),
      *     run -> assertThat(payments.chargesFor("order-" + run)).hasSize(1));
      * }
      *
@@ -576,7 +576,7 @@ public final class VardeTester implements AutoCloseable {
      * {@snippet :
      * tester.withChaos(Chaos.seeded(42), () -> {
      *     orders.place("order-1");
-     *     tester.drain(ChargeHandler.class);
+     *     tester.drain(CHARGES);
      *     assertThat(payments.chargesFor("order-1")).hasSize(1);
      * });
      * }
@@ -1239,6 +1239,7 @@ public final class VardeTester implements AutoCloseable {
                 hook.run();
             }
             engines.getFirst().testHooks().purgeTaskStateForTests();
+            engines.forEach(engine -> engine.testHooks().followTopics());
             alreadyLostTaskIds.clear();
             for (Runnable hook : afterResetHooks) {
                 hook.run();

@@ -75,7 +75,7 @@ public class VardeAutoConfiguration {
         }
     }
 
-    /** Finds {@link VardeTask} and {@link VardeScheduled} methods. */
+    /** Finds {@link VardeScheduled} methods. */
     @Bean
     static VardeMethodHandlers vardeMethodHandlers() {
         return new VardeMethodHandlers();

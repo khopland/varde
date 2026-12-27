@@ -88,7 +88,7 @@ public class OrdersHandler implements PipelineHandler<Order> {
 | `parallel(branch -> ..., branch -> ...)` | Runs two or more branches concurrently on virtual threads over the active batch. Each branch has its own sequential steps; per-task decisions merge with `Decision.merge` at the join |
 | `onCommit([name,] (conn, task, ctx) -> ...)` | Registers a `Task.onCommit` hook for each active task, executed on Varde's completion transaction when the task succeeds |
 | `onCommitBatch([name,] (conn, tasks, ctx) -> ...)` | Runs once on Varde's completion transaction with every active task committing as `Decision.success()` (falls back to single-task lists if a batch commit fails) |
-| `sameKey([name,] Topic.class [, (task, ctx) -> payload])` | Stages a downstream push reusing each active task's identifier (returning `null` skips pushing) |
+| `sameKey([name,] topic [, (task, ctx) -> payload])` | Stages a downstream push reusing each active task's identifier (returning `null` skips pushing) |
 | `push([name,] (task, ctx) -> draft)` | Stages a custom `TaskDraft` for each active task (returning `null` skips pushing) |
 | `sendAtEnd([name,] Sender.class, (task, ctx) -> msg)` | Hands a message to a [`ClaimSender`](#sending-once-per-batch), sent once the batch is decided |
 | `context(Type.class, factory)` / `context(reg)` | Registers a pipeline-local `ClaimContext` created once per claimed batch for this topic |

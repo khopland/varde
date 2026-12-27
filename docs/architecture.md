@@ -20,8 +20,8 @@ the next free number across all modules.
 
 The view `task_view` shows every task, queued or finished, with its topic, node and state by name.
 
-Companion module tables (only created when the module is on the class path): `rate_limit_bucket` and `rate_limit_override` (`varde-ratelimit`)
-and `schedule` (`varde-recurring`).
+Modules bring tables of their own, created when the module is on the class path: `rate_limit_bucket` and
+`rate_limit_override` (`varde-ratelimit`), and `schedule` (`varde-recurring`).
 
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
@@ -89,9 +89,11 @@ newer state, and puts such tasks back.
 **Run.** Handlers run on virtual threads with no database connection. Each claim increments the task's `claims` counter,
 and every later change must match `(task_id, node_id, claims, created_at)`. If a node pauses, loses its lease and wakes up,
 its writes no longer match and change nothing. A standby that takes over without the last commits gives out the ids of lost
-tasks again, and lets another node repeat a lost claim; `created_at` and `node_id` tell those apart. A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps
-trying with every heartbeat. If its lease still holds when the database answers again, it goes on where it was. If not, it
-gets a new lease under a new id, interrupts what it was still running, and works on as a new node.
+tasks again, and lets another node repeat a lost claim; `created_at` and `node_id` tell those apart.
+
+A node that can't renew its lease also fences itself: it claims and commits nothing, but keeps trying with every heartbeat.
+If its lease still holds when the database answers again, it goes on where it was. If not, it gets a new lease under a new
+id, interrupts what it was still running, and works on as a new node.
 
 **How many at once.** A worker has a few slots, each of which claims for up to `batchSize` tasks. The heartbeat reads what is set
 for a topic. A higher limit adds slots, and a slot that a lower one leaves without room claims nothing.

@@ -127,12 +127,12 @@ class SqlStateMachineRandomTest {
     private static final List<TopicConf> TOPICS = List.of(
         new TopicConf("rnd-fifo", Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE, 0),
         new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE, 7),
-        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 7),
+        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 7),
         new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null, 7),
         new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null, 0),
-        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, null, 1, 7),
+        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 1, 7),
         new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null, 0),
-        new TopicConf(SWITCHING, Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 3, null, 7)
+        new TopicConf(SWITCHING, Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 3, 2 * MINUTE, 7)
     );
 
     /** The fairness key a push may name in place of its identifier; it puts several identifiers in one line. */
@@ -554,9 +554,16 @@ class SqlStateMachineRandomTest {
             } else {
                 insertion = Insertion.APPEND;
             }
-            Insertion pushInsertion = insertion;
-            String pushDedup = dedup;
-            Long window = dedup != null && rnd.nextBoolean() ? pick(List.of(5 * MINUTE, 60 * MINUTE)) : null;
+            if (insertion == Insertion.REPLACE && rnd.nextBoolean()) { // chance alone seldom hits a dead letter
+                List<Dead> replaced = dead.values().stream().filter(d -> d.topic() == t).toList();
+                ident = replaced.isEmpty() ? ident : pick(replaced).ident();
+            }
+            push(t, ident, insertion, dedup);
+        }
+
+        private void push(int t, String ident, Insertion pushInsertion, @Nullable String pushDedup) throws SQLException {
+            TopicConf conf = topics.get(t);
+            Long window = pushDedup != null && rnd.nextBoolean() ? pick(List.of(5 * MINUTE, 60 * MINUTE)) : null;
             boolean coalesce = pushInsertion == Insertion.COALESCE;
             int priority = rnd.nextInt(4) == 0 ? 1 : 0;
             String fairnessKey = rnd.nextInt(4) == 0 ? SHARED_KEY : null;
@@ -616,7 +623,7 @@ class SqlStateMachineRandomTest {
                     hit("push.coalesce-merge");
                     return;
                 }
-            } else if (insertion == Insertion.REPLACE) {
+            } else if (pushInsertion == Insertion.REPLACE) {
                 List<Row> cleared = queue.values().stream()
                     .filter(r -> r.topic == t && r.ident.equals(ident) && (r.state == 0 || r.state == 2 || r.state == 3))
                     .toList();
@@ -632,7 +639,7 @@ class SqlStateMachineRandomTest {
                     hit("push.replace-dead");
                 }
                 hit("push.replace");
-            } else if (insertion == Insertion.REPLACE_WAITING) {
+            } else if (pushInsertion == Insertion.REPLACE_WAITING) {
                 List<Row> cleared = queue.values().stream()
                     .filter(r -> r.topic == t && r.ident.equals(ident) && (r.state == 0 || r.state == 2))
                     .toList();
@@ -643,7 +650,7 @@ class SqlStateMachineRandomTest {
             }
             expect("push status", PushResult.Status.ENQUEUED, result.status());
             expectNewId(id);
-            Row row = new Row(id, t, ident, coalesce, dedup, now);
+            Row row = new Row(id, t, ident, coalesce, pushDedup, now);
             row.dedupUntil = window != null ? now + window : null;
             row.priority = priority;
             row.runAt = runAt;
@@ -731,7 +738,9 @@ class SqlStateMachineRandomTest {
         }
 
         private void failTask() throws SQLException {
-            Token tok = activeToken();
+            // Often one that has failed before, as few others run out of attempts or budget
+            List<Row> failedBefore = queue.values().stream().filter(r -> r.state == 1 && r.failures > 0).toList();
+            Token tok = failedBefore.isEmpty() || rnd.nextBoolean() ? activeToken() : token(pick(failedBefore));
             if (tok == null) {
                 return;
             }
@@ -1493,7 +1502,11 @@ class SqlStateMachineRandomTest {
                 long finished = new ArrayList<>(outcomes.keySet()).get(rnd.nextInt(outcomes.size()));
                 return new Token(finished, 1, now, workers.getFirst());
             }
-            Row r = active.get(rnd.nextInt(active.size()));
+            return token(pick(active));
+        }
+
+        /** The claim of an active task, or one that looks like it. */
+        private Token token(Row r) {
             long node = Objects.requireNonNull(r.node);
             return switch (rnd.nextInt(16)) {
                 case 0, 1 -> new Token(r.id, r.claims - 1, r.createdAt, node);

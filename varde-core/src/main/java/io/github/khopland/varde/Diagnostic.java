@@ -66,8 +66,8 @@ public record Diagnostic(
     }
 
     /**
-     * One row of a structured side-by-side comparison (for example, {@code code} vs {@code database},
-     * {@code journal} vs {@code current code}, or {@code method} vs {@code TopicSpec}).
+     * One row of a structured side-by-side comparison (for example, {@code code} vs {@code database}, or
+     * {@code handler} vs {@code queued topic}).
      */
     public record Comparison(
         String field,

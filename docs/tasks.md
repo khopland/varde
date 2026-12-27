@@ -91,7 +91,7 @@ or running), `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` 
 one that went through, even once its task has finished, so at most one task per key and window is enqueued:
 
 ```java
-varde.topic(ReportsHandler.class).draft("customer-7", request)
+varde.topic(Topics.REPORTS).draft("customer-7", request)
     .dedupKey("daily-report:customer-7", Duration.ofHours(24))
     .push();
 ```
@@ -138,8 +138,6 @@ header that a push sets itself wins. What isn't named there stays on its own tas
 `actorId`. For a key of your own, use `HeaderKey.ofUuid("order-ref").withMdcKey("orderRef")`, or `varde.headers.mdc`. A handler
 that takes a batch has only the values that all its tasks share.
 
-`varde.mdc-headers` is something else: it carries MDC entries, and the handler does not see them as headers.
-
 ### Changing a payload type
 
 Adding a field that may be null needs nothing. For any other change, tasks of the old release may still wait in the queue or
@@ -160,12 +158,12 @@ that one succeeds. A retry, dead letter or lost claim leaves no orphans. ([`save
 @Override
 public Decision handle(Task<OrderPlaced> task) {
     task.onCommit(conn -> markOrderPaid(conn, task.payload().orderId()));
-    varde.push(ShipmentsHandler.class, task.identifier(), new Ship(task.payload().orderId()));
+    varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
     return Decision.success();
 }
 ```
 
-`task.push(...)` does the same explicitly, and `Decision.next(ShipmentsHandler.class, payload)` pushes with the same
+`task.push(...)` does the same explicitly, and `Decision.next(Topics.SHIPMENTS, payload)` pushes with the same
 identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdmin.lineage` follows.
 
 If a commit hook throws, or a follow-up can't be inserted, nothing of the transaction is kept and the attempt has failed,
@@ -184,7 +182,9 @@ For Spring JDBC, `varde-spring-boot-starter` has:
 
 - `VardeCommitHooks.jdbcClient(jdbc -> ...)` and `VardeCommitHooks.jdbcTemplate(jdbc -> ...)`, which use that connection.
 - The bean `VardeCommitTransaction`. With `commitTx.bind(() -> orderRepository.markPaid(...))`, existing Spring JDBC and Spring
-  Data JDBC beans write in Varde's transaction without a second connection from the pool.
+  Data JDBC beans write in Varde's transaction without a second connection from the pool. What they register with
+  `TransactionSynchronization`, such as `@TransactionalEventListener` methods, runs when that transaction ends. If they mark it as
+  rollback-only, the attempt fails.
 
 ## Batches
 
@@ -193,7 +193,7 @@ add tasks in as many pushes and transactions as you like, then seal it:
 
 ```java
 long batch = varde.batches().create("import-2026-12")
-    .onComplete(ImportDoneHandler.class, "import-2026-12", new ImportDone(fileId))
+    .onComplete(Topics.IMPORT_DONE, "import-2026-12", new ImportDone(fileId))
     .open();
 for (List<TaskDraft<Row>> chunk : chunks) {
     varde.pushAll(chunk.stream().map(d -> d.toBuilder().batch(batch).build()).toList());
@@ -357,7 +357,7 @@ gives the piece back that way when a card is declined.
 TopicScope.Context context = TopicScope.capture();
 try (var threads = Executors.newThreadPerTaskExecutor(context.threadFactory(Thread.ofVirtual().factory()))) {
     threads.submit(() -> stock.reserve(task.payload()));
-    threads.submit(() -> varde.push(ReceiptTopic.class, task.identifier(), receipt)); // commits with the task
+    threads.submit(() -> varde.push(Topics.RECEIPTS, task.identifier(), receipt)); // commits with the task
 }
 ```
 
@@ -498,7 +498,7 @@ To clean up application side tables keyed by `task_id` in the same transaction a
 `RetentionPurgeCallback` (globally or per topic via `Varde.Builder.retentionPurgeCallback(...)`, or as a Spring bean):
 
 ```java
-builder.retentionPurgeCallback(OrdersHandler.class, (conn, batch) -> {
+builder.retentionPurgeCallback(Topics.ORDERS, (conn, batch) -> {
     try (PreparedStatement ps = conn.prepareStatement("DELETE FROM order_audit WHERE task_id = ANY(?)")) {
         ps.setArray(1, conn.createArrayOf("bigint", batch.taskIds().toArray(Long[]::new)));
         ps.executeUpdate();
@@ -516,7 +516,7 @@ Declare schedules as beans. They live in `varde.schedule`, and one node fires ea
 ```java
 @Bean
 RecurringSchedule<String> nightlyDigest() {
-    return RecurringSchedule.cron("nightly-digest", DigestHandler.class, "digest", "send",
+    return RecurringSchedule.cron("nightly-digest", Topics.DIGEST, "digest", "send",
         "0 3 * * *", ZoneId.of("Europe/Oslo"));
 }
 ```
@@ -561,7 +561,7 @@ A `RateLimit` works in front of the claim, so tasks it holds back stay queued. R
 `Varde.Builder.extension(...)`.
 
 ```java
-RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(EmailsHandler.class).build();
+RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(Topics.EMAILS).build();
 ```
 
 A `RateLimit` keeps its token buckets in Postgres (`varde.rate_limit_bucket`), so all nodes together share one rate and
@@ -570,16 +570,15 @@ wait for the disk: if Postgres crashes, a few tokens may be spent twice. Options
 
 - `.name("partner-api").shared()` puts several topics on one bucket (a shared limit needs a name so another shared limit
   doesn't use the same bucket).
-- `.syncFromDatabase()` picks up limits that an operator sets with `VardeAdmin.topic(...).setRateLimit`, on every node within
+- `.syncFromDatabase()` picks up limits that an operator sets with `RateLimitAdmin.of(varde).set(...)`, on every node within
   one sync interval. A worker the old limit held back waits at most that long before it looks again. A `.shared()` limit is
-  set by its own name, `admin.topic("partner-api").setRateLimit(...)`. No topic may have the same name, and it is listed
-  among the topics.
+  set by its own name, `set("partner-api", ...)`. No topic with a limit of its own may have the same name.
 - `limit.update(...)` changes the rate on the node you call it on.
 
 A worker without tokens sleeps until the next one is due. With more than 20 a second it sleeps for about 50 ms instead, and
 claims the few that came meanwhile together.
 
-It applies to every topic the node processes unless you narrow it with `.topics(Handler.class, ...)`,
+It applies to every topic the node processes unless you narrow it with `.topics(Topics.EMAILS, ...)`,
 `.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
 
 For something else that should hold back claims, such as a circuit breaker, implement `TopicExtension` and test it with

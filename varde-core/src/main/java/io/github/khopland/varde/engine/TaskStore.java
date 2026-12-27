@@ -458,7 +458,9 @@ final class TaskStore {
                     if (row.task != null) {
                         claimed.add(row.task);
                     }
-                    wrapped = row.ended && claimed.size() < claim.limit;
+                    // Prioritized tasks alone can fill every claim. One that then passed no more keys has to start over too
+                    boolean passedNone = !claim.cursor.isEmpty() && claim.cursor.equals(row.cursor);
+                    wrapped = row.ended && (claimed.size() < claim.limit || passedNone);
                     cursor = wrapped || row.cursor == null ? "" : row.cursor;
                     tookMicros = row.tookMicros;
                 }

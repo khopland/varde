@@ -115,7 +115,7 @@ public record Retention(
         };
     }
 
-    /** The longest outcome retention (dead letters excluded): how long this topic needs its partitions. */
+    /** The longest outcome retention (dead letters excluded). */
     public Duration longestOutcome() {
         return Collections.max(List.of(succeeded, filtered, cancelled, expired, discarded));
     }

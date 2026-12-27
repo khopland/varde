@@ -6,7 +6,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.time.Duration;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -196,11 +195,8 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
             throw setupError(method, "returns " + returns.getSimpleName() + ", but has @VardeScheduled", "Return void or a Decision.");
         }
         Class<?>[] parameters = method.getParameterTypes();
-        List<Boolean> isTask = new ArrayList<>(parameters.length);
         for (int i = 0; i < parameters.length; i++) {
-            boolean taskParam = Task.class.isAssignableFrom(parameters[i]);
-            isTask.add(taskParam);
-            if (!taskParam) {
+            if (!Task.class.isAssignableFrom(parameters[i])) {
                 throw new VardeSetupException(Diagnostic.error("VRD-E304",
                         "@VardeScheduled method takes a " + parameters[i].getSimpleName() + ", but scheduled tasks have no payload")
                     .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
@@ -216,18 +212,14 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         }
         Method invocable = AopUtils.selectInvocableMethod(method, bean.getClass());
         ReflectionUtils.makeAccessible(invocable);
-        return new Invoker(bean, invocable, List.copyOf(isTask));
+        return new Invoker(bean, invocable, parameters.length == 1);
     }
 
-    private record Invoker(Object bean, Method method, List<Boolean> isTask) {
+    private record Invoker(Object bean, Method method, boolean takesTask) {
         Decision call(Task<?> task) throws Exception {
-            @Nullable Object[] arguments = new Object[isTask.size()];
-            for (int i = 0; i < arguments.length; i++) {
-                arguments[i] = isTask.get(i) ? task : task.payload();
-            }
             Object result;
             try {
-                result = method.invoke(bean, arguments);
+                result = takesTask ? method.invoke(bean, task) : method.invoke(bean);
             } catch (InvocationTargetException e) {
                 Throwable cause = e.getCause();
                 if (cause instanceof Exception exception) {

@@ -85,8 +85,8 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
 
     /**
      * Returns a pusher that stages downstream tasks directly on {@code task} without relying on
-     * thread-bound {@link TopicScope} (useful in {@link BatchTopicHandler}s or thread-hopping
-     * contexts such as Kotlin coroutines).
+     * thread-bound {@link TopicScope} (useful in {@link BatchTopicHandler}s or in code that
+     * hops between threads).
      */
     public TaskPusher<T> from(Task<?> task) {
         return new TaskPusher<>(topicName, payloadType, Objects.requireNonNull(task, "task"));

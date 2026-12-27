@@ -192,9 +192,16 @@ public final class EngineTestHooks {
                         st.execute("DELETE FROM varde.rate_limit_override");
                     }
                 }
-                return st.executeUpdate("UPDATE varde.topic SET paused_at = NULL WHERE paused_at IS NOT NULL");
+                return st.executeUpdate("""
+                    UPDATE varde.topic SET paused_at = NULL, paused_reason = NULL, paused_by = NULL, concurrency = NULL
+                    WHERE paused_at IS NOT NULL OR concurrency IS NOT NULL""");
             }
         });
+    }
+
+    /** Lets the node hear at once what the database says about its topics, such as their concurrency. */
+    public void followTopics() {
+        engine.lease.followTopics();
     }
 
     public void deleteAllRowsForTests(List<String> tables) {

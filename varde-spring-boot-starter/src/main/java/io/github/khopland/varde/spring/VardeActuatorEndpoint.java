@@ -21,7 +21,7 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation;
 
 /**
  * Spring Boot Actuator endpoint ({@code /actuator/varde}) for inspecting and managing Varde topics and
- * the rate limits and concurrency that are set for them while nodes run.
+ * the concurrency that is set for them while nodes run.
  */
 @Endpoint(id = "varde")
 public class VardeActuatorEndpoint {
@@ -98,9 +98,6 @@ public class VardeActuatorEndpoint {
     public Map<String, Object> action(
         @Selector String topic,
         String action,
-        @Nullable Integer permits,
-        @Nullable Duration per,
-        @Nullable Integer burst,
         @Nullable Integer limit,
         VardeAdmin.@Nullable SelectorScope scope,
         @Nullable Integer perNode,

@@ -65,7 +65,7 @@ topic.
 
 ```java
 VardeAdmin admin = varde.admin();
-admin.topic(OrdersHandler.class).pause("the ERP is down", "kari");
+admin.topic(Topics.ORDERS).pause("the ERP is down", "kari");
 admin.tasks(4711, 4712).cancel();
 ```
 
@@ -75,13 +75,13 @@ admin.tasks(4711, 4712).cancel();
 | Run them | `revive` (dead letters), `runNow` (delayed ones), `resume` (suspended ones) |
 | Hold or move them | `suspend`, `reschedule`, `reprioritize` (not on `SINGULAR` topics) |
 | Remove them | `cancel`, `discard` (dead letters, with an optional reason and name) |
-| **A topic:** `admin.topic(OrdersHandler.class)`, `admin.topic("orders")` | |
+| **A topic:** `admin.topic(Topics.ORDERS)`, `admin.topic("orders")` | |
 | Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, `recentOutcomes`, `outcomes`, `outcomeCounts` |
-| Hold it, on every node | `pause`, `resume`, `setRateLimit`, `clearRateLimit`, `rateLimit` |
+| Hold it, on every node | `pause`, `resume` |
 | Run more or fewer at once | [`setConcurrency`, `clearConcurrency`, `concurrency`](#change-the-concurrency) |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Batches:** `admin.batches()` | `list`, `get`, `cancel` |
-| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `rateLimits`, `concurrencies`, `indexStats` |
+| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `concurrencies`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
@@ -94,7 +94,9 @@ admin.tasks(4711, 4712).cancel();
 that outcome finished at that time.
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
-`RateLimitAdmin.set` needs a [`RateLimit`](tasks.md#rate-limits-varde-ratelimit) built with
+
+`RateLimitAdmin.of(varde)` of `varde-ratelimit` changes [rate limits](tasks.md#rate-limits-varde-ratelimit) with `set` and
+`clear`, and reads them with `get` and `list`. `set` needs a [`RateLimit`](tasks.md#rate-limits-varde-ratelimit) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
 
 ### Change the concurrency
@@ -165,12 +167,12 @@ many it changed, so loop until it returns 0:
 
 ```java
 // A bad deploy dead-lettered 50k tasks with the same error
-Selector failed = Selector.builder(OrdersHandler.class).errorContains("NoSuchMethodError").limit(1_000).build();
+Selector failed = Selector.builder(Topics.ORDERS).errorContains("NoSuchMethodError").limit(1_000).build();
 while (admin.tasks(failed).revive() > 0) { }
 
 // A downstream outage: push the topic's queued tasks out by 30 minutes (compute the time once)
 Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
-Selector queued = Selector.builder(OrdersHandler.class).limit(1_000).build();
+Selector queued = Selector.builder(Topics.ORDERS).limit(1_000).build();
 while (admin.tasks(queued).reschedule(runAt) > 0) { }
 ```
 
@@ -185,7 +187,7 @@ one. The new task gets a new id and a new `idempotencyKey()`, and the history re
 did it:
 
 ```java
-admin.by("kari").reviveWithPayload(OrdersHandler.class, 4711, fixedOrder);             // typed
+admin.by("kari").reviveWithPayload(Topics.ORDERS, 4711, fixedOrder);             // typed
 admin.by("kari").reviveWithPayload(4711, "json", "{\"id\":4711,\"amount\":5}".getBytes(UTF_8)); // as it is stored
 ```
 
@@ -202,7 +204,7 @@ bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, 
 
 Every dead letter records a normalized `error_signature` (`<rootCauseClass> @ <class.method>`, without line numbers so
 rolling deploys keep one outage in one bucket). Group dead letters on a topic with
-`admin.topic(OrdersHandler.class).deadLetterGroups(100)` and scope any `Selector` to one bucket with
+`admin.topic(Topics.ORDERS).deadLetterGroups(100)` and scope any `Selector` to one bucket with
 `.errorSignature(sig)`.
 
 To avoid flooding downstream services during incident recovery, pass `ReviveOptions.atRate(50.0)` (or `atRate(50.0, 10)`)
@@ -368,8 +370,6 @@ With the Spring starter:
   - `GET /varde/admin/history` (`taskId` or `topic`, `before`, `limit`) tells [who did what](#who-did-what).
   - `GET /varde/admin/batches` (`running`, `before`, `limit`), `GET /varde/admin/batches/{id}` and
     `POST /varde/admin/batches/{id}/cancel` list, show and cancel batches.
-  - `POST /varde/admin/flows/runs/{runId}/reset` requires `upToSeq`; a body without it is a `400 Bad Request` rather
-    than a reset that drops the whole journal. Send `{"upToSeq": 0}` to replay from the start.
 
 ## Logging
 
@@ -449,7 +449,7 @@ queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, 
 the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.queue-*` properties set all of this.
 
 For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For rate limits, bind
-`new VardeResilienceMetrics(rateLimits)` to `registry`.
+`new VardeRateLimitMetrics(rateLimits)` to `registry`.
 
 | Meter | Watch it for |
 |---|---|
@@ -458,6 +458,8 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.queue.tasks` | Queue depth |
 | `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
 | `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |
+| `varde.pipeline.step.duration` | Time of each step of a [pipeline](pipelines.md) |
+| `varde.housekeep.promoted`, `varde.housekeep.requeued`, `varde.housekeep.expired_ttl` | Delayed tasks that came due, tasks taken back from lost nodes, and tasks that expired |
 | `varde.heartbeat.duration` | Heartbeats, tagged `alive=false` when one failed |
 | `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |

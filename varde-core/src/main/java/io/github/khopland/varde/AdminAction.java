@@ -13,7 +13,7 @@ import org.jspecify.annotations.Nullable;
  * @param batchId the batch that was cancelled
  * @param who     the name given to {@link VardeAdmin#by}, or with the call itself. Null if there was none
  * @param node    the node that the call was made on
- * @param detail  why, or what was set: the reason, the new time, priority or rate limit, or the name of the batch
+ * @param detail  why, or what was set: the reason, the new time, priority or concurrency, or the name of the batch
  * @param tasks   how many tasks it changed
  * @param taskIds the first {@value #MAX_IDS} of those tasks, or only the one that {@link AdminHistory#ofTask} was asked about
  * @param copyIds after a revive or replay, the task that each of {@code taskIds} was queued again as

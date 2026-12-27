@@ -2,6 +2,7 @@ package io.github.khopland.varde.junit;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import io.github.khopland.varde.TaskExplanation;
@@ -137,7 +138,7 @@ final class VardeDiagnostics {
             sb.append("\nQueued on '").append(topic).append("' (showing ").append(queued.size()).append("):");
             for (VardeAdmin.QueuedTask q : queued) {
                 sb.append("\n  #").append(q.taskId()).append(' ').append(q.identifier())
-                    .append(" [").append(q.state().name().toLowerCase(java.util.Locale.ROOT)).append(']')
+                    .append(" [").append(q.state().name().toLowerCase(Locale.ROOT)).append(']')
                     .append(" (claims=").append(q.claims()).append(", failures=").append(q.failures()).append(')');
             }
         }
@@ -157,7 +158,7 @@ final class VardeDiagnostics {
             sb.append("\nRecent outcomes on '").append(topic).append("' (showing ").append(outcomes.size()).append("):");
             for (VardeAdmin.CompletedTask c : outcomes) {
                 sb.append("\n  #").append(c.taskId()).append(' ').append(c.identifier())
-                    .append(" [").append(c.outcome().name().toLowerCase(java.util.Locale.ROOT)).append(']')
+                    .append(" [").append(c.outcome().name().toLowerCase(Locale.ROOT)).append(']')
                     .append(" (claims=").append(c.claims()).append(", failures=").append(c.failures()).append(')');
                 if (c.lastError() != null) {
                     sb.append(" detail=").append(truncate(c.lastError()));

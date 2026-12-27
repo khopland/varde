@@ -1,6 +1,5 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
@@ -12,6 +11,7 @@ import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;
 import java.time.Duration;
 import java.time.Instant;

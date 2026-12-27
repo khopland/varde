@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadFactory;
+import java.util.function.Consumer;
 
 import io.github.khopland.varde.engine.VardeEngine;
 
@@ -26,7 +27,7 @@ import org.slf4j.MDC;
  *
  * <p>Custom {@link BatchHandler} implementations that iterate over tasks individually may bind
  * this scope explicitly with {@link #run(Task, ScopedAction)} or {@link #call(Task, ScopedValue.CallableOp)}.
- * In thread-hopping contexts (such as Kotlin coroutines), callers can bypass thread-bound scoping
+ * In code that hops between threads (such as reactive code), callers can bypass thread-bound scoping
  * altogether using {@link Topic#from(Task)}.
  *
  * <p>A handler that does several things at once gives its threads the scope, the logging context and the trace with
@@ -37,6 +38,7 @@ public final class TopicScope {
     private static final ScopedValue<Task<?>> CURRENT = ScopedValue.newInstance();
     private static final ScopedValue<Varde> CURRENT_OWNER = ScopedValue.newInstance();
     private static final ScopedValue<String> STAGING_REFUSAL = ScopedValue.newInstance();
+    private static final ScopedValue<List<Consumer<Boolean>>> COMPLETIONS = ScopedValue.newInstance();
     private static final ScopedValue<Map<String, String>> HEADERS = ScopedValue.newInstance();
 
     private TopicScope() {}
@@ -151,6 +153,26 @@ public final class TopicScope {
         return ScopedValue.where(STAGING_REFUSAL, refusal).call(op);
     }
 
+    /**
+     * For companion modules: inside a commit hook, runs {@code action} once the transaction of the hook has ended, with whether
+     * it committed. The connection is gone by then. It gets {@code false} too if nobody knows. The hook may run again
+     * afterwards, in another transaction, and then registers its action again.
+     *
+     * @return false if this is not called on the thread of a hook, so that nothing will run the action
+     */
+    public static boolean afterCompletion(Consumer<Boolean> action) {
+        Objects.requireNonNull(action, "action");
+        return COMPLETIONS.isBound() && COMPLETIONS.get().add(action);
+    }
+
+    /** For the engine: runs {@code op}, which calls commit hooks, and collects what they give {@link #afterCompletion}. */
+    public static <R extends @Nullable Object, X extends Throwable> R callWithCompletions(
+        List<Consumer<Boolean>> completions,
+        ScopedValue.CallableOp<R, X> op
+    ) throws X {
+        return ScopedValue.where(COMPLETIONS, completions).call(op);
+    }
+
     /** Why a commit hook can't be registered on the current task here, or null if it can. */
     public static @Nullable String stagingRefusal() {
         return STAGING_REFUSAL.isBound() ? STAGING_REFUSAL.get() : null;
@@ -197,7 +219,7 @@ public final class TopicScope {
      * try (var scope = StructuredTaskScope.open(Joiner.awaitAllSuccessfulOrThrow(),
      *         config -> config.withThreadFactory(context.threadFactory(Thread.ofVirtual().factory())))) {
      *     scope.fork(() -> stock.reserve(task.payload()));
-     *     scope.fork(() -> varde.push(ReceiptTopic.class, task.identifier(), receipt));
+     *     scope.fork(() -> varde.push(RECEIPTS, task.identifier(), receipt));
      *     scope.join();
      * }
      * }

@@ -32,6 +32,18 @@ schema; the release's section says what changed and what to do about it.
     [Tidemark with Varde](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#with-varde).
   - A topic class whose name ends in `Feed` now keeps that part in the name that Varde makes from it. If you have one, give it
     `@VardeName` with the old name.
+- **Breaking:** more that a task queue can do without is gone, so that there is less to learn and to support.
+  - `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` of `varde-resilience`, with their meters
+    `varde.resilience.circuit_breaker.*`, `.limiter.*` and `.dead_letter_guard.*`. `RateLimit` stays. All three were built on
+    `TopicExtension`, so you can take over their code or write [your own](docs/extensions.md). `VardeResilienceMetrics` now takes
+    only the rate limits.
+  - `DeadLetterAutoRevive` and `varde.*.dead-letter-auto-revive.*`. Give the topic a `RetryPolicy` with more attempts or a longer
+    delay, or revive its dead letters with `VardeAdmin` when the cause is fixed.
+  - `TopicHealthPolicy`, `varde.defaults.health.*` and `varde.topics.<name>.health.*`. Use alerts on the metrics instead, such as
+    those in [`monitoring`](monitoring/prometheus-alerts.yml). `maxTotalQueueSize` stays.
+  - `varde-opentelemetry`, with `varde.opentelemetry.enabled`. `varde-micrometer` traces with `ObservationVardeObserver`, which
+    Micrometer Tracing can send to OpenTelemetry.
+  - `varde-kotlin`. Kotlin can call the Java API; nothing takes the place of its `suspend` handlers.
 - `varde-core`: `InternalTopicRegistrar.defaultDeadline` is gone, since only the modules above used it.
 - **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
 - `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
@@ -92,13 +104,12 @@ schema; the release's section says what changed and what to do about it.
     (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
     node lease immediately.
 - `varde-core`: `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
-  doesn't make the call again. For handlers with two or three calls. `varde-kotlin` has
-  `onceOf` and `suspendOnce`. See [tasks](docs/tasks.md#steps-that-run-once).
+  doesn't make the call again. For handlers with two or three calls. See
+  [tasks](docs/tasks.md#steps-that-run-once).
 - `varde-core`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
   those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up
   tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
-  in the MDC (`varde.headers.mdc`) and, if you choose so, in the OpenTelemetry baggage (`varde.headers.baggage`). See
-  [tasks](docs/tasks.md#headers-that-follow-the-work).
+  in the MDC (`varde.headers.mdc`). See [tasks](docs/tasks.md#headers-that-follow-the-work).
 - `varde-core`: `TopicScope.capture()` gives the threads of a handler its task, its MDC and its trace, for a `StructuredTaskScope`
   or an executor. See [tasks](docs/tasks.md#several-threads-in-one-handler).
 - `varde-core`: what one thread of a handler stages while another is in `task.saveCursor(...)` is no longer lost.
@@ -113,10 +124,9 @@ schema; the release's section says what changed and what to do about it.
   See [operations](docs/operations.md#diagnostic-codes).
 - **Breaking:** `Diagnosis.Finding` and `VardeHealth` each gain a trailing `@Nullable Diagnostic` /
   `List<Diagnostic>` record component (with backward-compatible constructors preserved).
-- `varde-junit`, `varde-kotlin`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
+- `varde-junit`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
   `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, and `Decision`, with automatic lazy DB state diagnostics on failure.
-  `varde-kotlin` adds reified inline extensions (`topic<Orders>()`, `task<Orders>(...)`, `andPushed<Shipments>(...)`,
-  `withError<E>()`). See [testing](docs/testing.md#fluent-assertj-assertions).
+  See [testing](docs/testing.md#fluent-assertj-assertions).
 - `varde-core`: a long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with
   the `task.onCommit` hooks and follow-up tasks staged so far, or in the Spring transaction that is open. The next attempt finds
   it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so
@@ -178,9 +188,9 @@ API is smaller, and the sections below say what replaces what is gone.
   nothing but `opentelemetry-api`, with the `messaging.*` attributes, and carries the W3C trace context from the push to the
   task. A task without one in its `system_meta` continues a `traceparent` header. The starter registers it when there is an
   `OpenTelemetry` bean, unless `varde.opentelemetry.enabled=false`. See
-  [operations](docs/operations.md#tracing-with-opentelemetry-varde-opentelemetry).
+  [operations](https://github.com/khopland/varde/blob/v0.3.0/docs/operations.md#tracing-with-opentelemetry-varde-opentelemetry).
 - `varde-kotlin` (experimental): `varde.push<OrdersHandler>(id, payload)` and other reified pushes, builders for handlers,
-  pipelines and workflows, and `suspend` handlers that run on the task's virtual thread. See [Kotlin](docs/kotlin.md).
+  pipelines and workflows, and `suspend` handlers that run on the task's virtual thread. See [Kotlin](https://github.com/khopland/varde/blob/v0.3.0/docs/kotlin.md).
 - `PayloadCodec.decode(byte[] bytes, String contentType)` and `PayloadCodecs.codecFor(String topic, TypeRef<?> type)`
   default methods, letting codecs inspect the persisted `content_type` (for format evolution, compression, or envelope
   encryption) and select codecs per topic.
@@ -285,7 +295,7 @@ API is smaller, and the sections below say what replaces what is gone.
   [tasks](docs/tasks.md#timeouts-and-progress).
 - `varde-resilience`: `DeadLetterGuard` pauses a topic when `threshold` of its tasks become dead letters within a sliding
   `window`, with a reason that says so, in the history under the guard's name. See
-  [tasks](docs/tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
+  [tasks](https://github.com/khopland/varde/blob/v0.3.0/docs/tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience).
 - `VardeAdmin.reviveWithPayload(taskId, contentType, bytes)` revives a dead letter with a payload given as it is stored, and
   `checkDecode(selector)` tells which dead letters' payloads the handler can still read, changing nothing. So do
   `POST /varde/admin/dead-letters/{taskId}/revive-with-payload`, `POST /varde/admin/topics/{topic}/dead-letters/decode-check`,
@@ -363,7 +373,7 @@ API is smaller, and the sections below say what replaces what is gone.
   Java 25, Spring Boot 4 and Jackson 3 remain required.
 - `varde-workflow` and the `varde-feed` modules are now marked experimental: their API and behaviour may change in any
   release, also after 1.0. Their public types have `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them,
-  which adds `org.jetbrains:annotations` to their dependencies. See the [README](README.md#experimental-modules).
+  which adds `org.jetbrains:annotations` to their dependencies. See the [README](https://github.com/khopland/varde/blob/v0.3.0/README.md#experimental-modules).
 - Reprioritizing now changes tasks on `FAIR` topics as it does on `FIFO` ones. Only `SINGULAR` topics are
   refused.
 - Changing a topic's ordering moves its queued tasks to the new ordering's lanes in the upgrading node's transaction,

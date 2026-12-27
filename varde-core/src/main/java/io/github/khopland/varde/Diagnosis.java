@@ -74,7 +74,7 @@ public record Diagnosis(Instant at, String node, List<Finding> findings) {
         FAILING,
         /** Tasks wait although nothing blocks them: more come than are handled. */
         BACKLOG,
-        /** A topic exceeds a limit of its {@link TopicHealthPolicy}, or all of them {@link Varde.Builder#maxTotalQueueSize}. */
+        /** All topics together have more tasks than {@link Varde.Builder#maxTotalQueueSize}. */
         HEALTH_LIMIT,
         /** The options of a topic on this node are not the ones that are stored, which other nodes may use. */
         SETTINGS_DIFFER,

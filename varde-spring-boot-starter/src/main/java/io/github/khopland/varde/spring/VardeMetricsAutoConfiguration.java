@@ -3,9 +3,6 @@ package io.github.khopland.varde.spring;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.micrometer.VardeResilienceMetrics;
-import io.github.khopland.varde.resilience.CircuitBreaker;
-import io.github.khopland.varde.resilience.DeadLetterGuard;
-import io.github.khopland.varde.resilience.PrioritizingTaskLimiter;
 import io.github.khopland.varde.resilience.RateLimit;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
@@ -56,23 +53,15 @@ public class VardeMetricsAutoConfiguration {
         }
     }
 
-    @ConditionalOnClass({CircuitBreaker.class, VardeResilienceMetrics.class})
+    @ConditionalOnClass({RateLimit.class, VardeResilienceMetrics.class})
     static class Resilience {
         @Bean
         @ConditionalOnMissingBean(VardeResilienceMetrics.class)
         VardeResilienceMetrics vardeResilienceMetrics(
-            ObjectProvider<CircuitBreaker> circuitBreakers,
             ObjectProvider<RateLimit> rateLimits,
-            ObjectProvider<PrioritizingTaskLimiter> limiters,
-            ObjectProvider<DeadLetterGuard> guards,
             MeterRegistry meterRegistry
         ) {
-            VardeResilienceMetrics metrics = new VardeResilienceMetrics(
-                circuitBreakers.orderedStream().toList(),
-                rateLimits.orderedStream().toList(),
-                limiters.orderedStream().toList(),
-                guards.orderedStream().toList()
-            );
+            VardeResilienceMetrics metrics = new VardeResilienceMetrics(rateLimits.orderedStream().toList());
             metrics.bindTo(meterRegistry);
             return metrics;
         }

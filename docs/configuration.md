@@ -21,7 +21,6 @@ run after the properties are applied, in `@Order`.
 | `varde.mdc-headers` | `[]` | SLF4J MDC keys carried from push to handler |
 | `varde.headers.propagate` | `[]` | Task headers that go along to follow-up tasks; see [tasks](tasks.md#headers-that-follow-the-work) |
 | `varde.headers.mdc.<header>` | unset | MDC key for one of those headers. `tenant-id`, `correlation-id` and `actor-id` have one already |
-| `varde.headers.baggage` | `[]` | Task headers to put in the [OpenTelemetry baggage](operations.md#tracing-with-opentelemetry-varde-opentelemetry), which is sent to the services a handler calls |
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |
 | `varde.heartbeat-interval` | `5s` | How often a node renews its lease |
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
@@ -45,10 +44,8 @@ run after the properties are applied, in `@Order`.
 
 Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `batch-size`, `batch-deadline`, `execution-timeout`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
-`jitter`, `max-attempts`, `budget`, `forever`), `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
-`discarded`, `dead-letters`), `dead-letter-auto-revive.*` (`enabled`, `after`, `max-revives`, `forever`) and `health.*`
-(`enabled`, `max-failure-rate`, `max-idle-time`, `max-queue-size`, `failure-window`, `min-samples`). Set `enabled=false`
-on a topic to turn off an inherited default.
+`jitter`, `max-attempts`, `budget`, `forever`) and `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
+`discarded`, `dead-letters`).
 
 A name or pattern that matches no topic fails at startup.
 
@@ -81,7 +78,6 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.test.observe-data-source` | `true` | With `@VardeTest`, let [crash tests and chaos](testing.md#crashes) see the statements on the application's `DataSource` beans |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
-| `varde.opentelemetry.enabled` | `true` | Trace with [`varde-opentelemetry`](operations.md#tracing-with-opentelemetry-varde-opentelemetry) when it and an `OpenTelemetry` bean are there |
 
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeUiProperties`
 (`varde.ui.*`), `VardeRecurringProperties` (`varde.recurring.*`), `VardeAdminProperties` (`varde.admin.*`) and

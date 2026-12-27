@@ -20,12 +20,12 @@ JSON.
 | `NODE_DOWN` | The node has stopped, its last heartbeat failed, or it has lost its lease |
 | `NO_NODE`, `NO_HANDLER`, `TOPIC_PAUSED` | Tasks have waited for a minute, and nobody runs them |
 | `KEY_BLOCKED` | They wait behind a dead letter, a suspended task or a retry of the same key |
-| `GATE` | They wait for a rate limit, a circuit breaker or another claim gate |
+| `GATE` | They wait for a rate limit or another claim gate |
 | `BACKLOG` | Nothing blocks them: more tasks come in than are handled |
 | `FAILING` | 10 tasks of a topic or more have failed and wait for another attempt |
 | `CLEANUP_BLOCKED` | A [transaction has been open](#long-transactions) for 5 minutes |
 | `POOL_TOO_SMALL` | Within the last 5 minutes, a database call of the node had to wait a second or more for a connection from the pool, and Postgres does answer |
-| `HEALTH_LIMIT` | A topic exceeds its [`TopicHealthPolicy`](#health), or all of them `maxTotalQueueSize` |
+| `HEALTH_LIMIT` | All topics together have more tasks than [`maxTotalQueueSize`](#health) |
 | `SETTINGS_DIFFER` | The node's topic options are not the stored ones |
 | `NO_NOTIFICATIONS` | The node doesn't hear when others push, and only polls |
 | `NOT_CHECKED` | Something could not be checked, and why |
@@ -94,7 +94,7 @@ admin.tasks(4711, 4712).cancel();
 that outcome finished at that time.
 
 `cancel` finishes waiting tasks as `CANCELLED` and asks running ones to stop (`task.isCancelRequested()`).
-`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-circuit-breakers-and-priority-pools-varde-resilience) built with
+`setRateLimit` needs a [`RateLimit`](tasks.md#rate-limits-varde-resilience) built with
 `syncFromDatabase()`. Setting or clearing a limit wakes workers that the old limit held back on every node.
 
 ### Change the concurrency
@@ -409,8 +409,8 @@ delete the topic. A paused topic is left out.
 `varde.health()` and the Actuator health indicator report:
 
 - **`UP`**: running, with a valid lease.
-- **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, a topic
-  breached its `TopicHealthPolicy`, or tasks have waited for a minute on a topic that no running node handles
+- **`DEGRADED`**: working, but topic settings differ from the stored ones, database operations are saturated, the queue
+  is over `maxTotalQueueSize`, or tasks have waited for a minute on a topic that no running node handles
   (`IssueKind.NO_HANDLER`; not on a [producer-only node](#producers-and-worker-pools), which only lists them). The last two
   are in `topicIssues`. Actuator shows `UP` with `degraded: true` and any `topicIssues`, and `producerOnly: true` on a
   producer-only node.
@@ -422,24 +422,10 @@ tasks, and their results aren't committed. So a liveness probe should not includ
 longer. `varde.node.rejoins` and `VardeObserver.onRejoin` tell how often it happened. HikariCP waits up to 5
 seconds between its attempts to connect once an outage has lasted a while, so it may take that long before work goes on.
 
-To flag silent stalls, elevated failure rates, or queue backlogs per topic, attach a `TopicHealthPolicy` in
-`configure(TopicOptions.Builder)` or set `varde.defaults.health.*` / `varde.topics.<name>.health.*`:
-
-```java
-options.healthPolicy(TopicHealthPolicy.builder()
-    .maxFailureRate(0.20)
-    .failureWindow(Duration.ofMinutes(15))
-    .minSamples(10)
-    .maxIdleTime(Duration.ofMinutes(5))
-    .maxQueueSize(1_000)
-    .build());
-```
-
-`maxIdleTime` flags a topic whose oldest ready task has waited past the limit. `maxFailureRate` compares failing and
-dead-lettered tasks against outcomes in `failureWindow`, once at least `minSamples` outcomes are present.
-`maxQueueSize` flags a topic whose live queue (`ready + active + scheduled + suspended`) exceeds the threshold. For a
-global ceiling across all topics combined, set `Varde.Builder.maxTotalQueueSize(...)` (or
-`varde.health.max-total-queue-size`), which reports `IssueKind.TOTAL_QUEUE_SIZE` under topic `"*"`.
+To be told when the whole queue grows too long, set `Varde.Builder.maxTotalQueueSize(...)` (or
+`varde.health.max-total-queue-size`). Above it, `topicIssues` has a `TOTAL_QUEUE_SIZE` for topic `"*"`, which counts tasks
+that are ready, active, scheduled or suspended. For a limit per topic, such as on failures or on how long tasks wait, use
+[alerts on the metrics](#metrics-and-tracing-varde-micrometer).
 
 ## Metrics and tracing (`varde-micrometer`)
 
@@ -462,8 +448,8 @@ queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, 
 `maxRefreshInterval` and resets once a refresh succeeds. The ages of the oldest tasks are measured against the database's clock when
 the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.queue-*` properties set all of this.
 
-For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For resilience extensions, bind
-`new VardeResilienceMetrics(circuitBreakers, rateLimits, limiters, deadLetterGuards)` to `registry`.
+For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For rate limits, bind
+`new VardeResilienceMetrics(rateLimits)` to `registry`.
 
 | Meter | Watch it for |
 |---|---|
@@ -476,7 +462,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.node.rejoins` | How often a node lost its lease and came back under a new id: long outages, long pauses or a starved pool |
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
-| `varde.resilience.circuit_breaker.*`, `varde.resilience.rate_limit.*`, `varde.resilience.limiter.*`, `varde.resilience.dead_letter_guard.trips` | Circuit breaker states/transitions, rate-limit deferrals, limiter utilization, and topics that a `DeadLetterGuard` paused |
+| `varde.resilience.rate_limit.*` | Claims that a rate limit put off, and its permits |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and
 [monitoring/prometheus-alerts.yml](../monitoring/prometheus-alerts.yml) has alerts for a backlog, tasks that keep
@@ -494,38 +480,6 @@ An observer of your own can't disturb what it observes: what it throws is logged
 
 `Varde.close()` can be followed by `start()`, and so can a Spring context's `stop()`, such as when CRaC takes a checkpoint: the
 node then starts again under a new id, with its schedules and dashboard.
-
-## Tracing with OpenTelemetry (`varde-opentelemetry`)
-
-> **Experimental.** See [experimental modules](../README.md#experimental-modules).
-
-`varde-opentelemetry` traces Varde with nothing but `opentelemetry-api`, for applications that use OpenTelemetry without
-Micrometer, such as with the Java agent:
-
-```java
-Varde varde = Varde.builder(ds)
-    .observer(OpenTelemetryVardeObserver.create(GlobalOpenTelemetry.get()))
-    .build();
-```
-
-With Spring, the starter registers it when there is an `OpenTelemetry` bean. Where Micrometer Observation already sends
-Varde's spans to the same backend, turn one off, for example with `varde.opentelemetry.enabled=false`.
-
-| Span | Kind | When |
-|---|---|---|
-| `push orders` | `PRODUCER` | A push, as a child of what was current |
-| `process orders` | `CONSUMER` | A task, as a child of its push, or a batch with a link to each task's push |
-| The step's name | `INTERNAL` | A named `Pipeline` step, inside the task's span |
-
-Spans have `messaging.system=varde`, `messaging.destination.name`, `messaging.operation.name` and `.type`, and a task's
-also `messaging.message.id`, `varde.task.identifier` and `varde.task.failures`. A failure marks the span as an error. The
-push stores the trace's context, as W3C `traceparent`, `tracestate` and `baggage` or what your propagators write, in the
-task's `system_meta`, so the handler continues the producer's trace on whichever node runs it. A task whose `system_meta`
-has none continues the `traceparent` in its headers, which a system outside Varde may set.
-
-To have [task headers](tasks.md#headers-that-follow-the-work) in the baggage while a handler runs, name them in
-`varde.headers.baggage`, or pass them to `OpenTelemetryVardeObserver.create(openTelemetry, List.of(HeaderKey.TENANT_ID))`.
-**OpenTelemetry sends baggage along with calls to other services**, also those of other companies, so name only what they may see.
 
 ## Indexes
 

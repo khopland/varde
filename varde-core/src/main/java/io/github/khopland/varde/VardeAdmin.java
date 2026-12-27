@@ -705,7 +705,6 @@ public interface VardeAdmin {
         boolean processingLocally,
         @Nullable String pausedReason,
         @Nullable String pausedBy,
-        @Nullable DeadLetterAutoRevive deadLetterAutoRevive,
         LaneBlocking laneBlocking
     ) {
         public boolean paused() {

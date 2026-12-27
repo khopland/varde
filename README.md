@@ -108,7 +108,6 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
-| [Kotlin](docs/kotlin.md) | Reified pushes, builders for handlers and pipelines, and `suspend` handlers and steps (`varde-kotlin`) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
@@ -125,18 +124,10 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-spring-boot-starter` | Auto-configuration, `@Transactional` pushes, health and `@VardeTest` |
 | `varde-junit` | Embedded Postgres, test clock and assertions |
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
-| `varde-opentelemetry` | Tracing with nothing but `opentelemetry-api` ([experimental](#experimental-modules)) |
-| `varde-kotlin` | Reified pushes, builders and `suspend` handlers for Kotlin ([experimental](#experimental-modules)) |
 | `varde-recurring` | Cron and fixed-rate schedules |
-| `varde-resilience` | `RateLimit`, `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` |
+| `varde-resilience` | Rate limits that all nodes share |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
-
-### Experimental modules
-
-`varde-opentelemetry` and `varde-kotlin` are experimental. They are tested like the rest and fine to try, but their API and behaviour may change in any release, also after 1.0, until they lose this
-label. The [changelog](CHANGELOG.md) says what changed. Their types are marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task
-queue itself does not depend on them.
 
 ## Contributing
 

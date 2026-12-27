@@ -18,7 +18,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TopicSpec;
@@ -415,7 +414,10 @@ class VardeProductionConfigAndObservabilityTest {
                 .withBean(VardeConfigurer.class, () -> b -> b.producerTopic(OrdersSyncTopic.class, _ -> {}))
                 .withPropertyValues(
                     "varde.mdc-headers[0]=correlationId",
-                    "varde.metrics.queue-refresh-interval=50ms"
+                    "varde.metrics.queue-refresh-interval=50ms",
+                    "varde.metrics.queue-query-timeout=3s",
+                    "varde.metrics.queue-backoff-factor=2.5",
+                    "varde.metrics.queue-max-refresh-interval=2m"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -481,83 +483,10 @@ class VardeProductionConfigAndObservabilityTest {
             .onType(TypeReference.of("com.zaxxer.hikari.HikariDataSource"))).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection()
             .onType(VardeHealth.TopicIssue.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection()
-            .onType(TopicHealthPolicy.class)).accepts(hints);
     }
 
     @Test
-    void healthPolicyPropertiesAndIndicatorSurfaceTopicSlaIssues() {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            CountDownLatch allProcessed = new CountDownLatch(4);
-            ReportsFast flaky = new ReportsFast(task -> {
-                allProcessed.countDown();
-                return "fail".equals(task.payload())
-                    ? Decision.deadLetter(new IllegalStateException("downstream down"))
-                    : Decision.success();
-            });
-            ReportsHeavy exempt = new ReportsHeavy(_ -> Decision.success());
-
-            baseRunner(db)
-                .withConfiguration(AutoConfigurations.of(VardeHealthAutoConfiguration.class))
-                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
-                .withBean(ReportsFast.class, () -> flaky)
-                .withBean(ReportsHeavy.class, () -> exempt)
-                .withPropertyValues(
-                    "varde.metrics.queue-refresh-interval=100ms",
-                    "varde.metrics.queue-query-timeout=3s",
-                    "varde.metrics.queue-backoff-factor=2.5",
-                    "varde.metrics.queue-max-refresh-interval=2m",
-                    "varde.defaults.health.max-failure-rate=0.2",
-                    "varde.defaults.health.failure-window=10m",
-                    "varde.defaults.health.min-samples=4",
-                    "varde.topics.[reports.fast].retry.max-attempts=1",
-                    "varde.topics.[reports.heavy].health.enabled=false"
-                )
-                .run(ctx -> {
-                    assertThat(ctx).hasNotFailed();
-                    Varde varde = ctx.getBean(Varde.class);
-                    VardeEngine engine = (VardeEngine) varde;
-                    VardeHealthIndicator indicator = ctx.getBean(VardeHealthIndicator.class);
-
-                    TopicOptions fastOpts = engine.registeredTopicOptions("reports.fast");
-                    TopicOptions heavyOpts = engine.registeredTopicOptions("reports.heavy");
-                    assertThat(fastOpts).isNotNull();
-                    assertThat(fastOpts.healthPolicy()).isNotNull();
-                    assertThat(fastOpts.healthPolicy().maxFailureRate()).isEqualTo(0.2);
-                    assertThat(heavyOpts).isNotNull();
-                    assertThat(heavyOpts.healthPolicy()).isNull();
-
-                    varde.push(TaskDraft.of(ReportsFast.class, "ok-1", "ok"));
-                    varde.push(TaskDraft.of(ReportsFast.class, "ok-2", "ok"));
-                    varde.push(TaskDraft.of(ReportsFast.class, "bad-1", "fail"));
-                    varde.push(TaskDraft.of(ReportsFast.class, "bad-2", "fail"));
-                    assertThat(allProcessed.await(10, TimeUnit.SECONDS)).isTrue();
-
-                    // Wait until decision commits have finished so health observes all 4 outcomes
-                    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-                    org.springframework.boot.health.contributor.Health health = indicator.health();
-                    while (System.nanoTime() < deadline && !Boolean.TRUE.equals(health.getDetails().get("degraded"))) {
-                        Thread.sleep(10);
-                        health = indicator.health();
-                    }
-
-                    assertThat(health.getDetails().get("degraded")).isEqualTo(true);
-                    @SuppressWarnings("unchecked")
-                    List<VardeHealth.TopicIssue> issues =
-                        (List<VardeHealth.TopicIssue>) health.getDetails().get("topicIssues");
-                    assertThat(issues)
-                        .hasSize(1)
-                        .first()
-                        .satisfies(issue -> {
-                            assertThat(issue.topic()).isEqualTo("reports.fast");
-                            assertThat(issue.kind()).isEqualTo(VardeHealth.IssueKind.FAILURE_RATE);
-                        });
-                });
-        }
-    }
-
-    @Test
-    void queueSizeHealthPropertiesSurfacePerTopicAndTotalIssues() {
+    void theTotalQueueSizePropertySurfacesInTheIndicator() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             baseRunner(db)
                 .withConfiguration(AutoConfigurations.of(VardeHealthAutoConfiguration.class))
@@ -565,20 +494,12 @@ class VardeProductionConfigAndObservabilityTest {
                 .withBean(ReportsHeavy.class, () -> new ReportsHeavy(_ -> Decision.success()))
                 .withPropertyValues(
                     "varde.processing.enabled=false",
-                    "varde.health.max-total-queue-size=2",
-                    "varde.defaults.health.max-queue-size=1",
-                    "varde.topics.[reports.heavy].health.max-queue-size=5"
+                    "varde.health.max-total-queue-size=2"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     Varde varde = ctx.getBean(Varde.class);
-                    VardeEngine engine = (VardeEngine) varde;
                     VardeHealthIndicator indicator = ctx.getBean(VardeHealthIndicator.class);
-
-                    assertThat(engine.registeredTopicOptions("reports.fast").healthPolicy().maxQueueSize())
-                        .isEqualTo(1L);
-                    assertThat(engine.registeredTopicOptions("reports.heavy").healthPolicy().maxQueueSize())
-                        .isEqualTo(5L);
 
                     varde.push(TaskDraft.of(ReportsFast.class, "f1", "a"));
                     varde.push(TaskDraft.of(ReportsFast.class, "f2", "b"));
@@ -592,8 +513,7 @@ class VardeProductionConfigAndObservabilityTest {
                         (List<VardeHealth.TopicIssue>) health.getDetails().get("topicIssues");
                     assertThat(issues)
                         .extracting(VardeHealth.TopicIssue::topic, VardeHealth.TopicIssue::kind)
-                        .containsExactlyInAnyOrder(
-                            org.assertj.core.groups.Tuple.tuple("reports.fast", VardeHealth.IssueKind.QUEUE_SIZE),
+                        .containsExactly(
                             org.assertj.core.groups.Tuple.tuple(VardeHealth.TopicIssue.ALL_TOPICS, VardeHealth.IssueKind.TOTAL_QUEUE_SIZE)
                         );
                 });

@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.List;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
@@ -13,7 +12,6 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
-import io.github.khopland.varde.TopicHealthPolicy;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeName;
@@ -44,8 +42,9 @@ class VardePropertiesTest {
     static final class CarefulHandler extends InvoicesHandler {
         @Override
         public void configure(TopicOptions.Builder options) {
-            options.deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofMinutes(1), 2))
-                .healthPolicy(new TopicHealthPolicy(0.5, Duration.ofHours(1), Duration.ofMinutes(20), 30, 400L));
+            options.concurrency(3)
+                .retryPolicy(RetryPolicy.standard().attempts(4))
+                .retention(Retention.defaults().withDeadLetters(Duration.ofDays(5)));
         }
     }
 
@@ -75,10 +74,7 @@ class VardePropertiesTest {
             "lane-blocking=NONE", "max-concurrency-per-key=2",
             "retry.initial-delay=9s", "retry.max-delay=10m", "retry.multiplier=1.5", "retry.jitter=0.25", "retry.max-attempts=11",
             "retention.succeeded=12d", "retention.filtered=13d", "retention.cancelled=14d", "retention.expired=15d",
-            "retention.discarded=16d", "retention.dead-letters=17d",
-            "dead-letter-auto-revive.after=18m", "dead-letter-auto-revive.max-revives=19",
-            "health.max-failure-rate=0.2", "health.max-idle-time=21m", "health.failure-window=22m", "health.min-samples=23",
-            "health.max-queue-size=24");
+            "retention.discarded=16d", "retention.dead-letters=17d");
         TopicOptions expected = TopicOptions.builder()
             .ordering(Ordering.FAIR).synchronousCommit(false).concurrency(3).batchSize(4).pollInterval(Duration.ofSeconds(5))
             .listeningPollInterval(Duration.ofSeconds(6)).batchDeadline(Duration.ofMinutes(7))
@@ -89,8 +85,6 @@ class VardePropertiesTest {
             .retention(Retention.defaults().withSucceeded(Duration.ofDays(12)).withFiltered(Duration.ofDays(13))
                 .withCancelled(Duration.ofDays(14)).withExpired(Duration.ofDays(15)).withDiscarded(Duration.ofDays(16))
                 .withDeadLetters(Duration.ofDays(17)))
-            .deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofMinutes(18), 19))
-            .healthPolicy(new TopicHealthPolicy(0.2, Duration.ofMinutes(21), Duration.ofMinutes(22), 23, 24L))
             .build();
 
         for (String prefix : List.of("varde.defaults.", "varde.topics.invoices.")) {
@@ -104,15 +98,12 @@ class VardePropertiesTest {
         TopicOptions code = options(new CarefulHandler());
         TopicOptions changed = options(new CarefulHandler(),
             "varde.topics.invoices.replaceable=true",
-            "varde.topics.invoices.dead-letter-auto-revive.after=9m",
-            "varde.topics.invoices.health.max-queue-size=7");
+            "varde.topics.invoices.retry.jitter=0.5",
+            "varde.topics.invoices.retention.succeeded=6d");
         assertThat(changed).isEqualTo(code.toBuilder().replaceable(true)
-            .deadLetterAutoRevive(DeadLetterAutoRevive.after(Duration.ofMinutes(9), 2))
-            .healthPolicy(new TopicHealthPolicy(0.5, Duration.ofHours(1), Duration.ofMinutes(20), 30, 7L))
+            .retryPolicy(RetryPolicy.standard().attempts(4).withJitter(0.5))
+            .retention(Retention.defaults().withDeadLetters(Duration.ofDays(5)).withSucceeded(Duration.ofDays(6)))
             .build());
-        assertThat(options(new CarefulHandler(), "varde.topics.invoices.dead-letter-auto-revive.max-revives=5")
-            .deadLetterAutoRevive()).isEqualTo(DeadLetterAutoRevive.after(Duration.ofMinutes(1), 5));
-        assertThat(options(new CarefulHandler(), "varde.topics.invoices.health.enabled=false").healthPolicy()).isNull();
     }
 
     @Test

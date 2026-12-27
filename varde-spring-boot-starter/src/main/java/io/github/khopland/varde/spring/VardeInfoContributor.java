@@ -52,7 +52,6 @@ public final class VardeInfoContributor implements InfoContributor {
         modules.put("ui", ClassUtils.isPresent("io.github.khopland.varde.ui.VardeUi", cl));
         modules.put("recurring", ClassUtils.isPresent("io.github.khopland.varde.recurring.VardeScheduler", cl));
         modules.put("micrometer", ClassUtils.isPresent("io.github.khopland.varde.micrometer.MicrometerVardeObserver", cl));
-        modules.put("opentelemetry", ClassUtils.isPresent("io.github.khopland.varde.opentelemetry.OpenTelemetryVardeObserver", cl));
         return modules;
     }
 }

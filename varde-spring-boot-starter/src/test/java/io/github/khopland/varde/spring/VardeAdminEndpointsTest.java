@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
@@ -46,7 +45,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -342,30 +340,6 @@ class VardeAdminEndpointsTest {
         }
     }
 
-    @VardeName("ar-prop-default")
-    static final class AutoReviveDefaultHandler implements TopicHandler<String> {
-        @Override
-        public Decision handle(Task<String> task) {
-            return Decision.success();
-        }
-    }
-
-    @VardeName("ar-prop-disabled")
-    static final class AutoReviveDisabledHandler implements TopicHandler<String> {
-        @Override
-        public Decision handle(Task<String> task) {
-            return Decision.success();
-        }
-    }
-
-    @VardeName("ar-prop-forever")
-    static final class AutoReviveForeverHandler implements TopicHandler<String> {
-        @Override
-        public Decision handle(Task<String> task) {
-            return Decision.success();
-        }
-    }
-
     @Test
     void rateLimitEndpointsSupportEtagIfMatchAndIfNoneMatch() throws Exception {
         new WebApplicationContextRunner()
@@ -634,51 +608,6 @@ class VardeAdminEndpointsTest {
                     return false;
                 }
             }, Map.of("topic", topic, "action", action)));
-    }
-
-    @Test
-    void deadLetterAutoRevivePropertiesBindDefaultsOverridesAndValidation() {
-        new WebApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class))
-            .withBean("dataSource", DataSource.class, () -> dataSource, bd -> bd.setDestroyMethodName(""))
-            .withBean("arDefault", AutoReviveDefaultHandler.class, AutoReviveDefaultHandler::new)
-            .withBean("arDisabled", AutoReviveDisabledHandler.class, AutoReviveDisabledHandler::new)
-            .withBean("arForever", AutoReviveForeverHandler.class, AutoReviveForeverHandler::new)
-            .withPropertyValues(
-                "varde.dedicated-heartbeat-pool=false",
-                "varde.processing.enabled=false",
-                "varde.defaults.dead-letter-auto-revive.after=15m",
-                "varde.defaults.dead-letter-auto-revive.max-revives=3",
-                "varde.topics.ar-prop-disabled.dead-letter-auto-revive.enabled=false",
-                "varde.topics.ar-prop-forever.dead-letter-auto-revive.after=5m",
-                "varde.topics.ar-prop-forever.dead-letter-auto-revive.forever=true"
-            )
-            .run(ctx -> {
-                assertThat(ctx).hasNotFailed();
-                VardeAdmin admin = ctx.getBean(Varde.class).admin();
-                Map<String, VardeAdmin.TopicInfo> byName = admin.cluster().topics().stream()
-                    .collect(java.util.stream.Collectors.toMap(VardeAdmin.TopicInfo::name, t -> t));
-
-                assertThat(byName.get("ar-prop-default").deadLetterAutoRevive())
-                    .isEqualTo(DeadLetterAutoRevive.after(Duration.ofMinutes(15), 3));
-                assertThat(byName.get("ar-prop-disabled").deadLetterAutoRevive()).isNull();
-                assertThat(byName.get("ar-prop-forever").deadLetterAutoRevive())
-                    .isEqualTo(DeadLetterAutoRevive.forever(Duration.ofMinutes(5)));
-            });
-
-        VardeProperties.DeadLetterAutoReviveOverride conflict = new VardeProperties.DeadLetterAutoReviveOverride();
-        conflict.setAfter(Duration.ofMinutes(5));
-        conflict.setForever(true);
-        conflict.setMaxRevives(2);
-        assertThatThrownBy(() -> conflict.applyTo(null))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("forever=true");
-
-        VardeProperties.DeadLetterAutoReviveOverride missingAfter = new VardeProperties.DeadLetterAutoReviveOverride();
-        missingAfter.setEnabled(true);
-        assertThatThrownBy(() -> missingAfter.applyTo(null))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("after");
     }
 
     @Configuration

@@ -6,7 +6,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Who did what by hand, and when: {@link VardeAdmin#history()}. It has every change made through {@link VardeAdmin}, whether
  * the application, an endpoint or the dashboard called it, for as long as {@link Varde.Builder#adminHistoryRetention} says.
- * What Varde does by itself, such as {@link DeadLetterAutoRevive}, is not in it.
+ * What Varde does by itself, such as purging what its retention no longer keeps, is not in it.
  *
  * <p>Every list has the latest first. Pass {@code null} as {@code beforeId} for the first page, then the
  * {@link AdminAction#id()} of the last one for the next.

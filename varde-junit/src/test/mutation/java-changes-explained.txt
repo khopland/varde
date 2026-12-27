@@ -27,13 +27,6 @@ TransientSql.matches: changed conditional boundary [while (next != null && chain
 SqlSchema.hashCode: replaced int return with 0 [return name.hashCode();]
     Any number is right, if it is the same for equal schemas.
 
-TopicHealthWindow.<init>: negated conditional [for (int i = 0; i < BUCKETS; i++) {]
-    The buckets would then be those of 1 January 1970, which no window reaches.
-
-TopicHealthWindow.record: changed conditional boundary [if (succeededDelta <= 0 && failedDelta <= 0) {]
-TopicHealthWindow.record: changed conditional boundary [if (succeededDelta <= 0 && failedDelta <= 0) {] #2
-    Adds nothing to a bucket, which changes no sum.
-
 FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
     The position is the start anyway until the first claim has found something.
 

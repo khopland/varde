@@ -5,7 +5,6 @@ import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.BatchAdmin;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.ClusterAdmin;
-import io.github.khopland.varde.DeadLetterAutoRevive;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
@@ -117,7 +116,7 @@ final class EngineAdmin implements VardeAdmin {
 
     private static final Op DISCARD = Op.dead("admin/discard");
     private static final Op REVIVE = Op.dead("task/copy", "source", "{{> task/dead_source}}",
-        "pick", "{{target}} FOR UPDATE OF q {{wait}}", "revives", "0");
+        "pick", "{{target}} FOR UPDATE OF q {{wait}}");
     private static final Sql REPLAY = target("task/copy", "task_outcome", "{{> admin/finished}}", "source", "{{> admin/replay_source}}");
     private static final Sql NEW_PAYLOAD = Sql.load("admin/new_payload");
     private static final Sql PROGRESS = Sql.load("node/progress");
@@ -1200,14 +1199,11 @@ final class EngineAdmin implements VardeAdmin {
             Set<String> local = engine.processingTopicNames();
             return list(db.sql(TOPICS), rs -> {
                 Integer[] days = (Integer[]) rs.getArray("retention").getArray();
-                Long reviveMs = Db.id(rs, "revive_ms");
                 return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
                     new Retention(Duration.ofDays(days[0]), Duration.ofDays(days[4]), Duration.ofDays(days[1]), Duration.ofDays(days[2]),
                         Duration.ofDays(days[3]), days[5] != null ? Duration.ofDays(days[5]) : null),
                     Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
-                    rs.getString("paused_by"), reviveMs != null ? new DeadLetterAutoRevive(
-                        Duration.ofMillis(reviveMs), rs.getObject("max_revives", Integer.class)) : null,
-                    LaneBlocking.fromCode(rs.getShort("lane_blocking")));
+                    rs.getString("paused_by"), LaneBlocking.fromCode(rs.getShort("lane_blocking")));
             });
         }
 

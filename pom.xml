@@ -41,8 +41,6 @@
     <module>varde-spring-boot-starter</module>
     <module>varde-recurring</module>
     <module>varde-micrometer</module>
-    <module>varde-opentelemetry</module>
-    <module>varde-kotlin</module>
     <module>varde-resilience</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
@@ -74,7 +72,6 @@
     <hikari.version>7.1.0</hikari.version>
     <slf4j.version>2.0.20</slf4j.version>
     <jspecify.version>1.0.1</jspecify.version>
-    <jetbrains-annotations.version>26.1.0</jetbrains-annotations.version>
     <checker-qual.version>4.5.0</checker-qual.version>
     <junit.version>6.1.3</junit.version>
     <pitest.version>1.31.1</pitest.version>
@@ -87,9 +84,6 @@
     <nullaway.version>0.14.4</nullaway.version>
     <agroal.version>3.2.1</agroal.version>
     <micrometer.version>1.18.1</micrometer.version>
-    <opentelemetry.version>1.68.0</opentelemetry.version>
-    <kotlin.version>2.4.21</kotlin.version>
-    <kotlinx-coroutines.version>1.11.0</kotlinx-coroutines.version>
   </properties>
 
   <dependencyManagement>
@@ -112,20 +106,6 @@
         <groupId>io.micrometer</groupId>
         <artifactId>micrometer-bom</artifactId>
         <version>${micrometer.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.opentelemetry</groupId>
-        <artifactId>opentelemetry-bom</artifactId>
-        <version>${opentelemetry.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>org.jetbrains.kotlinx</groupId>
-        <artifactId>kotlinx-coroutines-bom</artifactId>
-        <version>${kotlinx-coroutines.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -163,28 +143,8 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-opentelemetry</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.varde</groupId>
-        <artifactId>varde-kotlin</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-resilience</artifactId>
         <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.jetbrains.kotlin</groupId>
-        <artifactId>kotlin-stdlib</artifactId>
-        <version>${kotlin.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.jetbrains.kotlin</groupId>
-        <artifactId>kotlin-reflect</artifactId>
-        <version>${kotlin.version}</version>
       </dependency>
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
@@ -195,11 +155,6 @@
         <groupId>org.jspecify</groupId>
         <artifactId>jspecify</artifactId>
         <version>${jspecify.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.jetbrains</groupId>
-        <artifactId>annotations</artifactId>
-        <version>${jetbrains-annotations.version}</version>
       </dependency>
       <dependency>
         <groupId>org.checkerframework</groupId>
@@ -478,8 +433,8 @@
     </profile>
     <!--
       Compares the public API with the release before, and writes what changed to target/japicmp in each module. From 1.0
-      on, the build fails if a minor or patch version breaks it. The engine package and the experimental modules, which
-      set japicmp.skip, may change at any time.
+      on, the build fails if a minor or patch version breaks it. The engine package may change at any
+      time.
     -->
     <profile>
       <id>api-check</id>

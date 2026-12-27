@@ -30,9 +30,9 @@ cd "$(dirname "$0")/.."
 if [ "$sql_only" = "true" ]; then
   streams="varde-resilience,varde-recurring"
 else
-  streams="varde-spring-boot-starter,varde-ui,varde-micrometer
-    varde-resilience,varde-recurring
-    varde-opentelemetry,varde-kotlin"
+  streams="varde-spring-boot-starter
+    varde-ui,varde-micrometer
+    varde-resilience,varde-recurring"
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac
     if ! grep -qE "(^|[ ,])$module([ ,]|\$)" <<< "$streams"; then

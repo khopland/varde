@@ -486,30 +486,23 @@ final class Committer<T> {
         report(tasks, Map.of(), start, cause);
     }
 
-    /** Tells the housekeeper about retries, and observers and the health window about every task. */
+    /** Tells the housekeeper about retries, and observers about every task. */
     private void report(
         List<ActiveTaskHandle<T>> tasks, Map<Long, Settled> settled, long start, @Nullable Throwable failure
     ) {
         Duration commit = Duration.ofNanos(System.nanoTime() - start);
-        long succeeded = 0;
-        long failed = 0;
         Instant due = null;
         for (ActiveTaskHandle<T> task : tasks) {
             Decision decision = Objects.requireNonNull(task.decision);
             Settled result = settled.get(task.id());
-            if (result != null && result.outcome() == 1) {
-                succeeded++;
-            } else if (result != null) {
+            if (result != null && result.outcome() != 1) {
                 engine.failures.settled(task, decision, result, worker.options.retryPolicy());
                 boolean queued = result.outcome() == 0 && !(decision instanceof Decision.Suspend);
-                if (result.outcome() == TaskStore.DEAD || (queued && decision instanceof Decision.Retry r && r.counted())) {
-                    failed++;
-                }
                 Instant runAt = result.runAt();
                 if (queued && runAt != null && (due == null || runAt.isBefore(due))) {
                     due = runAt;
                 }
-            } else {
+            } else if (result == null) {
                 task.lost = true; // the queue may have an earlier claim of this node, after a failover
             }
             if (task.run != null) {
@@ -518,9 +511,6 @@ final class Committer<T> {
         }
         if (due != null) {
             engine.housekeeper.dueAt(due);
-        }
-        if (worker.health != null) {
-            worker.health.record(engine.now(), succeeded, failed);
         }
     }
 

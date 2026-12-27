@@ -13,8 +13,8 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Per-batch lifecycle plugin exposed to {@link TaskHandler} and {@link BatchHandler} executions via
- * {@link Task#context(Class)}.
+ * Per-batch lifecycle plugin exposed to {@link io.github.khopland.varde.TaskHandler} and
+ * {@link io.github.khopland.varde.BatchHandler} executions via {@link Task#context(Class)}.
  *
  * <p>A {@code ClaimContext} is created once per claimed batch by a {@link ClaimContextRegistration},
  * bound to every task in that batch before handlers run, and asked to post-process the batch via
@@ -32,9 +32,9 @@ import org.jspecify.annotations.Nullable;
  * <p>A batch with a context is committed as a whole, so its slowest task holds back the others and the next claim.
  * Use a small {@code batchSize} when a topic needs a context and its tasks vary a lot in duration.
  *
- * <p>When used with a {@link TaskHandler} whose topic has {@code batchSize > 1}, or with
- * concurrent {@link Pipeline} steps ({@link Pipeline.Builder#withEachConcurrent},
- * {@link Pipeline.Builder#doEachConcurrent}, {@link Pipeline.Builder#parallel}), multiple virtual
+ * <p>When used with a {@link io.github.khopland.varde.TaskHandler} whose topic has {@code batchSize > 1}, or with
+ * concurrent {@code Pipeline} steps ({@code Pipeline.Builder#withEachConcurrent},
+ * {@code Pipeline.Builder#doEachConcurrent}, {@code Pipeline.Builder#parallel}), multiple virtual
  * threads in the same batch can call the context at the same time. Any mutable state staged in a
  * {@code ClaimContext} must therefore be thread-safe (for example a
  * {@link java.util.concurrent.ConcurrentHashMap}).

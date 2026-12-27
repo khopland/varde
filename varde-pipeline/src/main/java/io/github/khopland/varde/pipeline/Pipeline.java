@@ -48,7 +48,7 @@ import org.jspecify.annotations.Nullable;
  *       {@link StepBuilder#sendAtEnd}) retries that task only. An exception in a batch step
  *       ({@link StepBuilder#with}, {@link StepBuilder#prefetch}) retries every task still active. Inside
  *       {@link StepBuilder#parallel}, each branch follows the same rules independently and results are
- *       merged with {@link Decision#merge} at the join. The topic's {@link RetryPolicy} classifies
+ *       merged with {@link Decision#merge} at the join. The topic's {@link io.github.khopland.varde.RetryPolicy} classifies
  *       failures, as for any other handler.</li>
  *   <li>A task whose cancellation was requested leaves before its next step.</li>
  *   <li>When the batch deadline or shutdown interrupts the thread, tasks already decided keep their

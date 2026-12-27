@@ -252,7 +252,7 @@ class VardeTesterAssertionsTest {
         assertThat(task.findContext(Integer.class)).isEmpty();
         assertThatThrownBy(() -> task.context(Integer.class))
             .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("BatchContext");
+            .hasMessageContaining("ClaimContext");
     }
 
     static final TopicRef<String> NOBODY_TOPIC = TopicRef.of("assert-nobody", String.class);

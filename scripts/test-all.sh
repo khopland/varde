@@ -32,7 +32,7 @@ if [ "$sql_only" = "true" ]; then
 else
   streams="varde-spring-boot-starter
     varde-ui,varde-micrometer
-    varde-ratelimit,varde-recurring"
+    varde-ratelimit,varde-recurring,varde-pipeline"
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac
     if ! grep -qE "(^|[ ,])$module([ ,]|\$)" <<< "$streams"; then

@@ -201,7 +201,7 @@ API is smaller, and the sections below say what replaces what is gone.
 - `@VardeTask(Topic.class)` makes a method of a Spring bean the handler of a topic, taking the payload, the `Task`, both or
   neither, and `@VardeScheduled(cron = ..., fixedRate = ...)` runs a method on a `varde-recurring` schedule, on a topic
   `scheduled.<name>` of its own. Both go through the bean's proxy and work in a native image. See
-  [tasks](docs/tasks.md#methods-as-handlers).
+  [tasks](https://github.com/khopland/varde/blob/v0.3.0/docs/tasks.md#methods-as-handlers).
 - `varde-opentelemetry` (experimental): `OpenTelemetryVardeObserver` traces pushes, tasks, batches and pipeline steps with
   nothing but `opentelemetry-api`, with the `messaging.*` attributes, and carries the W3C trace context from the push to the
   task. A task without one in its `system_meta` continues a `traceparent` header. The starter registers it when there is an

@@ -42,7 +42,7 @@ public interface VardeObserver {
     }
 
     /**
-     * Opens a scoped execution context around one named {@link Pipeline} step (for example a child
+     * Opens a scoped execution context around one named {@code Pipeline} step (for example a child
      * trace span, MDC {@code varde.step}, or per-step timer).
      */
     default Scope openStepScope(String topic, String stepName) {

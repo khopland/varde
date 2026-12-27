@@ -12,7 +12,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeName;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -59,8 +59,15 @@ class DashboardBrowserTest {
         PAGES.put("Cluster", "Postgres health");
     }
 
-    @VardeName("charge")
+    private static final TopicRef<String> CHARGE = TopicRef.of("charge", String.class);
+    private static final TopicRef<String> SHIP = TopicRef.of("ship", String.class);
+
     private static final class ChargeHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return CHARGE;
+        }
+
         @Override
         public void configure(TopicOptions.Builder options) {
             options.retryPolicy(RetryPolicy.none());
@@ -72,8 +79,12 @@ class DashboardBrowserTest {
         }
     }
 
-    @VardeName("ship")
     private static final class ShipHandler implements TopicHandler<String> {
+        @Override
+        public TopicRef<String> topic() {
+            return SHIP;
+        }
+
         @Override
         public Decision handle(Task<String> task) {
             return Decision.success();
@@ -104,16 +115,16 @@ class DashboardBrowserTest {
     /** Something for every page: a dead letter, a queue that anna has paused, a batch and a schedule. */
     @BeforeEach
     void startServer() throws Exception {
-        ext.varde().push(ChargeHandler.class, "card-1", SECRET);
-        ext.tester().drainOnly(ChargeHandler.class);
-        ext.varde().push(ShipHandler.class, "order-1", SECRET);
+        ext.varde().push(CHARGE, "card-1", SECRET);
+        ext.tester().drainOnly(CHARGE);
+        ext.varde().push(SHIP, "order-1", SECRET);
         long batch = ext.varde().batches().create("import-1").open();
-        ext.varde().push(TaskDraft.of(ShipHandler.class, "order-2", SECRET).toBuilder().batch(batch).build());
+        ext.varde().push(TaskDraft.of(SHIP, "order-2", SECRET).toBuilder().batch(batch).build());
         try (VardeScheduler scheduler =
                  new VardeScheduler(ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO)) {
-            scheduler.register(RecurringSchedule.fixedRate("nightly-report", ShipHandler.class, "report", SECRET, Duration.ofDays(1)));
+            scheduler.register(RecurringSchedule.fixedRate("nightly-report", SHIP, "report", SECRET, Duration.ofDays(1)));
         }
-        ext.varde().admin().topic(ShipHandler.class).pause("the ERP is down", "anna");
+        ext.varde().admin().topic(SHIP).pause("the ERP is down", "anna");
         try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
             st.execute("UPDATE " + ext.varde().schema() + ".run_queue SET run_at = run_at - interval '5 minutes'");
         }
@@ -291,7 +302,7 @@ class DashboardBrowserTest {
             kari.button("Go to topics").click();
             kari.button("ship", "Resume").click();
             assertThat(kari.button("ship", "Pause")).isVisible();
-            ext.tester().drainOnly(ShipHandler.class);
+            ext.tester().drainOnly(SHIP);
             kari.open("Diagnosis", "").button("Check again").click();
             assertThat(kari.main()).containsText("Nothing is wrong");
         }

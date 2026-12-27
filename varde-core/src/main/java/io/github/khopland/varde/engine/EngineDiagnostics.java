@@ -121,7 +121,7 @@ final class EngineDiagnostics {
             .note("With Spring Boot, handler beans are discovered and registered automatically.")
             .fix("Remove one of the duplicate registrations, or assign a distinct topic name in TopicRef",
                 "TopicRef.of(\"" + topic + "-v2\", MyPayload.class)", "java")
-            .doc("docs/tasks.md#handlers")
+            .doc("docs/tasks.md#topics-and-handlers")
             .build();
     }
 
@@ -157,7 +157,7 @@ final class EngineDiagnostics {
                 "io.github.khopland.varde:varde-jackson", null)
             .fix("Or register a custom codec on PayloadCodecs.builder()",
                 "PayloadCodecs.builder().register(MyType.class, myCodec).build()", "java")
-            .doc("docs/tasks.md#handlers")
+            .doc("docs/tasks.md#topics-and-handlers")
             .build();
     }
 

@@ -345,7 +345,7 @@ public interface Task<T> {
     }
 
     /**
-     * Opens a scoped observer context for a named step (such as a {@link Pipeline} step) on the
+     * Opens a scoped observer context for a named step (such as a {@code Pipeline} step) on the
      * current thread. Close the scope on the thread that opened it.
      */
     default VardeObserver.Scope openStepScope(String stepName) {
@@ -355,7 +355,7 @@ public interface Task<T> {
 
     /**
      * Records the step name that produced this task's non-success outcome (for example a
-     * {@link Pipeline} step that filtered, suspended, or failed the task) so attempt error history
+     * {@code Pipeline} step that filtered, suspended, or failed the task) so attempt error history
      * and {@link TaskEvent.Outcome#step()} identify which step stopped the task.
      */
     default void recordOutcomeStep(String stepName) {

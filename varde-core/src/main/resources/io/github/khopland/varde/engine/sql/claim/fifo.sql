@@ -2,8 +2,10 @@ WITH {{> claim/context}},
 picked AS MATERIALIZED (
     SELECT o.tid
     -- What has a higher priority than the task at the cursor, then what comes after the cursor
-    FROM (VALUES ('-9223372036854775808'::bigint, (:cursor::bigint >> 47) << 47),
-                 (:cursor::bigint + 1, 9223372036854775807)) r(low, high),
+    FROM (SELECT low, high
+          FROM (VALUES ('-9223372036854775808'::bigint, (:cursor::bigint >> 47) << 47),
+                       (:cursor::bigint + 1, 9223372036854775807)) v(low, high)
+          WHERE low < high) r,
          LATERAL (
              SELECT q.ctid AS tid
              FROM varde.run_queue q

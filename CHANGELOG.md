@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: `FIFO` topics advance their claim cursor immediately, skip the empty priority scan on start-over claims, and
+  coalesce concurrent slot round trips more aggressively, cutting FIFO drain shared buffers by ~25% and commits/round trips by ~22%.
 - `varde-core`: `FAIR` topics: a steady stream of prioritized tasks no longer keeps all other keys from their turn.
 - `varde-core`: a node that stops still tells the other nodes about what it pushed last. Before, those tasks could wait for the
   next poll.

@@ -261,7 +261,7 @@ class CoordinationSimulationTest {
                 }
                 nextId += count;
                 clock.advanceNanos(rng.nextLong(TimeUnit.MILLISECONDS.toNanos(1), TimeUnit.MILLISECONDS.toNanos(250)));
-                boolean passed = cursor.claimed(from, rows, limit, clock.now());
+                boolean passed = cursor.claimed(from, rows, limit);
                 assertThat(passed).isEqualTo(from != Long.MIN_VALUE);
             }
             assertThat(startOvers)

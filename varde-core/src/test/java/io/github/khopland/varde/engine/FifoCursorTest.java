@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
-
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -13,7 +12,6 @@ class FifoCursorTest {
 
     private static final long START = Long.MIN_VALUE;
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
-    private static final Instant LONG_AGO = NOW.minusSeconds(60);
 
     private long nanos = 1_000;
     private final FifoCursor cursor = new FifoCursor(() -> nanos);
@@ -53,42 +51,18 @@ class FifoCursorTest {
         assertThat(cursor.next()).as("does not go back").isEqualTo(5);
     }
 
-    /** Ids are given out before a push commits, so a task with a lower id may still turn up. */
+    /** Advances immediately past brand-new tasks; periodic start-over catches late commits. */
     @Test
-    void waitsASecondBeforeItPassesNewTasks() {
+    void advancesImmediatelyPastNewTasks() {
         cursor.next();
         claimed(START, 10, task(5));
-        claimed(5, 10, task(7, 0, NOW.minusSeconds(1)));
-        assertThat(cursor.next()).as("exactly a second is not over a second").isEqualTo(5);
-        pass(Duration.ofMillis(50));
-        claimed(5, 10, task(9, 0, NOW)); // does not put it off
-        pass(Duration.ofMillis(49));
         assertThat(cursor.next()).isEqualTo(5);
-
-        pass(Duration.ofMillis(900));
+        claimed(5, 10, task(7));
+        assertThat(cursor.next()).isEqualTo(7);
+        pass(Duration.ofMillis(100));
         assertThat(cursor.next()).isEqualTo(START);
         claimed(START, 10);
-        assertThat(cursor.next()).isEqualTo(5);
-        pass(Duration.ofMillis(1));
         assertThat(cursor.next()).isEqualTo(7);
-        assertThat(cursor.next()).isEqualTo(7);
-        claimed(7, 10, task(9, 0, NOW));
-        assertThat(cursor.next()).isEqualTo(7);
-        pass(Duration.ofSeconds(1));
-        assertThat(cursor.next()).isEqualTo(START);
-        assertThat(cursor.next()).isEqualTo(9);
-    }
-
-    @Test
-    void whatWasOnlySeenLatelyDoesNotTakeItBack() {
-        cursor.next();
-        claimed(START, 10, task(5));
-        claimed(5, 10, task(7, 0, NOW));
-        claimed(5, 10, task(20));
-        assertThat(cursor.next()).isEqualTo(20);
-        pass(Duration.ofSeconds(1));
-        cursor.next(); // starts over
-        assertThat(cursor.next()).isEqualTo(20);
     }
 
     /** Many tasks turned up behind it. The next claims go on from there instead of starting over for each. */
@@ -108,28 +82,6 @@ class FifoCursorTest {
         assertThat(cursor.next()).as("another priority says nothing about this one").isEqualTo(60);
         claimed(60, 1, task(20));
         assertThat(cursor.next()).as("only a claim from the front goes back").isEqualTo(60);
-    }
-
-    @Test
-    void goingBackForgetsWhatItWaitedFor() {
-        cursor.next();
-        claimed(START, 10, task(50));
-        claimed(50, 10, task(70, 0, NOW));
-        claimed(START, 1, task(10));
-        pass(Duration.ofSeconds(1));
-        cursor.next(); // starts over
-        assertThat(cursor.next()).isEqualTo(10);
-    }
-
-    @Test
-    void aFullClaimFromTheFrontThatEndsAtTheCursorForgetsNothing() {
-        cursor.next();
-        claimed(START, 10, task(50));
-        claimed(50, 10, task(70, 0, NOW));
-        claimed(START, 1, task(50));
-        pass(Duration.ofSeconds(1));
-        cursor.next(); // starts over
-        assertThat(cursor.next()).isEqualTo(70);
     }
 
     /** Another claim found tasks that this one passed by, so what this one reached says nothing. */
@@ -160,7 +112,7 @@ class FifoCursorTest {
     }
 
     private boolean claimed(long from, int limit, ClaimedRow... rows) {
-        return cursor.claimed(from, Stream.of(rows).toList(), limit, NOW);
+        return cursor.claimed(from, Stream.of(rows).toList(), limit);
     }
 
     private void pass(Duration time) {
@@ -172,10 +124,6 @@ class FifoCursorTest {
     }
 
     private static ClaimedRow task(long id, int priority) {
-        return task(id, priority, LONG_AGO);
-    }
-
-    private static ClaimedRow task(long id, int priority, Instant createdAt) {
-        return new ClaimedRow(id, 1, createdAt, "k", 1, 0, (short) priority, "txt", null, Map.of(), Map.of(), null, null, null, true);
+        return new ClaimedRow(id, 1, NOW, "k", 1, 0, (short) priority, "txt", null, Map.of(), Map.of(), null, null, null, true);
     }
 }

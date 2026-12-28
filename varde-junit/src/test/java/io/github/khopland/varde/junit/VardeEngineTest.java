@@ -221,7 +221,8 @@ class VardeEngineTest {
         .handler(new WakeOnConnTopic() {
             @Override
             public void configure(TopicOptions.Builder o) {
-                o.concurrency(1)
+                o.ordering(Ordering.SINGULAR)
+                    .concurrency(1)
                     .batchSize(1)
                     // Long poll: only an explicit wake-up gets a task picked up quickly
                     .pollInterval(Duration.ofSeconds(30));
@@ -415,9 +416,6 @@ class VardeEngineTest {
             Thread.sleep(10);
         }
         varde.varde().push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-0", "warmup"));
-        varde.awaitIdle(WAKE_ON_CONN_TOPIC, Duration.ofSeconds(5));
-        // Let the FIFO cursor's 100ms start-over sweep finish so the worker settles into its 30s poll wait
-        Thread.sleep(200);
         varde.awaitIdle(WAKE_ON_CONN_TOPIC, Duration.ofSeconds(5));
         assertThat(wakeHandled).containsExactly("warmup");
         wakeHandled.clear();

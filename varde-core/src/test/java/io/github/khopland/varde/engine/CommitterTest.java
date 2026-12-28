@@ -254,7 +254,7 @@ class CommitterTest {
     void aFifthRoundTripWaitsForOneOfTheOthers() throws Exception {
         AtomicInteger claims = new AtomicInteger();
         CountDownLatch go = new CountDownLatch(1);
-        try (VardeEngine varde = start("round-trips", options(o -> o.pollInterval(HOUR)), _ -> Decision.success())) {
+        try (VardeEngine varde = start("round-trips", options(o -> o.ordering(Ordering.SINGULAR).pollInterval(HOUR)), _ -> Decision.success())) {
             TopicWorker<?> worker = varde.workers.get(varde.topicIds.get("round-trips"));
             TestDb.await(() -> !worker.isBusy());
             probe.before = sql -> {
@@ -316,7 +316,7 @@ class CommitterTest {
             TopicWorker<?> worker = varde.workers.get(varde.topicIds.get("cursors"));
             Committer<?> committer = new Committer<>(varde, worker, fifo, keyed);
             assertThat(committer.startPoll()).isEqualTo(Long.MIN_VALUE);
-            fifo.claimed(Long.MIN_VALUE, List.of(row(5)), 10, varde.now());
+            fifo.claimed(Long.MIN_VALUE, List.of(row(5)), 10);
             assertThat(committer.startPoll()).isEqualTo(5);
             committer.startOver();
             assertThat(committer.startPoll()).isEqualTo(Long.MIN_VALUE);

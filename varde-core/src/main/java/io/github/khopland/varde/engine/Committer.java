@@ -32,16 +32,17 @@ final class Committer<T> {
         + "write on the connection the hook is given";
 
     /**
-     * The most round trips that run at once for slots which can share one. Two are easiest on a database next door, but
-     * leave slots waiting when the network takes a millisecond; more than four only get in each other's way.
+     * The most round trips that run at once for slots which can share one. Two are easiest on a database next door and let
+     * FIFO slots coalesce into larger batches; keyed topics keep four so higher-latency networks don't stall them.
      */
     private static final int ROUND_TRIPS = 4;
+    private static final int FIFO_ROUND_TRIPS = 2;
 
     private static final ScopedValue<Boolean> COMMITTING = ScopedValue.newInstance();
 
     private final VardeEngine engine;
     private final TopicWorker<T> worker;
-    private final RoundTripGate<T> gate = new RoundTripGate<>(ROUND_TRIPS);
+    private final RoundTripGate<T> gate;
     private final FifoCursor fifoCursor;
     private final KeyedCursor keyedCursor;
 
@@ -52,6 +53,7 @@ final class Committer<T> {
     Committer(VardeEngine engine, TopicWorker<T> worker, FifoCursor fifoCursor, KeyedCursor keyedCursor) {
         this.engine = engine;
         this.worker = worker;
+        this.gate = new RoundTripGate<>(worker.ordering == 0 ? FIFO_ROUND_TRIPS : ROUND_TRIPS);
         this.fifoCursor = fifoCursor;
         this.keyedCursor = keyedCursor;
     }
@@ -150,7 +152,7 @@ final class Committer<T> {
     void polled(long after, boolean found) {
         if (worker.ordering != 0) {
             keyedCursor.polled(after, found);
-        } else if (!fifoCursor.claimed(after, List.of(), 1, engine.now()) && found) {
+        } else if (!fifoCursor.claimed(after, List.of(), 1) && found) {
             startOver(); // it may be a task that the next claim would go by
         }
     }
@@ -164,7 +166,7 @@ final class Committer<T> {
         List<ClaimedRow> claimed = committed.claimed();
         boolean full = claimed.size() == claim.limit();
         if (claim.ordering() == 0) {
-            boolean passed = fifoCursor.claimed(Long.parseLong(claim.cursor()), claimed, claim.limit(), engine.now());
+            boolean passed = fifoCursor.claimed(Long.parseLong(claim.cursor()), claimed, claim.limit());
             return new Turn(claimed, !full, passed);
         }
         boolean passed = keyedCursor.claimed(claim, committed);

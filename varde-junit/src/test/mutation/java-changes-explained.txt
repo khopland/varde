@@ -30,9 +30,6 @@ SqlSchema.hashCode: replaced int return with 0 [return name.hashCode();]
 FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
     The position is the start anyway until the first claim has found something.
 
-FifoCursor.claimed: changed conditional boundary [} else if (next == START && reached > position) {]
-    The cursor gets to a task a second after the push at the earliest, so what it reaches again is not new.
-
 EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [String[] all = Arrays.copyOf(slots, slots.length + 2);]
 EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [all[slots.length + 1] = wait;]
 Sql.include: replaced return value with "" [return m.find() ? include(owner, m.replaceAll(r -> Matcher.quoteReplacement(read(owner, r.group(1))))) : text;]

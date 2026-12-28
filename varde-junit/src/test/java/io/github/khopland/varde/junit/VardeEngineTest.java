@@ -221,7 +221,8 @@ class VardeEngineTest {
         .handler(new WakeOnConnTopic() {
             @Override
             public void configure(TopicOptions.Builder o) {
-                o.concurrency(1)
+                o.ordering(Ordering.SINGULAR)
+                    .concurrency(1)
                     .batchSize(1)
                     // Long poll: only an explicit wake-up gets a task picked up quickly
                     .pollInterval(Duration.ofSeconds(30));

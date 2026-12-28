@@ -309,7 +309,7 @@ class TopicWorkerTest {
 
     /** A deadline or a cancel request that comes after the handler has returned must not hit the commit. */
     @ParameterizedTest
-    @ValueSource(strings = { "handler", "batch", "context" })
+    @ValueSource(strings = { "handler", "single", "batch", "context" })
     void nothingInterruptsTheCommit(String kind) throws Exception {
         String topic = "commit-" + kind;
         AtomicReference<VardeEngine> ref = new AtomicReference<>();
@@ -328,7 +328,8 @@ class TopicWorkerTest {
                 Thread.currentThread().interrupt(); // as a cancel request that came a little late leaves it
                 return Map.of();
             })
-            : InternalTopic.of(topic, TestDb.STRING, options(o -> o), task -> {
+            // With batches of one, the handler runs on the thread that commits
+            : InternalTopic.of(topic, TestDb.STRING, options(o -> kind.equals("single") ? o.batchSize(1) : o.batchSize(2)), task -> {
                 task.onCommit(hook);
                 Thread.currentThread().interrupt();
                 return Decision.success();

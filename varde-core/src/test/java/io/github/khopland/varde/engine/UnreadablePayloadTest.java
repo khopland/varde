@@ -64,7 +64,7 @@ class UnreadablePayloadTest {
             before.start();
             await(() -> count("SELECT count(*) FROM varde.run_queue WHERE stage = 2 AND claims > 0 AND task_id = " + task) == 1);
             assertThat(before.admin().find(task).orElseThrow().failures()).isZero();
-            assertThat(before.admin().attemptErrors(task).getFirst().error()).contains("UnreadablePayloadException", "stored as 'text'");
+            assertThat(before.admin().attemptErrors(task).getFirst().error()).contains("UnreadablePayloadException", "stored as 'text'", Order.class.getName());
         }
         try (Varde after = node(topic, String.class, options, read)) {
             after.start();

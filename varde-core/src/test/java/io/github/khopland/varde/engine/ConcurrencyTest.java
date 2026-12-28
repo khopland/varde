@@ -4,17 +4,23 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
+import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,6 +31,7 @@ import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -43,6 +50,21 @@ class ConcurrencyTest {
     private final AtomicInteger finished = new AtomicInteger();
     /** Each handler ends when it gets one. */
     private final Semaphore ends = new Semaphore(0);
+    /** What {@link #untilFree} runs now, which of it may end, and in which slot each task was claimed. */
+    private final Set<String> runs = ConcurrentHashMap.newKeySet();
+    private final Set<String> free = ConcurrentHashMap.newKeySet();
+    private final Map<String, String> slots = new ConcurrentHashMap<>();
+    /** How many tasks each claim got. */
+    private final List<Integer> claims = new CopyOnWriteArrayList<>();
+    private final VardeObserver observer = new VardeObserver() {
+        @Override
+        public void onEvent(TaskEvent event) {
+            if (event instanceof TaskEvent.Claimed claimed) {
+                claimed.runs().forEach(run -> slots.put(run.identifier(), Thread.currentThread().getName()));
+                claims.add(claimed.runs().size());
+            }
+        }
+    };
 
     @BeforeEach
     void createDatabase() throws Exception {
@@ -190,34 +212,21 @@ class ConcurrencyTest {
         }
     }
 
-    /** With a context, a slot takes nothing more until its batch is done, so it must not keep the room for that. */
-    @Test
+    /**
+     * With a context, a slot takes nothing more until its batch is done, so it must not keep the room for that. Often the
+     * other slot looks while the claim is under way, and has to hear of the room that this leaves.
+     */
+    @RepeatedTest(5)
     void aSlotWithHalfABatchLeavesTheRestOfItsRoomToOthers() {
-        Map<String, String> slots = new ConcurrentHashMap<>();
-        Set<String> free = ConcurrentHashMap.newKeySet();
-        Set<String> runs = ConcurrentHashMap.newKeySet();
-        InternalTopic<String> topic = InternalTopic.of("mail", TestDb.STRING, options(6, 2), task -> {
-            runs.add(task.identifier());
-            while (!free.contains(task.identifier()) && !Thread.currentThread().isInterrupted()) {
-                LockSupport.parkNanos(100_000);
-            }
-            runs.remove(task.identifier());
-            return Decision.success();
-        });
-        try (VardeEngine varde = start(topic, builder -> builder.claimContext(ClaimContextRegistration.of(Batch.class, (_, tasks) -> {
-            tasks.forEach(task -> slots.put(task.identifier(), Thread.currentThread().getName()));
-            return new Batch();
-        })))) {
+        try (VardeEngine varde = start(untilFree(options(6, 2)), builder -> builder.observer(observer)
+                .claimContext(ClaimContextRegistration.of(Batch.class, (_, _) -> new Batch())))) {
             push(varde, 6);
             await("three full slots", () -> runs.size() == 6);
             varde.admin().topic("mail").setConcurrency(4);
             await("the new limit", () -> concurrency(varde) == 4);
-            slots.forEach((task, slot) -> {
-                if (!slot.equals("varde-mail-2")) {
-                    free.add(task);
-                }
-            });
-            await("only the tasks above the limit", () -> varde.admin().topic("mail").queuedTasks(null, 0, 20).size() == 2);
+            free.addAll(tasksOf(0));
+            free.addAll(tasksOf(1));
+            await("only the tasks above the limit", () -> unfinished(varde) == 2);
 
             varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "one", "v"));
             await("half a batch", () -> runs.contains("one"));
@@ -230,6 +239,123 @@ class ConcurrencyTest {
     }
 
     private static final class Batch implements ClaimContext {}
+
+    private InternalTopic<String> untilFree(TopicOptions options) {
+        return InternalTopic.of("mail", TestDb.STRING, options, task -> {
+            runs.add(task.identifier());
+            while (!free.contains(task.identifier()) && !Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(100_000);
+            }
+            runs.remove(task.identifier());
+            return Decision.success();
+        });
+    }
+
+    private List<String> tasksOf(int slot) {
+        return slots.entrySet().stream().filter(e -> e.getValue().equals("varde-mail-" + slot)).map(Map.Entry::getKey).toList();
+    }
+
+    private static int unfinished(VardeEngine varde) {
+        return varde.admin().topic("mail").queuedTasks(null, 0, 200).size();
+    }
+
+    @Test
+    void aSlotWithSeveralOldTasksCountsEachOfThem() {
+        try (VardeEngine varde = start(untilFree(options(8, 4)), builder -> builder.observer(observer))) {
+            push(varde, 12);
+            await("two full slots", () -> runs.size() == 8);
+            List<String> first = tasksOf(0);
+            List<String> second = tasksOf(1);
+            assertThat(List.of(first, second)).allSatisfy(tasks -> assertThat(tasks).hasSize(4));
+            varde.admin().topic("mail").setConcurrency(2);
+            await("the new limit", () -> concurrency(varde) == 2);
+
+            // A slot commits what it finished in the same transaction as its next claim
+            free.add(first.getFirst());
+            await("one commit", () -> unfinished(varde) == 11);
+            free.addAll(first);
+            await("four commits", () -> unfinished(varde) == 8);
+            assertThat(varde.admin().topic("mail").stats().active()).as("only those of the other slot").isEqualTo(4);
+
+            int before = claims.size();
+            free.addAll(second.subList(0, 3));
+            await("a new task beside the last old one", () -> claims.size() > before);
+            assertThat(claims.getLast()).isEqualTo(1);
+            await("the rest", () -> {
+                free.addAll(runs);
+                return unfinished(varde) == 0;
+            });
+        }
+    }
+
+    @Test
+    void anOldBatchCountsAsOne() {
+        InternalTopic<String> topic = InternalTopic.batch("mail", TestDb.STRING, options(3, 2), tasks -> {
+            String slot = Thread.currentThread().getName();
+            runs.add(slot);
+            claims.add(tasks.size());
+            while (!free.remove(slot) && !Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(100_000);
+            }
+            runs.remove(slot);
+            return Map.of();
+        });
+        try (VardeEngine varde = start(topic)) {
+            push(varde, 10);
+            await("three batches", () -> claims.size() == 3);
+            varde.admin().topic("mail").setConcurrency(2);
+            await("the new limit", () -> concurrency(varde) == 2);
+            free.addAll(List.of("varde-mail-0", "varde-mail-1"));
+            await("a new batch beside the old one", () -> claims.size() == 4);
+            assertThat(claims).as("full batches").containsExactly(2, 2, 2, 2);
+            assertThat(runs).hasSize(2).contains("varde-mail-2");
+            await("the rest", () -> {
+                free.addAll(runs);
+                return unfinished(varde) == 0;
+            });
+        }
+    }
+
+    @Test
+    void aSlotThatTheLimitLeavesNothingWaitsAndDoesNotCount() {
+        TopicExtension closed = new TopicExtension() {
+            @Override
+            public String name() {
+                return "closed";
+            }
+
+            @Override
+            public ClaimGate claimGate(String topic, TopicOptions options) {
+                return _ -> ClaimGate.ClaimPermit.defer(Duration.ofHours(1));
+            }
+        };
+        try (VardeEngine varde = start(untilFree(options(2, 1)), builder -> builder.extension(closed))) {
+            TopicWorker<?> worker = varde.workers.values().iterator().next();
+            await("the gate", () -> worker.gatedUntil().isPresent());
+            varde.admin().topic("mail").setConcurrency(1);
+            await("the new limit", () -> concurrency(varde) == 1);
+            await("the gate, which holds back the only slot in use", () -> worker.gatedUntil().isPresent());
+            await("both slots sleep", () -> !worker.isBusy());
+        }
+    }
+
+    @Test
+    void batchesFillATopicWhenAllSlotsHaveOne() {
+        InternalTopic<String> topic = InternalTopic.batch("mail", TestDb.STRING, options(2, 2), _ -> {
+            work();
+            return Map.of();
+        });
+        try (VardeEngine varde = start(topic)) {
+            TopicWorker<?> worker = varde.workers.values().iterator().next();
+            push(varde, 2);
+            await("one batch", () -> running.get() == 1);
+            assertThat(worker.isFull()).isFalse();
+            push(varde, 2);
+            await("two batches", () -> running.get() == 2);
+            assertThat(worker.isFull()).isTrue();
+            ends.release(4);
+        }
+    }
 
     @Test
     void aBatchHandlerCountsBatches() {

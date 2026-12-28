@@ -5,8 +5,10 @@ import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -106,22 +108,41 @@ class LeaseAndCancelTest {
                 .heartbeatDataSource(dedicatedHeartbeatPool)
                 .migrateSchema(false)
                 .listenNotifications(false)
-                .heartbeatInterval(Duration.ofMillis(150))
-                .nodeLease(Duration.ofSeconds(1))
+                .heartbeatInterval(Duration.ofMillis(100))
                 .build();
             engine.start();
             try {
-                // Exhaust 100% of the worker pool for 1400ms (> 1000ms lease!)
+                // Nobody else gets a connection from the worker pool, so what renews the lease came through the other one.
+                // The first heartbeat may have begun before, but not the second.
                 try (Connection held = saturatedWorkerPool.getConnection()) {
-                    assertThat(held.isValid(1)).isTrue();
-                    Thread.sleep(1400);
+                    Instant lease = leaseEnd(held);
+                    for (int heartbeat = 0; heartbeat < 2; heartbeat++) {
+                        lease = awaitLaterThan(lease, held);
+                    }
                 }
-                // Dedicated heartbeat pool kept renewing the lease -> never self-fenced!
                 assertThat(engine.isHealthy()).isTrue();
                 assertThat(engine.isRunning()).isTrue();
             } finally {
                 engine.close();
             }
+        }
+    }
+
+    private static Instant awaitLaterThan(Instant lease, Connection conn) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        Instant now = leaseEnd(conn);
+        while (!now.isAfter(lease)) {
+            assertThat(System.nanoTime()).as("the lease is renewed").isLessThan(deadline);
+            Thread.sleep(10);
+            now = leaseEnd(conn);
+        }
+        return now;
+    }
+
+    private static Instant leaseEnd(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT max(expires_at) FROM varde.node")) {
+            rs.next();
+            return rs.getTimestamp(1).toInstant();
         }
     }
 

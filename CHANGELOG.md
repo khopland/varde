@@ -41,6 +41,7 @@ schema; the release's section says what changed and what to do about it.
   - A topic with a rate limit in code says "From code" rather than "Unlimited", and deleting a topic asks first.
   - Links with a number as topic or identifier work, a rate limit over too long a period is refused with a reason, and errors are
     logged with their cause.
+  - The Schedules page says so when it shows only the first 500.
 - **Breaking:** further core simplification:
   - `varde-resilience` is renamed to `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), with its own
     `varde.rate_limit_override` table and Liquibase changelog (`V005__varde_ratelimit.sql` / `.xml`). Live rate-limit

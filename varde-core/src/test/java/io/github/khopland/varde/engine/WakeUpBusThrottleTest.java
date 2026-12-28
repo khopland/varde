@@ -133,6 +133,39 @@ class WakeUpBusThrottleTest {
         TestDb.await(() -> new HashSet<>(topics()).equals(Set.of("1", "g2")));
     }
 
+    @Test
+    void whatCouldNotBeSentWhileItClosedStillGoesOut() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        DataSource fails = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, _, _) -> {
+            asked.countDown();
+            closed.await(20, TimeUnit.SECONDS);
+            throw new SQLException("the pool has closed", "XX000");
+        });
+        WakeUpBus other = new WakeUpBus(fails, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { });
+        other.announce(1, false);
+        assertThat(asked.await(20, TimeUnit.SECONDS)).isTrue();
+        other.close();
+        closed.countDown();
+        other.flushLast(ds);
+        TestDb.await(() -> topics().equals(List.of("1")));
+    }
+
+    @Test
+    void theLastFlushKeepsAnInterruptForTheCallerAndLetsOthersFlush() throws Exception {
+        bus.close();
+        bus.announce(1, false);
+        Thread.currentThread().interrupt();
+        bus.flushLast(ds);
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(topics()).isEmpty();
+
+        Thread.ofVirtual().start(() -> bus.flushLast(ds)).join();
+        bus.announce(2, false);
+        bus.flushLast(ds);
+        TestDb.await(() -> topics().equals(List.of("1", "2")));
+    }
+
     /** Postgres refuses a payload of 8,000 bytes, and then nobody would hear of any of these topics. */
     @Test
     void aPayloadIsNeverTooLong() throws Exception {
@@ -357,6 +390,7 @@ class WakeUpBusThrottleTest {
         try (WakeUpBus deaf = bus(transactionPooler(), null, "pooler", Duration.ofMillis(100))) {
             TestDb.await(deaf::isDeaf);
             assertThat(deaf.isListening()).isFalse();
+            assertThat(deaf.deaf()).extracting(WakeUpBus.Deaf::why).isEqualTo("No notifications arrive on the LISTEN connection");
         }
         String url = ds.getJdbcUrl() + (ds.getJdbcUrl().contains("?") ? "&" : "?") + "user=postgres";
         try (WakeUpBus hears = bus(transactionPooler(), url, "pooler", Duration.ofMillis(100))) {

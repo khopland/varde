@@ -397,6 +397,8 @@ class TopicSettingsVersionTest {
                 VardeHealth h = node.health();
                 assertThat(h.status()).isEqualTo(VardeHealth.Status.DEGRADED);
                 assertThat(h.topicConfigDrifts()).hasSize(9);
+                assertThat(h.diagnostics()).filteredOn(d -> d.code().equals("VRD-W201")).singleElement()
+                    .satisfies(d -> assertThat(d.comparisons()).hasSize(9));
                 assertThat(h.topicConfigDrifts())
                     .anySatisfy(s -> assertThat(s).contains("ordering").contains("local=FIFO").contains("db=SINGULAR"))
                     .anySatisfy(s -> assertThat(s).contains("retry_initial_ms").contains("local=500").contains("db=2000"))

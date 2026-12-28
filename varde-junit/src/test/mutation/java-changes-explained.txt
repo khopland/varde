@@ -70,12 +70,15 @@ Committer.commit: replaced boolean return with false [if (done.stream().anyMatch
 Committer.isReadyAgain: replaced boolean return with false [return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
+IdlePoll.poll: replaced boolean return with true [if (!engine.mayClaim() || workers.stream().noneMatch(worker -> isDue(worker, now))) {]
+    The loop wakes when a topic is due, so it seldom gets here for nothing. Then it asks about no topics, which finds none.
+
 IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
 Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     The thread ends right after it.
 
-IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt >= 0) {]
-IdlePoll.dueAt: changed conditional boundary [if (target - wakeAt < 0) {]
+IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
+IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
 EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
 BatchDeadline.<init>: changed conditional boundary [if (timeout != null && at - hardAt > 0) {]
@@ -160,7 +163,7 @@ WakeUpBus.<init>: Replaced long subtraction with addition [private volatile long
 WakeUpBus.scheduleFlush: removed call to AtomicBoolean::set [flushScheduled.set(false); // shutting down; other nodes still poll]
     A scheduler that refuses this flush refuses all later ones too.
 
-WakeUpBus.flush: changed conditional boundary [if (payload.length() + token.length() > MAX_PAYLOAD) {]
+WakeUpBus.send: changed conditional boundary [if (payload.length() + token.length() > MAX_PAYLOAD) {]
     Postgres takes up to 7,999 bytes, so the limit has some room.
 
 WakeUpBus.listenLoop: negated conditional [if (!before && !conn.isClosed()) {] #3

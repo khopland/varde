@@ -143,8 +143,8 @@ admin.history().ofTask(4711, null, 20).forEach(a -> System.out.println(a.at() + 
 // 2026-12-23T12:41:07Z CANCEL by kari
 ```
 
-`by` also fills in who paused a topic, discarded a task or set a rate limit when that call has no name of its own. Without `by`,
-the history has the name given with such a call, or none.
+`by` also fills in who paused a topic or discarded a task when that call has no name of its own. Without `by`, the history has
+the name given with such a call, or none.
 
 - **The dashboard** gives the name of its [user](#who-may-do-what). It shows the history of a task in its panel, and that of a
   topic, or of all of them, on the Topics page.
@@ -154,9 +154,9 @@ the history has the name given with such a call, or none.
 - `history().latest`, `ofTopic` and `ofTask` return the latest first. A topic's history stays when the topic is deleted. A
   revived or replayed task goes on under a new id, and both ids tell of it.
 
-A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as reviving dead letters
-automatically. Pausing or running a schedule is only in the
-[dashboard's log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
+A call that changes nothing leaves nothing, and neither does what Varde does by itself, such as purging old outcomes. Schedules
+and rate limits are not changed through `VardeAdmin`, so what the dashboard does to them is only in
+[its log](#who-may-do-what). Actions are kept for `Varde.Builder.adminHistoryRetention` (`varde.admin-history-retention`,
 30 days). With zero, none are written.
 
 ### Bulk actions

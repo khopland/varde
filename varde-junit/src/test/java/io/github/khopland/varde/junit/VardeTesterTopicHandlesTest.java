@@ -1,6 +1,5 @@
 package io.github.khopland.varde.junit;
 
-
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
@@ -19,22 +18,23 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class VardeTesterV2HandlesTest {
+/** The tester takes a {@code Topic} as well as a {@code TopicRef}. */
+class VardeTesterTopicHandlesTest {
 
-    static final TopicRef<String> V2_ORDERS_TOPIC = TopicRef.of("v2-orders", String.class);
-    interface V2OrdersTopic extends TopicHandler<String> {
-        @Override default TopicRef<String> topic() { return V2_ORDERS_TOPIC; }
+    static final TopicRef<String> ORDERS_TOPIC = TopicRef.of("orders", String.class);
+    interface OrdersTopic extends TopicHandler<String> {
+        @Override default TopicRef<String> topic() { return ORDERS_TOPIC; }
     }
 
-    static final TopicRef<Void> V2_NOTIFY_TOPIC = TopicRef.keyOnly("v2-notify");
+    static final TopicRef<Void> NOTIFY_TOPIC = TopicRef.keyOnly("notify");
 
-    static final TopicRef<Void> V2_JOBS_TOPIC = TopicRef.keyOnly("v2-jobs");
+    static final TopicRef<Void> JOBS_TOPIC = TopicRef.keyOnly("jobs");
 
     private final List<String> notified = new CopyOnWriteArrayList<>();
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
-        .handler(new V2OrdersTopic() {
+        .handler(new OrdersTopic() {
             @Override
             public void configure(TopicOptions.Builder o) {
                 o.concurrency(1).pollInterval(Duration.ofMillis(20));
@@ -42,23 +42,23 @@ class VardeTesterV2HandlesTest {
 
             @Override
             public Decision handle(Task<String> task) {
-                return Decision.next(V2_NOTIFY_TOPIC);
+                return Decision.next(NOTIFY_TOPIC);
             }
         })
-        .topic(V2_NOTIFY_TOPIC, o -> o.concurrency(1).pollInterval(Duration.ofMillis(20)), task -> {
+        .topic(NOTIFY_TOPIC, o -> o.concurrency(1).pollInterval(Duration.ofMillis(20)), task -> {
             notified.add(task.identifier());
             return Decision.success();
         })
-        .topic(V2_JOBS_TOPIC, o -> o.concurrency(1).retryPolicy(RetryPolicy.none()).pollInterval(Duration.ofMillis(20)),
+        .topic(JOBS_TOPIC, o -> o.concurrency(1).retryPolicy(RetryPolicy.none()).pollInterval(Duration.ofMillis(20)),
             _ -> Decision.success()));
 
     @Test
-    void supportsTopicHandleChainingAndLineage() {
+    void followsAChainByTopicHandle() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
 
-        Topic<String> orders = varde.topic(V2_ORDERS_TOPIC);
-        Topic<Void> notify = varde.topic(V2_NOTIFY_TOPIC);
+        Topic<String> orders = varde.topic(ORDERS_TOPIC);
+        Topic<Void> notify = varde.topic(NOTIFY_TOPIC);
 
         orders.push("ord-1", "payload-1");
         tester.assertPushed(orders, 1);
@@ -78,57 +78,57 @@ class VardeTesterV2HandlesTest {
         assertThat(notified).containsExactly("ord-1");
         assertThat(tester.lineage(orders, "ord-1"))
             .extracting(s -> s.topic() + ":" + s.identifier() + ":" + s.state())
-            .containsExactly("v2-orders:ord-1:succeeded", "v2-notify:ord-1:succeeded");
+            .containsExactly("orders:ord-1:succeeded", "notify:ord-1:succeeded");
         tester.assertNoDeadLetters(orders);
         tester.assertNoDeadLetters(notify);
     }
 
     @Test
-    void supportsTopicSpecClassOverloadsForChainingAndLineage() {
+    void followsAChainByTopicRef() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
 
-        varde.push(V2_ORDERS_TOPIC, "ord-2", "payload-2");
-        tester.assertPushed(V2_ORDERS_TOPIC, 1);
-        assertThat(tester.pushedPayloads(V2_ORDERS_TOPIC)).containsExactly("payload-2");
-        tester.assertNothingPushed(V2_NOTIFY_TOPIC);
+        varde.push(ORDERS_TOPIC, "ord-2", "payload-2");
+        tester.assertPushed(ORDERS_TOPIC, 1);
+        assertThat(tester.pushedPayloads(ORDERS_TOPIC)).containsExactly("payload-2");
+        tester.assertNothingPushed(NOTIFY_TOPIC);
 
-        tester.drainOnly(V2_ORDERS_TOPIC);
-        tester.assertSucceeded(V2_ORDERS_TOPIC, "ord-2");
-        tester.assertPushed(V2_NOTIFY_TOPIC, 1);
-        assertThat(tester.pushedIdentifiers(V2_NOTIFY_TOPIC)).containsExactly("ord-2");
+        tester.drainOnly(ORDERS_TOPIC);
+        tester.assertSucceeded(ORDERS_TOPIC, "ord-2");
+        tester.assertPushed(NOTIFY_TOPIC, 1);
+        assertThat(tester.pushedIdentifiers(NOTIFY_TOPIC)).containsExactly("ord-2");
         assertThat(notified).isEmpty();
 
-        tester.drain(V2_NOTIFY_TOPIC);
-        tester.assertSucceeded(V2_NOTIFY_TOPIC, "ord-2");
+        tester.drain(NOTIFY_TOPIC);
+        tester.assertSucceeded(NOTIFY_TOPIC, "ord-2");
         assertThat(notified).containsExactly("ord-2");
-        assertThat(tester.lineage(V2_ORDERS_TOPIC, "ord-2"))
+        assertThat(tester.lineage(ORDERS_TOPIC, "ord-2"))
             .extracting(s -> s.topic() + ":" + s.identifier() + ":" + s.state())
-            .containsExactly("v2-orders:ord-2:succeeded", "v2-notify:ord-2:succeeded");
-        tester.assertNoDeadLetters(V2_ORDERS_TOPIC);
-        tester.assertNoDeadLetters(V2_NOTIFY_TOPIC);
+            .containsExactly("orders:ord-2:succeeded", "notify:ord-2:succeeded");
+        tester.assertNoDeadLetters(ORDERS_TOPIC);
+        tester.assertNoDeadLetters(NOTIFY_TOPIC);
     }
 
     @Test
-    void supportsFaultInjectionAndDeadLetterAssertionsOnTopicAndSpecHandles() {
+    void injectsFailuresByTopicHandleAndByTopicRef() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
-        Topic<Void> jobs = varde.topic(V2_JOBS_TOPIC);
+        Topic<Void> jobs = varde.topic(JOBS_TOPIC);
 
-        tester.failNext(jobs, 1, new IllegalStateException("injected-v2-boom"));
+        tester.failNext(jobs, 1, new IllegalStateException("injected"));
         assertThat(tester.pendingInjectedFailures(jobs)).isEqualTo(1);
         jobs.push("job-fail");
 
         tester.drain(jobs);
-        tester.assertDeadLettered(jobs, "job-fail", err -> err.contains("injected-v2-boom"));
+        tester.assertDeadLettered(jobs, "job-fail", err -> err.contains("injected"));
         assertThat(tester.pendingInjectedFailures(jobs)).isZero();
 
-        tester.failNext(V2_JOBS_TOPIC, 1, new IllegalStateException("injected-spec-boom"));
-        assertThat(tester.pendingInjectedFailures(V2_JOBS_TOPIC)).isEqualTo(1);
-        varde.push(V2_JOBS_TOPIC, "job-spec-fail");
+        tester.failNext(JOBS_TOPIC, 1, new IllegalStateException("injected-by-ref"));
+        assertThat(tester.pendingInjectedFailures(JOBS_TOPIC)).isEqualTo(1);
+        varde.push(JOBS_TOPIC, "job-ref-fail");
 
-        tester.drain(V2_JOBS_TOPIC);
-        tester.assertDeadLettered(V2_JOBS_TOPIC, "job-spec-fail", err -> err.contains("injected-spec-boom"));
-        assertThat(tester.pendingInjectedFailures(V2_JOBS_TOPIC)).isZero();
+        tester.drain(JOBS_TOPIC);
+        tester.assertDeadLettered(JOBS_TOPIC, "job-ref-fail", err -> err.contains("injected-by-ref"));
+        assertThat(tester.pendingInjectedFailures(JOBS_TOPIC)).isZero();
     }
 }

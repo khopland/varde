@@ -10,9 +10,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
-import com.zaxxer.hikari.HikariConfig;
+import io.github.khopland.varde.engine.TestDb;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -150,59 +149,51 @@ class PublicApiPolishTest {
 
     @Test
     void topicScopeDoesNotSilentlyStageCrossEnginePushes() throws Exception {
-        try (EmbeddedPostgres pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start()) {
-            HikariConfig cfg = new HikariConfig();
-            cfg.setJdbcUrl(pg.getJdbcUrl("postgres", "postgres"));
-            cfg.setMaximumPoolSize(8);
-            try (HikariDataSource ds = new HikariDataSource(cfg)) {
-                CountDownLatch engineBDone = new CountDownLatch(1);
-                CountDownLatch sourceDone = new CountDownLatch(1);
-                AtomicReference<PushResult> crossPushResult = new AtomicReference<>();
-                AtomicReference<String> engineBReceived = new AtomicReference<>();
-                AtomicReference<Varde> engineBRef = new AtomicReference<>();
+        try (HikariDataSource ds = TestDb.createEmpty(8)) {
+            CountDownLatch engineBDone = new CountDownLatch(1);
+            CountDownLatch sourceDone = new CountDownLatch(1);
+            AtomicReference<PushResult> crossPushResult = new AtomicReference<>();
+            AtomicReference<String> engineBReceived = new AtomicReference<>();
+            AtomicReference<Varde> engineBRef = new AtomicReference<>();
 
-                TopicRef<String> crossTarget = TopicRef.of("cross.target", String.class);
-                TopicRef<String> crossSource = TopicRef.of("cross.source", String.class);
+            TopicRef<String> crossTarget = TopicRef.of("cross.target", String.class);
+            TopicRef<String> crossSource = TopicRef.of("cross.source", String.class);
 
-                try (Varde engineB = Varde.builder(ds)
-                        .schema("engine_b")
-                        .heartbeatInterval(Duration.ofMillis(200))
-                        .nodeLease(Duration.ofSeconds(2))
-                        .topic(crossTarget, task -> {
-                            engineBReceived.set(task.payload());
-                            engineBDone.countDown();
-                            return Decision.success();
-                        })
-                        .build();
-                     Varde engineA = Varde.builder(ds)
-                        .schema("engine_a")
-                        .heartbeatInterval(Duration.ofMillis(200))
-                        .nodeLease(Duration.ofSeconds(2))
-                        .topic(crossSource, task -> {
-                            // Inside engineA's handler, push through engineB.topic(...) -> must NOT stage onto engineA
-                            PushResult res = engineBRef.get().topic(crossTarget).push("from-a", "hello-b");
-                            crossPushResult.set(res);
-                            sourceDone.countDown();
-                            return Decision.success();
-                        })
-                        .build()) {
-                    engineBRef.set(engineB);
-                    engineB.start();
-                    engineA.start();
+            try (Varde engineB = Varde.builder(ds)
+                    .schema("engine_b")
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(2))
+                    .topic(crossTarget, task -> {
+                        engineBReceived.set(task.payload());
+                        engineBDone.countDown();
+                        return Decision.success();
+                    })
+                    .build();
+                 Varde engineA = Varde.builder(ds)
+                    .schema("engine_a")
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(2))
+                    .topic(crossSource, task -> {
+                        // Inside engineA's handler, push through engineB.topic(...) -> must NOT stage onto engineA
+                        PushResult res = engineBRef.get().topic(crossTarget).push("from-a", "hello-b");
+                        crossPushResult.set(res);
+                        sourceDone.countDown();
+                        return Decision.success();
+                    })
+                    .build()) {
+                engineBRef.set(engineB);
+                engineB.start();
+                engineA.start();
 
-                    engineA.topic(crossSource).push("src-1", "go");
-                    assertThat(engineBDone.await(5, TimeUnit.SECONDS)).isTrue();
-                    assertThat(sourceDone.await(5, TimeUnit.SECONDS)).isTrue();
-                    // Direct push onto engineB returned a real PushResult (not null staged result)
-                    assertThat(crossPushResult.get()).isNotNull();
-                    assertThat(engineBReceived.get()).isEqualTo("hello-b");
-                    // engineA never created cross.target in its own schema
-                    assertThat(engineA.admin().cluster().topics().stream().map(VardeAdmin.TopicInfo::name))
-                        .doesNotContain("cross.target");
-                }
+                engineA.topic(crossSource).push("src-1", "go");
+                assertThat(engineBDone.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(sourceDone.await(5, TimeUnit.SECONDS)).isTrue();
+                // Direct push onto engineB returned a real PushResult (not null staged result)
+                assertThat(crossPushResult.get()).isNotNull();
+                assertThat(engineBReceived.get()).isEqualTo("hello-b");
+                // engineA never created cross.target in its own schema
+                assertThat(engineA.admin().cluster().topics().stream().map(VardeAdmin.TopicInfo::name))
+                    .doesNotContain("cross.target");
             }
         }
     }

@@ -106,7 +106,7 @@ class CoordinationSimulationTest {
     }
 
     @Test
-    void idlePollFailureBackoffIsNeverPreemptedByDrySlots() {
+    void idlePollFailureBackoffIsNeverPreemptedByDrySlots() throws Exception {
         for (int trial = 0; trial < 50; trial++) {
             long seed = BASE_SEED + 1_000 + trial;
             Random rng = new Random(seed);
@@ -125,6 +125,8 @@ class CoordinationSimulationTest {
                     .as("seed=%d i=%d dry slot must not preempt 1s failure backoff", seed, i)
                     .isGreaterThanOrEqualTo(0L);
             }
+            assertThat(Thread.ofVirtual().start(() -> poll.dueAt(failAt)).join(Duration.ofSeconds(10)))
+                .as("seed=%d slots on other threads don't have to wait for the poll", seed).isTrue();
         }
     }
 
@@ -172,6 +174,9 @@ class CoordinationSimulationTest {
                             int limit = 1 + wrng.nextInt(4);
                             try {
                                 Turn turn = gate.turn(List.of(), limit, (_, totalLimit) -> {
+                                    if (!gate.isBusy()) {
+                                        unexpected.add(new AssertionError("not busy during a round trip"));
+                                    }
                                     int active = activeRoundTrips.incrementAndGet();
                                     maxObserved.accumulateAndGet(active, Math::max);
                                     try {
@@ -223,8 +228,6 @@ class CoordinationSimulationTest {
                 .as("seed=%d active round trips exceeded bound", seed)
                 .isLessThanOrEqualTo(maxRoundTrips);
             assertThat(gate.isBusy()).as("seed=%d gate leaked busy state", seed).isFalse();
-            assertThat(gate.inFlightRoundTrips()).as("seed=%d leaked roundTrips", seed).isZero();
-            assertThat(gate.waitingCount()).as("seed=%d leaked waiters", seed).isZero();
         }
     }
 

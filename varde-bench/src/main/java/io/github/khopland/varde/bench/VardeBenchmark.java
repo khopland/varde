@@ -72,8 +72,8 @@ public final class VardeBenchmark {
     private VardeBenchmark() {}
 
     /**
-     * Everything the command line sets. The short constructors keep older callers and tests working; the
-     * load-run settings ({@code role} onwards) are described on {@link BenchArgs#parseArgs}.
+     * Everything the command line sets. The short constructors are for tests. The load-run settings ({@code role}
+     * onwards) are described on {@link BenchArgs#parseArgs}.
      */
     public record Config(
         int tasks,
@@ -117,42 +117,11 @@ public final class VardeBenchmark {
             @Nullable String password,
             @Nullable Path jsonOut,
             @Nullable Duration duration,
-            int rate,
-            @Nullable Integer prepareThreshold,
-            double simulatedRttMs
-        ) {
-            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold,
-                simulatedRttMs, duration == null ? "matrix" : "sustained", null, SustainedBenchmark.Role.ALL, "local",
-                Duration.ZERO, 0, Duration.ofSeconds(10), Map.of(), false, -1, false, List.of());
-        }
-
-        public Config(
-            int tasks,
-            int latencySamples,
-            int nodes,
-            @Nullable String jdbcUrl,
-            @Nullable String user,
-            @Nullable String password,
-            @Nullable Path jsonOut,
-            @Nullable Duration duration,
-            int rate,
-            @Nullable Integer prepareThreshold
-        ) {
-            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, prepareThreshold, 0.0);
-        }
-
-        public Config(
-            int tasks,
-            int latencySamples,
-            int nodes,
-            @Nullable String jdbcUrl,
-            @Nullable String user,
-            @Nullable String password,
-            @Nullable Path jsonOut,
-            @Nullable Duration duration,
             int rate
         ) {
-            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, null);
+            this(tasks, latencySamples, nodes, jdbcUrl, user, password, jsonOut, duration, rate, null,
+                0.0, duration == null ? "matrix" : "sustained", null, SustainedBenchmark.Role.ALL, "local",
+                Duration.ZERO, 0, Duration.ofSeconds(10), Map.of(), false, -1, false, List.of());
         }
 
         public Config(
@@ -182,7 +151,6 @@ public final class VardeBenchmark {
         double drainPerSec,
         double walBytesPerTask,
         long runQueueBytes,
-        long taskBodyBytes,
         long taskOutcomeBytes,
         double p50Ms,
         double p95Ms,
@@ -400,8 +368,7 @@ public final class VardeBenchmark {
             }
 
             try {
-                // Start first engine so topic exists, then pause workers? Instead push first while stopped, then measure drain!
-                // Wait: pushing via a producer-only Varde lets us measure push rate and drain rate cleanly & separately.
+                // Everything is pushed before the workers start, so that the push and drain rates are measured apart
                 Varde producer = Varde.builder(db.dataSource())
                     .nodeName("bench-producer")
                     .migrateSchema(cfg.jdbcUrl() != null)
@@ -454,7 +421,6 @@ public final class VardeBenchmark {
                     drainPerSec,
                     walPerTask,
                     sizes.runQueueBytes(),
-                    sizes.taskBodyBytes(),
                     sizes.taskOutcomeBytes(),
                     0.0,
                     0.0,
@@ -549,7 +515,6 @@ public final class VardeBenchmark {
                     totalPushes / (totalNs / 1e9),
                     (walAfter - walBefore) / (double) Math.max(1, totalPushes),
                     sizes.runQueueBytes(),
-                    sizes.taskBodyBytes(),
                     sizes.taskOutcomeBytes(),
                     0.0,
                     0.0,
@@ -652,7 +617,6 @@ public final class VardeBenchmark {
                     samples / (wallNs / 1e9),
                     (walAfter - walBefore) / (double) Math.max(1, samples),
                     sizes.runQueueBytes(),
-                    sizes.taskBodyBytes(),
                     sizes.taskOutcomeBytes(),
                     percentile(latMs, 50),
                     percentile(latMs, 95),
@@ -677,16 +641,22 @@ public final class VardeBenchmark {
         return sorted[idx];
     }
 
+    /** Waits until every task is finished, since the numbers of a run that was cut off would say nothing. */
     private static void awaitEmptyQueue(DataSource ds) throws SQLException, InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-        while (System.nanoTime() < deadline) {
+        long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+        while (true) {
+            long left;
             try (Connection conn = ds.getConnection();
                  Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery("SELECT count(*) FROM varde.run_queue")) {
                 rs.next();
-                if (rs.getLong(1) == 0L) {
-                    return;
-                }
+                left = rs.getLong(1);
+            }
+            if (left == 0) {
+                return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("The queue still has " + left + " tasks after two minutes");
             }
             Thread.sleep(10);
         }
@@ -701,20 +671,19 @@ public final class VardeBenchmark {
         }
     }
 
-    private record TableSizes(long runQueueBytes, long taskBodyBytes, long taskOutcomeBytes) {}
+    private record TableSizes(long runQueueBytes, long taskOutcomeBytes) {}
 
     private static TableSizes tableSizes(DataSource ds) throws SQLException {
         String sql = """
             SELECT
                 pg_total_relation_size('varde.run_queue')::bigint,
-                0::bigint,
                 pg_total_relation_size('varde.task_outcome')::bigint
             """;
         try (Connection conn = ds.getConnection();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(sql)) {
             rs.next();
-            return new TableSizes(rs.getLong(1), rs.getLong(2), rs.getLong(3));
+            return new TableSizes(rs.getLong(1), rs.getLong(2));
         }
     }
 

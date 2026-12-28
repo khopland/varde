@@ -22,9 +22,8 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -57,28 +56,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class VardeAdminEndpointsTest {
 
-    private static EmbeddedPostgres pg;
+    private static EmbeddedVardePostgres.TestDatabase database;
     private static HikariDataSource dataSource;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(pg.getJdbcUrl("postgres", "postgres"));
-        cfg.setMaximumPoolSize(6);
-        dataSource = new HikariDataSource(cfg);
+    static void openDatabase() {
+        database = EmbeddedVardePostgres.createDatabase();
+        dataSource = database.dataSource();
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
-        if (dataSource != null) {
-            dataSource.close();
-        }
-        if (pg != null) {
-            pg.close();
+    static void closeDatabase() {
+        if (database != null) {
+            database.close();
         }
     }
 

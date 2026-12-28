@@ -27,6 +27,8 @@ schema; the release's section says what changed and what to do about it.
 - `varde-recurring`, `varde-spring-boot-starter`: with Spring, the scheduler starts only when all schedules are registered and
   those without a bean are pruned, so a schedule that the new release lacks doesn't fire once more. While the database is
   away, the scheduler logs one warning, and not one a second.
+- `varde-junit`: the embedded Postgres is always the test run's own. When another run beside it took the same port first, both used
+  one server, and the tests lost it as soon as the other run was done.
 - `varde-junit`: `VardeTester.reset` also clears limits set with `setConcurrency`, so they don't reach the next test.
 - `varde-spring-boot-starter`: the Actuator endpoint no longer lists the parameters `permits`, `per` and `burst`, which did nothing.
 - `varde-ui`: **fixes in the dashboard**.
@@ -39,6 +41,7 @@ schema; the release's section says what changed and what to do about it.
   - A topic with a rate limit in code says "From code" rather than "Unlimited", and deleting a topic asks first.
   - Links with a number as topic or identifier work, a rate limit over too long a period is refused with a reason, and errors are
     logged with their cause.
+  - The Schedules page says so when it shows only the first 500.
 - **Breaking:** further core simplification:
   - `varde-resilience` is renamed to `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), with its own
     `varde.rate_limit_override` table and Liquibase changelog (`V005__varde_ratelimit.sql` / `.xml`). Live rate-limit

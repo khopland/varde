@@ -26,9 +26,8 @@ final class IdlePoll {
     private final Condition sooner = lock.newCondition();
     /** When the loop looks again, as nanoTime; written under lock. */
     private volatile long wakeAt;
-    /** After a failed poll, slots running dry must not pull the retry earlier than this. */
-    private volatile boolean backingOff;
-    private long backoffUntil;
+    /** After a failed poll, slots that run dry must not make the next one sooner. Guarded by lock. */
+    private boolean backingOff;
 
     IdlePoll(VardeEngine engine) {
         this(engine, NanoClock.SYSTEM);
@@ -42,14 +41,13 @@ final class IdlePoll {
 
     /** A topic is to be polled at this nanoTime. Slots call this whenever they run dry, so it is cheap when that is no news. */
     void dueAt(long at) {
-        if (!backingOff && at - wakeAt >= 0) {
+        if (at - wakeAt >= 0) {
             return;
         }
         lock.lock();
         try {
-            long target = backingOff && at - backoffUntil < 0 ? backoffUntil : at;
-            if (target - wakeAt < 0) {
-                wakeAt = target;
+            if (!backingOff && at - wakeAt < 0) {
+                wakeAt = at;
                 sooner.signal();
             }
         } finally {
@@ -95,7 +93,6 @@ final class IdlePoll {
         lock.lock();
         try {
             backingOff = true;
-            backoffUntil = retryAt;
             wakeAt = retryAt;
         } finally {
             lock.unlock();

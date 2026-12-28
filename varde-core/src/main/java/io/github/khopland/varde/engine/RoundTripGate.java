@@ -42,24 +42,6 @@ final class RoundTripGate<T> {
         }
     }
 
-    int inFlightRoundTrips() {
-        lock.lock();
-        try {
-            return roundTrips;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    int waitingCount() {
-        lock.lock();
-        try {
-            return waiting.size();
-        } finally {
-            lock.unlock();
-        }
-    }
-
     Turn turn(List<ActiveTaskHandle<T>> done, int limit, Executor<T> executor) {
         Request<T> mine = new Request<>(done, limit, new CompletableFuture<>());
         lock.lock();

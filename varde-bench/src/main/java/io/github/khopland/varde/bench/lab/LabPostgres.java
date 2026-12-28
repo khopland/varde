@@ -67,8 +67,14 @@ final class LabPostgres implements AutoCloseable {
             .setServerConfig("synchronous_commit", "on")
             .setServerConfig("wal_keep_size", "1GB") // so that a new standby finds what was written while it was made
             .start();
-        LabPostgres postgres = new LabPostgres(dir, embedded,
-            LabServer.running(data, dir.resolve("postgres.log"), embedded.getPort()), mode);
+        LabServer first;
+        try {
+            first = LabServer.running(data, dir.resolve("postgres.log"), embedded.getPort());
+        } catch (IOException | SQLException | RuntimeException e) {
+            embedded.close();
+            throw e;
+        }
+        LabPostgres postgres = new LabPostgres(dir, embedded, first, mode);
         postgres.addStandby();
         return postgres;
     }

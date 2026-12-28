@@ -17,6 +17,8 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** There is an issue above the limit, not at it, and it says by how much. */
 class EngineHealthTest {
@@ -81,6 +83,17 @@ class EngineHealthTest {
     @Test
     void aLimitCannotBeNegative() {
         assertThatThrownBy(() -> node().maxTotalQueueSize(-1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "4, false", "5, true" })
+    void aNodeSaysThatItsPoolIsTooSmall(int slots, boolean tooMany) {
+        try (VardeEngine varde = (VardeEngine) node().processingEnabled(false).maxDbInFlight(slots).build()) {
+            varde.start();
+            VardeHealth health = varde.health();
+            assertThat(health.status()).as("only advice").isEqualTo(Status.UP);
+            assertThat(health.diagnostics().stream().anyMatch(d -> d.code().equals("VRD-W501"))).isEqualTo(tooMany);
+        }
     }
 
     @Test

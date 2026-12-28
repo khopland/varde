@@ -10,6 +10,9 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { StatusBadge } from '@/components/varde/StatusBadge';
 
+/** The server sends no more than this: `UiQueries.listSchedules`. */
+const MAX_SCHEDULES = 500;
+
 export function SchedulesPage() {
   const { refreshMs } = useAppContext();
   const queryClient = useQueryClient();
@@ -55,7 +58,9 @@ export function SchedulesPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Recurring schedules ({schedules.length})</CardTitle>
+          <CardTitle>
+            Recurring schedules ({schedules.length < MAX_SCHEDULES ? schedules.length : `the first ${MAX_SCHEDULES} by name`})
+          </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           <Table>

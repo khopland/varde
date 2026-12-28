@@ -50,13 +50,26 @@ final class LabServer {
     }
 
     /** One that runs already. It will start again in the way it was started. */
-    static LabServer running(Path data, Path log, int port) throws IOException {
+    static LabServer running(Path data, Path log, int port) throws IOException, SQLException {
         String options = Files.readString(data.resolve("postmaster.opts")).strip();
         List<String> command = new ArrayList<>(List.of(options.substring(0, options.indexOf(" \"")).strip()));
         for (Matcher argument = QUOTED.matcher(options); argument.find(); ) {
             command.add(argument.group(1));
         }
-        return new LabServer(data, log, port, List.copyOf(command));
+        LabServer server = new LabServer(data, log, port, List.copyOf(command));
+        try (Connection conn = DriverManager.getConnection(url(port))) {
+            if (!server.serves(conn)) {
+                throw new IllegalStateException("Another server took port " + port + " first. Run the lab again");
+            }
+        }
+        return server;
+    }
+
+    /** Whether the connection leads here. Another process may have taken the port between when it was found free and used. */
+    private boolean serves(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SHOW data_directory")) {
+            return rs.next() && Path.of(rs.getString(1)).equals(data.toAbsolutePath().normalize());
+        }
     }
 
     int port() {
@@ -118,8 +131,11 @@ final class LabServer {
         long end = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         while (true) {
             try (Connection conn = DriverManager.getConnection(url(port))) {
-                if (conn.isValid(5)) {
+                if (serves(conn)) {
                     return;
+                }
+                if (System.nanoTime() > end) {
+                    throw new IllegalStateException("Another server listens on port " + port + ", see " + log);
                 }
             } catch (SQLException e) {
                 if (System.nanoTime() > end) {

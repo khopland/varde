@@ -68,7 +68,7 @@ class IdlePollingTest {
                 + "LISTEN off %.1f, LISTEN on %.1f%n",
             CONCURRENCY, POLL.toMillis(), perTopicPolling, perTopicListening);
 
-        assertThat(polling).as("polling baseline").isGreaterThan(50);
+        assertThat(polling).as("polling baseline").isGreaterThan(10); // 60 at best, and fewer on a busy machine
         assertThat(listening * 4).as("listening (%d) vs polling (%d)", listening, polling).isLessThan(polling);
     }
 

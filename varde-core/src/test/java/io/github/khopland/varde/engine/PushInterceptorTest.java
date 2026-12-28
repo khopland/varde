@@ -5,7 +5,6 @@ import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.khopland.varde.SchemaMigrator;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -17,7 +16,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
@@ -28,7 +26,6 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -36,31 +33,17 @@ import org.junit.jupiter.api.Test;
 
 class PushInterceptorTest {
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
-        cfg.setUsername("postgres");
-        cfg.setPassword("");
-        cfg.setMaximumPoolSize(8);
-        ds = new HikariDataSource(cfg);
-        SchemaMigrator.migrate(ds);
+    static void openDatabase() throws Exception {
+        ds = TestDb.create(8);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
+    static void closeDatabase() {
         if (ds != null) {
             ds.close();
-        }
-        if (pg != null) {
-            pg.close();
         }
     }
 

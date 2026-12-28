@@ -42,20 +42,16 @@ EngineAdmin.reschedule: changed conditional boundary [if (changed > 0) {]
 VardeEngine.announce: changed conditional boundary [if (id > 0) {]
     Only wakes a thread that finds nothing to do. No topic has the id 0.
 
-EngineAdmin.clearRateLimit: replaced boolean return with true [rateLimit(topic).filter(_ -> expectedRevision != null).ifPresent(current -> {]
-    Without an expected revision, a limit that is there is cleared. One would have to be set right between the two statements.
-
 NodeLease.fence: removed call to VardeEngine::wakeAll [engine.wakeAll();]
     Whoever claims or commits asks whether the node is fenced. This only makes slots that wait for tasks notice sooner, and once
     the node has a lease again, it wakes them all.
 
-EngineHealth.check: changed conditional boundary [if (maxIdle != null && oldest != null && Duration.between(oldest, queue.takenAt()).compareTo(maxIdle) > 0) {]
 EngineTx.retrying: changed conditional boundary [&& System.nanoTime() - start < outage.toNanos();]
 IdlePoll.isDue: changed conditional boundary [return at.isPresent() && at.getAsLong() - now <= 0;]
 WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();]
-NodeLease.isFenced: changed conditional boundary [&& System.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {]
+NodeLease.isFenced: changed conditional boundary [&& clock.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {]
 FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
-IdlePoll.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
+IdlePoll.loop: changed conditional boundary [while (wakeAt - clock.nanoTime() > 0 && !engine.isStopping()) {]
 Housekeeper.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
 Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt >= 0) {]
     It makes no difference to anyone whether a time that has just come counts as past.
@@ -63,6 +59,7 @@ Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt 
 ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
     The statement is closed with the connection, or when a pool takes the connection back.
 
+NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, this::follow));]
 ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
     Nobody looks at it.
 
@@ -73,12 +70,15 @@ Committer.commit: replaced boolean return with false [if (done.stream().anyMatch
 Committer.isReadyAgain: replaced boolean return with false [return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
+IdlePoll.poll: replaced boolean return with true [if (!engine.mayClaim() || workers.stream().noneMatch(worker -> isDue(worker, now))) {]
+    The loop wakes when a topic is due, so it seldom gets here for nothing. Then it asks about no topics, which finds none.
+
 IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
 Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     The thread ends right after it.
 
 IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
-IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt < 0) {]
+IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
 EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
 BatchDeadline.<init>: changed conditional boundary [if (timeout != null && at - hardAt > 0) {]
@@ -105,11 +105,11 @@ Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.ret
     When the JVM runs out of memory, the commit is then tried again, or given up. Either way the task runs again if nothing
     was committed, and that uses up no attempt.
 
-Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
-Committer.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
+RoundTripGate.share: removed call to ReentrantLock::unlock [lock.unlock();] #3
+RoundTripGate.share: removed call to ReentrantLock::unlock [lock.unlock();] #5
     These run only if taking the next request out of the queue fails, which it doesn't.
 
-TopicWorker.Slot.turn: changed conditional boundary [if (!isStopping() && free > 0 && (contexts.isEmpty() || free == capacity)) {]
+TopicWorker.Slot.turn: changed conditional boundary [if (!isStopping() && free > 0 && (contexts.isEmpty() || empty)) {]
     A slot that is full waits until a task has finished, so a round always starts with room.
 
 TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEmpty()) {]
@@ -147,6 +147,9 @@ TopicWorker.startPoll: replaced long return with 0 [return committer.startPoll()
 TopicWorker.polled: removed call to Committer::polled [committer.polled(after, found);]
     The claims then look at all tasks again by themselves, a tenth of a second later, or up to 10 s when claims are slow.
 
+NodeLease.declareLost: replaced return value with "" [for (TopicWorker<?> worker : homeless.stream().sorted(Comparator.comparing(worker -> worker.topic)).toList()) {]
+    The order only keeps two nodes that declare the same topics at the same moment from a deadlock, after which one tries again.
+
 NodeLease.stop: changed conditional boundary [if (id > 0) {]
     A node that runs no tasks has id 0. It then ends the lease of a node that isn't there, and puts back none of its tasks.
 
@@ -160,7 +163,7 @@ WakeUpBus.<init>: Replaced long subtraction with addition [private volatile long
 WakeUpBus.scheduleFlush: removed call to AtomicBoolean::set [flushScheduled.set(false); // shutting down; other nodes still poll]
     A scheduler that refuses this flush refuses all later ones too.
 
-WakeUpBus.flush: changed conditional boundary [if (payload.length() + token.length() > MAX_PAYLOAD) {]
+WakeUpBus.send: changed conditional boundary [if (payload.length() + token.length() > MAX_PAYLOAD) {]
     Postgres takes up to 7,999 bytes, so the limit has some room.
 
 WakeUpBus.listenLoop: negated conditional [if (!before && !conn.isClosed()) {] #3

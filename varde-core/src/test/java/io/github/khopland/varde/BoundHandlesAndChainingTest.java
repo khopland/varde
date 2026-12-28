@@ -14,9 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.engine.VardeEngine;
 
-import com.zaxxer.hikari.HikariConfig;
+import io.github.khopland.varde.engine.TestDb;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -26,28 +25,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BoundHandlesAndChainingTest {
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource dataSource;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(pg.getJdbcUrl("postgres", "postgres"));
-        cfg.setMaximumPoolSize(10);
-        dataSource = new HikariDataSource(cfg);
+    static void openDatabase() throws Exception {
+        dataSource = TestDb.createEmpty(10);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
+    static void closeDatabase() {
         if (dataSource != null) {
             dataSource.close();
-        }
-        if (pg != null) {
-            pg.close();
         }
     }
 

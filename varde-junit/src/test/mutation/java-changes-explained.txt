@@ -113,6 +113,35 @@ TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEm
 TopicWorker.Slot.turn: changed conditional boundary [boolean more = limit > 0 && !turn.drained();]
     A turn that commits nothing and claims nothing does nothing, and never says that more is left.
 
+TopicWorker.Slot.turn: changed conditional boundary [boolean again = more && turn.claimed().size() < free;]
+    One round more, in which the slot finds that it is full.
+
+TopicWorker.Slot.turn: changed conditional boundary [claimingUpTo(free > 0 ? allowed : 0);]
+    Without room, the slot runs as many as it may, or more. So that counts the same.
+
+TopicWorker.Slot.turn: changed conditional boundary [wantsRoom = allowed < allowance(index);]
+TopicWorker.roomLeft: replaced boolean return with true [slots.stream().filter(slot -> slot.wantsRoom).forEach(Slot::signal);]
+    Slots that need no room then look as well, as long as more runs than a lowered limit allows, and find nothing to do.
+
+TopicWorker.Slot.claimingUpTo: changed conditional boundary [if (uses() < before) {]
+TopicWorker.Slot.claimingUpTo: negated conditional [if (uses() < before) {]
+    Slots that wait for room then wake themselves and each other all the time, until no more runs than a lowered limit allows.
+    They still start no more than they may. It costs CPU time, which no test measures.
+
+TopicWorker.roomFor: changed conditional boundary [over |= uses > allowance(each.index);]
+    The worker then goes on to count what runs. Once no slot has more than its share, that gives each slot its share.
+
+TopicWorker.limit: changed conditional boundary [lowered |= limit < concurrency;]
+    An equal limit has returned before this.
+
+TopicWorker.<init>: negated conditional [this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;]
+    The worker follows what the database has, which the node reads before the first claim.
+
+TopicWorker.moveTo: removed call to TopicWorker::startOver [startOver();]
+TopicWorker.moveTo: removed call to TopicWorker::wakeAll [wakeAll();]
+    Only after a failover that lost the topic. The next poll finds what waits under the new id, and the claims start over by
+    themselves.
+
 TopicWorker.Slot.run: removed call to ReentrantLock::lock [lock.lock();]
     The slot is done: it says so all the same, and the exception from unlock() ends a thread that was about to end.
 
@@ -133,6 +162,7 @@ TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
 TopicWorker.wake: Replaced long addition with subtraction [wakeUps++;]
 TopicWorker.wakeAll: Replaced long addition with subtraction [wakeUps++;]
 TopicWorker.wakeAll: Replaced long addition with subtraction [gateWakeUps++;]
+TopicWorker.roomLeft: Replaced long addition with subtraction [gateWakeUps++;]
     A slot only looks whether the number is another one than before.
 
 TopicWorker.wakeAll: removed call to ArrayDeque::clear [idle.clear();]

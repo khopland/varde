@@ -7,6 +7,8 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.time.Duration;
 import java.util.HashMap;
@@ -18,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -72,8 +75,12 @@ class ConcurrencyTest {
     }
 
     private VardeEngine start(InternalTopic<String> topic) {
-        VardeEngine varde = (VardeEngine) Varde.builder(ds).migrateSchema(false).listenNotifications(false)
-            .heartbeatInterval(Duration.ofMillis(50)).nodeLease(Duration.ofSeconds(30)).internalTopic(topic).build();
+        return start(topic, builder -> builder);
+    }
+
+    private VardeEngine start(InternalTopic<String> topic, UnaryOperator<Varde.Builder> more) {
+        VardeEngine varde = (VardeEngine) more.apply(Varde.builder(ds).migrateSchema(false).listenNotifications(false)
+            .heartbeatInterval(Duration.ofMillis(50)).nodeLease(Duration.ofSeconds(30)).internalTopic(topic)).build();
         varde.start();
         return varde;
     }
@@ -182,6 +189,47 @@ class ConcurrencyTest {
             });
         }
     }
+
+    /** With a context, a slot takes nothing more until its batch is done, so it must not keep the room for that. */
+    @Test
+    void aSlotWithHalfABatchLeavesTheRestOfItsRoomToOthers() {
+        Map<String, String> slots = new ConcurrentHashMap<>();
+        Set<String> free = ConcurrentHashMap.newKeySet();
+        Set<String> runs = ConcurrentHashMap.newKeySet();
+        InternalTopic<String> topic = InternalTopic.of("mail", TestDb.STRING, options(6, 2), task -> {
+            runs.add(task.identifier());
+            while (!free.contains(task.identifier()) && !Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(100_000);
+            }
+            runs.remove(task.identifier());
+            return Decision.success();
+        });
+        try (VardeEngine varde = start(topic, builder -> builder.claimContext(ClaimContextRegistration.of(Batch.class, (_, tasks) -> {
+            tasks.forEach(task -> slots.put(task.identifier(), Thread.currentThread().getName()));
+            return new Batch();
+        })))) {
+            push(varde, 6);
+            await("three full slots", () -> runs.size() == 6);
+            varde.admin().topic("mail").setConcurrency(4);
+            await("the new limit", () -> concurrency(varde) == 4);
+            slots.forEach((task, slot) -> {
+                if (!slot.equals("varde-mail-2")) {
+                    free.add(task);
+                }
+            });
+            await("only the tasks above the limit", () -> varde.admin().topic("mail").queuedTasks(null, 0, 20).size() == 2);
+
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "one", "v"));
+            await("half a batch", () -> runs.contains("one"));
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "two", "v"));
+            await("half a batch in the other slot", () -> runs.contains("two"));
+            assertThat(runs).hasSize(4);
+            assertThat(slots.get("two")).isNotEqualTo(slots.get("one")).isNotEqualTo("varde-mail-2");
+            free.addAll(runs);
+        }
+    }
+
+    private static final class Batch implements ClaimContext {}
 
     @Test
     void aBatchHandlerCountsBatches() {

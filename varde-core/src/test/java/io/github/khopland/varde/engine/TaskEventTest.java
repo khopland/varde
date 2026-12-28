@@ -2,7 +2,6 @@ package io.github.khopland.varde.engine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.khopland.varde.SchemaMigrator;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -10,7 +9,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
@@ -23,7 +21,6 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -35,31 +32,17 @@ import org.junit.jupiter.api.Test;
  */
 class TaskEventTest {
 
-    private static EmbeddedPostgres pg;
     private static HikariDataSource ds;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
-        cfg.setUsername("postgres");
-        cfg.setPassword("");
-        cfg.setMaximumPoolSize(8);
-        ds = new HikariDataSource(cfg);
-        SchemaMigrator.migrate(ds);
+    static void openDatabase() throws Exception {
+        ds = TestDb.create(8);
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
+    static void closeDatabase() {
         if (ds != null) {
             ds.close();
-        }
-        if (pg != null) {
-            pg.close();
         }
     }
 

@@ -49,10 +49,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Tests PR 2 production Spring Boot features:
+ * Tests what the Spring Boot starter offers for production:
  * - topic processing routing (include/exclude globs, fail-fast on unmatched, push-only mode)
  * - per-topic YAML overrides (preserving Java RetryPolicy exception classifiers, fail-fast on unknown topic)
- * - varde.mdc-headers propagation through system_meta across hops without polluting user headers
+ * - varde.headers.propagate and varde.headers.mdc through system_meta across hops without polluting user headers
  * - ObservationVardeObserver W3C trace propagation through system_meta
  * - Micrometer queue-wait timer & cached VardeQueueMetrics gauges
  * - GraalVM AOT VardeRuntimeHints

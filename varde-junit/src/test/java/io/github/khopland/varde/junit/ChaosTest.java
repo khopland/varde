@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
@@ -229,8 +230,9 @@ class ChaosTest {
             return run(chaos).injected();
         }).toList();
 
-        assertThat(injected.get(1)).isEqualTo(injected.get(0)).isNotEmpty();
-        assertThat(injected.get(2)).isNotEqualTo(injected.get(0));
+        // A seed doesn't decide which of two tasks runs first
+        assertThat(injected.get(1)).isNotEmpty().containsExactlyInAnyOrderElementsOf(injected.get(0));
+        assertThat(Set.copyOf(injected.get(2))).isNotEqualTo(Set.copyOf(injected.get(0)));
     }
 
     @Test

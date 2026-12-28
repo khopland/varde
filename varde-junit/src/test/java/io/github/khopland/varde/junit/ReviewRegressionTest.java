@@ -29,9 +29,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Regression tests for Critical & High findings from the Phase 0–2 code review:
- * C1 (RuntimeException rollback in CommitHook), H1 (NUL stripping), H2 (Throwable in handler preserves worker slot),
- * H3 (graceful drain commits in-flight work), M4 (Decision.cancelled()).
+ * Bugs that a review once found: a RuntimeException in a commit hook rolls back, a NUL in an error is stripped, a worker slot
+ * survives any Throwable, a graceful stop commits what runs, and a handler can decide {@code Decision.cancelled()}.
  */
 class ReviewRegressionTest {
 

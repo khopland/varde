@@ -27,15 +27,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * Verifies Phase 1 resilience properties:
- * - dedicated heartbeatDataSource prevents self-fencing under worker pool saturation
- * - expired node self-fences promptly
- * - long-running cooperative cancel_requested_at delivery via nodeTick
- * - retry clears stale cancel_requested_at
- * - plain task_outcome retention purging drops expired rows while protecting live run_queue bodies
- */
-class VardeResilienceAndLongRunningTest {
+/** What becomes of running tasks when the pool is full, the lease is lost or somebody cancels them. */
+class LeaseAndCancelTest {
 
     static final TopicRef<String> LONG_JOB_TOPIC = TopicRef.of("long-job", String.class);
     interface LongJobTopic extends TopicHandler<String> {

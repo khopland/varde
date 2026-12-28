@@ -27,6 +27,8 @@ schema; the release's section says what changed and what to do about it.
 - `varde-recurring`, `varde-spring-boot-starter`: with Spring, the scheduler starts only when all schedules are registered and
   those without a bean are pruned, so a schedule that the new release lacks doesn't fire once more. While the database is
   away, the scheduler logs one warning, and not one a second.
+- `varde-junit`: the embedded Postgres is always the test run's own. When another run beside it took the same port first, both used
+  one server, and the tests lost it as soon as the other run was done.
 - `varde-junit`: `VardeTester.reset` also clears limits set with `setConcurrency`, so they don't reach the next test.
 - `varde-spring-boot-starter`: the Actuator endpoint no longer lists the parameters `permits`, `per` and `burst`, which did nothing.
 - `varde-ui`: **fixes in the dashboard**.

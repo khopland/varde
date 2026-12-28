@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,10 +57,45 @@ public final class TestDb {
         return createFrom("template1", "test" + DATABASES.incrementAndGet(), poolSize);
     }
 
+    /**
+     * A server of the test's own, for what reaches beyond one database, such as roles. It asks the server for its name, as
+     * another test run may have taken the port meanwhile, and the embedded Postgres would use that one's server without a word.
+     */
+    public static EmbeddedPostgres startServer() throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            String name = "varde-" + UUID.randomUUID();
+            IOException failure;
+            try {
+                EmbeddedPostgres started = EmbeddedPostgres.builder().setServerConfig("fsync", "off")
+                    .setServerConfig("synchronous_commit", "off").setServerConfig("max_connections", "300")
+                    .setServerConfig("max_prepared_transactions", "5").setServerConfig("cluster_name", name)
+                    .setConnectConfig("socketTimeout", "5").start();
+                if (isNamed(started, name)) {
+                    return started;
+                }
+                failure = new IOException("Another server listens on port " + started.getPort());
+                started.close();
+            } catch (IOException e) {
+                failure = e;
+            }
+            if (attempt == 3) {
+                throw failure;
+            }
+        }
+    }
+
+    private static boolean isNamed(EmbeddedPostgres server, String name) {
+        try (Connection conn = server.getPostgresDatabase().getConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SHOW cluster_name")) {
+            return rs.next() && name.equals(rs.getString(1));
+        } catch (SQLException e) {
+            return false; // it may have stopped since
+        }
+    }
+
     private static HikariDataSource createFrom(String template, String name, int poolSize) throws SQLException, IOException {
         if (server == null) {
-            server = EmbeddedPostgres.builder().setServerConfig("fsync", "off").setServerConfig("synchronous_commit", "off")
-                .setServerConfig("max_connections", "300").setServerConfig("max_prepared_transactions", "5").start();
+            server = startServer();
         }
         try (Connection conn = server.getPostgresDatabase().getConnection(); Statement st = conn.createStatement()) {
             // The pool that migrated the template is closed, but its sessions may take a moment to end

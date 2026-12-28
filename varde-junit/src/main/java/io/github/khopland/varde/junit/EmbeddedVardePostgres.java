@@ -4,9 +4,11 @@ import io.github.khopland.varde.SchemaMigrator;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -111,12 +113,7 @@ public final class EmbeddedVardePostgres {
 
     private static Server startEmbedded() {
         try {
-            EmbeddedPostgres pg = EmbeddedPostgres.builder()
-                .setServerConfig("max_connections", "300")
-                .setServerConfig("fsync", "off")
-                .setServerConfig("synchronous_commit", "off")
-                .setServerConfig("full_page_writes", "off")
-                .start();
+            EmbeddedPostgres pg = start(0);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 // Close tracked pools first so threads blocked in Hikari getConnection() fail immediately
                 // instead of retrying against the stopped postmaster until Surefire's 30s exit timeout.
@@ -137,6 +134,48 @@ public final class EmbeddedVardePostgres {
             return new Server("localhost", pg.getPort());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to start embedded Postgres", e);
+        }
+    }
+
+    /**
+     * Starts a server on this port, or on any with 0. The port is looked for before the server takes it, so another process may
+     * be faster. Then the embedded Postgres connects to whatever listens there and says that it has started, even if that is the
+     * server of another test run, which soon stops. So this asks the server for its name, and otherwise tries another port.
+     */
+    static EmbeddedPostgres start(int port) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            String name = "varde-" + UUID.randomUUID();
+            IOException failure;
+            try {
+                EmbeddedPostgres pg = EmbeddedPostgres.builder()
+                    .setPort(attempt == 1 ? port : 0)
+                    .setServerConfig("cluster_name", name)
+                    .setServerConfig("max_connections", "300")
+                    .setServerConfig("fsync", "off")
+                    .setServerConfig("synchronous_commit", "off")
+                    .setServerConfig("full_page_writes", "off")
+                    .setConnectConfig("socketTimeout", "5") // what listens there may not be Postgres, and never answer
+                    .start();
+                if (isNamed(pg, name)) {
+                    return pg;
+                }
+                failure = new IOException("Another server listens on port " + pg.getPort());
+                pg.close();
+            } catch (IOException e) {
+                failure = e;
+            }
+            if (attempt == 3) {
+                throw failure;
+            }
+        }
+    }
+
+    private static boolean isNamed(EmbeddedPostgres pg, String name) {
+        try (Connection conn = pg.getPostgresDatabase().getConnection(); Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SHOW cluster_name")) {
+            return rs.next() && name.equals(rs.getString(1));
+        } catch (SQLException e) {
+            return false; // it may have stopped since
         }
     }
 

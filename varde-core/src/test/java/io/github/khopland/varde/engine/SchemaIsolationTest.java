@@ -41,10 +41,7 @@ class SchemaIsolationTest {
 
     @BeforeAll
     static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
+        pg = TestDb.startServer();
         HikariConfig cfg = new HikariConfig();
         cfg.setJdbcUrl("jdbc:postgresql://localhost:" + pg.getPort() + "/postgres");
         cfg.setUsername("postgres");

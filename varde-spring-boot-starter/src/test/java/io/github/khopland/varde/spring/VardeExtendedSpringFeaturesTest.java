@@ -11,9 +11,8 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -72,41 +71,27 @@ class VardeExtendedSpringFeaturesTest {
         }
     }
 
-    private static EmbeddedPostgres pg;
+    private static EmbeddedVardePostgres.TestDatabase primary;
+    private static EmbeddedVardePostgres.TestDatabase secondary;
     private static HikariDataSource primaryDs;
     private static HikariDataSource secondaryDs;
 
     @BeforeAll
-    static void startPostgres() throws Exception {
-        pg = EmbeddedPostgres.builder()
-            .setServerConfig("fsync", "off")
-            .setServerConfig("synchronous_commit", "off")
-            .start();
-        primaryDs = pool(pg.getJdbcUrl("postgres", "postgres"));
-        try (var conn = primaryDs.getConnection(); var st = conn.createStatement()) {
-            st.execute("CREATE DATABASE varde_alt");
-        }
-        secondaryDs = pool(pg.getJdbcUrl("postgres", "varde_alt"));
+    static void openDatabases() {
+        primary = EmbeddedVardePostgres.createDatabase();
+        primaryDs = primary.dataSource();
+        secondary = EmbeddedVardePostgres.createDatabase();
+        secondaryDs = secondary.dataSource();
     }
 
     @AfterAll
-    static void stopPostgres() throws Exception {
-        if (secondaryDs != null) {
-            secondaryDs.close();
+    static void closeDatabases() {
+        if (secondary != null) {
+            secondary.close();
         }
-        if (primaryDs != null) {
-            primaryDs.close();
+        if (primary != null) {
+            primary.close();
         }
-        if (pg != null) {
-            pg.close();
-        }
-    }
-
-    private static HikariDataSource pool(String url) {
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(url);
-        cfg.setMaximumPoolSize(4);
-        return new HikariDataSource(cfg);
     }
 
     @Test

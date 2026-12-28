@@ -12,6 +12,7 @@ import java.sql.Statement;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,6 +35,15 @@ class EmbeddedVardePostgresTest {
             assertThat(server(theirs)).isEqualTo(server(here.dataSource()));
             assertThat(query(theirs, "SELECT current_database()")).isNotEqualTo(query(here.dataSource(), "SELECT current_database()"));
             assertThat(query(theirs, "SELECT count(*) FROM varde.schema_version")).as("migrated").isNotEqualTo("0");
+        }
+    }
+
+    /** Two test runs side by side may choose the same port. The one that comes second must not use the other's server. */
+    @Test
+    void aPortThatAnotherServerTookIsNotUsed() throws Exception {
+        try (EmbeddedPostgres first = EmbeddedVardePostgres.start(0); EmbeddedPostgres second = EmbeddedVardePostgres.start(first.getPort())) {
+            assertThat(second.getPort()).isNotEqualTo(first.getPort());
+            assertThat(server(second.getPostgresDatabase())).isNotEqualTo(server(first.getPostgresDatabase()));
         }
     }
 

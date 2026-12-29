@@ -415,15 +415,21 @@ class AdaptiveConcurrencyIntegrationTest {
                         })
                     .build()) {
                 varde.start();
-                // Push 150 busy tasks interspersed with 2 trickle tasks on the 6-slot quiet peer so all 6 peer
-                // slots wake and contend at shared limit=1, then drain to empty while busy keeps running.
-                for (int i = 0; i < 150; i++) {
-                    varde.push(WEBHOOKS, "busy-" + i, "v");
-                    if (i == 20 || i == 60) {
-                        varde.push(EMAILS, "trickle-" + i, "v");
-                    }
-                }
                 try (VardeTester tester = VardeTester.of(varde)) {
+                    // Let initial startup polls settle before measuring empty claims during the busy run
+                    tester.awaitIdle();
+                    int baselineEmptyClaims = emptyPeerClaims.get();
+
+                    // Push 150 busy tasks interspersed with 2 trickle tasks on the 6-slot quiet peer so all 6 peer
+                    // slots wake and contend at shared limit=1, then drain to empty while busy keeps running.
+                    for (int i = 0; i < 150; i++) {
+                        varde.push(WEBHOOKS, "busy-" + i, "v");
+                        if (i == 20 || i == 60) {
+                            varde.push(EMAILS, "trickle-" + i, "v");
+                        }
+                    }
+                    awaitCondition("all busy and trickle peer tasks completed",
+                        () -> busyDone.get() == 150 && peerDone.get() == 2);
                     tester.awaitIdle();
                     tester.assertNoDeadLetters();
 
@@ -432,7 +438,7 @@ class AdaptiveConcurrencyIntegrationTest {
                     // Without the foundWork fix, the 6-slot peer re-enters waitingTopics and gets woken on
                     // nearly every busy completion (~100+ empty peer claims). With the fix, each trickle burst
                     // causes only a few empty claims before the peer parks cleanly.
-                    assertThat(emptyPeerClaims.get())
+                    assertThat(emptyPeerClaims.get() - baselineEmptyClaims)
                         .as("multi-slot idle peer must not be woken repeatedly by busy topic completions")
                         .isLessThan(25);
                     assertThat(shared.totalInFlight()).isZero();

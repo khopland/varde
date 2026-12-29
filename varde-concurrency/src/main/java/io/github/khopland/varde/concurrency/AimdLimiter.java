@@ -4,8 +4,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -55,7 +57,8 @@ final class AimdLimiter {
     private final Set<String> waitingTopics = new LinkedHashSet<>();
     private final Set<String> preferredTopics = new LinkedHashSet<>();
     private final Set<String> foundWork = new LinkedHashSet<>();
-    private long yieldUntilNanos;
+    private final Map<String, Instant> emptyCooldownUntil = new HashMap<>();
+    private @Nullable Instant yieldSetAt;
     private @Nullable Instant yieldUntilClock;
     private @Nullable Instant lastDropAt;
     private @Nullable Instant cooldownUntil;
@@ -187,8 +190,8 @@ final class AimdLimiter {
             }
 
             if (config.shared() && !preferredTopics.isEmpty()) {
-                if (System.nanoTime() - yieldUntilNanos >= 0L
-                        || (yieldUntilClock != null && !now.isBefore(yieldUntilClock))) {
+                if (yieldUntilClock != null
+                        && (!now.isBefore(yieldUntilClock) || (yieldSetAt != null && now.isBefore(yieldSetAt)))) {
                     preferredTopics.clear();
                 } else {
                     preferredTopics.remove(topic);
@@ -197,7 +200,7 @@ final class AimdLimiter {
 
             int available = limit - inFlight;
             if (available <= 0) {
-                waitingTopics.add(topic);
+                addWaitingLocked(topic, now);
                 deferredClaims++;
                 if (poolShedding && poolGuard != null) {
                     poolShedEvents++;
@@ -212,7 +215,7 @@ final class AimdLimiter {
                 int reserved = Math.min(preferredTopics.size(), limit);
                 int effectiveAvailable = available - reserved;
                 if (effectiveAvailable <= 0) {
-                    waitingTopics.add(topic);
+                    addWaitingLocked(topic, now);
                     deferredClaims++;
                     Duration yield = config.deferDelay().compareTo(SHARED_YIELD_DEFER) < 0
                         ? config.deferDelay()
@@ -262,10 +265,14 @@ final class AimdLimiter {
             if (config.shared()) {
                 if (claimed > 0) {
                     foundWork.add(topic);
+                    emptyCooldownUntil.remove(topic);
                 } else {
                     foundWork.remove(topic);
                     waitingTopics.remove(topic);
                     preferredTopics.remove(topic);
+                    if (context != null) {
+                        emptyCooldownUntil.put(topic, context.clock().instant().plus(SHARED_YIELD_WINDOW));
+                    }
                 }
                 if (refund > 0 && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
                     toWake = drainWaitingWithWorkLocked(topic);
@@ -539,6 +546,19 @@ final class AimdLimiter {
         return limit > 0 && inFlight < limit;
     }
 
+    private void addWaitingLocked(String topic, Instant now) {
+        if (config.shared()) {
+            Instant until = emptyCooldownUntil.get(topic);
+            if (until != null) {
+                if (now.isBefore(until)) {
+                    return;
+                }
+                emptyCooldownUntil.remove(topic);
+            }
+        }
+        waitingTopics.add(topic);
+    }
+
     private List<String> drainWaitingWithWorkLocked(String excludeTopic) {
         if (waitingTopics.isEmpty() || foundWork.isEmpty()) {
             return List.of();
@@ -563,8 +583,14 @@ final class AimdLimiter {
         waitingTopics.clear();
         if (config.shared()) {
             preferredTopics.addAll(copy);
-            yieldUntilNanos = System.nanoTime() + SHARED_YIELD_WINDOW.toNanos();
-            yieldUntilClock = context != null ? context.clock().instant().plus(SHARED_YIELD_WINDOW) : null;
+            if (context != null) {
+                Instant now = context.clock().instant();
+                yieldSetAt = now;
+                yieldUntilClock = now.plus(SHARED_YIELD_WINDOW);
+            } else {
+                yieldSetAt = null;
+                yieldUntilClock = null;
+            }
         }
         return copy;
     }

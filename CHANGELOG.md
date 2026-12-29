@@ -7,6 +7,9 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-junit`: added `TestTask.run(TaskHandler)` and `TestTask.run(TopicHandler)` to execute handlers with `TopicScope`
+  automatically bound so `Decision.next(...)` and `TopicScope.current()` work in DB-free unit tests. `TestTask.runCommitHooks(Connection)`
+  now also binds `TopicScope` and invokes `TopicScope.afterCompletion(...)` callbacks (`true` on success, `false` on failure).
 - `varde-core`: added `Task.requirePayload()`, returning the non-null payload or throwing `IllegalStateException` if absent
   (symmetric with `Task.requireHeader(...)`).
 - **Breaking:** `Retention`, `VardeAdmin.ReviveOptions`, `VardeAdmin.ManualTask`, `VardeAdmin.QueuedTask`,

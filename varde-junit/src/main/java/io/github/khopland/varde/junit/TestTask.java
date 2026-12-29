@@ -16,17 +16,22 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TaskProgress;
+import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
 
 import org.jspecify.annotations.Nullable;
@@ -36,8 +41,12 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * var task = TestTask.of("order-1", order1).withContext(BillingConsumer.class, billing);
- * assertThat(handler.handle(task)).isEqualTo(Decision.success());
+ * assertThat(task.run(handler)).isEqualTo(Decision.success());
  * }</pre>
+ *
+ * <p>Use {@link #run(TaskHandler)} or {@link #run(TopicHandler)} to invoke a handler with this task
+ * bound in {@link TopicScope}, so {@link Decision#next} and {@link TopicScope#current()} work as
+ * they do in the engine.
  *
  * <p>Each task gets an id of its own unless {@link #withId} sets one. The {@code with...}
  * methods return a copy. The task records what a handler does to it: the hooks it registered with
@@ -301,21 +310,80 @@ public final class TestTask<T> implements Task<T> {
         return savedCursor;
     }
 
+    /**
+     * Runs {@code handler} with this task bound in {@link TopicScope}, so {@link Decision#next},
+     * {@link TopicScope#current()}, and {@link TopicScope#requireCurrent()} work as they do in the engine.
+     */
+    public Decision run(TaskHandler<T> handler) throws Exception {
+        Objects.requireNonNull(handler, "handler");
+        return TopicScope.call(this, () -> handler.handle(this));
+    }
+
+    /**
+     * Runs {@code handler} with this task bound in {@link TopicScope}, so {@link Decision#next},
+     * {@link TopicScope#current()}, and {@link TopicScope#requireCurrent()} work as they do in the engine.
+     */
+    public Decision run(TopicHandler<T> handler) throws Exception {
+        Objects.requireNonNull(handler, "handler");
+        return run(handler::handle);
+    }
+
     /** The hooks registered with {@link #onCommit}, in order. */
     public List<CommitHook> commitHooks() {
         return List.copyOf(commitHooks);
     }
 
-    /** Runs the registered hooks on this connection, in order, as completion would. */
+    /**
+     * Runs the registered hooks on this connection, in order, with this task bound in {@link TopicScope}
+     * and {@link TopicScope#afterCompletion} callbacks invoked with {@code true} on normal return or
+     * {@code false} if a hook throws.
+     */
     public void runCommitHooks(Connection connection) throws SQLException {
         Objects.requireNonNull(connection, "connection");
+        List<Consumer<Boolean>> completions = new ArrayList<>();
+        Throwable failure = null;
         committing = true;
         try {
-            for (CommitHook hook : commitHooks) {
-                hook.onCommit(connection);
-            }
+            TopicScope.<@Nullable Void, SQLException>callWithCompletions(completions, () -> {
+                TopicScope.run(this, () -> {
+                    for (CommitHook hook : commitHooks) {
+                        hook.onCommit(connection);
+                    }
+                });
+                return null;
+            });
+        } catch (Throwable t) {
+            failure = t;
+            throw t;
         } finally {
             committing = false;
+            if (failure != null) {
+                runCompletions(completions, false, failure);
+            }
+        }
+        runCompletions(completions, true, null);
+    }
+
+    private static void runCompletions(
+        List<Consumer<Boolean>> completions, boolean committed, @Nullable Throwable failure
+    ) {
+        Throwable completionFailure = failure;
+        for (Consumer<Boolean> completion : completions) {
+            try {
+                completion.accept(committed);
+            } catch (Throwable t) {
+                if (completionFailure != null) {
+                    completionFailure.addSuppressed(t);
+                } else {
+                    completionFailure = t;
+                }
+            }
+        }
+        if (failure == null && completionFailure != null) {
+            if (completionFailure instanceof Error e) {
+                throw e;
+            }
+            throw (RuntimeException) completionFailure;
         }
     }
 

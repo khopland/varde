@@ -7,6 +7,12 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** `varde-spring-boot-starter`: removed the deprecated `varde.processing.enabled`, `varde.processing.include`, and
+  `varde.processing.exclude` properties (`VardeProperties.Processing`). Use `varde.mode=producer-only`,
+  `varde.worker.include-topics`, and `varde.worker.exclude-topics` instead. Extracted `VardeProperties.TopicOverride` (with
+  `RetryOverride` and `RetentionOverride`) into the top-level `VardeTopicProperties` class; `varde.defaults.*` and
+  `varde.topics.<name>.*` property bindings are unchanged.
+
 - `varde-core`: `FIFO` topics advance their claim cursor immediately, skip the empty priority scan on start-over claims, and
   coalesce concurrent slot round trips more aggressively, cutting FIFO drain shared buffers by ~25% and commits/round trips by ~22%.
 - `varde-core`: `FAIR` topics: a steady stream of prioritized tasks no longer keeps all other keys from their turn.

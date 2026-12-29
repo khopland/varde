@@ -339,7 +339,7 @@ class VardeAdminEndpointsTest {
             .withPropertyValues(
                 "varde.admin.enabled=true",
                 "varde.dedicated-heartbeat-pool=false",
-                "varde.processing.enabled=false"
+                "varde.mode=producer-only"
             )
             .run(ctx -> {
                 try (var conn = ctx.getBean(DataSource.class).getConnection(); var st = conn.createStatement()) {

@@ -73,7 +73,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                 .withPropertyValues(
                     "varde.admin.enabled=true",
                     "varde.dedicated-heartbeat-pool=false",
-                    "varde.processing.enabled=false"
+                    "varde.mode=producer-only"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -188,7 +188,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                 .withPropertyValues(
                     "varde.admin.enabled=true",
                     "varde.dedicated-heartbeat-pool=false",
-                    "varde.processing.enabled=false"
+                    "varde.mode=producer-only"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -296,7 +296,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                 .withBean(AlphaHandler.class, AlphaHandler::new)
                 .withBean(BetaHandler.class, BetaHandler::new)
                 .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false",
-                    "varde.processing.enabled=false")
+                    "varde.mode=producer-only")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     check.run(ctx.getBean(Varde.class),

@@ -482,7 +482,7 @@ class SpringTransactionBindingRegressionTest {
                 .withConfiguration(AutoConfigurations.of(DataSourceTransactionManagerAutoConfiguration.class, VardeAutoConfiguration.class))
                 .withBean(DataSource.class, () -> ds)
                 .withBean(TxDemoTopic.class)
-                .withPropertyValues("varde.migrate-schema=false", "varde.processing.enabled=false");
+                .withPropertyValues("varde.migrate-schema=false", "varde.mode=producer-only");
             if (ownManager) {
                 runner = runner.withBean("txManager", PlatformTransactionManager.class, () -> new DataSourceTransactionManager(ds));
             }

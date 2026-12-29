@@ -133,8 +133,8 @@ public class VardeAutoConfiguration {
         if (properties.getMaxDbInFlight() != null) {
             builder.maxDbInFlight(properties.getMaxDbInFlight());
         }
-        builder.includeTopics(properties.includeTopics());
-        builder.excludeTopics(properties.excludeTopics());
+        builder.includeTopics(properties.getWorker().getIncludeTopics());
+        builder.excludeTopics(properties.getWorker().getExcludeTopics());
         builder.propagateHeaders(properties.getHeaders().propagatedKeys());
         if (properties.getHealth().getMaxTotalQueueSize() != null) {
             builder.maxTotalQueueSize(properties.getHealth().getMaxTotalQueueSize());

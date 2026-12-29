@@ -10,7 +10,7 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).
-- **Breaking:** `RetryPolicy`, `Retention`, and `TaskSelector` (formerly `VardeAdmin.Selector`) are now `final` classes with package-private
+- **Breaking:** `RetryPolicy` and `TaskSelector` (formerly `VardeAdmin.Selector`) are now `final` classes with package-private
   constructors instead of public `record`s so future options can be added in 1.x without breaking binary or source
   compatibility. Accessor methods, `equals`/`hashCode`/`toString`, static factories, `with*` methods, `toBuilder()`, and
   `Builder` (`RetryPolicy.builder()`, `TaskSelector.builder(...)`) are preserved; construct them via builders or

@@ -240,7 +240,7 @@ class PublicApiPolishTest {
     }
 
     @Test
-    void retryPolicyRetentionAndSelectorAreFinalClassesWithoutPublicConstructors() {
+    void retryPolicyAndSelectorAreFinalClassesWithoutPublicConstructors() {
         assertThat(RetryPolicy.class.isRecord()).isFalse();
         assertThat(java.lang.reflect.Modifier.isFinal(RetryPolicy.class.getModifiers())).isTrue();
         assertThat(RetryPolicy.class.getConstructors()).isEmpty();
@@ -260,20 +260,6 @@ class PublicApiPolishTest {
         assertThat(retry.toString()).startsWith("RetryPolicy[").contains("maxAttempts=6");
         assertThat(retry.toBuilder().maxAttempts(7).build()).isNotEqualTo(retry);
 
-        assertThat(Retention.class.isRecord()).isFalse();
-        assertThat(java.lang.reflect.Modifier.isFinal(Retention.class.getModifiers())).isTrue();
-        assertThat(Retention.class.getConstructors()).isEmpty();
-
-        Retention retention = Retention.defaults()
-            .withSucceeded(Duration.ofDays(3))
-            .withDeadLetters(Duration.ofDays(90));
-        Retention retentionCopy = Retention.defaults()
-            .withSucceeded(Duration.ofDays(3))
-            .withDeadLetters(Duration.ofDays(90));
-        assertThat(retentionCopy).isEqualTo(retention).hasSameHashCodeAs(retention);
-        assertThat(retention.toString()).startsWith("Retention[").contains("succeeded=PT72H");
-        assertThat(retention.withDiscarded(Duration.ofDays(30))).isNotEqualTo(retention);
-
         assertThat(TaskSelector.class.isRecord()).isFalse();
         assertThat(java.lang.reflect.Modifier.isFinal(TaskSelector.class.getModifiers())).isTrue();
         assertThat(TaskSelector.class.getConstructors()).isEmpty();
@@ -287,6 +273,24 @@ class PublicApiPolishTest {
         assertThat(selectorCopy).isEqualTo(selector).hasSameHashCodeAs(selector);
         assertThat(selector.toString()).startsWith("TaskSelector[").contains("topic=demo");
         assertThat(selector.withAfterTaskId(42)).isNotEqualTo(selector);
+    }
+
+    @Test
+    void retentionIsRecordForJsonSerialization() {
+        assertThat(Retention.class.isRecord()).isTrue();
+        assertThat(Retention.class.getRecordComponents())
+            .extracting(java.lang.reflect.RecordComponent::getName)
+            .containsExactly("succeeded", "filtered", "cancelled", "expired", "discarded", "deadLetters");
+
+        Retention retention = Retention.defaults()
+            .withSucceeded(Duration.ofDays(3))
+            .withDeadLetters(Duration.ofDays(90));
+        Retention retentionCopy = Retention.defaults()
+            .withSucceeded(Duration.ofDays(3))
+            .withDeadLetters(Duration.ofDays(90));
+        assertThat(retentionCopy).isEqualTo(retention).hasSameHashCodeAs(retention);
+        assertThat(retention.toString()).startsWith("Retention[").contains("succeeded=PT72H");
+        assertThat(retention.withDiscarded(Duration.ofDays(30))).isNotEqualTo(retention);
     }
 
     @Test

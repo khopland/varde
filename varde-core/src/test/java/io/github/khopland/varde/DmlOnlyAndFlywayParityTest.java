@@ -1,11 +1,14 @@
 package io.github.khopland.varde;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.engine.TestDb;
@@ -15,6 +18,9 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.migration.Context;
+import org.flywaydb.core.api.migration.JavaMigration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -169,6 +175,83 @@ class DmlOnlyAndFlywayParityTest {
                 assertThat(diagnosis.findings())
                     .extracting(Diagnosis.Finding::problem)
                     .doesNotContain(Diagnosis.Problem.DATABASE, Diagnosis.Problem.NOT_CHECKED);
+            } finally {
+                varde.close();
+            }
+        }
+    }
+
+    @Test
+    void flywayJavaMigrationsApplyCustomSchema() throws Exception {
+        String dbName = "flyway_custom_schema_test";
+        String schema = "orders_q";
+        try (Connection admin = pg.getPostgresDatabase().getConnection(); Statement st = admin.createStatement()) {
+            st.execute("CREATE DATABASE " + dbName);
+        }
+
+        String jdbcUrl = "jdbc:postgresql://localhost:" + pg.getPort() + "/" + dbName;
+        try (HikariDataSource ds = pool(jdbcUrl, "postgres", "")) {
+            JavaMigration[] migrations = SchemaMigrator.scripts(schema).stream()
+                .map(s -> new JavaMigration() {
+                    @Override
+                    public MigrationVersion getVersion() {
+                        return MigrationVersion.fromVersion(String.valueOf(s.version()));
+                    }
+
+                    @Override
+                    public String getDescription() {
+                        return s.description();
+                    }
+
+                    @Override
+                    public Integer getChecksum() {
+                        return s.sql().hashCode();
+                    }
+
+                    @Override
+                    public boolean canExecuteInTransaction() {
+                        return true;
+                    }
+
+                    @Override
+                    public void migrate(Context context) throws Exception {
+                        try (Statement st = context.getConnection().createStatement()) {
+                            st.execute(s.sql());
+                        }
+                    }
+                })
+                .toArray(JavaMigration[]::new);
+
+            var result = Flyway.configure()
+                .dataSource(ds)
+                .javaMigrations(migrations)
+                .load()
+                .migrate();
+            assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
+
+            SchemaMigrator.check(ds, schema);
+            try (Connection conn = ds.getConnection();
+                 Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT to_regclass('varde.run_queue') IS NULL, to_regclass('orders_q.task_view') IS NOT NULL")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getBoolean(1)).isTrue();
+                assertThat(rs.getBoolean(2)).isTrue();
+            }
+
+            TopicRef<String> topic = TopicRef.of("orders", String.class);
+            CountDownLatch handled = new CountDownLatch(1);
+            Varde varde = Varde.builder(ds)
+                .schema(schema)
+                .migrateSchema(false)
+                .topic(topic, task -> {
+                    handled.countDown();
+                    return Decision.success();
+                })
+                .build();
+            varde.start();
+            try {
+                varde.push(topic, "order-1", "payload");
+                assertThat(handled.await(5, TimeUnit.SECONDS)).isTrue();
             } finally {
                 varde.close();
             }

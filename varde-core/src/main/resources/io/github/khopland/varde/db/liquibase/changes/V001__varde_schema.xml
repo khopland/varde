@@ -12,6 +12,11 @@
                  relativeToChangelogFile="true"
                  splitStatements="false"
                  stripComments="false"/>
+        <modifySql dbms="postgresql">
+            <replace replace="varde." with="${varde.schema}."/>
+            <replace replace="SCHEMA varde" with="SCHEMA ${varde.schema}"/>
+            <replace replace="nspname = 'varde'" with="nspname = '${varde.schema}'"/>
+        </modifySql>
     </changeSet>
 
 </databaseChangeLog>

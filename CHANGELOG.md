@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
+  the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
+  schedules.
+
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

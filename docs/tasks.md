@@ -555,6 +555,66 @@ still waiting, the task that they merge into is for the later time. It is null f
 **Run now** in the [dashboard](operations.md#dashboard-varde-ui) and `VardeScheduler.triggerNow(name)` push a schedule's task at
 once, also while the schedule is paused. Its next time stays as it is, and the task is for the time it was pushed.
 
+### Dynamic and per-tenant schedules
+
+`RecurringSchedule` and `@VardeScheduled` are for application-level schedules declared in code. When users or tenants
+configure their own cron expressions and time zones at runtime, keep each tenant's configuration (`cron`, `zone`,
+`enabled`) in your own table and drive it with a self-rescheduling `Ordering.SINGULAR` topic with `replaceable(true)`:
+
+```java
+static final TopicRef<Void> TENANT_REPORT = TopicRef.keyOnly("tenant-report");
+
+@Bean
+VardeConfigurer tenantReportTopic(TenantSchedules schedules, ReportService reports) {
+    return varde -> varde.topic(
+        TENANT_REPORT,
+        opts -> opts.ordering(Ordering.SINGULAR).replaceable(true),
+        task -> {
+            String tenantId = task.identifier();
+            reports.sendFor(tenantId);
+            task.onCommit(conn -> schedules.findEnabled(conn, tenantId).ifPresent(cfg -> {
+                Instant nextRun = CronExpression.parse(cfg.cron()).nextAfter(Instant.now(), cfg.zone());
+                task.push(TaskDraft.builder(TENANT_REPORT, tenantId)
+                    .replace()
+                    .runAt(nextRun)
+                    .build());
+            }));
+            return Decision.success();
+        });
+}
+```
+
+When a tenant creates, updates or disables their schedule, update the waiting task in the same `@Transactional` write:
+
+```java
+@Transactional
+public void saveSchedule(String tenantId, String cron, ZoneId zone, boolean enabled) {
+    CronExpression parsed = CronExpression.parse(cron); // validates before saving
+    schedules.upsert(tenantId, cron, zone.getId(), enabled);
+    if (!enabled) {
+        varde.cancelPending(TENANT_REPORT, tenantId);
+        return;
+    }
+    Instant nextRun = parsed.nextAfter(Instant.now(), zone);
+    varde.push(TaskDraft.builder(TENANT_REPORT, tenantId)
+        .replace()
+        .runAt(nextRun)
+        .build());
+}
+```
+
+- **Same cron engine.** `CronExpression` from `varde-recurring` exposes `parse(String)`, `nextAfter(Instant, ZoneId)` and
+  `nextAfter(ZonedDateTime)` with the same five-field Vixie syntax and DST handling as `VardeScheduler`.
+- **Atomic updates and cancellation.** Because the topic has `replaceable(true)`, `.replace()` cancels the previous
+  waiting firing (and any dead letter) and inserts the new one in your transaction, and `varde.cancelPending(...)` uses an
+  index instead of scanning the queue.
+- **No overlapping runs or duplicates.** `Ordering.SINGULAR` keeps at most one firing per tenant running at a time.
+  Reading the latest config in `task.onCommit(...)` stops the chain if the tenant disabled their schedule while a run was
+  in flight, and staging the next task with `.replace()` ensures a concurrent schedule edit never leaves two waiting tasks.
+- **Dead letters.** If a firing exhausts retries and becomes a dead letter, the chain pauses until an operator revives it
+  (which resumes the chain once it succeeds) or the tenant saves their schedule again (since `.replace()` clears the dead
+  letter and schedules the next firing).
+
 ## Rate limits (`varde-ratelimit`)
 
 A `RateLimit` works in front of the claim, so tasks it holds back stay queued. Register it as a bean or with

@@ -51,32 +51,48 @@ import org.jspecify.annotations.Nullable;
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
  * </ul>
  */
-public record TopicOptions(
-    Ordering ordering,
-    RetryPolicy retryPolicy,
-    int concurrency,
-    int batchSize,
-    Duration pollInterval,
-    Retention retention,
-    int settingsVersion,
-    Duration batchDeadline,
-    Duration listeningPollInterval,
-    @Nullable Boolean synchronousCommit,
-    @Nullable Boolean startPaused,
-    boolean replaceable,
-    LaneBlocking laneBlocking,
-    @Nullable Integer maxConcurrencyPerKey,
-    @Nullable Duration executionTimeout
-) {
+public final class TopicOptions {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
     public static final Duration DEFAULT_LISTENING_POLL_INTERVAL = Duration.ofSeconds(2);
 
-    public TopicOptions {
-        Objects.requireNonNull(ordering, "ordering");
-        Objects.requireNonNull(retryPolicy, "retryPolicy");
-        Objects.requireNonNull(retention, "retention");
-        Objects.requireNonNull(laneBlocking, "laneBlocking");
+    private final Ordering ordering;
+    private final RetryPolicy retryPolicy;
+    private final int concurrency;
+    private final int batchSize;
+    private final Duration pollInterval;
+    private final Retention retention;
+    private final int settingsVersion;
+    private final Duration batchDeadline;
+    private final Duration listeningPollInterval;
+    private final @Nullable Boolean synchronousCommit;
+    private final @Nullable Boolean startPaused;
+    private final boolean replaceable;
+    private final LaneBlocking laneBlocking;
+    private final @Nullable Integer maxConcurrencyPerKey;
+    private final @Nullable Duration executionTimeout;
+
+    TopicOptions(
+        Ordering ordering,
+        RetryPolicy retryPolicy,
+        int concurrency,
+        int batchSize,
+        Duration pollInterval,
+        Retention retention,
+        int settingsVersion,
+        Duration batchDeadline,
+        Duration listeningPollInterval,
+        @Nullable Boolean synchronousCommit,
+        @Nullable Boolean startPaused,
+        boolean replaceable,
+        LaneBlocking laneBlocking,
+        @Nullable Integer maxConcurrencyPerKey,
+        @Nullable Duration executionTimeout
+    ) {
+        this.ordering = Objects.requireNonNull(ordering, "ordering");
+        this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
+        this.retention = Objects.requireNonNull(retention, "retention");
+        this.laneBlocking = Objects.requireNonNull(laneBlocking, "laneBlocking");
         if (laneBlocking != LaneBlocking.NONE && ordering != Ordering.SINGULAR) {
             throw new IllegalArgumentException(
                 "laneBlocking=" + laneBlocking + " requires Ordering.SINGULAR (got " + ordering + ")");
@@ -91,12 +107,77 @@ public record TopicOptions(
         Checks.atLeast(1, concurrency, "concurrency");
         Checks.atLeast(1, batchSize, "batchSize");
         Checks.atLeast(0, settingsVersion, "settingsVersion");
-        Checks.positive(pollInterval, "pollInterval");
-        Checks.positive(batchDeadline, "batchDeadline");
-        Checks.positive(listeningPollInterval, "listeningPollInterval");
-        if (executionTimeout != null) {
-            Checks.positive(executionTimeout, "executionTimeout");
-        }
+        this.concurrency = concurrency;
+        this.batchSize = batchSize;
+        this.settingsVersion = settingsVersion;
+        this.pollInterval = Checks.positive(pollInterval, "pollInterval");
+        this.batchDeadline = Checks.positive(batchDeadline, "batchDeadline");
+        this.listeningPollInterval = Checks.positive(listeningPollInterval, "listeningPollInterval");
+        this.synchronousCommit = synchronousCommit;
+        this.startPaused = startPaused;
+        this.replaceable = replaceable;
+        this.maxConcurrencyPerKey = maxConcurrencyPerKey;
+        this.executionTimeout = executionTimeout == null ? null : Checks.positive(executionTimeout, "executionTimeout");
+    }
+
+    public Ordering ordering() {
+        return ordering;
+    }
+
+    public RetryPolicy retryPolicy() {
+        return retryPolicy;
+    }
+
+    public int concurrency() {
+        return concurrency;
+    }
+
+    public int batchSize() {
+        return batchSize;
+    }
+
+    public Duration pollInterval() {
+        return pollInterval;
+    }
+
+    public Retention retention() {
+        return retention;
+    }
+
+    public int settingsVersion() {
+        return settingsVersion;
+    }
+
+    public Duration batchDeadline() {
+        return batchDeadline;
+    }
+
+    public Duration listeningPollInterval() {
+        return listeningPollInterval;
+    }
+
+    public @Nullable Boolean synchronousCommit() {
+        return synchronousCommit;
+    }
+
+    public @Nullable Boolean startPaused() {
+        return startPaused;
+    }
+
+    public boolean replaceable() {
+        return replaceable;
+    }
+
+    public LaneBlocking laneBlocking() {
+        return laneBlocking;
+    }
+
+    public @Nullable Integer maxConcurrencyPerKey() {
+        return maxConcurrencyPerKey;
+    }
+
+    public @Nullable Duration executionTimeout() {
+        return executionTimeout;
     }
 
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
@@ -130,6 +211,59 @@ public record TopicOptions(
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
             .executionTimeout(executionTimeout);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof TopicOptions other
+            && concurrency == other.concurrency
+            && batchSize == other.batchSize
+            && settingsVersion == other.settingsVersion
+            && replaceable == other.replaceable
+            && ordering == other.ordering
+            && retryPolicy.equals(other.retryPolicy)
+            && pollInterval.equals(other.pollInterval)
+            && retention.equals(other.retention)
+            && batchDeadline.equals(other.batchDeadline)
+            && listeningPollInterval.equals(other.listeningPollInterval)
+            && Objects.equals(synchronousCommit, other.synchronousCommit)
+            && Objects.equals(startPaused, other.startPaused)
+            && laneBlocking == other.laneBlocking
+            && Objects.equals(maxConcurrencyPerKey, other.maxConcurrencyPerKey)
+            && Objects.equals(executionTimeout, other.executionTimeout);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+            ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
+            batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable,
+            laneBlocking, maxConcurrencyPerKey, executionTimeout
+        );
+    }
+
+    @Override
+    public String toString() {
+        return "TopicOptions["
+            + "ordering=" + ordering
+            + ", retryPolicy=" + retryPolicy
+            + ", concurrency=" + concurrency
+            + ", batchSize=" + batchSize
+            + ", pollInterval=" + pollInterval
+            + ", retention=" + retention
+            + ", settingsVersion=" + settingsVersion
+            + ", batchDeadline=" + batchDeadline
+            + ", listeningPollInterval=" + listeningPollInterval
+            + ", synchronousCommit=" + synchronousCommit
+            + ", startPaused=" + startPaused
+            + ", replaceable=" + replaceable
+            + ", laneBlocking=" + laneBlocking
+            + ", maxConcurrencyPerKey=" + maxConcurrencyPerKey
+            + ", executionTimeout=" + executionTimeout
+            + ']';
     }
 
     public static final class Builder {

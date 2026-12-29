@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
@@ -176,7 +177,7 @@ final class PushPath {
         if ((draft.insertion() == Insertion.REPLACE || draft.insertion() == Insertion.REPLACE_WAITING)
                 && options != null && !options.replaceable()) {
             throw new IllegalArgumentException(
-                EngineDiagnostics.nonReplaceableTopic(topic, draft.insertion().name(), options).renderPlain());
+                EngineDiagnostics.nonReplaceableTopic(topic, draft.insertion().name() + " pushes", options).renderPlain());
         }
         if (draft.dedupKey() != null) {
             EngineSupport.validateNoNul(draft.dedupKey(), "dedupKey");
@@ -310,6 +311,25 @@ final class PushPath {
                 return 0;
             }
             TaskStore.Effect effect = engine.completing(conn, engine.tasks.cancelPending(conn, stored, identifier));
+            afterCommit.accept(() -> engine.announce(effect.topics()));
+            return effect.tasks();
+        });
+    }
+
+    <S> int signal(CallerTx caller, SignalRef<S> signal, String identifier, @Nullable S value) {
+        String topic = Objects.requireNonNull(signal, "signal").topic().name();
+        EngineSupport.validateNoNul(Objects.requireNonNull(identifier, "identifier"), "identifier");
+        String stored = Signals.encode(signal, value != null ? codec(topic, signal.valueType()) : null, value);
+        return caller.run(false, (conn, afterCommit) -> {
+            TopicStore.Stored found = engine.topicStore.find(conn, topic);
+            if (found == null) {
+                return 0;
+            }
+            if (!found.replaceable()) {
+                throw new IllegalArgumentException(
+                    EngineDiagnostics.nonReplaceableTopic(topic, "signals", engine.registeredTopicOptions(topic)).renderPlain());
+            }
+            TaskStore.Effect effect = engine.tasks.signal(conn, found.id(), identifier, signal.name(), stored);
             afterCommit.accept(() -> engine.announce(effect.topics()));
             return effect.tasks();
         });

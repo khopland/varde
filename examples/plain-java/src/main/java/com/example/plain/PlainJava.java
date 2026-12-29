@@ -20,6 +20,7 @@ public final class PlainJava {
         Varde varde = Varde.builder(database)
             .codecs(new JacksonPayloadCodecs(new JsonMapper())) // stores payloads as JSON
             .handler(new WelcomeMail())
+            .handler(new Trial())
             .build();
         // On Ctrl+C or a SIGTERM: claims nothing more, lets the mails it is sending finish, and closes the pool after that
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

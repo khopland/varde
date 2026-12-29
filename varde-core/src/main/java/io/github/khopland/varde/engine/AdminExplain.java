@@ -81,10 +81,11 @@ final class AdminExplain {
             case NO_NODE -> "No node that runs tasks is running";
             case NO_HANDLER -> "No running node handles the topic. If its handler was renamed, keep the old topic name in its TopicRef. If "
                 + "the nodes that have it are told which topics to run, with includeTopics or excludeTopics, none of them runs this one";
-            case SCHEDULED -> number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
+            case SCHEDULED -> detail != null ? "It waits for the signal '" + detail + "', until " + at : number > 0 ? "It has failed " + number + (number == 1 ? " time" : " times") + ", and is tried again at " + at
                 : "It is due at " + at;
             case KEY_RUNNING -> other + "runs on node " + node;
-            case KEY_RETRYING -> other + "comes first, and is tried again at " + at;
+            case KEY_RETRYING -> other + "comes first, and "
+                + (detail != null ? "waits for the signal '" + detail + "', until " : "is tried again at ") + at;
             case KEY_SUSPENDED -> other + "is suspended, which blocks the key" + because;
             case KEY_DEAD_LETTER -> other + "is a dead letter, which blocks the key until it is revived or discarded";
             case KEY_LIMIT -> "As many tasks of the same key run as maxConcurrencyPerKey allows: " + number;

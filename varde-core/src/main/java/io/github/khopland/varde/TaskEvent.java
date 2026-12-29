@@ -91,7 +91,7 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
      * decision (shared by every task committed in the same batch).
      */
     sealed interface Outcome extends TaskEvent
-        permits Completed, Retried, DeadLettered, Later, Suspended, Filtered, Cancelled, LostClaim {
+        permits Completed, Retried, DeadLettered, Later, Waiting, Suspended, Filtered, Cancelled, LostClaim {
 
         Run run();
 
@@ -155,6 +155,21 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
         Duration handlerDuration,
         Duration commitDuration,
         Duration delay,
+        @Nullable String step
+    ) implements Outcome {}
+
+    /**
+     * {@link Decision#waitFor} committed.
+     *
+     * @param signal the name of the signal
+     * @param until when the task gives up on it, or now if it had come already (database time), if known
+     */
+    record Waiting(
+        Run run,
+        Duration handlerDuration,
+        Duration commitDuration,
+        String signal,
+        @Nullable Instant until,
         @Nullable String step
     ) implements Outcome {}
 

@@ -45,11 +45,11 @@ public record TaskExplanation(long taskId, String topic, List<Reason> reasons) {
          * {@code excludeTopics} leave it out.
          */
         NO_HANDLER,
-        /** It is not due yet, or waits for a retry. */
+        /** It is not due yet, waits for a retry, or waits for a signal ({@link Decision#waitFor}). */
         SCHEDULED,
         /** On a {@link Ordering#SINGULAR} topic, another task of its key runs. */
         KEY_RUNNING,
-        /** On a {@link Ordering#SINGULAR} topic, an earlier task of its key waits for a retry. */
+        /** On a {@link Ordering#SINGULAR} topic, an earlier task of its key waits for a retry or a signal. */
         KEY_RETRYING,
         /** A suspended task blocks its key ({@link LaneBlocking#ON_DEAD_LETTER_AND_SUSPENDED}). */
         KEY_SUSPENDED,

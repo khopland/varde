@@ -76,6 +76,7 @@ final class AdminTasks {
     /** To a time that has passed: runs scheduled tasks now. */
     private static final Op RESCHEDULE = Op.change("""
         stage = CASE WHEN :run_at::timestamptz > :now THEN 2 ELSE 0 END, run_at = GREATEST(:run_at::timestamptz, :now),
+            suspend_reason = CASE WHEN :run_at::timestamptz > :now THEN q.suspend_reason END,
             lane_slot = CASE WHEN t.ordering = 1 AND q.claims > 0 AND :run_at::timestamptz > :now THEN -q.task_id END""",
         "q.node_id IS NULL AND q.stage IN (0, 2) AND CASE WHEN :run_at::timestamptz > :now "
             + "THEN q.stage = 0 OR q.run_at <> :run_at::timestamptz ELSE q.stage = 2 END");

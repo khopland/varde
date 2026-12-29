@@ -125,12 +125,12 @@ final class EngineDiagnostics {
             .build();
     }
 
-    static Diagnostic nonReplaceableTopic(String topic, String insertion, @Nullable TopicOptions options) {
+    static Diagnostic nonReplaceableTopic(String topic, String what, @Nullable TopicOptions options) {
         int nextVersion = options != null ? options.settingsVersion() + 1 : 1;
-        return Diagnostic.error("VRD-E206", "topic \"" + topic + "\" does not allow " + insertion + " pushes")
+        return Diagnostic.error("VRD-E206", "topic \"" + topic + "\" does not allow " + what)
             .location(Diagnostic.Location.Kind.RUNTIME, "topic: " + topic)
-            .comparison("replaceable", "push requires", "true", "topic option", "false")
-            .note("Replaceable topics maintain an extra index so pending tasks for a key can be replaced atomically.")
+            .comparison("replaceable", "required", "true", "topic option", "false")
+            .note("Replaceable topics maintain an extra index, to find the tasks of a key: to replace them, or to signal them.")
             .fix("Enable replaceable(true) on the topic (and bump settingsVersion if the topic already exists in DB)",
                 "Java:   TopicOptions.builder().replaceable(true).settingsVersion(" + nextVersion + ").build()\n"
                     + "Spring: varde.topics." + topic + ".replaceable=true\n"

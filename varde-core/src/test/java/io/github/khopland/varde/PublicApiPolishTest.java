@@ -458,6 +458,11 @@ class PublicApiPolishTest {
             }
 
             @Override
+            public <S> int signal(SignalRef<S> signal, String identifier, S value) {
+                return 0;
+            }
+
+            @Override
             public Batches batches() {
                 throw new UnsupportedOperationException();
             }

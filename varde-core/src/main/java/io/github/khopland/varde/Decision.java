@@ -8,7 +8,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Handler outcome for a task.
  */
-public sealed interface Decision permits Decision.Success, Decision.Filtered, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.Suspend, Decision.Cancelled {
+public sealed interface Decision permits Decision.Success, Decision.Filtered, Decision.Retry, Decision.DeadLetter, Decision.Later, Decision.WaitFor, Decision.Suspend, Decision.Cancelled {
 
     Success SUCCESS = new Success(null);
     Cancelled CANCELLED = new Cancelled();
@@ -145,6 +145,24 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     }
 
     /**
+     * Puts the task aside until someone {@link Varde#signal signals} it, or until {@code timeout} has passed. Then it runs again,
+     * from the start, and {@link Task#signal} tells which of the two it was. Nothing runs in the meantime, on any node, so a task
+     * can wait for months.
+     *
+     * <p>If the signal has come since this attempt began, the task runs again at once. If this attempt had seen the signal
+     * already, the task waits for the next one of that name.
+     *
+     * <p>It does not count as a failure. Like {@link #later}, it holds back later tasks of the same key on a
+     * {@link Ordering#SINGULAR} topic.
+     *
+     * @param signal one of the task's own topic, which must be {@link TopicOptions.Builder#replaceable(boolean) replaceable}
+     * @param timeout more than zero
+     */
+    static Decision waitFor(SignalRef<?> signal, Duration timeout) {
+        return new WaitFor(signal, timeout);
+    }
+
+    /**
      * Parks the task in {@link VardeAdmin.QueueState#SUSPENDED} state without retrying or consuming
      * failure budget. Suspended tasks stay idle until released via {@link TaskAdmin#resume}
      * or cancelled, and do not block {@link Ordering#SINGULAR} lanes.
@@ -160,7 +178,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
 
     /**
      * Merges two decisions by severity
-     * ({@code DeadLetter > Cancelled > Retry > Suspend > Later > Filtered > Success}),
+     * ({@code DeadLetter > Cancelled > Retry > Suspend > WaitFor > Later > Filtered > Success}),
      * always preserving the winning decision's {@code cause} or {@code detail}.
      */
     static Decision merge(Decision left, Decision right) {
@@ -173,10 +191,11 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
             case Success _ -> 0;
             case Filtered _ -> 1;
             case Later _ -> 2;
-            case Suspend _ -> 3;
-            case Retry _ -> 4;
-            case Cancelled _ -> 5;
-            case DeadLetter _ -> 6;
+            case WaitFor _ -> 3;
+            case Suspend _ -> 4;
+            case Retry _ -> 5;
+            case Cancelled _ -> 6;
+            case DeadLetter _ -> 7;
         };
     }
 
@@ -212,6 +231,15 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     record Later(Duration delay) implements Decision {
         public Later {
             Checks.notNegative(delay, "delay");
+        }
+    }
+
+    record WaitFor(SignalRef<?> signal, Duration timeout) implements Decision {
+        public WaitFor {
+            Objects.requireNonNull(signal, "signal");
+            if (!Checks.notNegative(timeout, "timeout").isPositive()) {
+                throw new IllegalArgumentException("timeout must be more than zero");
+            }
         }
     }
 

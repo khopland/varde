@@ -187,10 +187,12 @@ final class TesterDrainer {
                 return stats;
             }
             boolean hasClaimable = stats.ready() > 0 && primary.testHooks().hasClaimableReadyWork(topicName);
-            if (!hasClaimable && stats.active() == 0 && stats.scheduled() == 0) {
-                if (stats.ready() > 0) {
+            // Not for a signal, which only the test can send, or whose timeout it can let pass
+            boolean waitsForTime = stats.scheduled() > 0 && primary.testHooks().nextScheduledRun(topicName).isPresent();
+            if (!hasClaimable && stats.active() == 0 && !waitsForTime) {
+                if (stats.ready() > 0 || stats.scheduled() > 0) {
                     // Ready tasks may have been claimed or completed between admin.stats() and
-                    // hasClaimableReadyWork(); re-read so we never return a stale ready > 0 snapshot.
+                    // hasClaimableReadyWork(), and scheduled ones promoted; re-read so we never return a stale snapshot.
                     VardeAdmin.TopicStats recheck = admin.topic(topicName).stats();
                     if (!recheck.equals(stats)) {
                         continue;

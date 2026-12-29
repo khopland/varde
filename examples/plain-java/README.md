@@ -12,7 +12,7 @@ mvn package
 java -jar target/plain-java.jar ada@example.com bob@example.com
 ```
 
-It signs up both, sends their mails, and runs until you press Ctrl+C.
+It signs up both, sends their mails, starts a trial for each, and runs until you press Ctrl+C.
 
 ## Things to try
 
@@ -30,4 +30,6 @@ It signs up both, sends their mails, and runs until you press Ctrl+C.
 - [`PlainJava`](src/main/java/com/example/plain/PlainJava.java): sets up Varde, and stops it properly
 - [`Signups`](src/main/java/com/example/plain/Signups.java): a push in your own transaction, with `varde.on(connection)`
 - [`WelcomeMail`](src/main/java/com/example/plain/WelcomeMail.java): a handler that writes to your tables when its task completes
+- [`Trial`](src/main/java/com/example/plain/Trial.java): a task that waits two weeks for a payment, and `Signups.pay`, which
+  signals it in your own transaction
 - [`PlainJavaTest`](src/test/java/com/example/plain/PlainJavaTest.java): tests with `VardeExtension`, which brings its own Postgres

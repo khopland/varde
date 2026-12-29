@@ -27,7 +27,7 @@ FROM q,
          WHERE q.node_id IS NULL AND n.stopped_at IS NULL AND n.expires_at > :clock
          HAVING q.node_id IS NULL AND count(*) FILTER (WHERE n.topics IS NULL OR q.topic_id = ANY (n.topics)) = 0
          UNION ALL
-         SELECT 'SCHEDULED', NULL, q.run_at, q.failures, NULL, NULL WHERE q.node_id IS NULL AND q.stage = 2
+         SELECT 'SCHEDULED', NULL, q.run_at, q.failures, NULL, q.suspend_reason WHERE q.node_id IS NULL AND q.stage = 2
          UNION ALL
          -- As in claim/singular_free.sql
          SELECT CASE b.stage WHEN 1 THEN 'KEY_RUNNING' WHEN 2 THEN 'KEY_RETRYING' ELSE 'KEY_SUSPENDED' END, b.task_id, b.run_at, 0,

@@ -45,6 +45,7 @@ final class ObserverSupport {
             case TaskEvent.Retried _ -> "retry";
             case TaskEvent.DeadLettered _ -> "dead_letter";
             case TaskEvent.Later _ -> "later";
+            case TaskEvent.Waiting _ -> "waiting";
             case TaskEvent.Suspended _ -> "suspended";
             case TaskEvent.Filtered _ -> "filtered";
             case TaskEvent.LostClaim _ -> "lost_claim";

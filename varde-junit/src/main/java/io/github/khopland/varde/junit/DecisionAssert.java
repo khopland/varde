@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.SignalRef;
 
 import org.assertj.core.api.AbstractAssert;
 import org.jspecify.annotations.Nullable;
@@ -152,6 +153,24 @@ public final class DecisionAssert extends AbstractAssert<DecisionAssert, Decisio
         Decision d = decision();
         if (!(d instanceof Decision.Later(var delay)) || !expectedDelay.equals(delay)) {
             failWithMessage("Expected Decision.Later(%s), but was %s", expectedDelay, d);
+        }
+        return this;
+    }
+
+    public DecisionAssert isWaitingFor(SignalRef<?> expectedSignal) {
+        Objects.requireNonNull(expectedSignal, "expectedSignal");
+        Decision d = decision();
+        if (!(d instanceof Decision.WaitFor(var signal, _)) || !expectedSignal.equals(signal)) {
+            failWithMessage("Expected Decision.WaitFor(%s), but was %s", expectedSignal, d);
+        }
+        return this;
+    }
+
+    public DecisionAssert isWaitingFor(SignalRef<?> expectedSignal, Duration expectedTimeout) {
+        isWaitingFor(expectedSignal);
+        Objects.requireNonNull(expectedTimeout, "expectedTimeout");
+        if (!(decision() instanceof Decision.WaitFor(_, var timeout)) || !expectedTimeout.equals(timeout)) {
+            failWithMessage("Expected to wait for %s, but was %s", expectedTimeout, decision());
         }
         return this;
     }

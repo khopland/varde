@@ -205,6 +205,8 @@ class HotStatementPlanTest {
                 c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "42", true)).isTrue()));
             hot.put("save the result of a step", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveOnce(
                 c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "{\"charge\":\"text cGF5LTE=\"}")).isTrue()));
+            hot.put("signal", new Hot(Settings.DEFAULT, 30,
+                c -> assertThat(engine.tasks.signal(c, fifo, "k50000", "paid", "1 text eA==").tasks()).isOne()));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, node, running, 0, false)));
             hot.put("dead-letter", new Hot(Settings.BOTH, 410, c -> settle(engine, c, node, running, 6, false)));
             hot.put("dead-letter groups", new Hot(Settings.DEFAULT, 20, c -> engine.db.sql(Sql.load("admin/dead_letter_groups"))

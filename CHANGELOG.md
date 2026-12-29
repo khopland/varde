@@ -7,6 +7,15 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: a task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
+  `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells the handler
+  whether the signal has come, has not, or never will because the timeout has passed. A signal that comes first is kept. The topic
+  has to be `replaceable`. See [wait for a signal](docs/tasks.md#wait-for-a-signal). The metrics count such an attempt with the
+  outcome `waiting`.
+- **Breaking:** `Decision.WaitFor` and `TaskEvent.Waiting` are new, so a `switch` over `Decision` or `TaskEvent` without a `default`
+  needs a case for them. Classes of your own that implement `Varde` or `Varde.Pusher` need `signal`.
+- `varde-junit`: `tester.drain(...)` stops at tasks that wait for a signal. `TestTask` has `withSignal` and `withTimedOut`, and
+  `DecisionAssert` has `isWaitingFor`.
 - `varde-core`: added `task.complete()`, which finishes the task in the transaction that the handler has open, such as that of a
   `@Transactional` method. So what a handler writes with JPA happens once, together with the task's outcome, hooks and follow-up
   tasks. See [finish in your own transaction](docs/tasks.md#finish-in-your-own-transaction). `TestTask.isCompleted()` tells

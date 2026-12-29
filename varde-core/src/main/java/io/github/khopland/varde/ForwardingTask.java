@@ -133,6 +133,11 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public <S> Signal<S> signal(SignalRef<S> signal) {
+        return delegate().signal(signal);
+    }
+
+    @Override
     public void complete() {
         delegate().complete();
     }

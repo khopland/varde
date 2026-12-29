@@ -223,6 +223,15 @@ public interface Task<T> {
         throw new UnsupportedOperationException("This task can't be completed by its handler: " + getClass().getName());
     }
 
+    /**
+     * Whether this signal has come, as of the start of this attempt. Return {@link Decision#waitFor} to wait for it.
+     *
+     * @throws IllegalArgumentException if the signal is one of another topic
+     */
+    default <S> Signal<S> signal(SignalRef<S> signal) {
+        throw new UnsupportedOperationException("This task can't get signals: " + getClass().getName());
+    }
+
     /** {@link #once(String, TypeRef, ScopedValue.CallableOp)} for a result without type parameters. */
     default <R extends @Nullable Object, X extends Throwable> R once(
         String step, Class<R> type, ScopedValue.CallableOp<? extends R, X> action

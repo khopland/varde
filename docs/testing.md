@@ -80,7 +80,7 @@ class OrderFlowTest {
 
 | Method | What it does |
 |---|---|
-| `drain` | Runs a topic until nothing is left, skipping delays and backoffs in simulated time |
+| `drain` | Runs a topic until nothing is left, skipping delays and backoffs in simulated time. Tasks that [wait for a signal](tasks.md#wait-for-a-signal) stay |
 | `drainOnly`, `claimOnly` | Let only one topic run, to check one hop at a time |
 | `step` | Runs one batch of a topic's ready tasks |
 | `failNext` | Makes a topic's next tasks fail |

@@ -3,6 +3,8 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.VardeException;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.event.Level;
@@ -21,6 +23,17 @@ public final class EngineSupport {
      */
     static boolean isFatalError(Throwable t) {
         return t instanceof VirtualMachineError && !(t instanceof StackOverflowError);
+    }
+
+    /** {@code systemMeta} for others to see: what steps gave and signals brought may be secret, and is of no use to them. */
+    static Map<String, String> visible(Map<String, String> systemMeta) {
+        if (!systemMeta.containsKey(OnceResults.KEY) && !systemMeta.containsKey(Signals.KEY)) {
+            return systemMeta;
+        }
+        Map<String, String> rest = new LinkedHashMap<>(systemMeta);
+        rest.remove(OnceResults.KEY);
+        rest.remove(Signals.KEY);
+        return rest;
     }
 
     public static void rethrowFatal(Throwable t) {

@@ -170,6 +170,24 @@ public final class VardeEngine implements Varde {
         return testHooks.isHeld(topic);
     }
 
+    /** Clears per-run state left behind by a previous run, so that the node can start afresh. */
+    void resetRunState() {
+        workers.values().forEach(TopicWorker::stop); // a handler that ignored its interrupt may still run in one
+        workers.clear();
+        activeTasks.clear();
+        topics.clear();
+        pushes.forgetInterceptors();
+        topicIds.clear();
+        lease.reset();
+    }
+
+    /** Installs the topics resolved for the current run and invalidates cached push interceptors. */
+    void setTopics(Map<String, InternalTopic<?>> resolved) {
+        topics.clear();
+        topics.putAll(resolved);
+        pushes.forgetInterceptors();
+    }
+
     // ---- lifecycle ----
 
     @Override

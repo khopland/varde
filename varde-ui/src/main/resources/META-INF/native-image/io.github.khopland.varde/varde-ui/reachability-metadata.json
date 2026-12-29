@@ -2,13 +2,10 @@
   "reflection": [
     {"type": "io.github.khopland.varde.ui.UiJson$TopicRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DeadLetterRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.UiJson$HealthDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.UiJson$OutcomeDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$QueuedTaskDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DecodeCheckDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$TaskPayloadDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$TaskDetailDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
-    {"type": "io.github.khopland.varde.ui.UiJson$RateLimitDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$PreviewDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DeletedTopicDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiQueries$Capabilities", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

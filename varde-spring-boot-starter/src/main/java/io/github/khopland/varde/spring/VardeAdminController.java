@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,12 +12,23 @@ import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
+import io.github.khopland.varde.spring.VardeAdminRequests.BulkActionRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.ConcurrencyRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.DiscardDeadLettersRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.DryRunRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.DryRunResponse;
+import io.github.khopland.varde.spring.VardeAdminRequests.ManualTaskRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.PauseRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.QueryRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.RescheduleRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.RevivePayloadRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.SelectorFields;
+import io.github.khopland.varde.spring.VardeAdminRequests.SuspendRequest;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -138,29 +148,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestBody @Nullable List<@Nullable ManualTaskRequest> body
     ) {
-        if (body == null || body.isEmpty()) {
-            throw new IllegalArgumentException("At least one task is required");
-        }
-        List<VardeAdmin.ManualTask> tasks = new ArrayList<>(body.size());
-        for (ManualTaskRequest req : body) {
-            if (req == null) {
-                throw new IllegalArgumentException("Task entries must not be null");
-            }
-            if (req.identifier() == null || req.identifier().isBlank()) {
-                throw new IllegalArgumentException("identifier is required and must not be blank");
-            }
-            tasks.add(new VardeAdmin.ManualTask(
-                req.identifier(),
-                req.contentType() != null ? req.contentType() : "json",
-                req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null,
-                req.headers() != null ? req.headers() : Map.of(),
-                req.insertion() != null ? req.insertion() : Insertion.APPEND,
-                req.runAt(),
-                Boolean.TRUE.equals(req.suspended()),
-                req.suspendReason()
-            ));
-        }
-        return Map.of("taskIds", caller().topic(topic).pushRaw(tasks));
+        return Map.of("taskIds", caller().topic(topic).pushRaw(VardeAdminRequests.toManualTasks(body)));
     }
 
     @PostMapping("/topics/{topic}/pause")
@@ -220,7 +208,7 @@ public class VardeAdminController {
             throw new IllegalArgumentException("decode-check takes filters, not taskIds");
         }
         try {
-            return ResponseEntity.ok(admin.checkDecode(toSelector(topic, body)));
+            return ResponseEntity.ok(admin.checkDecode(VardeAdminRequests.toSelector(topic, body)));
         } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "unknown_codec")));
@@ -357,7 +345,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        return admin.query(body.scope(), toSelector(topic, body, 50), Boolean.TRUE.equals(body.descending()));
+        return admin.query(body.scope(), VardeAdminRequests.toSelector(topic, body, 50), Boolean.TRUE.equals(body.descending()));
     }
 
     @PostMapping("/topics/{topic}/dry-run")
@@ -368,7 +356,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        VardeAdmin.Selector selector = toSelector(topic, body, 50);
+        VardeAdmin.Selector selector = VardeAdminRequests.toSelector(topic, body, 50);
         long count = admin.count(body.scope(), selector);
         List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);
@@ -408,123 +396,10 @@ public class VardeAdminController {
 
     /** The tasks with these ids, none if the list is empty, or those that match the filters if there is no list. */
     private TaskAdmin tasks(String topic, @Nullable List<@Nullable Long> taskIds, @Nullable SelectorFields filters) {
-        return taskIds != null ? caller().topic(topic).tasks(toLongArray(taskIds)) : caller().tasks(toSelector(topic, filters));
+        return taskIds != null
+            ? caller().topic(topic).tasks(VardeAdminRequests.toLongArray(taskIds))
+            : caller().tasks(VardeAdminRequests.toSelector(topic, filters));
     }
-
-    private static long[] toLongArray(List<@Nullable Long> ids) {
-        long[] out = new long[ids.size()];
-        for (int i = 0; i < ids.size(); i++) {
-            Long id = ids.get(i);
-            if (id == null) {
-                throw new IllegalArgumentException("taskIds must not contain null entries");
-            }
-            out[i] = id;
-        }
-        return out;
-    }
-
-    private static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body) {
-        return toSelector(topic, body, 100);
-    }
-
-    /** The selector a request's filters describe; {@code defaultLimit} applies when it sets no limit. */
-    private static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body, int defaultLimit) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
-            .limit(body != null && body.limit() != null ? body.limit() : defaultLimit);
-        if (body == null) {
-            return b.build();
-        }
-        if (body.identifier() != null) {
-            b.identifier(body.identifier());
-        }
-        if (body.state() != null) {
-            b.state(body.state());
-        }
-        if (body.errorContains() != null) {
-            b.errorContains(body.errorContains());
-        }
-        if (body.outcome() != null) {
-            b.outcome(body.outcome());
-        }
-        if (body.headers() != null && !body.headers().isEmpty()) {
-            b.headers(body.headers());
-        }
-        if (body.createdAfter() != null) {
-            b.createdAfter(body.createdAfter());
-        }
-        if (body.createdBefore() != null) {
-            b.createdBefore(body.createdBefore());
-        }
-        if (body.deadAfter() != null) {
-            b.deadAfter(body.deadAfter());
-        }
-        if (body.deadBefore() != null) {
-            b.deadBefore(body.deadBefore());
-        }
-        if (body.completedAfter() != null || body.completedBefore() != null) {
-            b.completedBetween(body.completedAfter(), body.completedBefore());
-        }
-        if (body.afterTaskId() != null && body.afterTaskId() > 0) {
-            b.afterTaskId(body.afterTaskId());
-        }
-        if (body.beforeTaskId() != null && body.beforeTaskId() > 0) {
-            b.beforeTaskId(body.beforeTaskId());
-        }
-        return b.build();
-    }
-
-    /**
-     * The filters a request body may carry to select tasks. A body without some of them leaves them out, which
-     * selects on them not at all.
-     */
-    interface SelectorFields {
-        @Nullable String identifier();
-
-        default VardeAdmin.@Nullable QueueState state() {
-            return null;
-        }
-
-        default @Nullable String errorContains() {
-            return null;
-        }
-
-        default VardeAdmin.@Nullable Outcome outcome() {
-            return null;
-        }
-
-        @Nullable Map<String, String> headers();
-
-        @Nullable Instant createdAfter();
-
-        @Nullable Instant createdBefore();
-
-        default @Nullable Instant deadAfter() {
-            return null;
-        }
-
-        default @Nullable Instant deadBefore() {
-            return null;
-        }
-
-        default @Nullable Instant completedAfter() {
-            return null;
-        }
-
-        default @Nullable Instant completedBefore() {
-            return null;
-        }
-
-        default @Nullable Long afterTaskId() {
-            return null;
-        }
-
-        default @Nullable Long beforeTaskId() {
-            return null;
-        }
-
-        @Nullable Integer limit();
-    }
-
 
     static final class PreconditionFailedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -533,143 +408,4 @@ public class VardeAdminController {
             super(message);
         }
     }
-
-    public record PauseRequest(@Nullable String reason, @Nullable String pausedBy) {}
-
-    public record DiscardDeadLettersRequest(
-        @Nullable List<@Nullable Long> taskIds,
-        @Nullable String identifier,
-        @Nullable String errorContains,
-        @Nullable Integer limit,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable String reason,
-        @Nullable String discardedBy
-    ) implements SelectorFields {}
-
-    public record RevivePayloadRequest(@Nullable String contentType, @Nullable String payload) {}
-
-    public record ManualTaskRequest(
-        @Nullable String identifier,
-        @Nullable String contentType,
-        @Nullable String payload,
-        @Nullable Map<String, String> headers,
-        @Nullable Insertion insertion,
-        @Nullable Instant runAt,
-        @Nullable Boolean suspended,
-        @Nullable String suspendReason
-    ) {}
-
-    public record SuspendRequest(
-        @Nullable List<@Nullable Long> taskIds,
-        @Nullable String identifier,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Integer limit,
-        @Nullable String reason
-    ) implements SelectorFields {}
-
-    public record BulkActionRequest(
-        @Nullable List<@Nullable Long> taskIds,
-        @Nullable String identifier,
-        @Nullable String errorContains,
-        @Nullable Integer limit,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore
-    ) implements SelectorFields {
-        public BulkActionRequest(
-            @Nullable List<@Nullable Long> taskIds,
-            @Nullable String identifier,
-            @Nullable String errorContains,
-            @Nullable Integer limit
-        ) {
-            this(taskIds, identifier, errorContains, limit, null, null, null);
-        }
-    }
-
-    public record RescheduleRequest(
-        @Nullable Instant runAt,
-        @Nullable String identifier,
-        @Nullable Integer limit,
-        @Nullable Map<String, String> headers,
-        @Nullable List<@Nullable Long> taskIds,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore
-    ) implements SelectorFields {
-        public RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit,
-            @Nullable Map<String, String> headers
-        ) {
-            this(runAt, identifier, limit, headers, null, null, null);
-        }
-
-        public RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit
-        ) {
-            this(runAt, identifier, limit, null);
-        }
-    }
-
-    public record ConcurrencyRequest(int perNode) {}
-
-    public record QueryRequest(
-        VardeAdmin.@Nullable SelectorScope scope,
-        @Nullable String identifier,
-        VardeAdmin.@Nullable QueueState state,
-        @Nullable String errorContains,
-        VardeAdmin.@Nullable Outcome outcome,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Instant deadAfter,
-        @Nullable Instant deadBefore,
-        @Nullable Instant completedAfter,
-        @Nullable Instant completedBefore,
-        @Nullable Long afterTaskId,
-        @Nullable Long beforeTaskId,
-        @Nullable Integer limit,
-        @Nullable Boolean descending
-    ) implements SelectorFields {}
-
-    public record DryRunRequest(
-        VardeAdmin.@Nullable SelectorScope scope,
-        @Nullable String identifier,
-        VardeAdmin.@Nullable QueueState state,
-        @Nullable String errorContains,
-        VardeAdmin.@Nullable Outcome outcome,
-        @Nullable Integer limit,
-        @Nullable Map<String, String> headers,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Instant deadAfter,
-        @Nullable Instant deadBefore,
-        @Nullable Instant completedAfter,
-        @Nullable Instant completedBefore,
-        @Nullable Long afterTaskId,
-        @Nullable Long beforeTaskId
-    ) implements SelectorFields {
-        public DryRunRequest(
-            VardeAdmin.@Nullable SelectorScope scope,
-            @Nullable String identifier,
-            VardeAdmin.@Nullable QueueState state,
-            @Nullable String errorContains,
-            VardeAdmin.@Nullable Outcome outcome,
-            @Nullable Integer limit
-        ) {
-            this(scope, identifier, state, errorContains, outcome, limit,
-                null, null, null, null, null, null, null, null, null);
-        }
-    }
-
-    public record DryRunResponse(
-        long count,
-        List<VardeAdmin.TaskSummary> preview
-    ) {}
 }

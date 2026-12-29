@@ -14,6 +14,11 @@ schema; the release's section says what changed and what to do about it.
   factories instead of `new`.
 - **Breaking:** removed the redundant `Varde.Builder.processingEnabled(boolean)` method. Use `Varde.Builder.producerOnly()`
   instead.
+- **Breaking:** `varde-junit`: removed the redundant `Topic<?>` overloads on `VardeTester` (`drain`, `drainOnly`, `claimOnly`,
+  `step`, `deliverTwice`, `deliverOnce`, `pushed`, `pushedPayloads`, `pushedIdentifiers`, `assertPushed`, `assertNothingPushed`,
+  `failNext`, `pendingInjectedFailures`, `task`, `findTask`, `assertSucceeded`, `assertDeadLettered`, `assertFiltered`,
+  `assertCancelled`, `assertSuspended`, `assertNoDeadLetters`, `lineage`). Pass a `TopicRef<?>` or `topic.name()` instead.
+
 - **Breaking:** `varde-spring-boot-starter`: removed the deprecated `varde.processing.enabled`, `varde.processing.include`, and
   `varde.processing.exclude` properties (`VardeProperties.Processing`). Use `varde.mode=producer-only`,
   `varde.worker.include-topics`, and `varde.worker.exclude-topics` instead. Extracted `VardeProperties.TopicOverride` (with

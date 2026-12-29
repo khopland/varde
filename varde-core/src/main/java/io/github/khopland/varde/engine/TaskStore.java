@@ -27,15 +27,6 @@ final class TaskStore {
 
     static final int DEAD = 6;
 
-    static final Sql CLAIM_FIFO = Sql.load("claim/fifo", "ordering", "0");
-    static final Sql CLAIM_SINGULAR = Sql.load("claim/singular", "ordering", "1", "after", "", "h", "h");
-    static final Sql CLAIM_FAIR = Sql.load("claim/fair", "ordering", "2", "after", "");
-    /** The same, but without the tasks that {@link KeyedCursor} leaves out. */
-    static final Sql CLAIM_SINGULAR_AFTER = Sql.load("claim/singular", "ordering", "1", "after", "{{> claim/after}}",
-        "h", "{{> claim/first_of_key}}");
-    static final Sql CLAIM_FAIR_AFTER = Sql.load("claim/fair", "ordering", "2", "after", "{{> claim/after}}");
-    private static final Sql OLDEST = Sql.load("claim/oldest");
-    static final Sql LANE_CHECK = Sql.load("claim/lane_check");
     static final Sql SAVE_CURSOR = Sql.load("task/save_cursor");
     static final Sql SAVE_ONCE = Sql.load("task/save_once");
     static final Sql COMPLETE = Sql.load("task/complete");
@@ -105,9 +96,11 @@ final class TaskStore {
     }
 
     private final Db db;
+    final ClaimStore claims;
 
     TaskStore(Db db) {
         this.db = db;
+        this.claims = new ClaimStore(db);
     }
 
     /** Tasks changed, and the topics whose workers may have something to do now. */
@@ -367,14 +360,6 @@ final class TaskStore {
             return new Claim(topicId, ordering, laneBlocking, nodeId, limit, cursor, after, oldestAfter);
         }
 
-        private Sql sql() {
-            return switch (ordering) {
-                case 0 -> CLAIM_FIFO;
-                case 1 -> after == KeyedCursor.ALL ? CLAIM_SINGULAR : CLAIM_SINGULAR_AFTER;
-                default -> after == KeyedCursor.ALL ? CLAIM_FAIR : CLAIM_FAIR_AFTER;
-            };
-        }
-
         /**
          * How many keys to look at. On SINGULAR it only bounds a claim that keeps finding busy keys. FAIR takes the keys
          * with the fewest running tasks among twice as many as it needs, and the next claim goes on from there.
@@ -416,31 +401,11 @@ final class TaskStore {
                 .column("traces", others, Decided::trace).column("signatures", others, Decided::signature)
                 .column("delays", others, Decided::delayMicros));
         }
-        boolean laneCheck = false;
         if (claim != null) {
-            Db.Call call = db.sql(claim.sql())
-                .set("topic", claim.topicId).set("node", claim.nodeId).set("limit", claim.limit).set("cursor", claim.cursor);
-            if (claim.ordering != 0) {
-                call.set("visit", claim.visit());
-            }
-            if (claim.after != KeyedCursor.ALL) {
-                call.set("after", claim.after);
-            }
-            calls.add(call);
-            laneCheck = claim.ordering == 1 && claim.laneBlocking;
-            if (laneCheck) {
-                calls.add(db.sql(LANE_CHECK).set("topic", claim.topicId));
-            }
-            if (claim.oldestAfter != null) {
-                calls.add(db.sql(OLDEST).set("topic", claim.topicId).set("after", claim.oldestAfter));
-            }
+            claims.appendCalls(calls, claim);
         }
         Map<Long, Settled> settled = new HashMap<>();
-        List<ClaimedRow> claimed = new ArrayList<>();
-        String cursor = "";
-        boolean wrapped = true;
-        long tookMicros = 0;
-        Long oldest = null;
+        ClaimStore.Result claimResult = ClaimStore.Result.EMPTY;
         try (Db.Results rs = db.run(conn, calls)) {
             for (int i = 0; i < skip; i++) {
                 rs.skip();
@@ -451,32 +416,12 @@ final class TaskStore {
             if (!others.isEmpty()) {
                 rs.list(Settled::read).forEach(s -> settled.put(s.taskId, s));
             }
-            if (claim != null && claim.ordering == 0) {
-                claimed.addAll(rs.list(row -> readClaimed(row, claim.nodeId)));
-            } else if (claim != null) {
-                for (KeyedRow row : rs.list(row -> readKeyed(row, claim.nodeId))) {
-                    if (row.task != null) {
-                        claimed.add(row.task);
-                    }
-                    // Prioritized tasks alone can fill every claim. One that then passed no more keys has to start over too
-                    boolean passedNone = !claim.cursor.isEmpty() && claim.cursor.equals(row.cursor);
-                    wrapped = row.ended && (claimed.size() < claim.limit || passedNone);
-                    cursor = wrapped || row.cursor == null ? "" : row.cursor;
-                    tookMicros = row.tookMicros;
-                }
-            }
-            if (laneCheck) {
-                List<Long> blocked = rs.list(r -> r.getLong(1));
-                claimed.removeIf(row -> blocked.contains(row.taskId()));
-            }
-            if (claim != null && claim.oldestAfter != null) {
-                Oldest found = rs.list(r -> new Oldest(Db.id(r, "task_id"), r.getLong("took"))).getFirst();
-                oldest = found.taskId;
-                tookMicros += found.tookMicros;
+            if (claim != null) {
+                claimResult = claims.readResult(rs, claim);
             }
         }
-        claimed.sort(Comparator.comparingInt((ClaimedRow r) -> -r.priority()).thenComparingLong(ClaimedRow::taskId));
-        return new Committed(settled, claimed, cursor, wrapped, tookMicros * 1_000L, oldest);
+        return new Committed(settled, claimResult.claimed(), claimResult.cursor(), claimResult.wrapped(),
+            claimResult.tookNanos(), claimResult.oldest());
     }
 
     /** Returns false if the claim is lost. */
@@ -492,23 +437,6 @@ final class TaskStore {
     boolean saveOnce(Connection conn, Held held, String results) throws SQLException {
         return !db.sql(SAVE_ONCE).set("task", held.taskId).set("node", held.node).set("claims", held.claims)
             .set("created", held.createdAt).set("once", results).list(conn, _ -> true).isEmpty();
-    }
-
-    private record Oldest(@Nullable Long taskId, long tookMicros) {}
-
-    /** {@code ended}: the claim got to the last key, and none has more tasks that may start. */
-    private record KeyedRow(@Nullable ClaimedRow task, @Nullable String cursor, boolean ended, long tookMicros) {}
-
-    private static KeyedRow readKeyed(ResultSet rs, long node) throws SQLException {
-        return new KeyedRow(rs.getObject("task_id") != null ? readClaimed(rs, node) : null, rs.getString("cursor"), rs.getBoolean("ended"),
-            rs.getLong("took"));
-    }
-
-    private static ClaimedRow readClaimed(ResultSet rs, long node) throws SQLException {
-        return new ClaimedRow(rs.getLong("task_id"), node, Db.time(rs, "created_at"), rs.getString("identifier"), rs.getInt("claims"),
-            rs.getInt("failures"), rs.getShort("priority"), rs.getString("content_type"), rs.getBytes("payload"),
-            HeadersJson.decode(rs.getString("headers")), HeadersJson.decode(rs.getString("system_meta")),
-            Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getBoolean("lean"));
     }
 
     /** Puts back, or finishes, what ran on nodes whose lease just ended. */

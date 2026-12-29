@@ -7,6 +7,11 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-recurring`, `varde-ratelimit`: Liquibase changelogs now support custom schemas via the
+  `varde.schema` property (default `varde`), and `SchemaMigrator.scripts(String)` returns versioned `SchemaScript`
+  records (`version`, `module`, `description`, `sql`) for applying Varde's migrations to a custom schema with Flyway's
+  `JavaMigration` or other external tools. See [schema migration](docs/configuration.md#schema-migration) and the
+  new [high-volume retention and maintenance](docs/operations.md#high-volume-retention-and-maintenance) guide.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

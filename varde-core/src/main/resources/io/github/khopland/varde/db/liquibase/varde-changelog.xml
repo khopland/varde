@@ -10,9 +10,13 @@
       Include this from your application's master Liquibase changelog with:
         <include file="io/github/khopland/varde/db/liquibase/varde-changelog.xml"/>
       and disable Varde's built-in migration (varde.migrate-schema=false).
+      To install into another schema, set the Liquibase property "varde.schema" before including this
+      changelog (or via changelog parameters, e.g. spring.liquibase.parameters.varde.schema=orders_q).
       Each module puts one changelog per script in changes/, named after the script, so they run in version order.
       They reference the exact same SQL files used by Flyway and SchemaMigrator.
     -->
+
+    <property name="varde.schema" value="varde"/>
 
     <includeAll path="changes/" relativeToChangelogFile="true"/>
 

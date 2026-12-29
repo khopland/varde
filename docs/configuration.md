@@ -176,8 +176,9 @@ With `varde.migrate-schema=true` Varde creates its schema and tables when it sta
 version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
 `Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
 
-- **Flyway:** add `SchemaMigrator.FLYWAY_LOCATION` (`classpath:io/github/khopland/varde/db`) to the locations. Every
-  module's scripts are in that location, numbered across modules, so they share one history table:
+- **Flyway:** for the default `varde` schema, add `SchemaMigrator.FLYWAY_LOCATION`
+  (`classpath:io/github/khopland/varde/db`) to the locations. Every module's scripts are in that location, numbered
+  across modules, so they share one history table:
 
   ```java
   Flyway.configure().dataSource(ds).locations(SchemaMigrator.FLYWAY_LOCATION).load().migrate();
@@ -188,12 +189,40 @@ version is recorded in `varde.schema_version`. To do it yourself, set `varde.mig
 
   If you leave out a module whose script Flyway has applied, `migrate()` fails, since it looks for that script. Tell Flyway to do
   without it, with `ignoreMigrationPatterns("versioned:missing")`.
+
+  For a custom schema (such as `orders_q`), wrap `SchemaMigrator.scripts("orders_q")` in Flyway's `JavaMigration` so
+  each module's script is rendered for the target schema and tracked in Flyway's history table:
+
+  ```java
+  JavaMigration[] vardeMigrations = SchemaMigrator.scripts("orders_q").stream()
+      .map(s -> new JavaMigration() {
+          @Override public MigrationVersion getVersion() { return MigrationVersion.fromVersion(String.valueOf(s.version())); }
+          @Override public String getDescription() { return s.description(); }
+          @Override public Integer getChecksum() { return s.sql().hashCode(); }
+          @Override public boolean canExecuteInTransaction() { return true; }
+          @Override public void migrate(Context context) throws Exception {
+              try (Statement st = context.getConnection().createStatement()) {
+                  st.execute(s.sql());
+              }
+          }
+      })
+      .toArray(JavaMigration[]::new);
+
+  Flyway.configure().dataSource(ds).javaMigrations(vardeMigrations).load().migrate();
+  ```
 - **Liquibase:** include `SchemaMigrator.LIQUIBASE_CHANGELOG`
   (`io/github/khopland/varde/db/liquibase/varde-changelog.xml`). It includes one changelog per script from each
-  module's jar.
-- **Other tools, or another schema name:** run the DDL from `SchemaMigrator.script("orders_q")`, or call
-  `SchemaMigrator.migrate(dataSource, "orders_q")`. The bundled scripts name `varde` directly, so Flyway and Liquibase
-  only work for the default schema.
+  module's jar. To install into a custom schema, set the `varde.schema` Liquibase property (default `varde`) before
+  including the changelog:
+
+  ```xml
+  <property name="varde.schema" value="orders_q"/>
+  <include file="io/github/khopland/varde/db/liquibase/varde-changelog.xml"/>
+  ```
+
+  Or pass it as a changelog parameter (for example, `spring.liquibase.parameters.varde.schema=orders_q` in Spring Boot).
+- **Other tools:** run the DDL from `SchemaMigrator.script("orders_q")` or `SchemaMigrator.scripts("orders_q")`, or call
+  `SchemaMigrator.migrate(dataSource, "orders_q")`.
 
 Once the tables exist, the engine needs no DDL rights.
 
@@ -231,7 +260,7 @@ therefore either works or fails at once.
 5. Start the new version.
 
 To let both run for a while instead, give the new version another schema with `varde.schema`, and stop the old one once it has no
-tasks left. Flyway and Liquibase can't do that, as they only work for the default schema.
+tasks left. See [schema migration](#schema-migration) for running Flyway or Liquibase against a custom schema.
 
 ## Several queues in one database
 

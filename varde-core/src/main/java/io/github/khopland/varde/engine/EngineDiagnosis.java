@@ -57,6 +57,9 @@ final class EngineDiagnosis {
         Cause.KEY_SUSPENDED, Cause.KEY_RETRYING, Cause.GATE, Cause.KEY_RUNNING, Cause.KEY_LIMIT, Cause.KEY_QUEUE,
         Cause.NOT_HANDLED_HERE, Cause.NODE_BUSY);
 
+    private static final String MORE_ROOM = "See how long its tasks take, and what the handler spends that time on. If the database and "
+        + "what the handler calls can take more, raise the topic's concurrency or start another node.";
+
     private final VardeEngine engine;
     private final Limits limits;
     private final EngineTx tx;
@@ -76,7 +79,9 @@ final class EngineDiagnosis {
     private record Failed(Check check, @Nullable RuntimeException error) {}
 
     Diagnosis diagnose() {
-        List<Check> checks = List.of(new Check("why tasks wait", this::waiting), new Check("which topics fail", this::failing),
+        List<Check> checks = List.of(
+            new Check("why tasks wait", this::waiting),
+            new Check("which topics fail", this::failing),
             new Check("what keeps Postgres from cleaning up", this::cleanup),
             new Check("whether the queue keeps within its limit", this::queueLimit),
             new Check("whether nodes have the same settings", this::settings));
@@ -141,9 +146,9 @@ final class EngineDiagnosis {
     // ---- this node ----
 
     private Finding noDatabase(@Nullable Exception error) {
-        return new Finding(Problem.DATABASE, noAnswer(error, limits.time),
+        return nodeFinding(Problem.DATABASE, noAnswer(error, limits.time),
             "Check that Postgres is running, has room for more connections, and can be reached from here. This node goes on by itself "
-            + "once it gets an answer, so there is no need to restart it.", null, null, null);
+            + "once it gets an answer, so there is no need to restart it.");
     }
 
     /** @param error of the first check that failed, or null if none was done within {@code time} */
@@ -163,13 +168,13 @@ final class EngineDiagnosis {
                     + "other nodes take over its tasks"
                 : "This node's last heartbeat failed. It stops running tasks if none succeeds for " + time(engine.config.nodeLease())
             : "This node " + (engine.lifecycle.started ? "has stopped" : "has not been started") + ", so it runs no tasks";
-        return List.of(new Finding(Problem.NODE_DOWN, message, "Look for warnings and errors from Varde in this node's log. A node that "
-            + "lost its lease goes on by itself, so there is no need to restart it.", null, null, engine.lease.lastHeartbeatAt));
+        return List.of(nodeFinding(Problem.NODE_DOWN, message, "Look for warnings and errors from Varde in this node's log. A node that "
+            + "lost its lease goes on by itself, so there is no need to restart it.", engine.lease.lastHeartbeatAt, null));
     }
 
     private List<Finding> pool() {
         return engine.tx.waits.recent().map(waits -> {
-            String message = waits.calls() + (waits.calls() == 1 ? " database call" : " database calls")
+            String message = waits.calls() + plural(waits.calls(), " database call", " database calls")
                 + " of this node had to wait for a connection in the last "
                 + time(ConnectionWaits.MEMORY) + ", for up to " + time(waits.longest())
                 + PoolInfo.usage(engine.config.dataSource()).map(usage -> ". " + usage).orElse("");
@@ -178,7 +183,7 @@ final class EngineDiagnosis {
                 + "source of its own.";
             int maxPool = PoolInfo.maximumSize(engine.config.dataSource()).orElse(0);
             Diagnostic diag = EngineDiagnostics.poolWaiting(message, waits.calls(), maxPool, null);
-            return new Finding(Problem.POOL_TOO_SMALL, message, advice, null, null, null, diag);
+            return nodeFinding(Problem.POOL_TOO_SMALL, message, advice, null, diag);
         }).stream().toList();
     }
 
@@ -190,14 +195,15 @@ final class EngineDiagnosis {
         }
         String message = "This node doesn't hear when other nodes push tasks, so it finds those only when it polls. " + deaf.why();
         Diagnostic diag = EngineDiagnostics.listenDeaf(message, null);
-        return List.of(new Finding(Problem.NO_NOTIFICATIONS, message, deaf.advice() + ".", null, null, null, diag));
+        return List.of(nodeFinding(Problem.NO_NOTIFICATIONS, message, deaf.advice() + ".", null, diag));
     }
 
     private static Finding notChecked(List<Failed> failed) {
         String why = failed.stream().map(Failed::error).filter(Objects::nonNull).map(RuntimeException::getMessage).findFirst()
             .map(error -> ": " + error).orElse(", as it got no answer in time");
-        return new Finding(Problem.NOT_CHECKED, "Varde could not check " + failed.stream().map(f -> f.check.of).collect(Collectors.joining(", "))
-            + why, "Try again. If it keeps happening, look at what else is listed here, and at what the database is busy with.", null, null, null);
+        String names = failed.stream().map(f -> f.check.of).collect(Collectors.joining(", "));
+        return nodeFinding(Problem.NOT_CHECKED, "Varde could not check " + names + why,
+            "Try again. If it keeps happening, look at what else is listed here, and at what the database is busy with.");
     }
 
     // ---- topics ----
@@ -210,8 +216,12 @@ final class EngineDiagnosis {
 
         /** {@code 3 tasks wait on "mail", the longest for 5 min (task 17)}. */
         String describe(Instant now) {
-            return UnhandledTopics.count(tasks) + (tasks == 1 ? " task waits" : " tasks wait") + " on \"" + topic + "\", "
+            return UnhandledTopics.count(tasks) + plural(tasks, " task waits", " tasks wait") + " on \"" + topic + "\", "
                 + (tasks == 1 ? "" : "the longest ") + "for " + time(Duration.between(since, now)) + " (task " + taskId + ")";
+        }
+
+        String runningSummary() {
+            return running == 0 ? "none of its tasks runs" : running == 1 ? "1 runs" : running + " run";
         }
     }
 
@@ -228,22 +238,28 @@ final class EngineDiagnosis {
             if (reason != null && reason.cause() == Cause.NO_NODE) {
                 withoutNode.add(topic);
             } else {
-                findings.add(finding(topic, reason));
+                findings.add(waitingFinding(topic, reason));
             }
         }
         if (!withoutNode.isEmpty()) {
-            Waiting first = withoutNode.getFirst();
-            findings.add(new Finding(Problem.NO_NODE, "No node that runs tasks is running"
-                + (engine.config.processingEnabled() ? "" : ", and this one is producer-only") + ". " + first.describe(engine.now())
-                + (withoutNode.size() == 1 ? "" : withoutNode.size() == 2 ? ". So do those of 1 other topic"
-                    : ". So do those of " + (withoutNode.size() - 1) + " other topics"),
-                "Start the application that runs the tasks. If it is running, look in its log for why Varde did not start, and check that "
-                + "it uses this database and is not producer-only (varde.mode, or Varde.Builder.producerOnly()).", null, null, first.since));
+            findings.add(noNodeFinding(withoutNode));
         }
         return findings;
     }
 
-    private Finding finding(Waiting topic, @Nullable Reason reason) {
+    private Finding noNodeFinding(List<Waiting> withoutNode) {
+        Waiting first = withoutNode.getFirst();
+        int others = withoutNode.size() - 1;
+        String more = others == 0 ? "" : ". So do those of " + others + plural(others, " other topic", " other topics");
+        String message = "No node that runs tasks is running"
+            + (engine.config.processingEnabled() ? "" : ", and this one is producer-only")
+            + ". " + first.describe(engine.now()) + more;
+        String advice = "Start the application that runs the tasks. If it is running, look in its log for why Varde did not start, and check that "
+            + "it uses this database and is not producer-only (varde.mode, or Varde.Builder.producerOnly()).";
+        return nodeFinding(Problem.NO_NODE, message, advice, first.since, null);
+    }
+
+    private Finding waitingFinding(Waiting topic, @Nullable Reason reason) {
         String waits = topic.describe(engine.now());
         String name = "\"" + topic.topic + "\"";
         Cause cause = reason != null ? reason.cause() : Cause.NOTHING;
@@ -275,22 +291,15 @@ final class EngineDiagnosis {
             case KEY_RUNNING, KEY_LIMIT, KEY_QUEUE -> backlog(topic, waits + ". " + because,
                 "Few tasks of the same key run at a time, whatever the number of nodes. If most tasks have that key, spread them over "
                 + "more keys, raise maxConcurrencyPerKey if the topic is FAIR, or make the handler faster.");
-            case NOT_HANDLED_HERE -> backlog(topic, waits + ", while " + running(topic) + ". " + because,
+            case NOT_HANDLED_HERE -> backlog(topic, waits + ", while " + topic.runningSummary() + ". " + because,
                 "Open the dashboard of a node that handles " + name + ", or call diagnose() there.");
-            case NODE_BUSY -> backlog(topic, waits + ", while " + running(topic) + ". " + because, MORE_ROOM);
-            default -> backlog(topic, waits + ", while " + running(topic) + ". More come in than are handled", MORE_ROOM);
+            case NODE_BUSY -> backlog(topic, waits + ", while " + topic.runningSummary() + ". " + because, MORE_ROOM);
+            default -> backlog(topic, waits + ", while " + topic.runningSummary() + ". More come in than are handled", MORE_ROOM);
         };
     }
 
-    private static final String MORE_ROOM = "See how long its tasks take, and what the handler spends that time on. If the database and "
-        + "what the handler calls can take more, raise the topic's concurrency or start another node.";
-
     private static Finding backlog(Waiting topic, String message, String advice) {
         return new Finding(Problem.BACKLOG, message, advice, topic.topic, topic.taskId, topic.since);
-    }
-
-    private static String running(Waiting topic) {
-        return topic.running == 0 ? "none of its tasks runs" : topic.running == 1 ? "1 runs" : topic.running + " run";
     }
 
     private List<Finding> failing() {
@@ -307,9 +316,9 @@ final class EngineDiagnosis {
 
     private List<Finding> queueLimit() {
         TopicIssue issue = new EngineHealth(engine).totalQueueSize(admin);
-        return issue == null ? List.of() : List.of(new Finding(Problem.HEALTH_LIMIT, "All topics together: " + issue.detail(),
+        return issue == null ? List.of() : List.of(nodeFinding(Problem.HEALTH_LIMIT, "All topics together: " + issue.detail(),
             "See whether tasks come in faster than they are handled, or many of them wait for a later time. "
-                + "The limit itself is the application's own: maxTotalQueueSize.", null, null, null));
+                + "The limit itself is the application's own: maxTotalQueueSize."));
     }
 
     private List<Finding> settings() {
@@ -358,24 +367,28 @@ final class EngineDiagnosis {
             if (blocker.hidden && blocker.transactions < limits.manyTransactions) {
                 unclear = unclear == null ? blocker : unclear;
             } else {
-                findings.add(finding(blocker, sessions.deadRows));
+                findings.add(blockerFinding(blocker, sessions.deadRows));
             }
         }
         if (sessions.hidden > 0) {
-            String hiddenMsg = "The database user " + sessions.user + " may not see what "
-                + (sessions.hidden == 1 ? "1 session" : sessions.hidden + " sessions") + " of other users do, so Varde can't tell how long "
-                + "their transactions have been open. One that stays open keeps Postgres from cleaning up"
-                + (unclear == null ? "" : ". The oldest is that of " + unclear.session() + ", since which " + count(unclear.transactions)
-                    + (unclear.transactions == 1 ? " transaction has begun" : " transactions have begun"));
-            String hiddenAdvice = "Run GRANT pg_read_all_stats TO " + sessions.user + " as an administrator of the database. Until then, a transaction "
-                + "is listed here only once " + count(limits.manyTransactions) + " others have begun after it.";
-            Diagnostic diag = EngineDiagnostics.cleanupBlocked(hiddenMsg, hiddenAdvice, null, true, null);
-            findings.add(new Finding(Problem.NOT_CHECKED, hiddenMsg, hiddenAdvice, null, null, null, diag));
+            findings.add(hiddenSessionsFinding(sessions, unclear));
         }
         return findings;
     }
 
-    private Finding finding(Blocker blocker, long deadRows) {
+    private Finding hiddenSessionsFinding(Sessions sessions, @Nullable Blocker unclear) {
+        String hiddenMsg = "The database user " + sessions.user + " may not see what "
+            + sessions.hidden + plural(sessions.hidden, " session", " sessions") + " of other users do, so Varde can't tell how long "
+            + "their transactions have been open. One that stays open keeps Postgres from cleaning up"
+            + (unclear == null ? "" : ". The oldest is that of " + unclear.session() + ", since which " + count(unclear.transactions)
+                + plural(unclear.transactions, " transaction has begun", " transactions have begun"));
+        String hiddenAdvice = "Run GRANT pg_read_all_stats TO " + sessions.user + " as an administrator of the database. Until then, a transaction "
+            + "is listed here only once " + count(limits.manyTransactions) + " others have begun after it.";
+        Diagnostic diag = EngineDiagnostics.cleanupBlocked(hiddenMsg, hiddenAdvice, null, true, null);
+        return nodeFinding(Problem.NOT_CHECKED, hiddenMsg, hiddenAdvice, null, diag);
+    }
+
+    private Finding blockerFinding(Blocker blocker, long deadRows) {
         String age = blocker.since != null ? "for " + time(blocker.open) : "while " + count(blocker.transactions) + " transactions began";
         String elsewhere = blocker.database != null ? " in the database " + blocker.database : "";
         String message = switch (blocker.kind) {
@@ -400,7 +413,23 @@ final class EngineDiagnosis {
             + "tasks start later the longer it lasts. The queue has " + count(deadRows) + " such rows now";
         Diagnostic diag = EngineDiagnostics.cleanupBlocked(fullMsg, advice,
             "SESSION".equals(blocker.kind) && blocker.pid != null ? blocker.pid.longValue() : null, false, blocker.since);
-        return new Finding(Problem.CLEANUP_BLOCKED, fullMsg, advice, null, null, blocker.since, diag);
+        return nodeFinding(Problem.CLEANUP_BLOCKED, fullMsg, advice, blocker.since, diag);
+    }
+
+    // ---- formatting ----
+
+    private static Finding nodeFinding(Problem problem, String message, String advice) {
+        return new Finding(problem, message, advice, null, null, null);
+    }
+
+    private static Finding nodeFinding(
+        Problem problem, String message, String advice, @Nullable Instant since, @Nullable Diagnostic diagnostic
+    ) {
+        return new Finding(problem, message, advice, null, null, since, diagnostic);
+    }
+
+    private static String plural(long n, String one, String many) {
+        return n == 1 ? one : many;
     }
 
     private static String literal(@Nullable String text) {

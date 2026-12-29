@@ -149,14 +149,8 @@ final class EngineLifecycle {
 
     /** Clears what the last run left behind, so that the node can start afresh. */
     private void forget() {
-        engine.workers.values().forEach(TopicWorker::stop); // a handler that ignored its interrupt may still run in one
-        engine.workers.clear();
-        engine.activeTasks.clear();
-        engine.topics.clear();
-        engine.pushes.forgetInterceptors();
-        engine.topicIds.clear();
+        engine.resetRunState();
         workerTopics = Map.of();
-        engine.lease.id = -1;
     }
 
     /** Logs what this node runs, and what no node does. */
@@ -389,8 +383,7 @@ final class EngineLifecycle {
                 worked.put(name, Objects.requireNonNull(topic.options(), "Worker topic requires TopicOptions"));
             }
         });
-        engine.topics.putAll(resolved);
-        engine.pushes.forgetInterceptors();
+        engine.setTopics(resolved);
         workerTopics = Collections.unmodifiableMap(worked);
     }
 

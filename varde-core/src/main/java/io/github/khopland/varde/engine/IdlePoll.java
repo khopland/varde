@@ -18,7 +18,6 @@ import java.util.concurrent.locks.ReentrantLock;
 final class IdlePoll {
 
     private static final long MAX_SLEEP_NANOS = TimeUnit.MINUTES.toNanos(1);
-    private static final Sql READY = Sql.load("claim/ready_topics");
 
     private final VardeEngine engine;
     private final NanoClock clock;
@@ -114,14 +113,9 @@ final class IdlePoll {
         Map<TopicWorker<?>, Long> cursors = new LinkedHashMap<>();
         workers.stream().filter(worker -> isDue(worker, now + worker.pollInterval().toNanos() / 2))
             .forEach(worker -> cursors.put(worker, worker.startPoll(now)));
-        Set<Integer> ready = new HashSet<>(engine.tx.<List<Integer>>auto(conn -> {
-            Db.Call look = engine.db.sql(READY).set("topics", cursors.keySet().stream().map(worker -> worker.topicId).toList())
-                .set("cursors", List.copyOf(cursors.values()));
-            try (Db.Results results = engine.db.run(conn, List.of(engine.db.planSettings(), look))) {
-                results.skip();
-                return results.list(rs -> rs.getInt(1));
-            }
-        }));
+        Set<Integer> ready = new HashSet<>(engine.tx.<List<Integer>>auto(conn ->
+            engine.tasks.claims.readyTopics(conn, cursors.keySet().stream().map(worker -> worker.topicId).toList(),
+                List.copyOf(cursors.values()))));
         cursors.forEach((worker, cursor) -> worker.polled(cursor, ready.contains(worker.topicId)));
     }
 

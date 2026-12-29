@@ -148,8 +148,14 @@ class TopicSettingsVersionTest {
             v0.start();
             v0.close();
 
-            RetryPolicy customRetry = new RetryPolicy(
-                Duration.ofMillis(250), 3.0, Duration.ofSeconds(45), 0.1, 8, Duration.ofMinutes(5));
+            RetryPolicy customRetry = RetryPolicy.builder()
+                .initialDelay(Duration.ofMillis(250))
+                .multiplier(3.0)
+                .maxDelay(Duration.ofSeconds(45))
+                .jitter(0.1)
+                .maxAttempts(8)
+                .budget(Duration.ofMinutes(5))
+                .build();
             Varde v1 = Varde.builder(pool)
                 .nodeName("node-v1")
                 .migrateSchema(false)
@@ -357,8 +363,14 @@ class TopicSettingsVersionTest {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
              HikariDataSource pool = db.newPool(4)) {
 
-            RetryPolicy policy = new RetryPolicy(
-                Duration.ofMillis(500), 2.5, Duration.ofSeconds(60), 0.15, 6, Duration.ofMinutes(10));
+            RetryPolicy policy = RetryPolicy.builder()
+                .initialDelay(Duration.ofMillis(500))
+                .multiplier(2.5)
+                .maxDelay(Duration.ofSeconds(60))
+                .jitter(0.15)
+                .maxAttempts(6)
+                .budget(Duration.ofMinutes(10))
+                .build();
             Varde node = Varde.builder(pool)
                 .nodeName("drift-node")
                 .migrateSchema(false)

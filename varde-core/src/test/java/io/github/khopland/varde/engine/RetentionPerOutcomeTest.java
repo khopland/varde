@@ -76,8 +76,13 @@ class RetentionPerOutcomeTest {
 
     @Test
     void theDatabaseKnowsAllOfThem() throws Exception {
-        Retention retention = new Retention(Duration.ofDays(1), Duration.ofDays(2), Duration.ofDays(3), Duration.ofDays(4),
-            Duration.ofDays(5), Duration.ofDays(6));
+        Retention retention = Retention.defaults()
+            .withSucceeded(Duration.ofDays(1))
+            .withFiltered(Duration.ofDays(2))
+            .withCancelled(Duration.ofDays(3))
+            .withExpired(Duration.ofDays(4))
+            .withDiscarded(Duration.ofDays(5))
+            .withDeadLetters(Duration.ofDays(6));
         try (HikariDataSource ds = TestDb.create(2); Connection conn = ds.getConnection()) {
             VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
             int topic = engine.topicStore.ensure(conn, "mail", options(retention).toBuilder().settingsVersion(2).build());

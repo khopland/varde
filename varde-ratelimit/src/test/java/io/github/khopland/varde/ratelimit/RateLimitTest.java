@@ -949,7 +949,7 @@ class RateLimitTest {
         /** A node that runs no workers and never registered the topic itself. */
         private Varde adminOnlyNode() {
             Varde node = Varde.builder(ext.dataSource()).nodeName("admin-node").migrateSchema(false)
-                .processingEnabled(false).build();
+                .producerOnly().build();
             node.start();
             return node;
         }

@@ -1,6 +1,7 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -16,21 +17,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Exponential backoff, limits on attempts or time, and the exceptions they don't apply to.
- *
- * @param budget how long to keep retrying after the first counted failure, or {@code null} for no time limit
- * @param notCounting the rules of {@link #notCounting(Class[])} and {@link #notCountingWhen}
- * @param deadLetter the rules of {@link #deadLetterAt} and {@link #deadLetterWhen}
  */
-public record RetryPolicy(
-    Duration initialDelay,
-    double multiplier,
-    Duration maxDelay,
-    double jitter,
-    int maxAttempts,
-    @Nullable Duration budget,
-    List<Predicate<? super Throwable>> notCounting,
-    List<Predicate<? super Throwable>> deadLetter
-) {
+public final class RetryPolicy {
 
     private static final Logger log = LoggerFactory.getLogger(RetryPolicy.class);
 
@@ -47,12 +35,30 @@ public record RetryPolicy(
         DEAD_LETTER
     }
 
-    public RetryPolicy {
+    private final Duration initialDelay;
+    private final double multiplier;
+    private final Duration maxDelay;
+    private final double jitter;
+    private final int maxAttempts;
+    private final @Nullable Duration budget;
+    private final List<Predicate<? super Throwable>> notCounting;
+    private final List<Predicate<? super Throwable>> deadLetter;
+
+    RetryPolicy(
+        Duration initialDelay,
+        double multiplier,
+        Duration maxDelay,
+        double jitter,
+        int maxAttempts,
+        @Nullable Duration budget,
+        List<Predicate<? super Throwable>> notCounting,
+        List<Predicate<? super Throwable>> deadLetter
+    ) {
         Checks.notNegative(initialDelay, "initialDelay");
         if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
         }
-        if (maxDelay.compareTo(initialDelay) < 0) {
+        if (Objects.requireNonNull(maxDelay, "maxDelay").compareTo(initialDelay) < 0) {
             throw new IllegalArgumentException("maxDelay must be >= initialDelay");
         }
         if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
@@ -62,14 +68,55 @@ public record RetryPolicy(
         if (budget != null) {
             Checks.notNegative(budget, "budget");
         }
-        notCounting = List.copyOf(notCounting);
-        deadLetter = List.copyOf(deadLetter);
+        this.initialDelay = initialDelay;
+        this.multiplier = multiplier;
+        this.maxDelay = maxDelay;
+        this.jitter = jitter;
+        this.maxAttempts = maxAttempts;
+        this.budget = budget;
+        this.notCounting = List.copyOf(notCounting);
+        this.deadLetter = List.copyOf(deadLetter);
     }
 
-    public RetryPolicy(
+    RetryPolicy(
         Duration initialDelay, double multiplier, Duration maxDelay, double jitter, int maxAttempts, @Nullable Duration budget
     ) {
         this(initialDelay, multiplier, maxDelay, jitter, maxAttempts, budget, List.of(), List.of());
+    }
+
+    public Duration initialDelay() {
+        return initialDelay;
+    }
+
+    public double multiplier() {
+        return multiplier;
+    }
+
+    public Duration maxDelay() {
+        return maxDelay;
+    }
+
+    public double jitter() {
+        return jitter;
+    }
+
+    public int maxAttempts() {
+        return maxAttempts;
+    }
+
+    /** How long to keep retrying after the first counted failure, or {@code null} for no time limit. */
+    public @Nullable Duration budget() {
+        return budget;
+    }
+
+    /** The rules of {@link #notCounting(Class[])} and {@link #notCountingWhen}. */
+    public List<Predicate<? super Throwable>> notCounting() {
+        return notCounting;
+    }
+
+    /** The rules of {@link #deadLetterAt} and {@link #deadLetterWhen}. */
+    public List<Predicate<? super Throwable>> deadLetter() {
+        return deadLetter;
     }
 
     /** 1 s doubling to 5 min, 20% jitter, 5 attempts. */
@@ -85,6 +132,25 @@ public record RetryPolicy(
     /** Dead-letters a task on its first counted failure. */
     public static RetryPolicy none() {
         return new RetryPolicy(Duration.ZERO, 1.0, Duration.ZERO, 0.0, 1, null);
+    }
+
+    /** Returns a builder starting from {@link #standard()} defaults. */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /** Returns a builder pre-filled with this policy's values. */
+    public Builder toBuilder() {
+        Builder b = new Builder()
+            .initialDelay(initialDelay)
+            .multiplier(multiplier)
+            .maxDelay(maxDelay)
+            .jitter(jitter)
+            .maxAttempts(maxAttempts)
+            .budget(budget);
+        b.notCounting.addAll(notCounting);
+        b.deadLetter.addAll(deadLetter);
+        return b;
     }
 
     /** True when neither an attempt limit nor a time budget caps retries. */
@@ -196,6 +262,113 @@ public record RetryPolicy(
         List<Predicate<? super Throwable>> rules, Stream<? extends Predicate<? super Throwable>> more
     ) {
         return Stream.concat(rules.stream(), more).toList();
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof RetryPolicy other
+            && Double.compare(multiplier, other.multiplier) == 0
+            && Double.compare(jitter, other.jitter) == 0
+            && maxAttempts == other.maxAttempts
+            && initialDelay.equals(other.initialDelay)
+            && maxDelay.equals(other.maxDelay)
+            && Objects.equals(budget, other.budget)
+            && notCounting.equals(other.notCounting)
+            && deadLetter.equals(other.deadLetter);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(initialDelay, multiplier, maxDelay, jitter, maxAttempts, budget, notCounting, deadLetter);
+    }
+
+    @Override
+    public String toString() {
+        return "RetryPolicy["
+            + "initialDelay=" + initialDelay
+            + ", multiplier=" + multiplier
+            + ", maxDelay=" + maxDelay
+            + ", jitter=" + jitter
+            + ", maxAttempts=" + maxAttempts
+            + ", budget=" + budget
+            + ", notCounting=" + notCounting
+            + ", deadLetter=" + deadLetter
+            + ']';
+    }
+
+    /** Builder for {@link RetryPolicy}, starting from {@link RetryPolicy#standard()} defaults. */
+    public static final class Builder {
+        private Duration initialDelay = Duration.ofSeconds(1);
+        private double multiplier = 2.0;
+        private Duration maxDelay = Duration.ofMinutes(5);
+        private double jitter = 0.2;
+        private int maxAttempts = 5;
+        private @Nullable Duration budget;
+        private final List<Predicate<? super Throwable>> notCounting = new ArrayList<>();
+        private final List<Predicate<? super Throwable>> deadLetter = new ArrayList<>();
+
+        private Builder() {}
+
+        public Builder initialDelay(Duration initialDelay) {
+            this.initialDelay = Objects.requireNonNull(initialDelay, "initialDelay");
+            return this;
+        }
+
+        public Builder multiplier(double multiplier) {
+            this.multiplier = multiplier;
+            return this;
+        }
+
+        public Builder maxDelay(Duration maxDelay) {
+            this.maxDelay = Objects.requireNonNull(maxDelay, "maxDelay");
+            return this;
+        }
+
+        public Builder jitter(double jitter) {
+            this.jitter = jitter;
+            return this;
+        }
+
+        public Builder maxAttempts(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+            return this;
+        }
+
+        public Builder budget(@Nullable Duration budget) {
+            this.budget = budget;
+            return this;
+        }
+
+        @SafeVarargs
+        @SuppressWarnings("varargs")
+        public final Builder deadLetterAt(Class<? extends Throwable>... types) {
+            Arrays.stream(types).map(InstanceOf::new).forEach(deadLetter::add);
+            return this;
+        }
+
+        public Builder deadLetterWhen(Predicate<? super Throwable> test) {
+            deadLetter.add(Objects.requireNonNull(test, "test"));
+            return this;
+        }
+
+        @SafeVarargs
+        @SuppressWarnings("varargs")
+        public final Builder notCounting(Class<? extends Throwable>... types) {
+            Arrays.stream(types).map(InstanceOf::new).forEach(notCounting::add);
+            return this;
+        }
+
+        public Builder notCountingWhen(Predicate<? super Throwable> test) {
+            notCounting.add(Objects.requireNonNull(test, "test"));
+            return this;
+        }
+
+        public RetryPolicy build() {
+            return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, maxAttempts, budget, notCounting, deadLetter);
+        }
     }
 
     private record InstanceOf(Class<? extends Throwable> type) implements Predicate<Throwable> {

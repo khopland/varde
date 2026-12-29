@@ -301,7 +301,7 @@ final class SustainedBenchmark {
         try (BenchDb db = BenchDb.open(cfg)) {
             DataSource ds = db.raw();
             DataSource engineDs = db.dataSource();
-            Varde migrator = Varde.builder(engineDs).nodeName("bench-migrate").processingEnabled(false).build();
+            Varde migrator = Varde.builder(engineDs).nodeName("bench-migrate").producerOnly().build();
             migrator.start();
             migrator.close();
             ClusterControl control = ClusterControl.create(ds, opt.runId());
@@ -312,7 +312,7 @@ final class SustainedBenchmark {
             Varde producer = Varde.builder(engineDs)
                 .nodeName("bench-producer")
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .build();
             ScheduledExecutorService sampler = Executors.newSingleThreadScheduledExecutor();
             List<Varde> nodes = List.of();

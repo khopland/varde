@@ -161,7 +161,7 @@ class PushInterceptorTest {
                 return (draft, _) -> draft;
             }
         };
-        try (Varde varde = builder("pi-early-node").processingEnabled(false)
+        try (Varde varde = builder("pi-early-node").producerOnly()
             .extension(extension)
             .topic(PI_EARLY, options -> options.concurrency(3), _ -> Decision.success())
             .build()) {
@@ -186,7 +186,7 @@ class PushInterceptorTest {
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) { return Decision.success(); }
         }
-        try (Varde varde = builder("pi-reject-node").processingEnabled(false)
+        try (Varde varde = builder("pi-reject-node").producerOnly()
             .extension(extension("validate", validate))
             .handler(new RejectHandler())
             .build()) {
@@ -254,7 +254,7 @@ class PushInterceptorTest {
             @Override public void configure(TopicOptions.Builder o) { o.pollInterval(Duration.ofMillis(20)); }
             @Override public Decision handle(Task<String> t) { return Decision.success(); }
         }
-        try (Varde varde = builder("pi-order-node").processingEnabled(false)
+        try (Varde varde = builder("pi-order-node").producerOnly()
             .extension(extension("first", (d, c) -> d.toBuilder().header("trail", "a").build()))
             .extension(extension("second", (d, c) ->
                 d.toBuilder().header("trail", d.headers().get("trail") + "b").dedupKey("dk-" + d.identifier()).build()))
@@ -265,7 +265,7 @@ class PushInterceptorTest {
             assertThat(varde.push(PI_ORDER, "k", "x").status().name()).isEqualTo("DEDUPLICATED");
         }
 
-        try (Varde varde = builder("pi-retarget-node").processingEnabled(false)
+        try (Varde varde = builder("pi-retarget-node").producerOnly()
             .extension(extension("retarget", (d, c) -> TaskDraft.of(PI_ORDER_OTHER, d.identifier(), "x")))
             .handler(new OrderHandler())
             .build()) {
@@ -291,7 +291,7 @@ class PushInterceptorTest {
                 return (d, c) -> d;
             }
         };
-        try (Varde varde = builder("pi-foreign-node").processingEnabled(false).extension(ext).build()) {
+        try (Varde varde = builder("pi-foreign-node").producerOnly().extension(ext).build()) {
             varde.start();
             varde.push(PI_FOREIGN, "k", "x");
             varde.push(PI_FOREIGN, "k2", "x");
@@ -334,7 +334,7 @@ class PushInterceptorTest {
             }
         };
 
-        try (Varde varde = builder("pi-push-only-lifecycle").processingEnabled(false).extension(ext).build()) {
+        try (Varde varde = builder("pi-push-only-lifecycle").producerOnly().extension(ext).build()) {
             varde.start();
 
             ExtensionContext ctx = started.get();

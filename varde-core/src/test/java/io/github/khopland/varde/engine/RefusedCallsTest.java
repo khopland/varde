@@ -45,7 +45,7 @@ class RefusedCallsTest {
     static void start() throws Exception {
         ds = TestDb.create(4);
         TopicOptions options = TopicOptions.builder().retention(Retention.allOutcomes(Duration.ofDays(1))).build();
-        varde = Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).processingEnabled(false)
+        varde = Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).producerOnly()
             .maxPayloadBytes(100).internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, options)).build();
         varde.start();
         admin = varde.admin();

@@ -216,7 +216,7 @@ public final class TestDb {
     /** Pushes one task per key from a node that runs nothing, so that a node started later finds them all. */
     static List<Long> seed(DataSource ds, String topic, TopicOptions options, String... keys) {
         try (Varde producer = Varde.builder(ds).nodeName("seed").migrateSchema(false).listenNotifications(false)
-                .processingEnabled(false).internalTopic(InternalTopic.producerOnly(topic, STRING, options)).build()) {
+                .producerOnly().internalTopic(InternalTopic.producerOnly(topic, STRING, options)).build()) {
             producer.start();
             return producer.pushAll(Arrays.stream(keys).map(key -> TaskDraft.ofInternal(topic, STRING, key, "v")).toList())
                 .stream().map(PushResult::taskId).toList();

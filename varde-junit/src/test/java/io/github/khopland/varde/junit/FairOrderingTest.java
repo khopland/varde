@@ -351,7 +351,7 @@ class FairOrderingTest {
             .nodeName(name)
             .migrateSchema(false)
             .listenNotifications(false)
-            .processingEnabled(false)
+            .producerOnly()
             .handler(new TenantTopic() {
                 @Override
                 public void configure(TopicOptions.Builder o) {
@@ -420,7 +420,7 @@ class FairOrderingTest {
             .nodeName("ordering-" + settingsVersion)
             .migrateSchema(false)
             .listenNotifications(false)
-            .processingEnabled(process)
+            .configure(b -> { if (!process) b.producerOnly(); })
             .handler(new TenantTopic() {
                 @Override
                 public void configure(TopicOptions.Builder o) {

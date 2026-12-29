@@ -248,7 +248,7 @@ public final class FailureLab {
         void run() throws InterruptedException {
             try (HikariDataSource pool = LabNode.pool(postgres.url(postgres.port()), 4);
                  HikariDataSource heartbeats = LabNode.pool(postgres.url(postgres.port()), 1);
-                 Varde varde = LabNode.builder("producer", pool, heartbeats).processingEnabled(false).build()) {
+                 Varde varde = LabNode.builder("producer", pool, heartbeats).producerOnly().build()) {
                 varde.start();
                 while (pushing) {
                     long[] before = seqs.clone();

@@ -106,7 +106,7 @@ class EngineLifecycleTest {
     @Test
     void aPoolThatIsSmallerThanTheNodeNeedsIsNamed() {
         for (int slots : List.of(4, 5)) {
-            try (CapturedLog log = new CapturedLog(); Varde varde = node().processingEnabled(false).maxDbInFlight(slots).build()) {
+            try (CapturedLog log = new CapturedLog(); Varde varde = node().producerOnly().maxDbInFlight(slots).build()) {
                 varde.start();
                 assertThat(log.lines("maxDbInFlight (5) exceeds DataSource maximumPoolSize (4)")).hasSize(slots == 5 ? 1 : 0);
                 assertThat(log.lines("exceeds")).hasSize(slots == 5 ? 1 : 0);
@@ -118,7 +118,7 @@ class EngineLifecycleTest {
     void anExtensionThatCannotCloseDoesNotKeepOthersFromIt() {
         List<String> events = new ArrayList<>();
         try (CapturedLog log = new CapturedLog()) {
-            Varde varde = node().processingEnabled(false).extension(extension("a", events, false)).extension(extension("b", events, true)).build();
+            Varde varde = node().producerOnly().extension(extension("a", events, false)).extension(extension("b", events, true)).build();
             varde.start();
             varde.start();
             assertThat(varde.health().extensionDiagnostics()).isEqualTo(Map.of("a", Map.of("k", "a")));

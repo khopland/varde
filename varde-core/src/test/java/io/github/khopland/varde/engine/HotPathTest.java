@@ -152,7 +152,7 @@ class HotPathTest {
         }); Connection late = ds.getConnection()) {
             TestDb.seed(ds, topic, options, "first");
             late.setAutoCommit(false);
-            try (Varde other = Varde.builder(ds).nodeName("other").migrateSchema(false).listenNotifications(false).processingEnabled(false)
+            try (Varde other = Varde.builder(ds).nodeName("other").migrateSchema(false).listenNotifications(false).producerOnly()
                     .internalTopic(InternalTopic.producerOnly(topic, TestDb.STRING, options)).build()) {
                 other.start();
                 other.on(late).push(TaskDraft.ofInternal(topic, TestDb.STRING, "late", "v"));

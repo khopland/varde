@@ -33,7 +33,7 @@ class AdminWordsTest {
     @BeforeEach
     void start() throws Exception {
         ds = TestDb.create(4);
-        varde = Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).processingEnabled(false).build();
+        varde = Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).producerOnly().build();
         varde.start();
     }
 
@@ -111,7 +111,7 @@ class AdminWordsTest {
     @Test
     void countsWhatADeletedTopicLeavesBehind() throws Exception {
         TopicOptions options = TopicOptions.builder().retention(Retention.allOutcomes(Duration.ofDays(1))).build();
-        try (Varde producer = Varde.builder(ds).nodeName("p").migrateSchema(false).listenNotifications(false).processingEnabled(false)
+        try (Varde producer = Varde.builder(ds).nodeName("p").migrateSchema(false).listenNotifications(false).producerOnly()
                 .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, options)).build()) {
             producer.start();
         }

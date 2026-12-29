@@ -169,7 +169,7 @@ class DiagnoseTest {
         seed("old-name", DEFAULTS, "a", "b");
         seed("other", DEFAULTS, "a");
         age("2 minutes");
-        try (VardeEngine off = (VardeEngine) builder().processingEnabled(false).build()) {
+        try (VardeEngine off = (VardeEngine) builder().producerOnly().build()) {
             off.start();
             assertThat(only(off).problem()).as("one finding for all topics").isEqualTo(Problem.NO_NODE);
             assertThat(only(off).message()).startsWith("No node that runs tasks is running, and this one is producer-only. ").endsWith(". So do those of 1 other topic");

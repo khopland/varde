@@ -155,7 +155,7 @@ class PushScopeTest {
 
     @Test
     void aPushOfItsOwn() throws Exception {
-        try (Varde varde = node().processingEnabled(false).build()) {
+        try (Varde varde = node().producerOnly().build()) {
             varde.start();
             varde.push(draft("mail", "12345"));
             assertThat(heardNow()).containsExactly("open mail", "close");
@@ -182,7 +182,7 @@ class PushScopeTest {
 
     @Test
     void aPushInATransactionEndsWithIt() throws Exception {
-        try (Varde varde = node().processingEnabled(false).build()) {
+        try (Varde varde = node().producerOnly().build()) {
             varde.start();
             for (boolean commit : List.of(true, false)) {
                 Transaction transaction = new Transaction(ds.getConnection());
@@ -200,7 +200,7 @@ class PushScopeTest {
 
     @Test
     void aPushOfAnAdmin() throws Exception {
-        try (Varde varde = node().processingEnabled(false).build()) {
+        try (Varde varde = node().producerOnly().build()) {
             varde.start();
             varde.admin().topic("mail").pushRaw(List.of(raw(5)));
             assertThat(heardNow()).containsExactly("open mail", "close");
@@ -227,7 +227,7 @@ class PushScopeTest {
         TestDb.update(ds, "CREATE TRIGGER waits AFTER INSERT ON varde.run_queue FOR EACH ROW EXECUTE FUNCTION waits()");
         TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
         ds.getHikariPoolMXBean().softEvictConnections();
-        try (Varde varde = node().synchronousCommit(waits).processingEnabled(false).build()) {
+        try (Varde varde = node().synchronousCommit(waits).producerOnly().build()) {
             varde.start();
             varde.push(draft("mail", "v"));
             varde.push(draft("mail", "v"));
@@ -242,7 +242,7 @@ class PushScopeTest {
 
     @Test
     void aBatch() throws Exception {
-        try (Varde varde = node().processingEnabled(false).build()) {
+        try (Varde varde = node().producerOnly().build()) {
             varde.start();
             List<TaskDraft<String>> drafts = List.of(draft("mail", "a"), draft("sms", "b"), draft("mail", "c"));
             List<PushResult> results = varde.batches().pushAll("b", drafts, draft("done", "d")).results();

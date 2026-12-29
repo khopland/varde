@@ -206,7 +206,7 @@ class ExecutionTimeoutAndProgressTest {
 
             String stored = awaitStoredProgress(taskId);
             assertThat(stored).contains("\"p\": 40").contains("halfway \\\"there\\\"");
-            try (Varde other = Varde.builder(ext.dataSource()).nodeName("other").processingEnabled(false).build()) {
+            try (Varde other = Varde.builder(ext.dataSource()).nodeName("other").producerOnly().build()) {
                 other.start();
                 assertThat(other.admin().topic(PROGRESS_TOPIC).activeTasks(10)).as("on another node").singleElement()
                     .satisfies(task -> assertThat(task.progress()).extracting(TaskProgress::percent, TaskProgress::detail)

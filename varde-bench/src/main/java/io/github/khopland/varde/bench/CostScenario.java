@@ -113,7 +113,7 @@ final class CostScenario {
     static Result run(VardeBenchmark.Config cfg, Options opt) throws Exception {
         List<String> notes = Collections.synchronizedList(new ArrayList<>());
         try (BenchDb db = BenchDb.open(cfg)) {
-            Varde migrator = Varde.builder(db.dataSource()).nodeName("bench-cost-migrate").processingEnabled(false).build();
+            Varde migrator = Varde.builder(db.dataSource()).nodeName("bench-cost-migrate").producerOnly().build();
             migrator.start();
             migrator.close();
 
@@ -185,7 +185,7 @@ final class CostScenario {
             .nodeName("bench-cost-producer")
             .migrateSchema(false)
             .listenNotifications(false)
-            .processingEnabled(false);
+            .producerOnly();
     }
 
     private static int share(int tasks, int percent) {

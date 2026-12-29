@@ -396,44 +396,29 @@ public interface VardeAdmin {
      *       <td>identifier, headers, created, dead, errorContains</td></tr>
      *   <tr><td>{@code replay}</td><td>identifier, headers, created, completed, outcome, errorContains, afterTaskId</td></tr>
      * </table>
-     *
-     * @param topic           topic name (required)
-     * @param identifier      exact task identifier, or {@code null} for any
-     * @param state           queue state of {@code run_queue} rows, or {@code null} for any the operation touches
-     * @param createdAfter    inclusive lower bound on the task's creation time
-     * @param createdBefore   exclusive upper bound on the task's creation time
-     * @param deadAfter       inclusive lower bound on when the task was dead-lettered
-     * @param deadBefore      exclusive upper bound on when the task was dead-lettered
-     * @param completedAfter  inclusive lower bound on when the task finished
-     * @param completedBefore exclusive upper bound on when the task finished
-     * @param errorContains   case-sensitive substring of the last error
-     * @param outcome         finished-task outcome
-     * @param afterTaskId     only tasks with a larger task id (keyset cursor for {@link #replay(Selector)})
-     * @param limit           maximum rows one call touches, {@code 1..}{@value #MAX_LIMIT}
      */
-    record Selector(
-        String topic,
-        @Nullable String identifier,
-        @Nullable QueueState state,
-        @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore,
-        @Nullable Instant deadAfter,
-        @Nullable Instant deadBefore,
-        @Nullable Instant completedAfter,
-        @Nullable Instant completedBefore,
-        @Nullable String errorContains,
-        @Nullable String errorSignature,
-        @Nullable Outcome outcome,
-        long afterTaskId,
-        long beforeTaskId,
-        Map<String, String> headers,
-        int limit
-    ) {
+    final class Selector {
         /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
         public static final int MAX_LIMIT = 10_000;
 
-        /** Backward-compatible constructor without {@link #errorSignature()}. */
-        public Selector(
+        private final String topic;
+        private final @Nullable String identifier;
+        private final @Nullable QueueState state;
+        private final @Nullable Instant createdAfter;
+        private final @Nullable Instant createdBefore;
+        private final @Nullable Instant deadAfter;
+        private final @Nullable Instant deadBefore;
+        private final @Nullable Instant completedAfter;
+        private final @Nullable Instant completedBefore;
+        private final @Nullable String errorContains;
+        private final @Nullable String errorSignature;
+        private final @Nullable Outcome outcome;
+        private final long afterTaskId;
+        private final long beforeTaskId;
+        private final Map<String, String> headers;
+        private final int limit;
+
+        Selector(
             String topic,
             @Nullable String identifier,
             @Nullable QueueState state,
@@ -444,17 +429,13 @@ public interface VardeAdmin {
             @Nullable Instant completedAfter,
             @Nullable Instant completedBefore,
             @Nullable String errorContains,
+            @Nullable String errorSignature,
             @Nullable Outcome outcome,
             long afterTaskId,
             long beforeTaskId,
             Map<String, String> headers,
             int limit
         ) {
-            this(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore, completedAfter,
-                completedBefore, errorContains, null, outcome, afterTaskId, beforeTaskId, headers, limit);
-        }
-
-        public Selector {
             Checks.notBlank(topic, "topic");
             if (limit < 1 || limit > MAX_LIMIT) {
                 throw new IllegalArgumentException("limit must be between 1 and " + MAX_LIMIT + ": " + limit);
@@ -474,7 +455,102 @@ public interface VardeAdmin {
             checkRange("created", createdAfter, createdBefore);
             checkRange("dead", deadAfter, deadBefore);
             checkRange("completed", completedAfter, completedBefore);
-            headers = copyHeaders(headers);
+            this.topic = topic;
+            this.identifier = identifier;
+            this.state = state;
+            this.createdAfter = createdAfter;
+            this.createdBefore = createdBefore;
+            this.deadAfter = deadAfter;
+            this.deadBefore = deadBefore;
+            this.completedAfter = completedAfter;
+            this.completedBefore = completedBefore;
+            this.errorContains = errorContains;
+            this.errorSignature = errorSignature;
+            this.outcome = outcome;
+            this.afterTaskId = afterTaskId;
+            this.beforeTaskId = beforeTaskId;
+            this.headers = copyHeaders(headers);
+            this.limit = limit;
+        }
+
+        /** Topic name (required). */
+        public String topic() {
+            return topic;
+        }
+
+        /** Exact task identifier, or {@code null} for any. */
+        public @Nullable String identifier() {
+            return identifier;
+        }
+
+        /** Queue state of {@code run_queue} rows, or {@code null} for any the operation touches. */
+        public @Nullable QueueState state() {
+            return state;
+        }
+
+        /** Inclusive lower bound on the task's creation time. */
+        public @Nullable Instant createdAfter() {
+            return createdAfter;
+        }
+
+        /** Exclusive upper bound on the task's creation time. */
+        public @Nullable Instant createdBefore() {
+            return createdBefore;
+        }
+
+        /** Inclusive lower bound on when the task was dead-lettered. */
+        public @Nullable Instant deadAfter() {
+            return deadAfter;
+        }
+
+        /** Exclusive upper bound on when the task was dead-lettered. */
+        public @Nullable Instant deadBefore() {
+            return deadBefore;
+        }
+
+        /** Inclusive lower bound on when the task finished. */
+        public @Nullable Instant completedAfter() {
+            return completedAfter;
+        }
+
+        /** Exclusive upper bound on when the task finished. */
+        public @Nullable Instant completedBefore() {
+            return completedBefore;
+        }
+
+        /** Case-sensitive substring of the last error. */
+        public @Nullable String errorContains() {
+            return errorContains;
+        }
+
+        /** Exact match on the normalized dead-letter error signature. */
+        public @Nullable String errorSignature() {
+            return errorSignature;
+        }
+
+        /** Finished-task outcome. */
+        public @Nullable Outcome outcome() {
+            return outcome;
+        }
+
+        /** Only tasks with a larger task id (keyset cursor for {@link #replay(Selector)}). */
+        public long afterTaskId() {
+            return afterTaskId;
+        }
+
+        /** Only tasks with a strictly smaller task id ({@code 0} means unbounded). */
+        public long beforeTaskId() {
+            return beforeTaskId;
+        }
+
+        /** JSON headers that matching tasks must contain. */
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        /** Maximum rows one call touches, {@code 1..}{@value #MAX_LIMIT}. */
+        public int limit() {
+            return limit;
         }
 
         private static void checkRange(String name, @Nullable Instant after, @Nullable Instant before) {
@@ -492,6 +568,26 @@ public interface VardeAdmin {
             return builder(Objects.requireNonNull(topic, "topic").name());
         }
 
+        /** Returns a builder pre-filled with this selector's values. */
+        public Builder toBuilder() {
+            return new Builder(topic)
+                .identifier(identifier)
+                .state(state)
+                .createdAfter(createdAfter)
+                .createdBefore(createdBefore)
+                .deadAfter(deadAfter)
+                .deadBefore(deadBefore)
+                .completedAfter(completedAfter)
+                .completedBefore(completedBefore)
+                .errorContains(errorContains)
+                .errorSignature(errorSignature)
+                .outcome(outcome)
+                .afterTaskId(afterTaskId)
+                .beforeTaskId(beforeTaskId)
+                .headers(headers)
+                .limit(limit);
+        }
+
         /** This selector with a new {@link #afterTaskId()} cursor. */
         public Selector withAfterTaskId(long taskId) {
             return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
@@ -502,6 +598,61 @@ public interface VardeAdmin {
         public Selector withBeforeTaskId(long taskId) {
             return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
                 completedAfter, completedBefore, errorContains, errorSignature, outcome, afterTaskId, taskId, headers, limit);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof Selector other
+                && afterTaskId == other.afterTaskId
+                && beforeTaskId == other.beforeTaskId
+                && limit == other.limit
+                && topic.equals(other.topic)
+                && Objects.equals(identifier, other.identifier)
+                && state == other.state
+                && Objects.equals(createdAfter, other.createdAfter)
+                && Objects.equals(createdBefore, other.createdBefore)
+                && Objects.equals(deadAfter, other.deadAfter)
+                && Objects.equals(deadBefore, other.deadBefore)
+                && Objects.equals(completedAfter, other.completedAfter)
+                && Objects.equals(completedBefore, other.completedBefore)
+                && Objects.equals(errorContains, other.errorContains)
+                && Objects.equals(errorSignature, other.errorSignature)
+                && outcome == other.outcome
+                && headers.equals(other.headers);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(
+                topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
+                completedAfter, completedBefore, errorContains, errorSignature, outcome,
+                afterTaskId, beforeTaskId, headers, limit
+            );
+        }
+
+        @Override
+        public String toString() {
+            return "Selector["
+                + "topic=" + topic
+                + ", identifier=" + identifier
+                + ", state=" + state
+                + ", createdAfter=" + createdAfter
+                + ", createdBefore=" + createdBefore
+                + ", deadAfter=" + deadAfter
+                + ", deadBefore=" + deadBefore
+                + ", completedAfter=" + completedAfter
+                + ", completedBefore=" + completedBefore
+                + ", errorContains=" + errorContains
+                + ", errorSignature=" + errorSignature
+                + ", outcome=" + outcome
+                + ", afterTaskId=" + afterTaskId
+                + ", beforeTaskId=" + beforeTaskId
+                + ", headers=" + headers
+                + ", limit=" + limit
+                + ']';
         }
 
         /** Builder for {@link Selector}; {@link #limit(int)} is required. */

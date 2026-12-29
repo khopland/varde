@@ -318,7 +318,7 @@ class TaskStoreTest {
             st.execute("RESET synchronous_commit");
         }
         try (Varde asynchronous = Varde.builder(ds).nodeName("async").migrateSchema(false).listenNotifications(false)
-                .processingEnabled(false).synchronousCommit(false)
+                .producerOnly().synchronousCommit(false)
                 .internalTopic(InternalTopic.producerOnly("async", TestDb.STRING, TopicOptions.defaults())).build();
              Connection caller = ds.getConnection()) {
             asynchronous.start();

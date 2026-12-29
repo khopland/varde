@@ -13,6 +13,12 @@ schema; the release's section says what changed and what to do about it.
   `RetryOverride` and `RetentionOverride`) into the top-level `VardeTopicProperties` class; `varde.defaults.*` and
   `varde.topics.<name>.*` property bindings are unchanged.
 
+- **Breaking:** `TopicOptions` and `TaskDraft` are now `final` classes with package-private constructors instead of public
+  `record`s so future options can be added in 1.x without breaking binary or source compatibility. Accessor methods,
+  `equals`/`hashCode`/`toString`, static factories, `toBuilder()`, and `Builder` are unchanged; construct them via
+  `TopicOptions.builder()` / `TopicOptions.defaults()` and `TaskDraft.of(...)` / `TaskDraft.builder(...)`.
+- **Breaking:** removed the redundant `Task.push(Topic, ...)`, `Task.replace(Topic, ...)`, and `Task.coalesce(Topic, ...)`
+  overloads. Use `topic.from(task)...` or `task.push(TopicRef, ...)` / `replace` / `coalesce` instead.
 - `varde-core`: `FIFO` topics advance their claim cursor immediately, skip the empty priority scan on start-over claims, and
   coalesce concurrent slot round trips more aggressively, cutting FIFO drain shared buffers by ~25% and commits/round trips by ~22%.
 - `varde-core`: `FAIR` topics: a steady stream of prioritized tasks no longer keeps all other keys from their turn.

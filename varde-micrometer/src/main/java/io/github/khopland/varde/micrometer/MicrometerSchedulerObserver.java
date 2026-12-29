@@ -1,6 +1,5 @@
 package io.github.khopland.varde.micrometer;
 
-import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,18 +36,18 @@ public final class MicrometerSchedulerObserver implements SchedulerObserver {
         timers.computeIfAbsent("dur:" + scheduleName + ":" + topicName + ":" + manualTag, _ ->
             Timer.builder(FIRE_DURATION)
                 .description("Wall-clock duration of a recurring schedule fire")
-                .tag("schedule", scheduleName)
-                .tag("topic", topicName)
-                .tag("manual", manualTag)
+                .tag(ObserverSupport.TAG_SCHEDULE, scheduleName)
+                .tag(ObserverSupport.TAG_TOPIC, topicName)
+                .tag(ObserverSupport.TAG_MANUAL, manualTag)
                 .register(registry)
-        ).record(Duration.ofNanos(Math.max(0L, durationNanos)));
+        ).record(ObserverSupport.nonNegativeDuration(durationNanos));
 
         counters.computeIfAbsent("fire:" + scheduleName + ":" + topicName + ":" + manualTag, _ ->
             Counter.builder(FIRES)
                 .description("Number of recurring schedule fires")
-                .tag("schedule", scheduleName)
-                .tag("topic", topicName)
-                .tag("manual", manualTag)
+                .tag(ObserverSupport.TAG_SCHEDULE, scheduleName)
+                .tag(ObserverSupport.TAG_TOPIC, topicName)
+                .tag(ObserverSupport.TAG_MANUAL, manualTag)
                 .register(registry)
         ).increment();
     }
@@ -58,8 +57,8 @@ public final class MicrometerSchedulerObserver implements SchedulerObserver {
         counters.computeIfAbsent("fail:" + scheduleName + ":" + topicName, _ ->
             Counter.builder(FIRE_FAILURES)
                 .description("Number of recurring schedule fire failures")
-                .tag("schedule", scheduleName)
-                .tag("topic", topicName)
+                .tag(ObserverSupport.TAG_SCHEDULE, scheduleName)
+                .tag(ObserverSupport.TAG_TOPIC, topicName)
                 .register(registry)
         ).increment();
     }

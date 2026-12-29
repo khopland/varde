@@ -235,12 +235,12 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
 
     private void registerIndexGauges(MeterRegistry registry, String index) {
         Gauge.builder(INDEX_SIZE_BYTES, binder, b -> indexValue(b, index, i -> (double) i.sizeBytes()))
-            .tag("index", index)
+            .tag(ObserverSupport.TAG_INDEX, index)
             .baseUnit("bytes")
             .strongReference(true)
             .register(registry);
         Gauge.builder(INDEX_BLOAT_RATIO, binder, b -> indexValue(b, index, VardeAdmin.IndexStats::estimatedBloat))
-            .tag("index", index)
+            .tag(ObserverSupport.TAG_INDEX, index)
             .strongReference(true)
             .register(registry);
     }
@@ -258,22 +258,22 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         for (Map.Entry<String, ToDoubleFunction<VardeAdmin.TopicQueueSnapshot>> state : STATES.entrySet()) {
             ToDoubleFunction<VardeAdmin.TopicQueueSnapshot> extractor = state.getValue();
             Gauge.builder(TASKS, binder, b -> value(b, topic, extractor))
-                .tag("topic", topic)
-                .tag("state", state.getKey())
+                .tag(ObserverSupport.TAG_TOPIC, topic)
+                .tag(ObserverSupport.TAG_STATE, state.getKey())
                 .strongReference(true)
                 .register(registry);
         }
         Gauge.builder(FAILING, binder, b -> value(b, topic, s -> (double) s.failing()))
-            .tag("topic", topic)
+            .tag(ObserverSupport.TAG_TOPIC, topic)
             .strongReference(true)
             .register(registry);
         Gauge.builder(OLDEST_READY_SECONDS, binder, b -> value(b, topic, s -> ageSeconds(s.oldestReadyAt(), s.takenAt())))
-            .tag("topic", topic)
+            .tag(ObserverSupport.TAG_TOPIC, topic)
             .baseUnit("seconds")
             .strongReference(true)
             .register(registry);
         Gauge.builder(OLDEST_FAILING_SECONDS, binder, b -> value(b, topic, s -> ageSeconds(s.oldestFailingAt(), s.takenAt())))
-            .tag("topic", topic)
+            .tag(ObserverSupport.TAG_TOPIC, topic)
             .baseUnit("seconds")
             .strongReference(true)
             .register(registry);

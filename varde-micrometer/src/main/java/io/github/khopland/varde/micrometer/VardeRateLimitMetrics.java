@@ -33,12 +33,12 @@ public final class VardeRateLimitMetrics implements MeterBinder {
         for (RateLimit limit : rateLimits) {
             FunctionCounter.builder(RL_DEFERRED, limit, RateLimit::deferredCount)
                 .description("Claims deferred by this rate limit on this node")
-                .tag("limiter", limit.name())
+                .tag(ObserverSupport.TAG_LIMITER, limit.name())
                 .register(registry);
 
             Gauge.builder(RL_PERMITS, limit, RateLimit::permits)
                 .description("Configured permits per period for this rate limit")
-                .tag("limiter", limit.name())
+                .tag(ObserverSupport.TAG_LIMITER, limit.name())
                 .register(registry);
         }
     }

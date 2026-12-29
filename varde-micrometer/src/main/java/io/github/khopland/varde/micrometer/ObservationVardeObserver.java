@@ -88,27 +88,12 @@ public final class ObservationVardeObserver implements VardeObserver {
     @Override
     public Scope openExecutionScope(Task<?> task, Map<String, String> systemMeta) {
         ReceiveContext context = new ReceiveContext(task.topic(), systemMeta);
+        String taskId = ObserverSupport.taskIdValue(task);
         Observation obs = messaging(Observation.createNotStarted(TASK_OBSERVATION, () -> context, observations),
             task.topic(), "process", "process")
-            .highCardinalityKeyValue("messaging.message.id", Long.toString(task.id()))
-            .highCardinalityKeyValue("task.id", Long.toString(task.id()));
-        obs.start();
-        Observation.Scope scope = obs.openScope();
-        return new Scope() {
-            @Override
-            public void onError(Throwable error) {
-                obs.error(error);
-            }
-
-            @Override
-            public void close() {
-                try {
-                    scope.close();
-                } finally {
-                    obs.stop();
-                }
-            }
-        };
+            .highCardinalityKeyValue("messaging.message.id", taskId)
+            .highCardinalityKeyValue("task.id", taskId);
+        return ObserverSupport.openObservationScope(obs);
     }
 
     /**
@@ -121,52 +106,21 @@ public final class ObservationVardeObserver implements VardeObserver {
     public Scope openBatchExecutionScope(String topic, List<? extends Task<?>> tasks, List<Map<String, String>> systemMetas) {
         Map<String, String> shared = sharedMeta(systemMetas);
         Observation.Context context = shared != null ? new ReceiveContext(topic, shared) : new Observation.Context();
+        String batchSize = ObserverSupport.batchSizeValue(tasks);
         Observation obs = messaging(Observation.createNotStarted(BATCH_OBSERVATION, () -> context, observations),
             topic, "process", "process")
-            .highCardinalityKeyValue("messaging.batch.message_count", Integer.toString(tasks.size()))
-            .highCardinalityKeyValue("batch.size", Integer.toString(tasks.size()));
-        obs.start();
-        Observation.Scope scope = obs.openScope();
-        return new Scope() {
-            @Override
-            public void onError(Throwable error) {
-                obs.error(error);
-            }
-
-            @Override
-            public void close() {
-                try {
-                    scope.close();
-                } finally {
-                    obs.stop();
-                }
-            }
-        };
+            .highCardinalityKeyValue("messaging.batch.message_count", batchSize)
+            .highCardinalityKeyValue("batch.size", batchSize);
+        return ObserverSupport.openObservationScope(obs);
     }
 
     @Override
     public Scope openStepScope(String topic, String stepName) {
         Observation obs = Observation.createNotStarted(STEP_OBSERVATION, observations)
             .contextualName(stepName)
-            .lowCardinalityKeyValue("topic", topic)
-            .lowCardinalityKeyValue("step", stepName);
-        obs.start();
-        Observation.Scope scope = obs.openScope();
-        return new Scope() {
-            @Override
-            public void onError(Throwable error) {
-                obs.error(error);
-            }
-
-            @Override
-            public void close() {
-                try {
-                    scope.close();
-                } finally {
-                    obs.stop();
-                }
-            }
-        };
+            .lowCardinalityKeyValue(ObserverSupport.TAG_TOPIC, topic)
+            .lowCardinalityKeyValue(ObserverSupport.TAG_STEP, stepName);
+        return ObserverSupport.openObservationScope(obs);
     }
 
     /** The observation that is open on this thread, so that what other threads observe for the task belongs to it. */
@@ -177,9 +131,9 @@ public final class ObservationVardeObserver implements VardeObserver {
     }
 
     private static Observation messaging(Observation observation, String topic, String operation, String operationType) {
-        return observation.contextualName(operation + " " + topic)
-            .lowCardinalityKeyValue("topic", topic)
-            .highCardinalityKeyValue("messaging.system", "varde")
+        return observation.contextualName(ObserverSupport.contextualName(operation, topic))
+            .lowCardinalityKeyValue(ObserverSupport.TAG_TOPIC, topic)
+            .highCardinalityKeyValue("messaging.system", ObserverSupport.SYSTEM_NAME)
             .highCardinalityKeyValue("messaging.destination.name", topic)
             .highCardinalityKeyValue("messaging.operation.name", operation)
             .highCardinalityKeyValue("messaging.operation.type", operationType);
@@ -210,7 +164,7 @@ public final class ObservationVardeObserver implements VardeObserver {
             }, Kind.PRODUCER);
             this.topic = topic;
             setCarrier(new LinkedHashMap<>());
-            setRemoteServiceName("varde");
+            setRemoteServiceName(ObserverSupport.SYSTEM_NAME);
         }
 
         public String topic() {
@@ -226,7 +180,7 @@ public final class ObservationVardeObserver implements VardeObserver {
             super((carrier, key) -> carrier != null ? carrier.get(key) : null, Kind.CONSUMER);
             this.topic = topic;
             setCarrier(systemMeta);
-            setRemoteServiceName("varde");
+            setRemoteServiceName(ObserverSupport.SYSTEM_NAME);
         }
 
         public String topic() {

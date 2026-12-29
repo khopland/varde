@@ -2,7 +2,6 @@ package io.github.khopland.varde.micrometer;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,8 +45,12 @@ public final class MicrometerVardeObserver implements VardeObserver {
         this.expiredTtlCounter = registry.counter("varde.housekeep.expired_ttl");
         this.requeuedCounter = registry.counter("varde.housekeep.requeued");
         this.rejoinCounter = registry.counter("varde.node.rejoins");
-        this.heartbeatAliveTimer = Timer.builder("varde.heartbeat.duration").tag("alive", "true").register(registry);
-        this.heartbeatFailedTimer = Timer.builder("varde.heartbeat.duration").tag("alive", "false").register(registry);
+        this.heartbeatAliveTimer = Timer.builder("varde.heartbeat.duration")
+            .tag(ObserverSupport.TAG_ALIVE, "true")
+            .register(registry);
+        this.heartbeatFailedTimer = Timer.builder("varde.heartbeat.duration")
+            .tag(ObserverSupport.TAG_ALIVE, "false")
+            .register(registry);
     }
 
     @Override
@@ -56,7 +59,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
         String prevId = MDC.get(MDC_TASK_ID);
         String prevIdent = MDC.get(MDC_IDENTIFIER);
         MDC.put(MDC_TOPIC, task.topic());
-        MDC.put(MDC_TASK_ID, Long.toString(task.id()));
+        MDC.put(MDC_TASK_ID, ObserverSupport.taskIdValue(task));
         MDC.put(MDC_IDENTIFIER, task.identifier());
         return () -> {
             restoreMdc(MDC_TOPIC, prevTopic);
@@ -79,7 +82,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
         MDC.put(MDC_TOPIC, topic);
         MDC.remove(MDC_TASK_ID);
         MDC.remove(MDC_IDENTIFIER);
-        MDC.put(MDC_BATCH_SIZE, Integer.toString(tasks.size()));
+        MDC.put(MDC_BATCH_SIZE, ObserverSupport.batchSizeValue(tasks));
         return () -> {
             restoreMdc(MDC_TOPIC, prevTopic);
             restoreMdc(MDC_TASK_ID, prevId);
@@ -104,14 +107,14 @@ public final class MicrometerVardeObserver implements VardeObserver {
             @Override
             public void close() {
                 try {
-                    String outcome = errored ? "error" : "ok";
+                    String outcome = ObserverSupport.stepOutcomeTag(errored);
                     timers.computeIfAbsent("step:" + topic + ":" + stepName + ":" + outcome, _ ->
                         Timer.builder("varde.pipeline.step.duration")
-                            .tag("topic", topic)
-                            .tag("step", stepName)
-                            .tag("outcome", outcome)
+                            .tag(ObserverSupport.TAG_TOPIC, topic)
+                            .tag(ObserverSupport.TAG_STEP, stepName)
+                            .tag(ObserverSupport.TAG_OUTCOME, outcome)
                             .register(registry)
-                    ).record(Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos)));
+                    ).record(ObserverSupport.nonNegativeDuration(System.nanoTime() - startNanos));
                 } finally {
                     restoreMdc(MDC_STEP, prevStep);
                 }
@@ -122,11 +125,11 @@ public final class MicrometerVardeObserver implements VardeObserver {
     /** Records {@code varde.queue.wait} (push to claim) once per claimed task, whatever kind of handler runs it. */
     private void recordQueueWait(TaskEvent.Claimed claimed) {
         for (TaskEvent.Run run : claimed.runs()) {
-            String attempt = run.failures() == 0 ? "first" : "retry";
+            String attempt = ObserverSupport.attemptTag(run.failures());
             timers.computeIfAbsent("wait:" + run.topic() + ":" + attempt, _ ->
                 Timer.builder("varde.queue.wait")
-                    .tag("topic", run.topic())
-                    .tag("attempt", attempt)
+                    .tag(ObserverSupport.TAG_TOPIC, run.topic())
+                    .tag(ObserverSupport.TAG_ATTEMPT, attempt)
                     .register(registry)
             ).record(run.sincePush());
         }
@@ -140,25 +143,17 @@ public final class MicrometerVardeObserver implements VardeObserver {
                 recordQueueWait(claimed);
                 recordClaim(claimed.topic(), claimed.runs().size());
             }
-            case TaskEvent.Outcome outcome -> recordOutcome(outcome.topic(), switch (outcome) {
-                case TaskEvent.Completed _ -> "succeeded";
-                case TaskEvent.Cancelled _ -> "cancelled";
-                case TaskEvent.Retried _ -> "retry";
-                case TaskEvent.DeadLettered _ -> "dead_letter";
-                case TaskEvent.Later _ -> "later";
-                case TaskEvent.Suspended _ -> "suspended";
-                case TaskEvent.Filtered _ -> "filtered";
-                case TaskEvent.LostClaim _ -> "lost_claim";
-            }, outcome.handlerDuration());
+            case TaskEvent.Outcome outcome ->
+                recordOutcome(outcome.topic(), ObserverSupport.outcomeTag(outcome), outcome.handlerDuration());
         }
     }
 
     private void recordPush(String topic, PushResult.Status status) {
-        String statusTag = status.name().toLowerCase(Locale.ROOT);
+        String statusTag = ObserverSupport.pushStatusTag(status);
         counters.computeIfAbsent("push:" + topic + ":" + statusTag, _ ->
             Counter.builder("varde.tasks.pushed")
-                .tag("topic", topic)
-                .tag("status", statusTag)
+                .tag(ObserverSupport.TAG_TOPIC, topic)
+                .tag(ObserverSupport.TAG_STATUS, statusTag)
                 .register(registry)
         ).increment();
     }
@@ -166,7 +161,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
     private void recordClaim(String topic, int count) {
         counters.computeIfAbsent("claim:" + topic, _ ->
             Counter.builder("varde.tasks.claimed")
-                .tag("topic", topic)
+                .tag(ObserverSupport.TAG_TOPIC, topic)
                 .register(registry)
         ).increment(count);
     }
@@ -198,14 +193,14 @@ public final class MicrometerVardeObserver implements VardeObserver {
         String key = outcome + ":" + topic;
         counters.computeIfAbsent("handled:" + key, _ ->
             Counter.builder("varde.tasks.handled")
-                .tag("topic", topic)
-                .tag("outcome", outcome)
+                .tag(ObserverSupport.TAG_TOPIC, topic)
+                .tag(ObserverSupport.TAG_OUTCOME, outcome)
                 .register(registry)
         ).increment();
         timers.computeIfAbsent("dur:" + key, _ ->
             Timer.builder("varde.task.duration")
-                .tag("topic", topic)
-                .tag("outcome", outcome)
+                .tag(ObserverSupport.TAG_TOPIC, topic)
+                .tag(ObserverSupport.TAG_OUTCOME, outcome)
                 .register(registry)
         ).record(duration);
     }

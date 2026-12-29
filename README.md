@@ -97,7 +97,7 @@ Varde varde = Varde.builder(dataSource)
 varde.start();
 
 varde.push(Topics.ORDERS, "order-42", order);
-varde.on(connection).push(TaskDraft.of(Topics.ORDERS, "order-42", order)); // in your JDBC transaction
+varde.on(connection).push(Topics.ORDERS, "order-42", order); // in your JDBC transaction
 ```
 
 Varde runs on virtual threads, which don't keep a program alive, so `main` must not return while tasks should run.

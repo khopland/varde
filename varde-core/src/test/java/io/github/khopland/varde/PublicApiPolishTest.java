@@ -433,4 +433,77 @@ class PublicApiPolishTest {
             .filter(m -> m.getName().equals("processingEnabled")))
             .isEmpty();
     }
+
+    @Test
+    void vardeDraftAndPusherTopicRefShortcutsBuildExpectedDraftsAndValidateTopic() {
+        TopicRef<Void> keyTopic = TopicRef.keyOnly("demo-key");
+        AtomicReference<TaskDraft<?>> lastDraft = new AtomicReference<>();
+        PushResult fakeResult = new PushResult(1L, PushResult.Status.ENQUEUED);
+
+        Varde.Pusher pusher = new Varde.Pusher() {
+            @Override
+            public <T> PushResult push(TaskDraft<T> draft) {
+                lastDraft.set(draft);
+                return fakeResult;
+            }
+
+            @Override
+            public <T> java.util.List<PushResult> pushAll(java.util.List<TaskDraft<T>> drafts) {
+                return java.util.List.of();
+            }
+
+            @Override
+            public int cancelPending(String topicName, String identifier) {
+                return 0;
+            }
+
+            @Override
+            public Batches batches() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void afterCommit() {}
+        };
+
+        assertThat(pusher.push(DEMO_TOPIC, "id-1", "p1")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.of(DEMO_TOPIC, "id-1", "p1"));
+
+        assertThat(pusher.push(keyTopic, "k-1")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.of(keyTopic, "k-1"));
+
+        assertThat(pusher.replace(DEMO_TOPIC, "id-2", "p2")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(DEMO_TOPIC, "id-2").payload("p2").replace().build());
+
+        assertThat(pusher.replace(keyTopic, "k-2")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(keyTopic, "k-2").replace().build());
+
+        assertThat(pusher.coalesce(DEMO_TOPIC, "id-3", "p3")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(DEMO_TOPIC, "id-3").payload("p3").coalesce().build());
+
+        assertThat(pusher.coalesce(keyTopic, "k-3")).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(keyTopic, "k-3").coalesce().build());
+
+        assertThat(pusher.draft(DEMO_TOPIC, "id-4").payload("p4").header("h", "v").delay(Duration.ofSeconds(5)).push())
+            .isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(
+            TaskDraft.builder(DEMO_TOPIC, "id-4").payload("p4").header("h", "v").delay(Duration.ofSeconds(5)).build());
+
+        assertThat(pusher.draft(DEMO_TOPIC, "id-5", "p5").dedupKey("dk-5").push()).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(
+            TaskDraft.builder(DEMO_TOPIC, "id-5").payload("p5").dedupKey("dk-5").build());
+
+        assertThat(pusher.draft(keyTopic, "k-4").header("k", "v").coalesce()).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(
+            TaskDraft.builder(keyTopic, "k-4").header("k", "v").coalesce().build());
+
+        assertThatNullPointerException().isThrownBy(() -> pusher.push(null, "id-1", "p"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.push(null, "id-1"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.replace(null, "id-1", "p"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.replace(null, "id-1"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(null, "id-1", "p"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(null, "id-1"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.draft(null, "id-1"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.draft(null, "id-1", "p"));
+    }
 }

@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: added `Varde.draft(TopicRef, ...)` (`TopicScope`-aware, like `Varde.push(TopicRef, ...)`) and `TopicRef`
+  shortcuts (`push`, `replace`, `coalesce`, `draft`) on `Varde.Pusher` (`varde.on(connection)`).
 - `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints
   (`varde.headers.propagate`, `varde.headers.mdc.keys`, `varde.ui.path`, `varde.admin.path`, `varde.schema`),
   entries for `management.info.varde.enabled` and `varde.test.observe-data-source`, and error-level deprecation hints

@@ -22,7 +22,7 @@ class ReportGeneratorTest {
             {"scenario":"ramp","gitCommit":"%s","startedAt":"2026-12-18T13:34:00Z",
              "args":["--scenario=ramp","--password=secret","--rate=250"]}""".formatted(SHA));
         write(ramp, "fingerprint.json", """
-            {"environment":"kveldstad","cpuModel":"i5-8500T","cpus":4,"memoryBytes":2147483648,
+            {"environment":"homelab","cpuModel":"i5-8500T","cpus":4,"memoryBytes":2147483648,
              "postgresSettings":{"shared_buffers":"1GB"},"extras":{"storage":"nvme <ssd>"}}""");
         write(ramp, "summary.json", """
             {"scenario":"ramp","seconds":600,"executed":225000,"p50Ms":12,"p99Ms":40,"walBytes":3.0E8,"roundTrips":150000,

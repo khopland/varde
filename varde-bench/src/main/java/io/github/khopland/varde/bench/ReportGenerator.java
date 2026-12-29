@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
  *
  * <pre>
  *   report --out=docs/benchmark-report.html [--title=...] [--repo=https://github.com/khopland/varde]
- *          [--bundle-url=https://github.com/khopland/varde/tree/bench-results/kveldstad] runs/a runs/b ...
+ *          [--bundle-url=https://github.com/khopland/varde/tree/bench-results/homelab] runs/a runs/b ...
  * </pre>
  *
  * <p>Each bundle gets a section. A load run shows throughput, p99, backlog, dead tuples and table and index size over

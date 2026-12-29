@@ -7,6 +7,9 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- Docs: added prominent links to the documentation site, Javadoc, and Admin HTTP API in `README.md`, plus a full Admin HTTP
+  API reference (`docs/admin-api.md`) and OpenAPI 3.1 specification (`docs/admin-openapi.yaml`) verified against the Spring
+  controllers by `AdminOpenApiSyncTest`.
 - `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
   the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
   schedules.

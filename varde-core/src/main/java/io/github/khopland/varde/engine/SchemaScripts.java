@@ -21,4 +21,12 @@ public interface SchemaScripts {
 
     /** File names of this module's scripts, such as {@code V002__varde_recurring.sql}, in version order. */
     List<String> scriptNames();
+
+    /**
+     * Unqualified table names in the {@code varde} schema whose rows {@link EngineTestHooks#purgeTaskStateForTests()}
+     * deletes between tests. Each name must be a plain SQL identifier ({@code [a-z_][a-z0-9_]*}).
+     */
+    default List<String> purgeableTables() {
+        return List.of();
+    }
 }

@@ -16,4 +16,9 @@ public final class RateLimitSchemaScripts implements SchemaScripts {
     public List<String> scriptNames() {
         return List.of("V005__varde_ratelimit.sql");
     }
+
+    @Override
+    public List<String> purgeableTables() {
+        return List.of("rate_limit_bucket", "rate_limit_override");
+    }
 }

@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS varde.run_queue (
     lane_key             text COLLATE "C", -- NULL=FIFO, the identifier=SINGULAR, the fairness key=FAIR
     dedup_key            text COLLATE "C",
     content_type         text NOT NULL DEFAULT 'bin',
-    suspend_reason       text,
+    suspend_reason       text, -- why it is suspended, or the signal that a scheduled task waits for until run_at
     payload              bytea,
     headers              jsonb,
     system_meta          jsonb,
@@ -218,7 +218,7 @@ SELECT q.task_id AS id, tp.name AS topic, q.identifier::text AS identifier,
        CASE WHEN q.node_id IS NOT NULL THEN 'active' ELSE (ARRAY['ready', 'active', 'scheduled', 'suspended'])[q.stage + 1] END AS state,
        q.claims, q.failures, q.priority, q.run_at, q.expires_at, n.name AS node, q.parent_id, q.root_id,
        q.created_at, NULL::timestamptz AS completed_at, q.content_type, COALESCE(q.headers, '{}'::jsonb) AS headers,
-       q.suspend_reason AS last_error, q.cancel_requested_at,
+       CASE WHEN q.stage = 3 THEN q.suspend_reason END AS last_error, q.cancel_requested_at,
        NULL::text AS discard_reason, NULL::text AS discarded_by
 FROM varde.run_queue q
 JOIN varde.topic tp ON tp.id = q.topic_id

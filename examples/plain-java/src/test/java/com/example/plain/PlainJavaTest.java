@@ -22,7 +22,7 @@ class PlainJavaTest {
     /** A Postgres and a running Varde for each test. Tasks run when the test says so. */
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing()
-        .configure(varde -> varde.codecs(new JacksonPayloadCodecs(new JsonMapper())).handler(new WelcomeMail()));
+        .configure(varde -> varde.codecs(new JacksonPayloadCodecs(new JsonMapper())).handler(new WelcomeMail()).handler(new Trial()));
 
     Signups signups;
 
@@ -62,6 +62,28 @@ class PlainJavaTest {
         assertThatThrownBy(() -> signups.signUp("ada@example.com")).isInstanceOf(SQLException.class);
 
         assertThat(ext.varde().admin().topic(WelcomeMail.TOPIC).stats().ready()).isZero();
+    }
+
+    @Test
+    void aTrialEndsWhenTheCustomerPays() throws SQLException {
+        signups.signUp("ada@example.com");
+        ext.tester().drain(Trial.TOPIC); // it waits now
+        ext.tester().assertPushed(WelcomeMail.TOPIC, 1);
+
+        assertThat(signups.pay("ada@example.com", "Pro")).isTrue();
+        ext.tester().drain(Trial.TOPIC);
+        assertThat(ext.tester().pushedPayloads(WelcomeMail.TOPIC)).last().isEqualTo(new WelcomeMail.Mail("Thank you for choosing Pro"));
+    }
+
+    @Test
+    void aTrialEndsByItself() throws SQLException {
+        signups.signUp("ada@example.com");
+        ext.tester().drain(Trial.TOPIC);
+        ext.advanceClock(Trial.LENGTH.plusSeconds(1));
+        ext.tester().drain(Trial.TOPIC);
+        assertThat(ext.tester().pushedPayloads(WelcomeMail.TOPIC)).last().isEqualTo(new WelcomeMail.Mail("Your trial has ended"));
+
+        assertThat(signups.pay("ada@example.com", "Pro")).isFalse();
     }
 
     private boolean welcomed(String email) throws SQLException {

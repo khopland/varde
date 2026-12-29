@@ -81,7 +81,7 @@ varde.draft(Topics.ORDERS, "order-42", order)
 
 `replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
 `varde.topics.<name>.replaceable=true`), and is refused on any other. That indexes the topic's queued tasks by key, which
-costs each of its pushes an index entry, so topics that never replace don't pay for it. `replace` also clears any dead
+costs each of its pushes an index entry, so topics that never replace don't pay for it. [Signals](#wait-for-a-signal) need it too. `replace` also clears any dead
 letters of the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with `LaneBlocking` to unblock a key when fresh state arrives. To leave `SUSPENDED` tasks and dead letters alone, push a draft
 with `.insertion(Insertion.REPLACE_WAITING)`, which cancels only the `READY` and `SCHEDULED` ones.
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
@@ -321,6 +321,7 @@ Tasks that are not in a batch never touch the batch table. [`examples/import`](.
 | `retry(cause)`, `retryAfter(delay, cause)` | Try again with backoff, or after `delay`. Throwing does the same as `retry` |
 | `retryUncounted(cause)` | Try again without using up an attempt |
 | `later(delay)` | Not now; run again after `delay` |
+| `waitFor(signal, timeout)` | [Wait for a signal](#wait-for-a-signal), and run again when it comes or when the timeout has passed |
 | `deadLetter(cause)` | Give up at once |
 | `suspend(reason)` | Park until an operator resumes it |
 | `cancelled()` | Finish as cancelled |
@@ -428,6 +429,63 @@ The next attempt gets the saved results instead of running these steps again, af
 For more steps than this, or to wait between them, let each step be a task that pushes the next one. If a step fails for
 good, its handler can undo what came before, in `task.onCommit` or with a task of its own. [`examples/shop`](../examples/shop)
 gives the piece back that way when a card is declined.
+
+### Wait for a signal
+
+A task can wait for something that happens outside it: a payment, an approval, a file. `Decision.waitFor` puts it aside, and
+`varde.signal` gets it going again:
+
+```java
+static final SignalRef<Payment> PAID = SignalRef.of(Topics.ORDERS, "paid", Payment.class);
+
+@Override
+public void configure(TopicOptions.Builder options) {
+    options.replaceable(true); // lets signals find the task by its identifier
+}
+
+@Override
+public Decision handle(Task<OrderPlaced> task) {
+    return switch (task.signal(PAID)) {
+        case Signal.NotYet<Payment> _ -> {
+            task.once("ask", String.class, () -> payments.ask(task.payload(), task.idempotencyKey()));
+            yield Decision.waitFor(PAID, Duration.ofDays(3));
+        }
+        case Signal.Received<Payment>(var payment) -> Decision.next(Topics.SHIPMENTS, new Ship(payment.orderId()));
+        case Signal.TimedOut<Payment> _ -> Decision.next(Topics.CANCELLATIONS, new Cancel(task.identifier()));
+    };
+}
+```
+
+```java
+@Transactional // where the payment provider calls back
+public void paid(Payment payment) {
+    payments.save(payment);
+    if (varde.signal(PAID, payment.orderId(), payment) == 0) {
+        throw new NoSuchOrder(payment.orderId()); // no order waits, or the payment came too late
+    }
+}
+```
+
+Nothing runs while a task waits, on any node, so it may take months.
+
+- **The handler runs from the top** each time, and `task.signal` tells what has happened. Do what must happen only once in
+  [`task.once`](#steps-that-run-once).
+- **The signal joins your transaction**, like a push. With `varde.on(connection)`, call `afterCommit()` as you do for pushes.
+- **It may come before the task waits**, even before its first attempt. The task keeps it, and doesn't wait then.
+- **Either the signal or the timeout wins, for good.** A task that has timed out sees `TimedOut` in later attempts too, and
+  `varde.signal` returns 0. It also does so when no unfinished task has the identifier. A signal reaches all that have it.
+- **A task can wait for one signal after another.** It still sees the earlier ones. To get several of one name, wait for it again
+  after each. But a task keeps only the latest value of a name, so if two come at once, it sees one of them. Read what matters
+  from your own tables.
+- **On a `SINGULAR` topic, a waiting task holds back its key**, as one that waits for a retry does.
+- The value can take 48 kB. `varde.signal` locks the tasks until your transaction ends, so end it soon.
+- `VardeAdmin.explain` and the dashboard tell what a task waits for. `runNow` wakes it without a signal, `cancel` ends it, and a
+  push with `replace` puts a new one in its place.
+
+In tests, `tester.drain(...)` stops at tasks that wait for a signal. Signal them, or let the timeout pass with
+`tester.advanceClock(...)`. Without a database, `TestTask` has `withSignal(...)` and `withTimedOut(...)`, and
+`assertThat(decision).isWaitingFor(PAID)` checks what the handler returned.
+[`examples/plain-java`](../examples/plain-java) has a trial that ends when the customer pays, or after two weeks.
 
 ### Several threads in one handler
 

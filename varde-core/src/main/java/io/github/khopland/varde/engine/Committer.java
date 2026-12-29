@@ -120,8 +120,9 @@ final class Committer<T> {
         engine.afterSettled(engine.tx.auto(conn -> engine.tasks.commit(conn, decisions, null, true)).settled().values());
     }
 
-    private static boolean isReadyAgain(@Nullable Decision decision) {
-        return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()
+    /** A task that waits for a signal may have got it already. */
+    private static boolean mayBeReadyAgain(@Nullable Decision decision) {
+        return decision instanceof Decision.WaitFor || Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()
             : decision instanceof Decision.Later l ? l.delay() : null);
     }
 
@@ -181,7 +182,7 @@ final class Committer<T> {
 
     /** Commits the decisions, and claims in the same round trip if it can; returns null if it did not claim. */
     private @Nullable Turn commit(List<ActiveTaskHandle<T>> done, @Nullable TaskContexts<T> contexts, int limit) {
-        if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {
+        if (done.stream().anyMatch(task -> mayBeReadyAgain(task.decision))) {
             startOver();
         }
         long start = System.nanoTime();
@@ -372,6 +373,12 @@ final class Committer<T> {
             case Decision.Later l -> {
                 kind = -2;
                 delay = EngineSupport.micros(l.delay());
+            }
+            case Decision.WaitFor w -> {
+                kind = -6;
+                detail = w.signal().name();
+                trace = Signals.stored(task.row, w.signal());
+                delay = Math.max(1L, EngineSupport.micros(w.timeout()));
             }
             case Decision.Suspend s -> {
                 kind = -3;
@@ -658,6 +665,7 @@ final class Committer<T> {
             case Decision.Filtered f -> new TaskEvent.Filtered(run, handler, commit, f.reason(), step);
             case Decision.Later l -> new TaskEvent.Later(
                 run, handler, commit, Duration.of(EngineSupport.micros(l.delay()), ChronoUnit.MICROS), step);
+            case Decision.WaitFor w -> new TaskEvent.Waiting(run, handler, commit, w.signal().name(), result.runAt(), step);
             case Decision.Suspend s -> new TaskEvent.Suspended(run, handler, commit, s.reason(), step);
             case Decision.DeadLetter d -> new TaskEvent.DeadLettered(run, handler, commit, d.cause(), false, step);
             case Decision.Retry r -> result.outcome() == TaskStore.DEAD

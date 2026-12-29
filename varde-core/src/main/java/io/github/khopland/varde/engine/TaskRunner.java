@@ -72,12 +72,13 @@ final class TaskRunner<T> {
 
     TaskEvent.@Nullable Run runEvent(ClaimedRow row, Instant claimedAt) {
         return engine.eventsEnabled ? new TaskEvent.Run(topic, row.taskId(), row.identifier(), row.claimToken(),
-            row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), OnceResults.hide(row.systemMeta()))
+            row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), EngineSupport.visible(row.systemMeta()))
             : null;
     }
 
     Decision classify(Decision decision) {
-        return decision instanceof Decision.Retry r && r.counted() && r.retryAfter() == null ? classify(r.cause()) : decision;
+        return decision instanceof Decision.Retry r && r.counted() && r.retryAfter() == null ? classify(r.cause())
+            : Signals.check(decision, topic, options);
     }
 
     private Decision classify(Throwable cause) {

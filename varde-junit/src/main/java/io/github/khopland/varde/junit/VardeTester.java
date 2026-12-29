@@ -179,8 +179,9 @@ public final class VardeTester implements AutoCloseable {
 
     /**
      * Runs until nothing runnable remains on {@code topic}, advancing the simulated DB clock past
-     * delays and retry backoffs when attached to {@link VardeExtension}. Dead letters and paused
-     * topics stay as they are.
+     * delays and retry backoffs when attached to {@link VardeExtension}. Dead letters, paused
+     * topics and tasks that {@link io.github.khopland.varde.Decision#waitFor wait for a signal} stay as they are: signal the
+     * task, or {@link #advanceClock} past its timeout.
      */
     public VardeAdmin.TopicStats drain(TopicRef<?> topic) {
         return drain(topicName(topic), DEFAULT_TIMEOUT);

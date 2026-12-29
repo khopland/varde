@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchTopicHandler;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicHandler;
@@ -280,6 +281,11 @@ public final class VardeEngine implements Varde {
     }
 
     @Override
+    public <S> int signal(SignalRef<S> signal, String identifier, @Nullable S value) {
+        return pushes.signal(new CallerTx(this, null), signal, identifier, value);
+    }
+
+    @Override
     public Batches batches() {
         return new EngineBatches(this, new CallerTx(this, null));
     }
@@ -301,6 +307,11 @@ public final class VardeEngine implements Varde {
             @Override
             public int cancelPending(String topic, String identifier) {
                 return pushes.cancelPending(caller, topic, identifier);
+            }
+
+            @Override
+            public <S> int signal(SignalRef<S> signal, String identifier, @Nullable S value) {
+                return pushes.signal(caller, signal, identifier, value);
             }
 
             @Override

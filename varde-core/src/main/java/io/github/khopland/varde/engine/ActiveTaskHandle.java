@@ -3,6 +3,8 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Signal;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
@@ -164,7 +166,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
     }
 
     Map<String, String> systemMeta() {
-        return OnceResults.hide(row.systemMeta());
+        return EngineSupport.visible(row.systemMeta());
     }
 
     @Override
@@ -310,6 +312,11 @@ final class ActiveTaskHandle<T> implements Task<T> {
         String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
     ) throws X {
         return staging.once(step, type, action);
+    }
+
+    @Override
+    public <S> Signal<S> signal(SignalRef<S> signal) {
+        return Signals.read(this, signal, engine);
     }
 
     @Override

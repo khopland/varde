@@ -153,6 +153,27 @@ public interface Varde extends AutoCloseable {
      */
     int cancelPending(String topicName, String identifier);
 
+    /**
+     * Gives a signal to each unfinished task of {@code identifier} on the signal's topic, joining the active
+     * {@link TransactionBinding} if one exists. A task that {@link Decision#waitFor waits} for it runs again at once. Any other
+     * keeps it, in case it waits for it later, so a signal may come before the task gets that far.
+     *
+     * <p>A task keeps the latest value of each signal. A signal comes too late for a task that has waited for it until the timeout.
+     * It does so too for a task that has finished, and too early for one that has not been pushed.
+     *
+     * <p>It locks the tasks until the transaction ends, so a task that is just running can't finish before that.
+     *
+     * @param value no larger than 48 kB when encoded
+     * @return how many tasks got it. With 0, nobody will ever see the signal, so decide what that means: refund a payment
+     *     that came too late, say
+     */
+    <S> int signal(SignalRef<S> signal, String identifier, @Nullable S value);
+
+    /** {@link #signal(SignalRef, String, Object)} without a value. */
+    default int signal(SignalRef<Void> signal, String identifier) {
+        return signal(signal, identifier, null);
+    }
+
     /** Returns a lightweight executable producer handle for {@code topic}. */
     default <T> Topic<T> topic(TopicRef<T> topic) {
         Objects.requireNonNull(topic, "topic");
@@ -325,6 +346,14 @@ public interface Varde extends AutoCloseable {
 
         /** Same as {@link Varde#cancelPending(String, String)}, on this pusher's connection. */
         int cancelPending(String topicName, String identifier);
+
+        /** Same as {@link Varde#signal(SignalRef, String, Object)}, on this pusher's connection. */
+        <S> int signal(SignalRef<S> signal, String identifier, @Nullable S value);
+
+        /** Same as {@link Varde#signal(SignalRef, String)}, on this pusher's connection. */
+        default int signal(SignalRef<Void> signal, String identifier) {
+            return signal(signal, identifier, null);
+        }
 
         /**
          * {@link Varde#batches()} on this pusher's connection: opening, sealing and cancelling batches commit with the

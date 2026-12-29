@@ -110,7 +110,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [`shop`](examples/shop) | A larger one to run and break: orders that go through several topics, with the dashboard, Prometheus and Grafana |
 | [`fair-queue`](examples/fair-queue) | Many customers, of which one orders hundreds of reports and the others don't wait |
 | [`import`](examples/import) | A file with 100,000 lines as a batch, and one task when all of them have finished |
-| [`plain-java`](examples/plain-java) | A `main` method, JDBC transactions and a proper shutdown, without Spring |
+| [`plain-java`](examples/plain-java) | A `main` method, JDBC transactions, a task that waits for a payment, and a proper shutdown, without Spring |
 
 ## Documentation
 

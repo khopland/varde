@@ -26,7 +26,8 @@ Modules bring tables of their own, created when the module is on the class path:
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
 while it holds that key back. The unique index `run_queue_lane_uq` over key and slot is what keeps two tasks of a key
-apart, whatever claims run at the same time.
+apart, whatever claims run at the same time. A task that [waits for a signal](tasks.md#wait-for-a-signal) is a scheduled one that is
+due at the timeout, with the signal's name in `suspend_reason`. The signals it has got are in `system_meta`.
 
 **A row in `task_outcome`** has an `outcome` from 1 to 6, where 6 is a dead letter. Outcome 0 is no task to show: it only
 keeps the `dedupKey(key, window)` of a finished task taken until the window ends.
@@ -142,9 +143,9 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
 - **At-least-once delivery.** A handler can run again if its node dies before the commit. Writes in `task.onCommit`
   happen once. [Guarantees](guarantees.md) lists every case.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic.
-- **No workflow engine.** A task can push the next one, with a delay if it should wait, and
-  [save what its steps gave](tasks.md#steps-that-run-once). For long processes that wait for events, use an engine made for
-  them, such as those in [the comparison](comparison.md).
+- **No workflow engine.** A task can push the next one, with a delay if it should wait,
+  [save what its steps gave](tasks.md#steps-that-run-once), and [wait for a signal](tasks.md#wait-for-a-signal). For processes with
+  many steps and versions of them, use an engine made for that, such as those in [the comparison](comparison.md).
 - **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
   `priority`.
   Traffic control is built on `TopicExtension` instead of on more SQL.

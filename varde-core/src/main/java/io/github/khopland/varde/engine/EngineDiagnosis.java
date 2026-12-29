@@ -297,8 +297,8 @@ final class EngineDiagnosis {
                 .since(topic.since)
                 .build();
             case KEY_RETRYING -> Finding.builder(Problem.KEY_BLOCKED, waits + ". " + because,
-                    "Look at why task " + other + " fails. The others of its key go on once it succeeds or is out of attempts. Run it now "
-                    + "if the cause is gone, or cancel it.")
+                    "If it waits for a signal, find out why nobody sends it. Otherwise look at why task " + other + " fails. The others of "
+                    + "its key go on once it succeeds or is out of attempts. Run it now if the cause is gone, or cancel it.")
                 .topic(topic.topic)
                 .taskId(other)
                 .since(topic.since)

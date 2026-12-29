@@ -30,16 +30,6 @@ final class OnceResults {
         this.results = new LinkedHashMap<>(HeadersJson.decode(stored));
     }
 
-    /** {@code systemMeta} for others to see: the results may be secret, and are of no use to them. */
-    static Map<String, String> hide(Map<String, String> systemMeta) {
-        if (!systemMeta.containsKey(KEY)) {
-            return systemMeta;
-        }
-        Map<String, String> rest = new LinkedHashMap<>(systemMeta);
-        rest.remove(KEY);
-        return rest;
-    }
-
     /** Returns what the step gave, or null if the caller is to run it and then call {@link #end}. */
     synchronized @Nullable String begin(String step) {
         String result = results.get(step);

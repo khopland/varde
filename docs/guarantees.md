@@ -9,6 +9,7 @@ What you can rely on, what you can't, and how each promise is checked.
 | A push whose transaction committed | Is never lost, and a push that rolled back never runs | [`aPushRunsIfItsTransactionCommitsAndOnlyThen`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | A handler | Runs **at least once** for each task | [`whatADeadNodeLeftRunsOnAnother`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome, and the transaction that calls `task.complete()` | Happens **once**, all of it or nothing | [`whatATaskCommitsHappensOnceAllOfItOrNothing`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`onlyTheNodeWithTheClaimFinishesATask`](../varde-core/src/test/java/io/github/khopland/varde/engine/FailoverTest.java) |
+| A [signal](tasks.md#wait-for-a-signal) that a task got, by what `varde.signal` returned | Is there in every later attempt, however it met with the start, the wait or a crash. It never comes after a timeout | [`aSignalThatComesWhileTheTaskRunsIsNotLost`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`itSurvivesEveryCrash`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`aSignalThatComesAfterTheTimeoutIsRefused`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java) |
 | `SINGULAR` | One task of a key at a time, in order | [`singularRunsOneTaskOfAKeyAtATimeInOrder`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together | [`theLimitHoldsAcrossNodes`](../varde-junit/src/test/java/io/github/khopland/varde/junit/FairOrderingTest.java) |
 | A delayed task or a retry | Never starts early | [`nothingStartsBeforeItIsDue`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`aRetryIsOnTimeAfterTheClocksHaveMovedApart`](../varde-core/src/test/java/io/github/khopland/varde/engine/WrongClockTest.java) |
@@ -46,8 +47,8 @@ each attempt. The exception is a claim that the database lost in a crash or a fa
 ## Order
 
 - **`FIFO`** starts tasks by priority and then in the order they were pushed. They run in parallel, so they finish in any order.
-- **`SINGULAR`** starts a task when the one before it with the same key has finished. A task that waits for a retry keeps its
-  place. A dead letter or a suspended task lets the next one pass, unless you set `laneBlocking`. A delayed task joins the line
+- **`SINGULAR`** starts a task when the one before it with the same key has finished. A task that waits for a retry or a signal
+  keeps its place. A dead letter or a suspended task lets the next one pass, unless you set `laneBlocking`. A delayed task joins the line
   when it is due.
 - **Pushed first** means the lower task id. If two open transactions push for one key, the one that pushed last may commit, and
   run, first. If that matters, let both lock the same row of yours first.

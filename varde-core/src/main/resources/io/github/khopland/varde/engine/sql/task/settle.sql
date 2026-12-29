@@ -1,7 +1,8 @@
 -- Commits how attempts ended. picked holds the claim (task_id, node_id, claims, created_at) and (kind, detail, trace,
 -- signature, delay_us). A kind above 0 is the outcome to finish the task with. The others put it back on the queue, unless a
 -- limit or a cancel request finishes it:
--- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped.
+-- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped, -6=wait for the signal
+-- that detail names, of which the attempt has seen what trace says. If it has got a newer one meanwhile, it is ready at once.
 -- A task that this claim no longer holds returns no row.
 WITH {{pick}},
 done AS MATERIALIZED (
@@ -11,7 +12,9 @@ done AS MATERIALIZED (
                 ELSE p.detail END AS detail,
            CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'varde:crash_loop'
                 ELSE p.signature END AS error_signature,
-           :now + interval '1 microsecond' * COALESCE(p.delay_us, 1000 * LEAST(r.max_ms,
+           w.signals,
+           :now + interval '1 microsecond' * COALESCE(CASE WHEN w.signals ->> p.detail <> COALESCE(p.trace, '') THEN 0 END,
+               p.delay_us, 1000 * LEAST(r.max_ms,
                LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
                * (1 + r.jitter * (2 * random() - 1)))) AS run_at,
            CASE WHEN p.kind IN (0, -1, 6) THEN
@@ -46,6 +49,9 @@ done AS MATERIALIZED (
                CASE WHEN p.kind IN (0, 6) THEN COALESCE(q.first_failed_at, :now) ELSE q.first_failed_at END AS first_failed_at
     ) f
     CROSS JOIN LATERAL (
+        SELECT CASE WHEN p.kind = -6 THEN (q.system_meta ->> 'signals')::jsonb END AS signals
+    ) w
+    CROSS JOIN LATERAL (
         SELECT CASE WHEN p.kind > 0 THEN p.kind
                     WHEN q.cancel_requested_at IS NOT NULL THEN 2
                     WHEN p.kind = 0 AND (f.failures >= r.attempts
@@ -62,7 +68,10 @@ back AS (
         failures        = d.failures,
         first_failed_at = d.first_failed_at,
         lease_requeues  = q.lease_requeues + (d.kind = -4)::int,
-        suspend_reason  = CASE WHEN d.kind = -3 THEN d.detail END,
+        suspend_reason  = CASE WHEN d.kind = -3 OR (d.kind = -6 AND s.stage = 2) THEN d.detail END,
+        -- What the attempt has seen must not end the wait
+        system_meta     = CASE WHEN s.stage = 2 AND d.signals ->> d.detail IS NOT NULL
+            THEN q.system_meta || jsonb_build_object('signals', (d.signals - d.detail)::text) ELSE q.system_meta END,
         errors          = d.errors
     FROM done d
     JOIN varde.topic t ON t.id = d.topic_id

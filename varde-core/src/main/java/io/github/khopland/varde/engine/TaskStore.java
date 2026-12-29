@@ -29,6 +29,7 @@ final class TaskStore {
 
     static final Sql SAVE_CURSOR = Sql.load("task/save_cursor");
     static final Sql SAVE_ONCE = Sql.load("task/save_once");
+    static final Sql SIGNAL = Sql.load("task/signal");
     static final Sql COMPLETE = Sql.load("task/complete");
     static final Sql SETTLE = Sql.load("task/settle", "pick", """
         picked AS (
@@ -56,7 +57,9 @@ final class TaskStore {
         SET priority = GREATEST(q.priority, EXCLUDED.priority), run_at = LEAST(q.run_at, EXCLUDED.run_at),
             stage = CASE WHEN q.stage = 0 OR EXCLUDED.stage = 0 OR q.run_at <= :now THEN 0 ELSE 2 END,
             expires_at = EXCLUDED.expires_at, content_type = EXCLUDED.content_type, payload = EXCLUDED.payload,
-            headers = EXCLUDED.headers, system_meta = EXCLUDED.system_meta, lane_key = EXCLUDED.lane_key,
+            headers = EXCLUDED.headers, lane_key = EXCLUDED.lane_key,
+            system_meta = CASE WHEN q.system_meta ->> 'signals' IS NULL THEN EXCLUDED.system_meta
+                ELSE COALESCE(EXCLUDED.system_meta, '{}') || jsonb_build_object('signals', q.system_meta ->> 'signals') END,
             parent_id = COALESCE(EXCLUDED.parent_id, q.parent_id), root_id = COALESCE(EXCLUDED.root_id, q.root_id)""");
     static final Sql PUSH_REPLACE = push("false", "AND t.replaceable");
     static final Sql PUSH_DEDUP = Sql.load("task/push", "before", "WITH pushed AS (", "coalescable", "false",
@@ -470,5 +473,11 @@ final class TaskStore {
     Effect cancelPending(Connection conn, TopicStore.Stored topic, String identifier) throws SQLException {
         return Effect.of(db.sql(topic.replaceable() ? CANCEL_PENDING_REPLACEABLE : CANCEL_PENDING).set("topic", topic.id())
             .set("identifier", identifier).set("limit", null).list(conn, Effect::read));
+    }
+
+    /** Only for a replaceable topic, whose tasks have an index for this. */
+    Effect signal(Connection conn, int topicId, String identifier, String name, String value) throws SQLException {
+        return Effect.of(db.sql(SIGNAL).set("topic", topicId).set("identifier", identifier).set("name", name).set("value", value)
+            .list(conn, Effect::read));
     }
 }

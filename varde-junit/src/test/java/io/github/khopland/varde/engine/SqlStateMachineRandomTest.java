@@ -47,7 +47,7 @@ import org.junit.jupiter.api.TestFactory;
  * Seeded random-sequence test of the Java + plain-SQL state machine against a small in-memory reference model.
  *
  * <p>Each step runs one operation (push in every insertion mode, claim, complete, fail, later, filter,
- * cancel, cancel-pending, revive, discard, run-now, reschedule, reprioritize, replay, the bulk
+ * wait for a signal, signal, cancel, cancel-pending, revive, discard, run-now, reschedule, reprioritize, replay, the bulk
  * {@code TaskSelector} variants of the admin actions, housekeeping, node loss, pause/resume, and fenced
  * probes with stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code task_outcome}, and node liveness with the model.
@@ -62,6 +62,7 @@ class SqlStateMachineRandomTest {
     private static final long MINUTE = 60_000L;
     private static final long LEASE_MS = 365L * 24 * 60 * MINUTE;
     private static final List<String> IDENTS = List.of("k1", "k2", "k3");
+    private static final List<String> SIGNALS = List.of("paid", "sent");
     private static final List<String> DEDUPS = List.of("d1");
 
     private record TopicConf(
@@ -146,7 +147,8 @@ class SqlStateMachineRandomTest {
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
         "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
-        "later", "save-once", "save-once.revived", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
+        "later", "wait", "wait.signalled-before", "wait.again", "wait.timed-out", "signal.wakes", "signal.kept", "signal.too-late",
+        "signal.revived", "push.coalesce-keeps-signals", "save-once", "save-once.revived", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
         "bulk.cancel", "bulk.cancel-request", "bulk.run-now", "bulk.revive", "bulk.discard",
@@ -248,6 +250,12 @@ class SqlStateMachineRandomTest {
         @Nullable String fairnessKey;
         /** What the steps of {@code task.once} gave. */
         @Nullable String once;
+        /** The signal it waits for. */
+        @Nullable String waitsFor;
+        /** The signals it has got, by name. An empty one timed out. */
+        TreeMap<String, String> signals = new TreeMap<>();
+        /** Those it had when it was claimed. */
+        Map<String, String> seen = Map.of();
 
         Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup, long createdAt) {
             this.id = id;
@@ -260,7 +268,7 @@ class SqlStateMachineRandomTest {
     }
 
     private record Dead(long id, int topic, String ident, int claims, int failures, @Nullable String fairnessKey,
-                        @Nullable String once) {}
+                        @Nullable String once, TreeMap<String, String> signals) {}
 
     private record Outcome(int code, int topic, String ident, @Nullable String fairnessKey) {}
 
@@ -346,7 +354,7 @@ class SqlStateMachineRandomTest {
         }
 
         private void randomOperation() throws SQLException {
-            int roll = rnd.nextInt(121);
+            int roll = rnd.nextInt(129);
             if (roll < 28) {
                 push();
             } else if (roll < 46) {
@@ -395,8 +403,12 @@ class SqlStateMachineRandomTest {
                 switchOrdering();
             } else if (roll < 118) {
                 purge();
-            } else {
+            } else if (roll < 121) {
                 saveOnce();
+            } else if (roll < 124) {
+                waitFor();
+            } else {
+                signal();
             }
         }
 
@@ -444,6 +456,7 @@ class SqlStateMachineRandomTest {
             int got = op(_ -> (qt.selector() != null ? admin.tasks(qt.selector()) : admin.tasks(qt.id())).reschedule(runAt));
             int newState = future ? 2 : 0;
             for (Row r : qt.rows()) {
+                r.waitsFor = future ? r.waitsFor : null;
                 r.state = newState;
                 r.runAt = future ? target : now;
                 hit(newState == 2 ? "reschedule.scheduled" : "reschedule.ready");
@@ -497,6 +510,7 @@ class SqlStateMachineRandomTest {
                 .toList();
             for (Row r : rows) {
                 if (!cancel) {
+                    r.waitsFor = null;
                     r.state = 0;
                     r.runAt = now;
                     hit("bulk.run-now");
@@ -621,6 +635,9 @@ class SqlStateMachineRandomTest {
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
                     existing.once = null;
+                    if (!existing.signals.isEmpty()) {
+                        hit("push.coalesce-keeps-signals");
+                    }
                     hit("push.coalesce-merge");
                     return;
                 }
@@ -708,6 +725,10 @@ class SqlStateMachineRandomTest {
         private @Nullable String decide(Token tok, int kind, @Nullable String detail, @Nullable Long delayMs) throws SQLException {
             TaskStore.Settled settled = commit(List.of(new TaskStore.Decided(
                 held(tok), kind, detail, micros(delayMs))), null).settled().get(tok.id());
+            return resultOf(settled);
+        }
+
+        private @Nullable String resultOf(TaskStore.@Nullable Settled settled) {
             return settled == null ? null : settled.outcome() + " "
                 + (settled.outcome() == 0 && settled.runAt() != null ? Duration.between(baseInstant, settled.runAt()).toMillis() : null);
         }
@@ -795,7 +816,7 @@ class SqlStateMachineRandomTest {
         private void kill(Row row, int failures) {
             queue.remove(row.id);
             openWindow(row);
-            dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, failures, row.fairnessKey, row.once));
+            dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, failures, row.fairnessKey, row.once, row.signals));
         }
 
         private void later() throws SQLException {
@@ -819,6 +840,74 @@ class SqlStateMachineRandomTest {
                 hit("later");
             }
             expect("later result", expected, got);
+        }
+
+        private void waitFor() throws SQLException {
+            Token tok = activeToken();
+            if (tok == null) {
+                return;
+            }
+            String signal = pick(SIGNALS);
+            long timeout = pick(List.of(MINUTE, 5 * MINUTE));
+            Row row = matching(tok);
+            String seen = row != null ? row.seen.get(signal) : null;
+            note("waitFor %s %s timeout=%d seen=%s".formatted(tok, signal, timeout, seen));
+            TaskStore.Settled settled = commit(List.of(new TaskStore.Decided(held(tok), (short) -6, signal, seen, micros(timeout), false)),
+                null).settled().get(tok.id());
+            String expected = null;
+            if (row != null) {
+                String got = row.signals.get(signal);
+                if (row.cancelRequested) {
+                    finish(row, 2);
+                    expected = "2 null";
+                } else if (got != null && !got.equals(seen)) {
+                    putBack(row, now);
+                    expected = "0 " + now;
+                    hit("wait.signalled-before");
+                } else {
+                    if (row.signals.remove(signal) != null) {
+                        hit("wait.again");
+                    }
+                    putBack(row, now + timeout);
+                    row.waitsFor = signal;
+                    expected = "0 " + row.runAt;
+                    hit("wait");
+                }
+            }
+            expect("wait result", expected, resultOf(settled));
+        }
+
+        private void signal() throws SQLException {
+            List<Row> waiting = queue.values().stream().filter(r -> r.waitsFor != null && topics.get(r.topic).replaceable()).toList();
+            Row target = waiting.isEmpty() || rnd.nextInt(3) == 0 ? null : pick(waiting);
+            List<Integer> replaceable = IntStream.range(0, topics.size()).filter(i -> topics.get(i).replaceable()).boxed().toList();
+            int t = target != null ? target.topic : pick(replaceable);
+            String ident = target != null ? target.ident : pick(IDENTS);
+            String signal = target != null && rnd.nextInt(3) != 0 ? Objects.requireNonNull(target.waitsFor) : pick(SIGNALS);
+            String value = step + " text eA==";
+            note("signal %s %s %s".formatted(topics.get(t).name(), ident, signal));
+            int got = op(c -> engine.tasks.signal(c, topicIds[t], ident, signal, value)).tasks();
+            int expected = 0;
+            for (Row r : queue.values()) {
+                if (r.topic != t || !r.ident.equals(ident)) {
+                    continue;
+                }
+                if ("".equals(r.signals.get(signal))) {
+                    hit("signal.too-late");
+                    continue;
+                }
+                expected++;
+                r.signals.put(signal, value);
+                if (signal.equals(r.waitsFor)) {
+                    r.waitsFor = null;
+                    r.state = 0;
+                    r.runAt = now;
+                    hit("signal.wakes");
+                } else {
+                    hit("signal.kept");
+                }
+            }
+            expect("tasks that got the signal", expected, got);
         }
 
         private void saveOnce() throws SQLException {
@@ -975,6 +1064,10 @@ class SqlStateMachineRandomTest {
                     Row row = new Row(newId, d.topic(), d.ident(), false, null, now);
                     row.fairnessKey = d.fairnessKey();
                     row.once = d.once();
+                    row.signals = new TreeMap<>(d.signals());
+                    if (!row.signals.isEmpty()) {
+                        hit("signal.revived");
+                    }
                     row.priority = 1;
                     row.runAt = now;
                     queue.put(newId, row);
@@ -1000,6 +1093,7 @@ class SqlStateMachineRandomTest {
             Row row = queue.get(id);
             int expected = 0;
             if (row != null && row.state == 2) {
+                row.waitsFor = null;
                 row.state = 0;
                 row.runAt = now;
                 expected = 1;
@@ -1046,6 +1140,11 @@ class SqlStateMachineRandomTest {
             int promoted = 0;
             for (Row r : queue.values()) {
                 if (r.state == 2 && r.runAt <= now) {
+                    if (r.waitsFor != null) {
+                        r.signals.put(r.waitsFor, "");
+                        r.waitsFor = null;
+                        hit("wait.timed-out");
+                    }
                     r.state = 0;
                     promoted++;
                     hit("housekeep.promoted");
@@ -1397,6 +1496,7 @@ class SqlStateMachineRandomTest {
             r.state = 1;
             r.node = nodeId;
             r.claims++;
+            r.seen = Map.copyOf(r.signals);
             r.coalescable = false;
         }
 
@@ -1432,7 +1532,8 @@ class SqlStateMachineRandomTest {
                     + "(extract(epoch FROM (run_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (expires_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint, lane_key, "
-                    + "CASE WHEN node_id IS NOT NULL AND lane_slot >= 0 THEN -task_id ELSE lane_slot END, system_meta ->> 'once' "
+                    + "CASE WHEN node_id IS NOT NULL AND lane_slot >= 0 THEN -task_id ELSE lane_slot END, system_meta ->> 'once', "
+                    + "CASE WHEN stage = 2 THEN suspend_reason END, system_meta ->> 'signals' "
                     + "FROM varde.run_queue ORDER BY task_id")) {
                 Timestamp baseTs = Timestamp.from(baseInstant);
                 ps.setTimestamp(1, baseTs);
@@ -1444,24 +1545,27 @@ class SqlStateMachineRandomTest {
                     rs.getBoolean(9) ? "coalescable" : "-", "d" + rs.getString(10),
                     "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
                     "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15), "key " + rs.getString(16),
-                    "slot " + nullableLong(rs, 17), "once " + rs.getString(18)));
+                    "slot " + nullableLong(rs, 17), "once " + rs.getString(18), "waits for " + rs.getString(19),
+                    "signals " + new TreeMap<>(HeadersJson.decode(rs.getString(20)))));
             }
             List<String> modelQueue = queue.values().stream().map(r -> String.join(" ",
                 "#" + r.id, "t" + topicIds[r.topic], r.ident, "s" + r.state, "c" + r.claims, "f" + r.failures,
                 "p" + r.priority, "n" + r.node, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
                 "lr" + r.leaseRequeues, r.cancelRequested ? "cancel" : "-", "run" + r.runAt, "exp" + r.expiresAt,
-                "ff" + r.firstFailedAt, "key " + laneKeyOf(r), "slot " + laneSlotOf(r), "once " + r.once))
+                "ff" + r.firstFailedAt, "key " + laneKeyOf(r), "slot " + laneSlotOf(r), "once " + r.once,
+                "waits for " + r.waitsFor, "signals " + r.signals))
                 .toList();
             expect("run_queue", modelQueue, dbQueue);
 
             List<String> dbDead;
             try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT task_id, topic_id, identifier, claims, failures, system_meta ->> 'once' FROM varde.task_outcome WHERE outcome = 6 ORDER BY task_id")) {
+                "SELECT task_id, topic_id, identifier, claims, failures, system_meta ->> 'once', system_meta ->> 'signals' FROM varde.task_outcome WHERE outcome = 6 ORDER BY task_id")) {
                 dbDead = rows(ps, rs -> String.join(" ", "#" + rs.getLong(1), "t" + rs.getInt(2), rs.getString(3),
-                    "c" + rs.getInt(4), "f" + rs.getInt(5), "once " + rs.getString(6)));
+                    "c" + rs.getInt(4), "f" + rs.getInt(5), "once " + rs.getString(6),
+                    "signals " + new TreeMap<>(HeadersJson.decode(rs.getString(7)))));
             }
             List<String> modelDead = dead.values().stream().map(d -> String.join(" ", "#" + d.id(), "t" + topicIds[d.topic()],
-                d.ident(), "c" + d.claims(), "f" + d.failures(), "once " + d.once())).toList();
+                d.ident(), "c" + d.claims(), "f" + d.failures(), "once " + d.once(), "signals " + d.signals())).toList();
             expect("dead letters", modelDead, dbDead);
 
             List<String> dbOutcomes;

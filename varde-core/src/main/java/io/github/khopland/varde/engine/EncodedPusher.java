@@ -38,7 +38,7 @@ public final class EncodedPusher {
         @Nullable String headersJson, Instant scheduledFor
     ) throws SQLException {
         tasks.push(conn, topics.idOf(conn, topic, null), List.of(new EncodedPush(identifier, contentType, payload, headersJson,
-            HeadersJson.encode(Map.of(SCHEDULED_FOR, scheduledFor.toString())), Insertion.COALESCE, (short) 0, null, null, null, null, null, null, null, false, null, null, false)), true,
+            HeadersJson.encode(Map.of(SCHEDULED_FOR, scheduledFor.toString())), Insertion.COALESCE, (short) 0, null, null, null, null, null, null, null, null, false, null, null, false)), true,
             new ArrayList<>());
     }
 }

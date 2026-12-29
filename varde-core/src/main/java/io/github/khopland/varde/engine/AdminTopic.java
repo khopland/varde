@@ -261,7 +261,7 @@ final class AdminTopic implements TopicAdmin {
                 "A suspended task cannot be pushed with COALESCE (identifier '" + task.identifier() + "')");
         }
         return new EncodedPush(task.identifier(), task.contentType(), task.payload(), HeadersJson.encodeNullable(task.headers()),
-            meta, task.insertion(), (short) 0, null, null, task.runAt(), null, null, null, null, task.suspended(),
+            meta, task.insertion(), (short) 0, null, null, task.runAt(), null, null, null, null, null, task.suspended(),
             task.suspended() ? EngineAdmin.text(task.suspendReason()) : null, null, false);
     }
 

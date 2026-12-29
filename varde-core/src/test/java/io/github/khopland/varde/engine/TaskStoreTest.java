@@ -385,7 +385,7 @@ class TaskStoreTest {
         long node = node();
         conn.setAutoCommit(false);
         EncodedPush member = new EncodedPush("k", "text", null, null, null, Insertion.APPEND, (short) 0, null, null,
-            null, null, null, null, null, false, null, batch, true);
+            null, null, null, null, null, null, false, null, batch, true);
         long task = push(topic, member).getFirst().taskId();
         assertThat(claim(topic, 0, node, 1)).hasSize(1);
         CompletableFuture<Boolean> cancelling = CompletableFuture.supplyAsync(() -> engine.batches().cancel(batch));
@@ -402,9 +402,12 @@ class TaskStoreTest {
     void pushesThatAStatementCanWriteTogether() {
         EncodedPush plain = append("a");
         EncodedPush once = deduplicated("a", "once", null);
+        EncodedPush deb = debounced("a", "v", 1_000_000L, 5_000_000L);
         assertThat(TaskStore.isSingleStatement(List.of(plain, append("a")))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", null)))).isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(deb, debounced("b", "v", 1_000_000L, 5_000_000L)))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
+        assertThat(TaskStore.isSingleStatement(List.of(coalesce("a"), deb))).as("coalesce then debounce on same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", 1L)))).as("the same dedup key").isFalse();
     }
 
@@ -512,7 +515,7 @@ class TaskStoreTest {
     }
 
     private static EncodedPush prioritized(String key) {
-        return new EncodedPush(key, "text", null, null, null, Insertion.APPEND, (short) 1, null, null, null, null, null, null, null,
+        return new EncodedPush(key, "text", null, null, null, Insertion.APPEND, (short) 1, null, null, null, null, null, null, null, null,
             false, null, null, false);
     }
 
@@ -520,14 +523,19 @@ class TaskStoreTest {
         return encoded(key, "v", Insertion.COALESCE, null);
     }
 
+    private static EncodedPush debounced(String key, String payload, long quietMicros, long maxWaitMicros) {
+        return new EncodedPush(key, "text", payload.getBytes(StandardCharsets.UTF_8), null, null, Insertion.COALESCE, (short) 0,
+            null, null, null, quietMicros, maxWaitMicros, null, null, null, false, null, null, false);
+    }
+
     private static EncodedPush deduplicated(String key, String dedupKey, @Nullable Long batch) {
         return new EncodedPush(key, "text", null, null, null, Insertion.APPEND, (short) 0, dedupKey, null,
-            null, null, null, null, null, false, null, batch, false);
+            null, null, null, null, null, null, false, null, batch, false);
     }
 
     private static EncodedPush encoded(String key, String payload, Insertion insertion, @Nullable Long delayMicros) {
         return new EncodedPush(key, "text", payload.getBytes(StandardCharsets.UTF_8), null, null, insertion, (short) 0, null, null,
-            null, delayMicros, null, null, null, false, null, null, false);
+            null, delayMicros, null, null, null, null, false, null, null, false);
     }
 
     private List<ClaimedRow> claim(int topic, int ordering, long node, int limit) throws SQLException {

@@ -61,6 +61,7 @@ final class TaskStore {
             system_meta = CASE WHEN q.system_meta ->> 'signals' IS NULL THEN EXCLUDED.system_meta
                 ELSE COALESCE(EXCLUDED.system_meta, '{}') || jsonb_build_object('signals', q.system_meta ->> 'signals') END,
             parent_id = COALESCE(EXCLUDED.parent_id, q.parent_id), root_id = COALESCE(EXCLUDED.root_id, q.root_id)""");
+    static final Sql PUSH_DEBOUNCE = Sql.load("task/push_debounce");
     static final Sql PUSH_REPLACE = push("false", "AND t.replaceable");
     static final Sql PUSH_DEDUP = Sql.load("task/push", "before", "WITH pushed AS (", "coalescable", "false",
         "conflict", "ORDER BY v.dedup_key ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING RETURNING q.task_id",
@@ -135,9 +136,9 @@ final class TaskStore {
     }
 
     /** Pushes that one statement can write. */
-    private record Kind(Insertion insertion, boolean dedup, @Nullable Long batchId, boolean batchMember) {
+    private record Kind(Insertion insertion, boolean debounce, boolean dedup, @Nullable Long batchId, boolean batchMember) {
         static Kind of(EncodedPush push) {
-            return new Kind(push.insertion(), push.dedupKey() != null, push.batchId(), push.batchMember());
+            return new Kind(push.insertion(), push.isDebounce(), push.dedupKey() != null, push.batchId(), push.batchMember());
         }
 
         boolean replaces() {
@@ -150,7 +151,7 @@ final class TaskStore {
         }
 
         EncodedPush merge(EncodedPush first, EncodedPush next) {
-            return dedup ? first : insertion == Insertion.COALESCE ? first.coalesce(next) : next;
+            return dedup ? first : debounce ? first.debounce(next) : insertion == Insertion.COALESCE ? first.coalesce(next) : next;
         }
 
         PushResult.Status status(boolean inserted, boolean first) {
@@ -190,7 +191,20 @@ final class TaskStore {
         return out;
     }
 
-    private record Pushed(long taskId, String key, boolean inserted) {}
+    /** Wake-up hints returned by debounced pushes whose resulting stage and run_at come from conflict resolution. */
+    static final class PushWake {
+        boolean ready;
+        @Nullable Instant dueAt;
+
+        void record(boolean rowReady, @Nullable Instant rowRunAt) {
+            ready |= rowReady;
+            if (rowRunAt != null && (dueAt == null || rowRunAt.isBefore(dueAt))) {
+                dueAt = rowRunAt;
+            }
+        }
+    }
+
+    private record Pushed(long taskId, String key, boolean inserted, boolean ready, @Nullable Instant runAt) {}
 
     /**
      * Pushes tasks to one topic. Adds the batches that became ready, because a push replaced their last pending member,
@@ -199,11 +213,18 @@ final class TaskStore {
     List<PushResult> push(
         Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit, Collection<Long> readyBatches
     ) throws SQLException {
+        return push(conn, topicId, items, synchronousCommit, readyBatches, null);
+    }
+
+    List<PushResult> push(
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit, Collection<Long> readyBatches,
+        @Nullable PushWake wake
+    ) throws SQLException {
         PushResult[] results = new PushResult[items.size()];
         boolean wrote = false;
         for (Map.Entry<Kind, List<Integer>> group : groups(items)) {
             try {
-                pushGroup(conn, topicId, group.getKey(), items, group.getValue(), synchronousCommit, readyBatches, results);
+                pushGroup(conn, topicId, group.getKey(), items, group.getValue(), synchronousCommit, readyBatches, wake, results);
             } catch (MissingTopicException e) {
                 throw wrote ? new SQLException("Topic " + topicId + " was deleted while pushing to it", e) : e;
             }
@@ -214,7 +235,7 @@ final class TaskStore {
 
     private void pushGroup(
         Connection conn, int topicId, Kind kind, List<EncodedPush> items, List<Integer> indexes,
-        boolean synchronousCommit, Collection<Long> readyBatches, PushResult[] results
+        boolean synchronousCommit, Collection<Long> readyBatches, @Nullable PushWake wake, PushResult[] results
     ) throws SQLException {
         Map<Object, EncodedPush> merged = new LinkedHashMap<>();
         for (int i : indexes) {
@@ -237,9 +258,13 @@ final class TaskStore {
             calls.add(db.sql(kind.insertion == Insertion.REPLACE ? SUPERSEDE : SUPERSEDE_WAITING).set("topic", topicId)
                 .column("identifiers", rows, EncodedPush::identifier).set("limit", null));
         }
-        Sql sql = kind.dedup ? PUSH_DEDUP : kind.replaces() ? PUSH_REPLACE
-            : kind.insertion == Insertion.COALESCE ? PUSH_COALESCE : PUSH;
-        calls.add(insert(sql, topicId, kind, rows));
+        if (kind.debounce) {
+            calls.add(insertDebounce(topicId, rows));
+        } else {
+            Sql sql = kind.dedup ? PUSH_DEDUP : kind.replaces() ? PUSH_REPLACE
+                : kind.insertion == Insertion.COALESCE ? PUSH_COALESCE : PUSH;
+            calls.add(insert(sql, topicId, kind, rows));
+        }
         if (kind.dedup) {
             calls.add(db.sql(DEDUP_RESOLVE).set("topic", topicId).column("dedup_keys", rows, EncodedPush::dedupKey)
                 .column("window_keys", rows, e -> e.dedupWindowMicros() != null ? e.dedupKey() : null));
@@ -255,11 +280,21 @@ final class TaskStore {
             if (kind.dedup) {
                 rs.skip();
             }
-            String key = kind.dedup ? "dedup_key" : "identifier";
-            pushed = rs.list(r -> new Pushed(r.getLong("task_id"), r.getString(key), r.getBoolean("inserted")));
+            if (kind.debounce) {
+                pushed = rs.list(r -> new Pushed(r.getLong("task_id"), r.getString("identifier"),
+                    r.getBoolean("inserted"), r.getBoolean("ready"), Db.time(r, "run_at")));
+            } else {
+                String key = kind.dedup ? "dedup_key" : "identifier";
+                pushed = rs.list(r -> new Pushed(r.getLong("task_id"), r.getString(key), r.getBoolean("inserted"), false, null));
+            }
         }
         if (pushed.isEmpty() || (kind.dedup && pushed.stream().allMatch(p -> p.taskId == 0L))) {
             throw refused(conn, topicId, kind);
+        }
+        if (kind.debounce && wake != null) {
+            for (Pushed p : pushed) {
+                wake.record(p.ready, p.runAt);
+            }
         }
         if (kind.insertion == Insertion.APPEND && !kind.dedup) {
             for (int i = 0; i < pushed.size(); i++) {
@@ -274,6 +309,18 @@ final class TaskStore {
             Pushed p = Objects.requireNonNull(byKey.get(key));
             results[i] = new PushResult(p.taskId, kind.status(p.inserted, merged.remove(key) != null));
         }
+    }
+
+    private Db.Call insertDebounce(int topicId, List<EncodedPush> rows) {
+        return db.sql(PUSH_DEBOUNCE).set("topic", topicId)
+            .column("identifiers", rows, EncodedPush::identifier).column("content_types", rows, EncodedPush::contentType)
+            .column("payloads", rows, EncodedPush::payload).column("headers", rows, EncodedPush::headersJson)
+            .column("system_metas", rows, EncodedPush::systemMetaJson)
+            .column("priorities", rows, e -> e.priority() != 0 ? e.priority() : null)
+            .column("delays", rows, EncodedPush::delayMicros)
+            .column("max_waits", rows, EncodedPush::debounceMaxWaitMicros)
+            .column("ttls", rows, EncodedPush::ttlMicros).column("parent_ids", rows, EncodedPush::parentId)
+            .column("root_ids", rows, EncodedPush::rootId);
     }
 
     private Db.Call insert(Sql sql, int topicId, Kind kind, List<EncodedPush> rows) {

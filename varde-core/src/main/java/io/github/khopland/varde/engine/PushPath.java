@@ -50,7 +50,7 @@ final class PushPath {
     }
 
     /** What {@link #write} did. {@code woken} are topics that got an onComplete task. */
-    record Pushed(Prepared prepared, int topicId, List<PushResult> results, Set<Integer> woken) {}
+    record Pushed(Prepared prepared, int topicId, List<PushResult> results, Set<Integer> woken, TaskStore.PushWake wake) {}
 
     <T> List<PushResult> push(CallerTx caller, List<TaskDraft<T>> drafts) {
         if (Objects.requireNonNull(drafts, "drafts").isEmpty()) {
@@ -190,11 +190,11 @@ final class PushPath {
             EngineSupport.validateNoNul(fairnessKey, "fairnessKey");
             meta = HeadersJson.with(metaJson, ClaimedRow.FAIRNESS_KEY, fairnessKey);
         }
-        Duration delay = draft.delay();
+        Duration delay = draft.debounceQuietPeriod() != null ? draft.debounceQuietPeriod() : draft.delay();
         return new EncodedPush(draft.identifier(), codec.contentType(), payload, HeadersJson.encodeNullable(draft.headers()),
             meta, draft.insertion(), draft.priority(), draft.dedupKey(), micros(draft.dedupWindow()), draft.runAt(),
-            delay == null || delay.isZero() ? null : micros(delay), micros(draft.ttl()), origin.parentId(), origin.rootId(),
-            draft.suspended(),
+            delay == null || delay.isZero() ? null : micros(delay), micros(draft.debounceMaxWait()), micros(draft.ttl()),
+            origin.parentId(), origin.rootId(), draft.suspended(),
             draft.suspended() && draft.suspendReason() != null ? EngineSupport.formatText(draft.suspendReason()) : null,
             draft.batchId(), draft.batchId() != null && draft.batchId().equals(parentBatch));
     }
@@ -225,17 +225,18 @@ final class PushPath {
         Integer cached = engine.topicIds.get(topic);
         int topicId = cached != null ? cached : engine.topicStore.idOf(conn, topic, engine.registeredTopicOptions(topic));
         List<Long> readyBatches = new ArrayList<>();
+        TaskStore.PushWake wake = new TaskStore.PushWake();
         List<PushResult> results;
         try {
-            results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches);
+            results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches, wake);
         } catch (TaskStore.MissingTopicException e) {
             VardeEngine.log.debug("Topic {} no longer has id {}; looking it up again", topic, topicId);
             engine.topicIds.remove(topic, topicId);
             topicId = engine.topicStore.idOf(conn, topic, engine.registeredTopicOptions(topic));
-            results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches);
+            results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches, wake);
         }
         Set<Integer> woken = readyBatches.isEmpty() ? Set.of() : engine.batchStore.complete(conn, readyBatches).topics();
-        return new Pushed(prepared, topicId, results, woken);
+        return new Pushed(prepared, topicId, results, woken, wake);
     }
 
     private void emit(Prepared prepared, List<PushResult> results) {
@@ -250,13 +251,14 @@ final class PushPath {
     }
 
     private List<PushResult> writeChunks(
-        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit, List<Long> readyBatches
+        Connection conn, int topicId, List<EncodedPush> items, boolean synchronousCommit, List<Long> readyBatches,
+        TaskStore.PushWake wake
     ) throws SQLException {
         List<PushResult> results = new ArrayList<>(items.size());
         for (int from = 0; from < items.size(); from += CHUNK) {
             try {
                 results.addAll(engine.tasks.push(conn, topicId, items.subList(from, Math.min(from + CHUNK, items.size())),
-                    synchronousCommit, readyBatches));
+                    synchronousCommit, readyBatches, wake));
             } catch (TaskStore.MissingTopicException e) {
                 throw from == 0 ? e : new SQLException("Topic " + topicId + " was deleted while pushing to it", e);
             }
@@ -272,11 +274,11 @@ final class PushPath {
         if (!prepared.drafts.isEmpty()) { // an admin's raw tasks have none
             engine.testHooks.pushed(prepared.topic, prepared.drafts, pushed.results);
         }
-        boolean ready = false;
-        Instant runAt = null;
+        boolean ready = pushed.wake.ready;
+        Instant runAt = pushed.wake.dueAt;
         Long delay = null;
         for (EncodedPush item : prepared.items) {
-            if (item.suspended()) {
+            if (item.suspended() || item.isDebounce()) {
                 continue;
             }
             if (item.runAt() == null && item.delayMicros() == null) {

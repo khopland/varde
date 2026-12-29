@@ -142,6 +142,10 @@ class HotStatementPlanTest {
             fill(st, fair, 30_000, "'k' || i", "CASE WHEN i % 10 = 0 THEN 'k' || i % 3000 ELSE 'hot' END", 0);
             fill(st, capped, 30_000, "'k' || i", "CASE WHEN i % 10 = 0 THEN 'k' || i % 3000 ELSE 'hot' END", 0);
             fill(st, fifo, 10_000, "'later' || i", "NULL", 2);
+            // Existing coalescable scheduled rows so debounced conflict updates are checked on a large queue too
+            st.execute("INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, stage, coalescable, replaceable, payload)"
+                + " SELECT nextval('varde.task_id_seq'), " + fifo + ", now() - interval '10 seconds', now() + interval '1 hour', 'deb' || i, 2, true, true, '\\x00'"
+                + " FROM generate_series(0, " + (BATCH - 1) + ") i");
             fill(st, kept, 1_000, "'k' || i", "NULL", 0);
             st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
                 + " SELECT -i, now(), now(), " + kept + ", 1, 0, CASE WHEN i % 10 = 0 THEN 6 ELSE 1 END, 'k' || i FROM generate_series(1, 20000) i");
@@ -174,6 +178,8 @@ class HotStatementPlanTest {
             Map<String, Hot> hot = new LinkedHashMap<>();
             hot.put("push", new Hot(Settings.DEFAULT, 130, c -> push(engine, c, fifo, Insertion.APPEND, null)));
             hot.put("push coalescing", new Hot(Settings.DEFAULT, 170, c -> push(engine, c, fifo, Insertion.COALESCE, null)));
+            hot.put("push debouncing", new Hot(Settings.DEFAULT, 180, c -> pushDebounce(engine, c, fifo, "deb-new-")));
+            hot.put("push debouncing conflict", new Hot(Settings.DEFAULT, 180, c -> pushDebounce(engine, c, fifo, "deb")));
             hot.put("push replacing", new Hot(Settings.DEFAULT, 480, c -> push(engine, c, fifo, Insertion.REPLACE, null)));
             hot.put("cancel what waits", new Hot(Settings.DEFAULT, 60, c -> assertThat(engine.tasks.cancelPending(c, stored, "k50000").tasks()).isOne()));
             hot.put("push with a dedup key", new Hot(Settings.DEFAULT, 210, c -> push(engine, c, fifo, Insertion.APPEND, "d")));
@@ -239,7 +245,14 @@ class HotStatementPlanTest {
     private static void push(VardeEngine engine, Connection conn, int topic, Insertion insertion, String dedupKey) throws SQLException {
         List<EncodedPush> pushes = IntStream.range(0, BATCH).mapToObj(i -> new EncodedPush("k" + (50_000 + i), "text",
             "v".getBytes(StandardCharsets.UTF_8), null, null, insertion, (short) 0, dedupKey != null ? dedupKey + i : null,
-            "w".equals(dedupKey) ? 60_000_000L : null, null, null, null, null, null, false, null, null, false)).toList();
+            "w".equals(dedupKey) ? 60_000_000L : null, null, null, null, null, null, null, false, null, null, false)).toList();
+        assertThat(engine.tasks.push(conn, topic, pushes, true, new ArrayList<>())).hasSize(BATCH);
+    }
+
+    private static void pushDebounce(VardeEngine engine, Connection conn, int topic, String prefix) throws SQLException {
+        List<EncodedPush> pushes = IntStream.range(0, BATCH).mapToObj(i -> new EncodedPush(prefix + i, "text",
+            "v".getBytes(StandardCharsets.UTF_8), null, null, Insertion.COALESCE, (short) 0, null, null,
+            null, 5_000_000L, 30_000_000L, null, null, null, false, null, null, false)).toList();
         assertThat(engine.tasks.push(conn, topic, pushes, true, new ArrayList<>())).hasSize(BATCH);
     }
 

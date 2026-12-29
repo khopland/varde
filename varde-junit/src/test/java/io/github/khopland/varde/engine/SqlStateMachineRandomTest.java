@@ -142,7 +142,8 @@ class SqlStateMachineRandomTest {
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
-        "push.append", "push.coalesce-merge", "push.dedup-hit", "push.dedup-window-hit", "push.delayed",
+        "push.append", "push.coalesce-merge", "push.debounce-merge", "push.debounce-capped", "push.debounce-ready",
+        "push.dedup-hit", "push.dedup-window-hit", "push.delayed",
         "push.replace", "push.replace-dead", "push.replace-waiting",
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
@@ -555,14 +556,18 @@ class SqlStateMachineRandomTest {
             int t = rnd.nextInt(topics.size());
             TopicConf conf = topics.get(t);
             String ident = pick(IDENTS);
-            int kind = rnd.nextInt(12);
+            int kind = rnd.nextInt(14);
             Insertion insertion;
             String dedup = null;
+            boolean debounce = false;
             if (kind == 9) {
                 insertion = Insertion.APPEND;
                 dedup = pick(DEDUPS);
-            } else if (kind >= 6 && kind <= 8) {
+            } else if (kind == 6 || kind == 7) {
                 insertion = Insertion.COALESCE;
+            } else if (kind == 8 || kind >= 12) {
+                insertion = Insertion.COALESCE;
+                debounce = true;
             } else if (kind == 10 && conf.replaceable()) {
                 insertion = Insertion.REPLACE;
             } else if (kind == 11 && conf.replaceable()) {
@@ -578,35 +583,44 @@ class SqlStateMachineRandomTest {
                     ident = target.ident();
                 }
             }
-            push(t, ident, insertion, dedup);
+            push(t, ident, insertion, dedup, debounce);
         }
 
-        private void push(int t, String ident, Insertion pushInsertion, @Nullable String pushDedup) throws SQLException {
+        private void push(int t, String ident, Insertion pushInsertion, @Nullable String pushDedup, boolean debounce) throws SQLException {
             TopicConf conf = topics.get(t);
             Long window = pushDedup != null && rnd.nextBoolean() ? pick(List.of(5 * MINUTE, 60 * MINUTE)) : null;
             boolean coalesce = pushInsertion == Insertion.COALESCE;
             int priority = rnd.nextInt(4) == 0 ? 1 : 0;
             String fairnessKey = rnd.nextInt(4) == 0 ? SHARED_KEY : null;
             String systemMeta = fairnessKey != null ? "{\"fairness_key\": \"" + fairnessKey + "\"}" : "{}";
-            long delay = switch (rnd.nextInt(5)) {
-                case 3 -> MINUTE;
-                case 4 -> 3 * MINUTE;
-                default -> 0L;
-            };
+            long delay;
+            @Nullable Long maxWait = null;
+            if (debounce) {
+                delay = rnd.nextBoolean() ? MINUTE : 2 * MINUTE;
+                maxWait = delay + rnd.nextInt(3) * MINUTE;
+            } else {
+                delay = switch (rnd.nextInt(5)) {
+                    case 3 -> MINUTE;
+                    case 4 -> 3 * MINUTE;
+                    default -> 0L;
+                };
+            }
             Long ttl = switch (rnd.nextInt(8)) {
                 case 0 -> 3 * MINUTE;
                 case 1 -> 10 * MINUTE;
                 default -> null;
             };
-            String mode = pushDedup != null ? "dedup:" + pushDedup + "/" + window : pushInsertion.name().toLowerCase(java.util.Locale.ROOT);
+            String mode = pushDedup != null ? "dedup:" + pushDedup + "/" + window
+                : debounce ? "debounce:" + delay + "/" + maxWait
+                : pushInsertion.name().toLowerCase(java.util.Locale.ROOT);
             note("push %s %s %s prio=%d delay=%d ttl=%s key=%s".formatted(
                 conf.name(), ident, mode, priority, delay, ttl, fairnessKey));
 
             // Producers send delays; a task's own time comes along as an instant
-            boolean asInstant = delay > 0 && rnd.nextBoolean();
+            boolean asInstant = !debounce && delay > 0 && rnd.nextBoolean();
             EncodedPush encoded = new EncodedPush(ident, "bin", new byte[] { 0 }, null, systemMeta, pushInsertion,
                 (short) priority, pushDedup, micros(window), asInstant ? baseInstant.plusMillis(now + delay) : null,
-                delay > 0 && !asInstant ? micros(delay) : null, micros(ttl), null, null, false, null, null, false);
+                delay > 0 && !asInstant ? micros(delay) : null, micros(maxWait), micros(ttl), null, null, false, null, null, false);
             PushResult result = op(c -> engine.tasks.push(c, topicIds[t], List.of(encoded), true, new ArrayList<>())).getFirst();
             long id = result.taskId();
 
@@ -626,6 +640,32 @@ class SqlStateMachineRandomTest {
                 if (open != null) {
                     expect("dedup returns the task that opened the window", open.taskId() + " DEDUPLICATED", id + " " + result.status());
                     hit("push.dedup-window-hit");
+                    return;
+                }
+            } else if (debounce) {
+                Row existing = queue.values().stream()
+                    .filter(r -> r.topic == t && r.ident.equals(ident) && r.coalescable && r.state != 3)
+                    .findFirst().orElse(null);
+                if (existing != null) {
+                    expect("debounce returns the queued task", existing.id + " COALESCED", id + " " + result.status());
+                    existing.priority = Math.max(existing.priority, priority);
+                    long uncapped = Math.max(existing.runAt, runAt);
+                    long cap = existing.createdAt + Objects.requireNonNull(maxWait);
+                    existing.runAt = Math.min(cap, uncapped);
+                    existing.state = existing.runAt > now ? 2 : 0;
+                    existing.expiresAt = expiresAt;
+                    existing.fairnessKey = fairnessKey;
+                    existing.once = null;
+                    if (!existing.signals.isEmpty()) {
+                        hit("push.coalesce-keeps-signals");
+                    }
+                    if (cap < uncapped) {
+                        hit("push.debounce-capped");
+                    }
+                    if (existing.state == 0) {
+                        hit("push.debounce-ready");
+                    }
+                    hit("push.debounce-merge");
                     return;
                 }
             } else if (coalesce) {

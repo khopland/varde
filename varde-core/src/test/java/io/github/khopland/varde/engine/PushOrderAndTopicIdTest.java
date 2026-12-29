@@ -9,6 +9,8 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +67,7 @@ class PushOrderAndTopicIdTest {
         SIMPLE_BATCH(3, i -> builder("k" + i).header("h", "v")),
         DEDUP(2, i -> builder("k" + i).dedupKey("d" + i)),
         COALESCE(2, i -> builder("k" + i).coalesce()),
+        DEBOUNCE(2, i -> builder("k" + i).debounce(Duration.ofSeconds(5), Duration.ofSeconds(30))),
         REPLACE(2, i -> builder("k" + i).replace()),
         MIXED(4, i -> i % 2 == 0 ? builder("k" + i) : builder("k" + i).replace()),
         SUSPENDED(1, i -> builder("k" + i).suspended("hold")),
@@ -84,6 +87,9 @@ class PushOrderAndTopicIdTest {
                 TaskDraft<String> d = draft.apply(i).build();
                 TaskDraft.Builder<String> b = TaskDraft.builderInternal(topic, STRING, d.identifier())
                     .payload("v" + i).insertion(d.insertion()).dedupKey(d.dedupKey()).headers(d.headers());
+                if (d.debounceQuietPeriod() != null && d.debounceMaxWait() != null) {
+                    b.debounce(d.debounceQuietPeriod(), d.debounceMaxWait());
+                }
                 out.add((d.suspended() ? b.suspended("hold") : b).build());
             }
             return out;
@@ -333,6 +339,39 @@ class PushOrderAndTopicIdTest {
         assertThatIllegalArgumentException()
             .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce().suspended().build())
             .withMessageContaining("suspended");
+
+        Duration quiet = Duration.ofSeconds(5);
+        Duration maxWait = Duration.ofSeconds(30);
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(Duration.ZERO, maxWait))
+            .withMessageContaining("quietPeriod");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(Duration.ofSeconds(-1), maxWait))
+            .withMessageContaining("quietPeriod");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(maxWait, quiet))
+            .withMessageContaining("maxWait");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).dedupKey("d").build())
+            .withMessageContaining("dedupKey");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).suspended().build())
+            .withMessageContaining("suspended");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).batch(1L).build())
+            .withMessageContaining("batch");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).delay(Duration.ofSeconds(1)).build())
+            .withMessageContaining("delay");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).runAt(Instant.now()).build())
+            .withMessageContaining("runAt");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).replace().build())
+            .withMessageContaining("REPLACE");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).insertion(Insertion.APPEND).build())
+            .withMessageContaining("APPEND");
 
         assertThat(TaskDraft.builderInternal("t", STRING, "k").dedupKey("d").suspended().build().suspended()).isTrue();
         assertThat(TaskDraft.builderInternal("t", STRING, "k").replace().suspended().build().suspended()).isTrue();

@@ -130,6 +130,18 @@ final class JdbcObserver {
                     aborted = false;
                 }
                 case "rollback" -> aborted = false;
+                case "close" -> {
+                    // An interrupted virtual thread that gives a connection back to HikariCP may spin there until a thread that
+                    // has got another one goes on. With one CPU that never happens, and lost leases interrupt all that runs
+                    boolean interrupted = Thread.interrupted();
+                    try {
+                        return invoke(method, target, args);
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
                 default -> { }
             }
             Object result = invoke(method, target, args);

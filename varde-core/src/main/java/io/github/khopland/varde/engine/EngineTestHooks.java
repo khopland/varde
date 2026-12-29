@@ -334,11 +334,21 @@ public final class EngineTestHooks {
         probe.set(follower);
     }
 
-    /** Ends the lease of this node, as after a long pause. It goes on as a new node, and what it runs is interrupted. */
+    /**
+     * Ends the lease of this node, as after a long pause. It goes on as a new node, and what it runs is interrupted.
+     *
+     * <p>No tick may run before the node knows of it. The tick would put back what the old node holds, and the node could still
+     * start tasks of a claim that commits after that. Those would wait for the next sweep, which takes up to half a minute.
+     */
     public void loseLease() {
-        engine.tx.heartbeat(conn -> engine.db.sql(SHIFT_LEASE).set("node", engine.lease.id)
-            .set("by_ms", -engine.config.nodeLease().plusSeconds(1).toMillis()).update(conn));
-        engine.lease.heartbeat();
+        engine.housekeeper.ticking.lock();
+        try {
+            engine.tx.heartbeat(conn -> engine.db.sql(SHIFT_LEASE).set("node", engine.lease.id)
+                .set("by_ms", -engine.config.nodeLease().plusSeconds(1).toMillis()).update(conn));
+            engine.lease.heartbeat();
+        } finally {
+            engine.housekeeper.ticking.unlock();
+        }
         engine.housekeeper.dueIn(Duration.ZERO);
     }
 

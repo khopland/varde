@@ -14,8 +14,9 @@ schema; the release's section says what changed and what to do about it.
   transactions have savepoints.
 - `varde-core`: when a commit hook throws in `task.saveCursor(...)` inside a transaction of the handler, and the handler catches that
   and commits, nothing of the call stays. The cursor was saved without what the hook should have written.
-- `varde-junit`: on a machine with one CPU, `tester.withChaos(...)` could hang when a lost lease interrupted handlers that were
-  giving their connections back to HikariCP.
+- `varde-junit`: `tester.withChaos(...)` could time out after a lost lease. A task that the node was just claiming could stay with the
+  old node for up to half a minute. And on a machine with one CPU, everything could hang when the lost lease interrupted handlers
+  that were giving their connections back to HikariCP.
 - `varde-core`: added `Varde.draft(TopicRef, ...)` (`TopicScope`-aware, like `Varde.push(TopicRef, ...)`) and `TopicRef`
   shortcuts (`push`, `replace`, `coalesce`, `draft`) on `Varde.Pusher` (`varde.on(connection)`).
 - `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints

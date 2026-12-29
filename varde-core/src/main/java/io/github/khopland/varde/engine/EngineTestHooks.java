@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceLoader;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -180,16 +181,21 @@ public final class EngineTestHooks {
     /** Removes every task and batch, and resumes paused topics. */
     public void purgeTaskStateForTests() {
         deleteAllRowsForTests(List.of("run_queue", "task_outcome", "task_batch", "admin_action"));
+        List<String> extensionTables = ServiceLoader.load(SchemaScripts.class, SchemaScripts.class.getClassLoader())
+            .stream()
+            .flatMap(provider -> provider.get().purgeableTables().stream())
+            .distinct()
+            .toList();
         engine.tx.tx(conn -> {
             try (var st = conn.createStatement()) {
-                try (var rs = st.executeQuery("SELECT to_regclass('varde.rate_limit_bucket') IS NOT NULL")) {
-                    if (rs.next() && rs.getBoolean(1)) {
-                        st.execute("DELETE FROM varde.rate_limit_bucket");
+                for (String table : extensionTables) {
+                    if (!table.matches("[a-z_][a-z0-9_]*")) {
+                        throw new IllegalArgumentException("Not a plain table name: " + table);
                     }
-                }
-                try (var rs = st.executeQuery("SELECT to_regclass('varde.rate_limit_override') IS NOT NULL")) {
-                    if (rs.next() && rs.getBoolean(1)) {
-                        st.execute("DELETE FROM varde.rate_limit_override");
+                    try (var rs = st.executeQuery("SELECT to_regclass('varde." + table + "') IS NOT NULL")) {
+                        if (rs.next() && rs.getBoolean(1)) {
+                            st.execute("DELETE FROM varde." + table);
+                        }
                     }
                 }
                 return st.executeUpdate("""

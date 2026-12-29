@@ -7,10 +7,7 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.VardeException;
-import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;
 import java.time.Duration;
@@ -18,7 +15,6 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +23,6 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -46,12 +41,10 @@ final class TopicWorker<T> {
     private static final long GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     /** How long after its push a task that this node cannot read may still be from a deploy that rolls out. */
-    static final Duration UNREADABLE_WAIT = Duration.ofHours(1);
+    static final Duration UNREADABLE_WAIT = TaskRunner.UNREADABLE_WAIT;
 
     /** A slot that may not take more looks again after this long, unless something wakes it, as a new limit does. */
     private static final Duration UNTIL_CHANGED = Duration.ofHours(1);
-
-    private static final String FORCED_STOP = "This node stopped before the handler was done";
 
     private final VardeEngine engine;
     /** Changes if a failover loses the topic, and it gets another one. */
@@ -70,13 +63,10 @@ final class TopicWorker<T> {
     final AtomicLong completions = new AtomicLong();
     private volatile boolean stopping;
 
-    private final @Nullable TaskHandler<T> handler;
-    private final @Nullable BatchHandler<T> batchHandler;
-    private final PayloadCodec<T> codec;
     private final ClaimGateCoordinator gates;
     private final List<ClaimContextRegistration<?>> contexts;
+    private final TaskRunner<T> runner;
     private final Committer<T> committer;
-    private final ThreadFactory taskThreads;
     private final List<Slot> slots = new ArrayList<>();
 
     private final ReentrantLock lock = new ReentrantLock();
@@ -101,13 +91,10 @@ final class TopicWorker<T> {
         this.ordering = options.ordering().code();
         this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;
         this.synchronousCommit = engine.synchronousCommit(topic);
-        this.handler = handler;
-        this.batchHandler = batchHandler;
-        this.codec = codec;
         this.gates = new ClaimGateCoordinator(gates, topic);
         this.contexts = contexts;
+        this.runner = new TaskRunner<>(engine, topic, options, handler, batchHandler, codec, contexts);
         this.committer = new Committer<>(engine, this);
-        this.taskThreads = Thread.ofVirtual().name("varde-" + topic + "-task-", 0).factory();
         this.concurrency = options.concurrency();
     }
 
@@ -133,7 +120,7 @@ final class TopicWorker<T> {
     /** How many tasks the slot with this number may run at once. */
     private int allowance(int slot) {
         int each = options.batchSize();
-        return batchHandler != null ? slot < concurrency ? each : 0 : (int) Math.clamp(concurrency - (long) slot * each, 0L, each);
+        return takesBatches() ? slot < concurrency ? each : 0 : (int) Math.clamp(concurrency - (long) slot * each, 0L, each);
     }
 
     /** What the slot may run at once now: less than its allowance as long as others run more than theirs. */
@@ -148,11 +135,11 @@ final class TopicWorker<T> {
             int uses = each.uses();
             over |= uses > allowance(each.index);
             if (each != slot) {
-                left -= batchHandler != null ? Math.min(uses, 1) : uses;
+                left -= takesBatches() ? Math.min(uses, 1) : uses;
             }
         }
         lowered = over;
-        return batchHandler != null ? left > 0 ? allowance : 0 : Math.clamp(left, 0, allowance);
+        return takesBatches() ? left > 0 ? allowance : 0 : Math.clamp(left, 0, allowance);
     }
 
     /** Lets the slots look again that had less room than their allowance. */
@@ -199,11 +186,11 @@ final class TopicWorker<T> {
     }
 
     PayloadCodec<T> codec() {
-        return codec;
+        return runner.codec();
     }
 
     boolean takesBatches() {
-        return batchHandler != null;
+        return runner.takesBatches();
     }
 
     /** Tasks were put back on the queue, perhaps ahead of those that this node claimed last. */
@@ -289,7 +276,7 @@ final class TopicWorker<T> {
 
     /** Whether handlers use all the room that the topic has. */
     boolean isFull() {
-        return inFlight.get() >= (long) concurrency * (batchHandler != null ? options.batchSize() : 1);
+        return inFlight.get() >= (long) concurrency * (takesBatches() ? options.batchSize() : 1);
     }
 
     /** When claim gates let the topic claim again, if they hold back every slot. */
@@ -309,42 +296,9 @@ final class TopicWorker<T> {
         return engine.isListening() ? options.effectiveListeningPollInterval() : options.pollInterval();
     }
 
-    private Decision classify(Decision decision) {
-        return decision instanceof Decision.Retry r && r.counted() && r.retryAfter() == null ? classify(r.cause()) : decision;
-    }
-
-    private Decision classify(Throwable cause) {
-        return switch (options.retryPolicy().classify(cause)) {
-            case DEAD_LETTER -> Decision.deadLetter(cause);
-            case NOT_COUNTED -> Decision.retryUncounted(cause);
-            case COUNTED -> Decision.retry(cause);
-        };
-    }
-
-    /** What a failure makes of a task, unless this node interrupted it to stop: then it runs again as if it never had. */
-    private Decision classifyUnlessStopped(Throwable cause) {
-        return engine.lifecycle.forcedStop ? Decision.retryUncounted(Duration.ZERO, new VardeException(FORCED_STOP, cause)) : classify(cause);
-    }
-
-    /** What a handler returned, where a retry may be its way to pass on the interrupt of a forced stop. */
-    private Decision returned(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Decision decision) {
-        if (!engine.lifecycle.forcedStop || !(decision instanceof Decision.Retry r) || !r.counted()) {
-            return decision;
-        }
-        return r.retryAfter() != null ? Decision.retryUncounted(r.retryAfter(), r.cause()) : failure(task, deadline, r.cause());
-    }
-
     /** What an exception makes of a task. An interrupt counts as the cancel request, deadline or stop that caused it. */
     Decision failure(@Nullable ActiveTaskHandle<T> task, BatchDeadline deadline, Throwable t) {
-        if (t instanceof InterruptedException || Thread.currentThread().isInterrupted()) {
-            if (task != null && task.isCancelRequested()) {
-                return Decision.cancelled();
-            }
-            if (deadline.isPassed()) {
-                return classify(deadline.exceeded(t));
-            }
-        }
-        return classifyUnlessStopped(t);
+        return runner.failure(task, deadline, t);
     }
 
     /** What a slot waits for besides its running tasks. */
@@ -357,7 +311,7 @@ final class TopicWorker<T> {
         GATE_OR_TIMEOUT
     }
 
-    private final class Slot implements Runnable {
+    private final class Slot implements Runnable, TaskRunner.Finisher<T> {
 
         private final int index;
         /** The contexts of the batch that runs; only the slot's thread uses this. */
@@ -450,7 +404,9 @@ final class TopicWorker<T> {
                 return false;
             }
             if (!done.isEmpty()) {
-                applyContexts(done);
+                if (claimContexts != null) {
+                    runner.applyContexts(claimContexts, done);
+                }
                 gates.batchFinished(done.size());
             }
 
@@ -628,7 +584,7 @@ final class TopicWorker<T> {
             BatchDeadline deadline = new BatchDeadline(options.batchDeadline(), options.executionTimeout(), InstantSource.system());
             Instant claimedAt = engine.now();
             List<ActiveTaskHandle<T>> tasks = rows.stream()
-                .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, run(row, claimedAt), deadline)).toList();
+                .map(row -> new ActiveTaskHandle<T>(engine, topic, row, node, runner.runEvent(row, claimedAt), deadline)).toList();
             for (ActiveTaskHandle<T> task : tasks) {
                 task.committer = committer;
                 ActiveTaskHandle<?> before = engine.activeTasks.put(task.id(), task);
@@ -656,191 +612,26 @@ final class TopicWorker<T> {
             }
             List<ActiveTaskHandle<T>> runnable = new ArrayList<>(tasks.size());
             for (int i = 0; i < tasks.size(); i++) {
-                if (decode(tasks.get(i), rows.get(i))) {
+                if (runner.decode(tasks.get(i), rows.get(i), this)) {
                     runnable.add(tasks.get(i));
                 }
             }
-            if (runnable.isEmpty() || !openContexts(runnable, deadline)) {
+            if (runnable.isEmpty()) {
                 return;
             }
-            if (batchHandler != null) {
-                runBatch(batchHandler, runnable, deadline);
-            } else if (options.batchSize() == 1) { // or else a higher limit would have to wait for this handler
-                run(runnable.getFirst());
-            } else {
-                for (ActiveTaskHandle<T> task : runnable) {
-                    taskThreads.newThread(() -> run(task)).start();
+            if (!contexts.isEmpty()) {
+                TaskContexts<T> opened = new TaskContexts<>(topic, runnable);
+                claimContexts = opened;
+                if (!runner.openContexts(opened, runnable, deadline, this)) {
+                    return;
                 }
-                return;
             }
-            clearInterrupt();
+            runner.dispatch(runnable, deadline, this);
         }
 
-        /** An interrupt meant for a handler must not reach the commit that follows on this thread. */
-        private void clearInterrupt() {
-            if (!engine.closed) {
-                var _ = Thread.interrupted();
-            }
-        }
-
-        private TaskEvent.@Nullable Run run(ClaimedRow row, Instant claimedAt) {
-            return engine.eventsEnabled ? new TaskEvent.Run(topic, row.taskId(), row.identifier(), row.claimToken(),
-                row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), OnceResults.hide(row.systemMeta()))
-                : null;
-        }
-
-        private boolean decode(ActiveTaskHandle<T> task, ClaimedRow row) {
-            Throwable injected = engine.testHooks.injectedFailure(topic);
-            if (injected != null) {
-                finish(List.of(task), Decision.retry(injected));
-                return false;
-            }
-            Duration later = engine.testHooks.postponed(task);
-            if (later != null) {
-                finish(List.of(task), Decision.later(later));
-                return false;
-            }
-            try {
-                task.payload = row.payload() != null ? codec.decode(row.payload(), row.contentType()) : null;
-                return true;
-            } catch (Throwable t) {
-                finish(List.of(task), unreadable(row, t));
-                return false;
-            }
-        }
-
-        /** A newer version of the application may have pushed it, so a young task waits for a node that can read it. */
-        private Decision unreadable(ClaimedRow row, Throwable t) {
-            if (EngineSupport.isFatalError(t)) {
-                return Decision.retryUncounted(t);
-            }
-            Duration age = Duration.between(row.createdAt(), engine.now());
-            var reg = engine.topics.get(topic);
-            String targetType = reg != null ? reg.payloadType().toString() : "(unknown)";
-            String storedContentType = row.contentType() != null ? row.contentType() : "(none)";
-            Decision decision = classify(new UnreadablePayloadException(
-                EngineDiagnostics.unreadablePayload(topic, row.taskId(), age, storedContentType,
-                    codec.contentType(), codec.getClass().getSimpleName(), targetType, t), t));
-            if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {
-                // As long as it has waited, up to a minute
-                return Decision.retryUncounted(Duration.ofMillis(Math.clamp(age.toMillis(), 1_000L, 60_000L)), retry.cause());
-            }
-            return decision;
-        }
-
-        private boolean openContexts(List<ActiveTaskHandle<T>> tasks, BatchDeadline deadline) {
-            if (contexts.isEmpty()) {
-                return true;
-            }
-            TaskContexts<T> opened = new TaskContexts<>(topic, tasks);
-            claimContexts = opened;
-            Thread current = Thread.currentThread();
-            tasks.forEach(task -> task.attach(current, false));
-            try {
-                opened.open(contexts);
-                return true;
-            } catch (Throwable t) {
-                finish(tasks, failure(null, deadline, t));
-                return false;
-            } finally {
-                tasks.forEach(ActiveTaskHandle::detach);
-            }
-        }
-
-        private void applyContexts(List<ActiveTaskHandle<T>> done) {
-            TaskContexts<T> open = claimContexts;
-            if (open == null) {
-                return;
-            }
-            BatchDeadline deadline = done.getFirst().deadline;
-            Thread current = Thread.currentThread();
-            done.forEach(task -> task.attach(current, false));
-            try {
-                Committer.<@Nullable Void, Exception>committing(() -> {
-                    open.apply(override -> classify(returned(null, deadline, override)));
-                    return null;
-                });
-            } catch (Throwable t) {
-                Decision failure = failure(null, deadline, t);
-                done.forEach(task -> task.decision = Decision.merge(Objects.requireNonNull(task.decision), failure));
-            } finally {
-                done.forEach(ActiveTaskHandle::detach);
-                clearInterrupt();
-            }
-        }
-
-        private void run(ActiveTaskHandle<T> task) {
-            long start = System.nanoTime();
-            task.attach(Thread.currentThread(), true);
-            VardeObserver.Scope scope = task.openScope();
-            Decision decision;
-            try {
-                decision = TopicScope.call(engine, task, () ->
-                    Objects.requireNonNull(Objects.requireNonNull(handler).handle(task), "handler returned null Decision"));
-                decision = returned(task, task.deadline, decision);
-                Throwable cause = decision instanceof Decision.Retry r ? r.cause()
-                    : decision instanceof Decision.DeadLetter d ? d.cause() : null;
-                if (cause != null) {
-                    engine.observe(() -> scope.onError(cause));
-                }
-            } catch (Throwable t) {
-                engine.observe(() -> scope.onError(t));
-                decision = failure(task, task.deadline, t);
-            }
-            engine.observe(scope::close);
-            task.detach();
-            task.durationNanos = System.nanoTime() - start;
-            finish(List.of(task), decision);
-        }
-
-        private void runBatch(BatchHandler<T> batch, List<ActiveTaskHandle<T>> tasks, BatchDeadline deadline) {
-            long start = System.nanoTime();
-            Thread current = Thread.currentThread();
-            tasks.forEach(task -> task.attach(current, tasks.size() == 1));
-            VardeObserver.Scope scope = openBatchScope(tasks);
-            Map<Long, Decision> decisions = Map.of();
-            Throwable error = null;
-            try {
-                decisions = Objects.requireNonNull(TopicScope.callWithOwner(engine,
-                    () -> batch.handle(Collections.unmodifiableList(tasks))), "handler returned no decisions");
-                requireOwnTasks(decisions, tasks);
-            } catch (Throwable t) {
-                engine.observe(() -> scope.onError(t));
-                error = t;
-            }
-            engine.observe(scope::close);
-            long duration = System.nanoTime() - start;
-            for (ActiveTaskHandle<T> task : tasks) {
-                Decision decision = decisions.get(task.id());
-                Throwable cause = error != null ? error : decision instanceof Decision.Retry r
-                    && r.cause() instanceof InterruptedException && (task.isCancelRequested() || deadline.isPassed()) ? r.cause() : null;
-                task.durationNanos = duration;
-                finish(List.of(task), cause != null ? failure(task, deadline, cause)
-                    : decision != null ? returned(task, deadline, decision) : Decision.success());
-            }
-            tasks.forEach(ActiveTaskHandle::detach);
-        }
-
-        /** A decision under a wrong id would otherwise go unseen, and the task that it was meant for would succeed. */
-        private static void requireOwnTasks(Map<Long, Decision> decisions, List<? extends ActiveTaskHandle<?>> tasks) {
-            Set<Long> unknown = new LinkedHashSet<>(decisions.keySet());
-            tasks.forEach(task -> unknown.remove(task.id()));
-            if (!unknown.isEmpty()) {
-                throw new IllegalStateException("handler returned decisions for tasks that are not in the batch: " + unknown);
-            }
-        }
-
-        private VardeObserver.Scope openBatchScope(List<ActiveTaskHandle<T>> tasks) {
-            if (tasks.size() == 1) {
-                return tasks.getFirst().openScope();
-            }
-            return !engine.eventsEnabled ? VardeObserver.Scope.NOOP : engine.observed(VardeObserver.Scope.NOOP,
-                () -> engine.config.observer().openBatchExecutionScope(
-                    topic, List.copyOf(tasks), tasks.stream().map(ActiveTaskHandle::systemMeta).toList()));
-        }
-
-        private void finish(List<ActiveTaskHandle<T>> tasks, Decision decision) {
-            Decision classified = classify(decision);
+        @Override
+        public void finish(List<ActiveTaskHandle<T>> tasks, Decision decision) {
+            Decision classified = runner.classify(decision);
             lock.lock();
             try {
                 for (ActiveTaskHandle<T> task : tasks) {

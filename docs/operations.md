@@ -490,6 +490,62 @@ Varde does not rebuild its indexes. After a large backlog has drained, those on 
 Postgres reuses the space, which costs disk but hardly any speed. If `varde.index.bloat.ratio` stays high and you want
 the disk back, run `REINDEX TABLE CONCURRENTLY varde.run_queue` when little else is going on.
 
+## High-volume retention and maintenance
+
+`varde.task_outcome` is a single unpartitioned table that stores retained finished tasks, dead letters, and active
+`dedupKey` windows. By default, `Retention.succeeded()` is `Duration.ZERO` (not recorded): succeeded tasks are deleted
+from `varde.run_queue` when they finish and never touch `task_outcome`. Non-success outcomes (`filtered`, `cancelled`,
+`expired`, `discarded`) are kept for 7 days and dead letters until revived or discarded.
+
+### Enabling `succeeded` retention at high throughput
+
+When `succeeded` retention is non-zero on a high-throughput topic, every completed task incurs:
+
+- An `INSERT` into `varde.task_outcome` (including its payload) and index updates on `task_outcome_pkey` and
+  `task_outcome_topic_idx`.
+- A later `DELETE` when the retention window expires. `Housekeeper` runs a sweep roughly every 30 seconds and deletes
+  expired rows in batches of 5,000 per transaction using `FOR UPDATE SKIP LOCKED` on `ctid`.
+- WAL for both the insert and the delete (plus full-page writes on touched pages) and autovacuum work on `task_outcome`
+  and its indexes.
+
+If a burst of retained tasks expires together, or if you shorten a topic's retention window, batch deletes can leave
+empty space in the table heap and B-tree index bloat until Postgres reuses those pages or you rebuild them. Keep
+`succeeded` at `0` on high-volume topics unless you specifically need `replay()` or outcome history; if you need
+long-term audit history at high throughput, write to your own partitioned table or event stream from `task.onCommit(...)`.
+
+### Monitoring bloat
+
+- **Programmatic:** call `varde.admin().cluster().indexStats()` (`ClusterAdmin.indexStats()`), which returns
+  `IndexStats(name, sizeBytes, estimatedBloat, valid)` for every index in Varde's schema.
+- **Metrics:** alert or graph `varde.index.bloat.ratio` and `varde.index.size.bytes` from `varde-micrometer`.
+- **Dashboard:** inspect the **Cluster** page (indexes) and the **Diagnosis** page, which also flags
+  [long transactions](#long-transactions) that prevent autovacuum from reclaiming dead tuples.
+
+### Online maintenance (`REINDEX INDEX CONCURRENTLY` and `pg_repack`)
+
+Varde's runtime queries, admin calls, and housekeeping only acquire standard DML and row locks (`AccessShare`,
+`RowShare`, `RowExclusive`)—never table-level exclusive locks or runtime DDL. Concurrent index rebuilds are therefore
+safe while workers are active:
+
+```sql
+REINDEX INDEX CONCURRENTLY varde.task_outcome_topic_idx;
+REINDEX TABLE CONCURRENTLY varde.task_outcome;
+```
+
+`REINDEX ... CONCURRENTLY` takes a `SHARE UPDATE EXCLUSIVE` lock and waits for active transactions to finish between
+phases, so run it when no long transactions are open and preferably during off-peak hours to reduce I/O and WAL load.
+Check `ClusterAdmin.indexStats()` afterwards (`valid == true`), as an interrupted concurrent reindex can leave an
+invalid `_ccnew` index behind that should be dropped.
+
+`REINDEX` only shrinks indexes; to reclaim bloated table heap pages as well without blocking queue traffic, use
+`pg_repack`. `varde.task_outcome` has a `PRIMARY KEY` on `task_id`, which satisfies `pg_repack`'s requirement:
+
+```bash
+pg_repack --table varde.task_outcome
+```
+
+(Replace `varde` with your configured `varde.schema` if you use a custom schema.)
+
 ## Long transactions
 
 A transaction that stays open keeps vacuum from removing the rows of tasks that finished after it began, whatever it does and

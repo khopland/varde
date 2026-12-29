@@ -17,14 +17,19 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import liquibase.Scope;
+import liquibase.changelog.ChangeLogParameters;
 import liquibase.command.CommandScope;
 import liquibase.command.core.UpdateCommandStep;
+import liquibase.command.core.helpers.DatabaseChangelogCommandStep;
 import liquibase.command.core.helpers.DbUrlConnectionArgumentsCommandStep;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.migration.Context;
+import org.flywaydb.core.api.migration.JavaMigration;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
@@ -74,6 +79,13 @@ class VardeSchemaMigrationTest {
                 assertThat(sqlFile.getAttribute("path")).isEqualTo("../../" + script);
                 assertThat(sqlFile.getAttribute("relativeToChangelogFile")).isEqualTo("true");
                 assertThat(sqlFile.getAttribute("splitStatements")).isEqualTo("false");
+                NodeList modifySqls = doc.getElementsByTagName("modifySql");
+                assertThat(modifySqls.getLength()).isEqualTo(1);
+                assertThat(((Element) modifySqls.item(0)).getAttribute("dbms")).isEqualTo("postgresql");
+                NodeList replaces = ((Element) modifySqls.item(0)).getElementsByTagName("replace");
+                assertThat(replaces.getLength()).isGreaterThanOrEqualTo(1);
+                assertThat(((Element) replaces.item(0)).getAttribute("replace")).isEqualTo("varde.");
+                assertThat(((Element) replaces.item(0)).getAttribute("with")).isEqualTo("${varde.schema}.");
             }
         }
     }
@@ -129,7 +141,7 @@ class VardeSchemaMigrationTest {
 
     @Test
     void oneLiquibaseChangelogCreatesTheSameSchema() throws Exception {
-        List<String> expected = builtInSchema();
+        List<String> expected = builtInSchema("varde");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase();
              Connection conn = db.dataSource().getConnection()) {
             Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(conn));
@@ -139,9 +151,85 @@ class VardeSchemaMigrationTest {
                     .addArgumentValue(UpdateCommandStep.CHANGELOG_FILE_ARG,
                         SchemaMigrator.LIQUIBASE_CHANGELOG.substring("classpath:".length()))
                     .execute());
-            assertThat(describe(db.dataSource())).containsExactlyElementsOf(expected);
+            assertThat(describe(db.dataSource(), "varde")).containsExactlyElementsOf(expected);
             assertThat(rows(db.dataSource(), "SELECT version FROM varde.schema_version ORDER BY version"))
                 .containsExactly("1", "2", "5");
+            SchemaMigrator.check(db.dataSource(), "varde");
+        }
+    }
+
+    @Test
+    void liquibaseChangelogMigratesEveryModuleIntoCustomSchema() throws Exception {
+        String schema = "orders_q";
+        List<String> expected = builtInSchema(schema);
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase();
+             Connection conn = db.dataSource().getConnection()) {
+            Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(conn));
+            ChangeLogParameters params = new ChangeLogParameters(database);
+            params.set("varde.schema", schema);
+            Scope.child(Scope.Attr.resourceAccessor.name(), new ClassLoaderResourceAccessor(), () ->
+                new CommandScope(UpdateCommandStep.COMMAND_NAME)
+                    .addArgumentValue(DbUrlConnectionArgumentsCommandStep.DATABASE_ARG, database)
+                    .addArgumentValue(UpdateCommandStep.CHANGELOG_FILE_ARG,
+                        SchemaMigrator.LIQUIBASE_CHANGELOG.substring("classpath:".length()))
+                    .addArgumentValue(DatabaseChangelogCommandStep.CHANGELOG_PARAMETERS, params)
+                    .execute());
+            assertThat(describe(db.dataSource(), schema)).containsExactlyElementsOf(expected);
+            assertThat(rows(db.dataSource(), "SELECT version FROM orders_q.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "5");
+            assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
+            assertThat(rows(db.dataSource(), "SELECT to_regclass('orders_q.task_view') IS NOT NULL")).containsExactly("t");
+            SchemaMigrator.check(db.dataSource(), schema);
+        }
+    }
+
+    @Test
+    void flywayJavaMigrationsMigrateEveryModuleIntoCustomSchema() throws Exception {
+        String schema = "orders_q";
+        List<String> expected = builtInSchema(schema);
+        try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
+            JavaMigration[] migrations = SchemaMigrator.scripts(schema).stream()
+                .map(s -> new JavaMigration() {
+                    @Override
+                    public MigrationVersion getVersion() {
+                        return MigrationVersion.fromVersion(String.valueOf(s.version()));
+                    }
+
+                    @Override
+                    public String getDescription() {
+                        return s.description();
+                    }
+
+                    @Override
+                    public Integer getChecksum() {
+                        return s.sql().hashCode();
+                    }
+
+                    @Override
+                    public boolean canExecuteInTransaction() {
+                        return true;
+                    }
+
+                    @Override
+                    public void migrate(Context context) throws Exception {
+                        try (Statement st = context.getConnection().createStatement()) {
+                            st.execute(s.sql());
+                        }
+                    }
+                })
+                .toArray(JavaMigration[]::new);
+
+            var result = Flyway.configure()
+                .dataSource(db.dataSource())
+                .javaMigrations(migrations)
+                .load()
+                .migrate();
+            assertThat(result.migrationsExecuted).isEqualTo(SchemaMigrator.scriptNames().size());
+            assertThat(describe(db.dataSource(), schema)).containsExactlyElementsOf(expected);
+            assertThat(rows(db.dataSource(), "SELECT version FROM orders_q.schema_version ORDER BY version"))
+                .containsExactly("1", "2", "5");
+            assertThat(rows(db.dataSource(), "SELECT to_regclass('varde.run_queue') IS NULL")).containsExactly("t");
+            SchemaMigrator.check(db.dataSource(), schema);
         }
     }
 
@@ -155,20 +243,29 @@ class VardeSchemaMigrationTest {
     }
 
     private static List<String> builtInSchema() throws Exception {
+        return builtInSchema("varde");
+    }
+
+    private static List<String> builtInSchema(String schema) throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
-            SchemaMigrator.migrate(db.dataSource());
-            return describe(db.dataSource());
+            SchemaMigrator.migrate(db.dataSource(), schema);
+            return describe(db.dataSource(), schema);
         }
     }
 
-    /** Every column and index in the {@code varde} schema. */
+    /** Every column, view, and index in {@code schema}. */
     private static List<String> describe(DataSource dataSource) throws Exception {
+        return describe(dataSource, "varde");
+    }
+
+    private static List<String> describe(DataSource dataSource, String schema) throws Exception {
         List<String> out = new ArrayList<>(rows(dataSource, """
             SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
               FROM information_schema.columns
-             WHERE table_schema = 'varde'
+             WHERE table_schema = '""" + schema + """
+            '
              ORDER BY table_name, column_name"""));
-        out.addAll(rows(dataSource, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'varde' ORDER BY indexname"));
+        out.addAll(rows(dataSource, "SELECT indexdef FROM pg_indexes WHERE schemaname = '" + schema + "' ORDER BY indexname"));
         return out;
     }
 

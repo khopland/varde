@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -42,12 +43,30 @@ public final class SchemaMigrator {
 
     /**
      * Classpath master changelog to include from Liquibase when managing Varde's schema externally. It includes the
-     * changelogs of every Varde module on the class path.
+     * changelogs of every Varde module on the class path. Set the Liquibase property {@code varde.schema} (default
+     * {@code varde}) before including it to install into a custom schema.
      */
     public static final String LIQUIBASE_CHANGELOG = "classpath:io/github/khopland/varde/db/liquibase/varde-changelog.xml";
 
-    private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__[a-z0-9_]+\\.sql");
+    private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__([a-z0-9_]+)\\.sql");
     private static final int MIN_POSTGRES_MAJOR = 15;
+
+    /**
+     * One versioned DDL script rendered for a target PostgreSQL schema, for use with external migration tools such as
+     * Flyway's {@code JavaMigration} when targeting a custom schema.
+     *
+     * @param version numeric migration version (for example {@code 1} for {@code V001__varde_schema.sql})
+     * @param module the Varde module that owns the script (for example {@code "varde-core"})
+     * @param description human-readable description derived from the script file name (for example {@code "varde schema"})
+     * @param sql DDL rendered for the target schema
+     */
+    public record SchemaScript(int version, String module, String description, String sql) {
+        public SchemaScript {
+            Objects.requireNonNull(module, "module");
+            Objects.requireNonNull(description, "description");
+            Objects.requireNonNull(sql, "sql");
+        }
+    }
 
     private SchemaMigrator() {}
 
@@ -167,13 +186,23 @@ public final class SchemaMigrator {
 
     /**
      * Every versioned script rendered for {@code schema}, in order, for applying the DDL with your own
-     * tooling. Flyway can also apply the bundled scripts as they are, for the default schema only.
+     * tooling. See {@link #scripts(String)} for metadata alongside the SQL (for example, to wrap in Flyway's
+     * {@code JavaMigration}).
      */
     public static List<String> script(String schema) {
+        return scripts(schema).stream().map(SchemaScript::sql).toList();
+    }
+
+    /**
+     * Every versioned script rendered for {@code schema}, in version order, with its version, owning module, and
+     * description. Useful when integrating with external migration tools such as Flyway's {@code JavaMigration}
+     * against a non-default schema.
+     */
+    public static List<SchemaScript> scripts(String schema) {
         SqlSchema target = SqlSchema.of(schema);
-        List<String> out = new ArrayList<>();
+        List<SchemaScript> out = new ArrayList<>();
         for (Versioned v : scripts()) {
-            out.add(target.render(v.load()));
+            out.add(new SchemaScript(v.version(), v.module(), v.description(), target.render(v.load())));
         }
         return List.copyOf(out);
     }
@@ -253,7 +282,13 @@ public final class SchemaMigrator {
         Map<Integer, Versioned> byVersion = new TreeMap<>();
         for (SchemaScripts module : ServiceLoader.load(SchemaScripts.class, SchemaMigrator.class.getClassLoader())) {
             for (String name : module.scriptNames()) {
-                Versioned script = new Versioned(version(name), name, module.module(), module.getClass());
+                Matcher m = matchScriptName(name);
+                Versioned script = new Versioned(
+                    Integer.parseInt(m.group(1)),
+                    name,
+                    module.module(),
+                    m.group(2).replace('_', ' '),
+                    module.getClass());
                 Versioned clash = byVersion.putIfAbsent(script.version(), script);
                 if (clash != null && !clash.resource().equals(name)) {
                     throw new VardeException("Schema scripts " + clash.resource() + " and " + name
@@ -264,16 +299,16 @@ public final class SchemaMigrator {
         return List.copyOf(byVersion.values());
     }
 
-    private static int version(String name) {
+    private static Matcher matchScriptName(String name) {
         Matcher m = SCRIPT_NAME.matcher(name);
         if (!m.matches()) {
             throw new VardeException("Schema script name must look like V001__name.sql: " + name);
         }
-        return Integer.parseInt(m.group(1));
+        return m;
     }
 
-    /** One script: its version, its file name, its module, and the class whose jar holds it. */
-    private record Versioned(int version, String resource, String module, Class<?> owner) {
+    /** One script: its version, its file name, its module, its description, and the class whose jar holds it. */
+    private record Versioned(int version, String resource, String module, String description, Class<?> owner) {
 
         String load() {
             return ExtensionJdbc.loadSqlResource(owner, SCRIPT_DIR + resource);

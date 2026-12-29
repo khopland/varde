@@ -12,6 +12,16 @@ schema; the release's section says what changed and what to do about it.
   records (`version`, `module`, `description`, `sql`) for applying Varde's migrations to a custom schema with Flyway's
   `JavaMigration` or other external tools. See [schema migration](docs/configuration.md#schema-migration) and the
   new [high-volume retention and maintenance](docs/operations.md#high-volume-retention-and-maintenance) guide.
+- Docs: added prominent links to the documentation site, Javadoc, and Admin HTTP API in `README.md`, plus a full Admin HTTP
+  API reference (`docs/admin-api.md`) and OpenAPI 3.1 specification (`docs/admin-openapi.yaml`) verified against the Spring
+  controllers by `AdminOpenApiSyncTest`.
+- `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
+  the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
+  schedules.
+
+- `varde-spring-boot-starter`: `VardeCommitTransaction.bind(...)` now fails fast with an `IllegalStateException` if a
+  JPA/Hibernate `EntityManagerHolder` is bound while Varde owns the completion transaction, preventing silent split-brain
+  writes. Added a [Spring Data JPA and Hibernate](docs/tasks.md#spring-data-jpa-and-hibernate) guide.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

@@ -1,0 +1,1956 @@
+openapi: 3.1.0
+info:
+  title: Varde Admin HTTP API
+  version: 0.4.0
+  description: |
+    Spring MVC REST API exposing `VardeAdmin` (and `RateLimitAdmin` when `varde-ratelimit` is on the classpath).
+    Opt-in via `varde.admin.enabled=true`. Mounted at `varde.admin.path` (default `/varde/admin`).
+
+    This API has no authentication or authorization of its own; protect the path with your application's security
+    configuration. When a request carries a `Principal`, its name is recorded in admin history and as the default
+    `updatedBy` for rate-limit overrides.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: /varde/admin
+    description: Default base path (`varde.admin.path`)
+tags:
+  - name: Health & Diagnostics
+    description: Node health, queue diagnosis, cluster nodes, snapshots, and admin audit history
+  - name: Topics
+    description: Topic metadata, stats, pause/resume, manual task pushes, queries, and bulk task actions
+  - name: Tasks
+    description: Single-task inspection, explanation, lineage, dead-letter payload revive, and timestamp resolution
+  - name: Batches
+    description: Batch listing, inspection, and cancellation
+  - name: Concurrency
+    description: Live per-node concurrency overrides
+  - name: Rate Limits
+    description: Live cluster-wide rate-limit overrides (requires `varde-ratelimit`)
+paths:
+  /health:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: getHealth
+      summary: Get node health
+      responses:
+        '200':
+          description: Current health snapshot of this node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VardeHealth'
+  /diagnose:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: diagnose
+      summary: Diagnose queue and node problems
+      responses:
+        '200':
+          description: Diagnosis with findings ordered by impact
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Diagnosis'
+  /history:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: getHistory
+      summary: List admin action history
+      description: Returns manual admin actions, latest first. Specify at most one of `taskId` or `topic`.
+      parameters:
+        - name: taskId
+          in: query
+          description: Filter history to a single task id (mutually exclusive with `topic`)
+          schema:
+            type: integer
+            format: int64
+        - name: topic
+          in: query
+          description: Filter history to a single topic name (mutually exclusive with `taskId`)
+          schema:
+            type: string
+        - name: before
+          in: query
+          description: Keyset pagination cursor; return actions with id strictly less than this value
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          description: Maximum number of actions to return
+          schema:
+            type: integer
+            format: int32
+            default: 100
+      responses:
+        '200':
+          description: Matching admin actions, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminAction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /nodes:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: listNodes
+      summary: List worker nodes
+      description: Lists nodes in `varde.node` (producer-only nodes are not listed).
+      responses:
+        '200':
+          description: Registered worker nodes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NodeInfo'
+  /snapshots:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: listSnapshots
+      summary: List queue snapshots for all topics
+      responses:
+        '200':
+          description: Queue depth and age snapshots per topic
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TopicQueueSnapshot'
+  /topics:
+    get:
+      tags: [Topics]
+      operationId: listTopics
+      summary: List all topics
+      responses:
+        '200':
+          description: Known topics with ordering, retention, pause status, and lane blocking policy
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TopicInfo'
+  /topics/{topic}/stats:
+    get:
+      tags: [Topics]
+      operationId: getTopicStats
+      summary: Get queue counts for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      responses:
+        '200':
+          description: Current task counts by state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicStats'
+  /topics/{topic}/dead-letters:
+    get:
+      tags: [Topics]
+      operationId: listDeadLetters
+      summary: List dead letters for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - $ref: '#/components/parameters/AfterTaskIdQuery'
+        - $ref: '#/components/parameters/ListLimitQuery'
+      responses:
+        '200':
+          description: Dead-lettered tasks ordered by ascending task id
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeadLetterTask'
+  /topics/{topic}/suspended:
+    get:
+      tags: [Topics]
+      operationId: listSuspendedTasks
+      summary: List suspended tasks for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - $ref: '#/components/parameters/AfterTaskIdQuery'
+        - $ref: '#/components/parameters/ListLimitQuery'
+      responses:
+        '200':
+          description: Suspended tasks ordered by ascending task id
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/QueuedTask'
+  /topics/{topic}/active:
+    get:
+      tags: [Topics]
+      operationId: listActiveTasks
+      summary: List active (running) tasks for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - $ref: '#/components/parameters/ListLimitQuery'
+      responses:
+        '200':
+          description: Currently claimed tasks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/QueuedTask'
+  /topics/{topic}/tasks:
+    post:
+      tags: [Topics]
+      operationId: pushRawTasks
+      summary: Push raw tasks to a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/ManualTaskRequest'
+      responses:
+        '200':
+          description: Created task ids in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskIds]
+                properties:
+                  taskIds:
+                    type: array
+                    items:
+                      type: integer
+                      format: int64
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/pause:
+    post:
+      tags: [Topics]
+      operationId: pauseTopic
+      summary: Pause a topic cluster-wide
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PauseRequest'
+      responses:
+        '200':
+          description: Whether the topic transitioned to paused
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [paused]
+                properties:
+                  paused:
+                    type: boolean
+  /topics/{topic}/resume:
+    post:
+      tags: [Topics]
+      operationId: resumeTopic
+      summary: Resume a paused topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      responses:
+        '200':
+          description: Whether the topic transitioned from paused to active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resumed]
+                properties:
+                  resumed:
+                    type: boolean
+  /topics/{topic}/dead-letters/revive:
+    post:
+      tags: [Topics]
+      operationId: reviveDeadLetters
+      summary: Revive dead letters
+      description: Revives tasks identified by `taskIds`, or matching the selector filters (up to 100 by default).
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkActionRequest'
+      responses:
+        '200':
+          description: Count of revived dead letters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revived]
+                properties:
+                  revived:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/dead-letters/decode-check:
+    post:
+      tags: [Topics]
+      operationId: decodeCheckDeadLetters
+      summary: Check whether dead-letter payloads decode
+      description: |
+        Decodes selected dead-letter payloads with this node's handler codec without modifying any task.
+        Takes selector filters only (`taskIds` is rejected with 400). Returns 409 if this node does not run the topic's handler.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkActionRequest'
+      responses:
+        '200':
+          description: Per-task decode results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DecodeCheck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: This node does not run the topic's handler
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /topics/{topic}/dead-letters/discard:
+    post:
+      tags: [Topics]
+      operationId: discardDeadLetters
+      summary: Discard dead letters
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscardDeadLettersRequest'
+      responses:
+        '200':
+          description: Count of discarded dead letters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [discarded]
+                properties:
+                  discarded:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/suspend:
+    post:
+      tags: [Topics]
+      operationId: suspendTasks
+      summary: Suspend queued tasks
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendRequest'
+      responses:
+        '200':
+          description: Count of suspended tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [suspended]
+                properties:
+                  suspended:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/suspended/resume:
+    post:
+      tags: [Topics]
+      operationId: resumeSuspendedTasks
+      summary: Resume suspended tasks
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkActionRequest'
+      responses:
+        '200':
+          description: Count of resumed tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resumed]
+                properties:
+                  resumed:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/cancel:
+    post:
+      tags: [Topics]
+      operationId: cancelTasks
+      summary: Cancel queued or running tasks
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkActionRequest'
+      responses:
+        '200':
+          description: Count of cancelled tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/run-now:
+    post:
+      tags: [Topics]
+      operationId: runTasksNow
+      summary: Promote delayed or retrying tasks to run immediately
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkActionRequest'
+      responses:
+        '200':
+          description: Count of promoted tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [promoted]
+                properties:
+                  promoted:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/reschedule:
+    post:
+      tags: [Topics]
+      operationId: rescheduleTasks
+      summary: Reschedule waiting tasks to a new runAt time
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RescheduleRequest'
+      responses:
+        '200':
+          description: Count of rescheduled tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rescheduled]
+                properties:
+                  rescheduled:
+                    type: integer
+                    format: int32
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/query:
+    post:
+      tags: [Topics]
+      operationId: queryTopicTasks
+      summary: Query tasks in a topic by selector
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueryRequest'
+      responses:
+        '200':
+          description: Matching task summaries (default limit 50)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/dry-run:
+    post:
+      tags: [Topics]
+      operationId: dryRunTopicSelector
+      summary: Count and preview tasks matching a selector
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DryRunRequest'
+      responses:
+        '200':
+          description: Total matching count and preview page (default limit 50)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DryRunResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /dead-letters/{taskId}/revive-with-payload:
+    post:
+      tags: [Tasks]
+      operationId: reviveDeadLetterWithPayload
+      summary: Revive a dead letter with a replacement payload
+      description: |
+        Revives the dead letter as a new task with the given payload. If this node runs the topic's handler, the payload
+        is validated with its codec before committing.
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevivePayloadRequest'
+      responses:
+        '200':
+          description: Id of the newly queued task
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskId]
+                properties:
+                  taskId:
+                    type: integer
+                    format: int64
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Task is not a dead letter
+  /tasks/{taskId}:
+    get:
+      tags: [Tasks]
+      operationId: getTask
+      summary: Get a task summary
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+      responses:
+        '200':
+          description: Task summary across queue, dead letters, and retained outcomes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskSummary'
+        '404':
+          description: Task not found
+  /tasks/{taskId}/explain:
+    get:
+      tags: [Tasks]
+      operationId: explainTask
+      summary: Explain why a task is not running
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+      responses:
+        '200':
+          description: Ordered reasons explaining the task's current state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskExplanation'
+        '404':
+          description: Task not found
+  /tasks/{taskId}/lineage:
+    get:
+      tags: [Tasks]
+      operationId: getTaskLineage
+      summary: Get parent/child lineage tree for a task
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+        - name: limit
+          in: query
+          description: Maximum number of tasks to return
+          schema:
+            type: integer
+            format: int32
+            default: 1000
+      responses:
+        '200':
+          description: Lineage tasks ordered by ascending task id
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskSummary'
+  /resolve-task-id:
+    get:
+      tags: [Tasks]
+      operationId: resolveTaskId
+      summary: Resolve the task id closest to a timestamp
+      parameters:
+        - name: timestamp
+          in: query
+          required: true
+          description: ISO-8601 instant to resolve
+          schema:
+            type: string
+            format: date-time
+        - name: preceding
+          in: query
+          description: When true, return the highest task id created at or before `timestamp`; otherwise the lowest at or after
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Resolved task id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskId]
+                properties:
+                  taskId:
+                    type: integer
+                    format: int64
+        '404':
+          description: No matching task found
+  /batches:
+    get:
+      tags: [Batches]
+      operationId: listBatches
+      summary: List batches
+      parameters:
+        - name: running
+          in: query
+          description: When true, return only open or sealed (non-terminal) batches
+          schema:
+            type: boolean
+            default: false
+        - name: before
+          in: query
+          description: Keyset pagination cursor; return batches with batchId strictly less than this value
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          description: Maximum number of batches to return
+          schema:
+            type: integer
+            format: int32
+            default: 100
+      responses:
+        '200':
+          description: Batches ordered newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BatchInfo'
+  /batches/{batchId}:
+    get:
+      tags: [Batches]
+      operationId: getBatch
+      summary: Get a batch by id
+      parameters:
+        - $ref: '#/components/parameters/BatchIdPath'
+      responses:
+        '200':
+          description: Batch state and member counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchInfo'
+        '404':
+          description: Batch not found
+  /batches/{batchId}/cancel:
+    post:
+      tags: [Batches]
+      operationId: cancelBatch
+      summary: Cancel a batch
+      parameters:
+        - $ref: '#/components/parameters/BatchIdPath'
+      responses:
+        '200':
+          description: Whether the batch was cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled:
+                    type: boolean
+  /concurrency:
+    get:
+      tags: [Concurrency]
+      operationId: listConcurrencies
+      summary: List active concurrency overrides
+      responses:
+        '200':
+          description: Persisted per-node concurrency overrides
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConcurrencyOverride'
+  /concurrency/{topic}:
+    get:
+      tags: [Concurrency]
+      operationId: getConcurrency
+      summary: Get the concurrency override for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      responses:
+        '200':
+          description: Active concurrency override
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConcurrencyOverride'
+        '404':
+          description: No concurrency override set for this topic
+    put:
+      tags: [Concurrency]
+      operationId: setConcurrency
+      summary: Set the per-node concurrency override for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConcurrencyRequest'
+      responses:
+        '200':
+          description: Saved concurrency override
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConcurrencyOverride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    delete:
+      tags: [Concurrency]
+      operationId: clearConcurrency
+      summary: Clear the concurrency override for a topic
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      responses:
+        '200':
+          description: Whether an override existed and was cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared:
+                    type: boolean
+  /rate-limits:
+    get:
+      tags: [Rate Limits]
+      operationId: listRateLimits
+      summary: List active rate-limit overrides
+      description: Available when `varde-ratelimit` is on the classpath.
+      responses:
+        '200':
+          description: Persisted cluster-wide rate-limit overrides
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RateLimitOverride'
+  /rate-limits/{topic}:
+    get:
+      tags: [Rate Limits]
+      operationId: getRateLimit
+      summary: Get the rate-limit override for a topic
+      description: Supports conditional reads via `ETag` and `If-None-Match`. Available when `varde-ratelimit` is on the classpath.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - name: If-None-Match
+          in: header
+          description: Entity-tag (quoted decimal revision, e.g. `"1"`) or `*` for conditional GET
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Active rate-limit override
+          headers:
+            ETag:
+              description: Quoted decimal revision of the override
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitOverride'
+        '304':
+          description: Override revision matched `If-None-Match`
+          headers:
+            ETag:
+              description: Quoted decimal revision of the override
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No rate-limit override set for this topic
+    put:
+      tags: [Rate Limits]
+      operationId: setRateLimit
+      summary: Create or update the rate-limit override for a topic
+      description: |
+        Supports optimistic concurrency via `If-Match` / `If-None-Match` headers (412 on mismatch) or
+        `expectedRevision` in the request body (409 on mismatch; `0` creates only if absent).
+        Available when `varde-ratelimit` is on the classpath.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - name: If-Match
+          in: header
+          description: Strong entity-tag (e.g. `"1"`) or `*`; cannot be combined with `If-None-Match`
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          description: Entity-tag or `*` (create-only); cannot be combined with `If-Match`
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RateLimitRequest'
+      responses:
+        '200':
+          description: Saved rate-limit override
+          headers:
+            ETag:
+              description: Quoted decimal revision of the saved override
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitOverride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Revision conflict when using `expectedRevision` without precondition headers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (`If-Match` or `If-None-Match` did not match)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [Rate Limits]
+      operationId: clearRateLimit
+      summary: Clear the rate-limit override for a topic
+      description: |
+        Supports optimistic concurrency via `If-Match` (412 on mismatch or absence) or `expectedRevision`
+        (409 on mismatch). Available when `varde-ratelimit` is on the classpath.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - name: If-Match
+          in: header
+          description: Strong entity-tag (e.g. `"1"`) or `*`
+          schema:
+            type: string
+        - name: expectedRevision
+          in: query
+          description: Expected revision for optimistic concurrency
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: Whether an override existed and was cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared]
+                properties:
+                  cleared:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Revision conflict when using `expectedRevision` without `If-Match`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (`If-Match` did not match or no override exists)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  parameters:
+    TopicPath:
+      name: topic
+      in: path
+      required: true
+      description: Topic name
+      schema:
+        type: string
+    TaskIdPath:
+      name: taskId
+      in: path
+      required: true
+      description: Task id
+      schema:
+        type: integer
+        format: int64
+    BatchIdPath:
+      name: batchId
+      in: path
+      required: true
+      description: Batch id
+      schema:
+        type: integer
+        format: int64
+    AfterTaskIdQuery:
+      name: afterTaskId
+      in: query
+      description: Keyset pagination cursor; return tasks with taskId strictly greater than this value
+      schema:
+        type: integer
+        format: int64
+        default: 0
+    ListLimitQuery:
+      name: limit
+      in: query
+      description: Maximum number of tasks to return
+      schema:
+        type: integer
+        format: int32
+        default: 50
+  responses:
+    BadRequest:
+      description: Invalid request parameters or body
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    Ordering:
+      type: string
+      enum: [FIFO, SINGULAR, FAIR]
+    LaneBlocking:
+      type: string
+      enum: [NONE, ON_DEAD_LETTER, ON_DEAD_LETTER_AND_SUSPENDED]
+    Insertion:
+      type: string
+      enum: [APPEND, COALESCE, REPLACE, REPLACE_WAITING]
+    QueueState:
+      type: string
+      enum: [READY, ACTIVE, SCHEDULED, SUSPENDED]
+    Outcome:
+      type: string
+      enum: [SUCCEEDED, CANCELLED, EXPIRED, DISCARDED, FILTERED]
+    SelectorScope:
+      type: string
+      enum: [QUEUE, DEAD_LETTER, OUTCOME]
+    Retention:
+      type: object
+      required: [succeeded, filtered, cancelled, expired, discarded]
+      properties:
+        succeeded:
+          type: string
+          description: ISO-8601 duration (whole days)
+        filtered:
+          type: string
+          description: ISO-8601 duration (whole days)
+        cancelled:
+          type: string
+          description: ISO-8601 duration (whole days)
+        expired:
+          type: string
+          description: ISO-8601 duration (whole days)
+        discarded:
+          type: string
+          description: ISO-8601 duration (whole days)
+        deadLetters:
+          type: [string, 'null']
+          description: ISO-8601 duration (whole days), or null to keep until revived or discarded
+    Diagnostic:
+      type: object
+      required: [code, severity, headline, comparisons, notes, fixes]
+      properties:
+        code:
+          type: string
+        severity:
+          type: string
+          enum: [ERROR, WARNING, INFO]
+        headline:
+          type: string
+        location:
+          oneOf:
+            - $ref: '#/components/schemas/DiagnosticLocation'
+            - type: 'null'
+        summary:
+          type: [string, 'null']
+        comparisons:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiagnosticComparison'
+        notes:
+          type: array
+          items:
+            type: string
+        fixes:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiagnosticFix'
+        docPath:
+          type: [string, 'null']
+        since:
+          type: [string, 'null']
+          format: date-time
+    DiagnosticLocation:
+      type: object
+      required: [kind, label]
+      properties:
+        kind:
+          type: string
+          enum: [SOURCE, PROPERTY, DATABASE, RUNTIME]
+        label:
+          type: string
+        detail:
+          type: [string, 'null']
+    DiagnosticComparison:
+      type: object
+      required: [field, leftLabel, rightLabel]
+      properties:
+        field:
+          type: string
+        leftLabel:
+          type: string
+        left:
+          type: [string, 'null']
+        rightLabel:
+          type: string
+        right:
+          type: [string, 'null']
+    DiagnosticFix:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+        snippet:
+          type: [string, 'null']
+        language:
+          type: [string, 'null']
+    VardeHealth:
+      type: object
+      required:
+        - status
+        - nodeId
+        - producerOnly
+        - running
+        - fenced
+        - lastHeartbeatOk
+        - topicConfigDrifts
+        - extensionDiagnostics
+        - topicIssues
+        - diagnostics
+      properties:
+        status:
+          type: string
+          enum: [UP, DEGRADED, DOWN]
+        nodeId:
+          type: integer
+          format: int64
+        producerOnly:
+          type: boolean
+        running:
+          type: boolean
+        fenced:
+          type: boolean
+        lastHeartbeatOk:
+          type: boolean
+        lastHeartbeatAt:
+          type: [string, 'null']
+          format: date-time
+        topicConfigDrifts:
+          type: array
+          items:
+            type: string
+        extensionDiagnostics:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: string
+        topicIssues:
+          type: array
+          items:
+            type: object
+            required: [topic, kind, detail]
+            properties:
+              topic:
+                type: string
+              kind:
+                type: string
+                enum: [TOTAL_QUEUE_SIZE, NO_HANDLER]
+              detail:
+                type: string
+        diagnostics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Diagnostic'
+    Diagnosis:
+      type: object
+      required: [at, node, findings]
+      properties:
+        at:
+          type: string
+          format: date-time
+        node:
+          type: string
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiagnosisFinding'
+    DiagnosisFinding:
+      type: object
+      required: [problem, message, advice]
+      properties:
+        problem:
+          type: string
+          enum:
+            - DATABASE
+            - NODE_DOWN
+            - NO_NODE
+            - POOL_TOO_SMALL
+            - CLEANUP_BLOCKED
+            - TOPIC_PAUSED
+            - NO_HANDLER
+            - KEY_BLOCKED
+            - GATE
+            - FAILING
+            - BACKLOG
+            - HEALTH_LIMIT
+            - SETTINGS_DIFFER
+            - NO_NOTIFICATIONS
+            - NOT_CHECKED
+        message:
+          type: string
+        advice:
+          type: string
+        topic:
+          type: [string, 'null']
+        taskId:
+          type: [integer, 'null']
+          format: int64
+        since:
+          type: [string, 'null']
+          format: date-time
+        diagnostic:
+          oneOf:
+            - $ref: '#/components/schemas/Diagnostic'
+            - type: 'null'
+    AdminAction:
+      type: object
+      required: [id, at, kind, node, tasks, taskIds, copyIds]
+      properties:
+        id:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          enum:
+            - CANCEL
+            - RUN_NOW
+            - RESCHEDULE
+            - REPRIORITIZE
+            - SUSPEND
+            - RESUME
+            - REVIVE
+            - DISCARD
+            - REPLAY
+            - PUSH
+            - CANCEL_BATCH
+            - PAUSE_TOPIC
+            - RESUME_TOPIC
+            - DELETE_TOPIC
+            - SET_CONCURRENCY
+            - CLEAR_CONCURRENCY
+            - OTHER
+        topic:
+          type: [string, 'null']
+        batchId:
+          type: [integer, 'null']
+          format: int64
+        who:
+          type: [string, 'null']
+        node:
+          type: string
+        detail:
+          type: [string, 'null']
+        tasks:
+          type: integer
+          format: int32
+        taskIds:
+          type: array
+          items:
+            type: integer
+            format: int64
+        copyIds:
+          type: array
+          items:
+            type: integer
+            format: int64
+    TopicInfo:
+      type: object
+      required: [name, ordering, retention, processingLocally, laneBlocking]
+      properties:
+        name:
+          type: string
+        ordering:
+          $ref: '#/components/schemas/Ordering'
+        retention:
+          $ref: '#/components/schemas/Retention'
+        pausedAt:
+          type: [string, 'null']
+          format: date-time
+        processingLocally:
+          type: boolean
+        pausedReason:
+          type: [string, 'null']
+        pausedBy:
+          type: [string, 'null']
+        laneBlocking:
+          $ref: '#/components/schemas/LaneBlocking'
+    TopicStats:
+      type: object
+      required: [ready, active, scheduled, deadLetter, suspended]
+      properties:
+        ready:
+          type: integer
+          format: int64
+        active:
+          type: integer
+          format: int64
+        scheduled:
+          type: integer
+          format: int64
+        deadLetter:
+          type: integer
+          format: int64
+        suspended:
+          type: integer
+          format: int64
+    TaskProgress:
+      type: object
+      required: [percent, reportedAt]
+      properties:
+        percent:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+        detail:
+          type: [string, 'null']
+        reportedAt:
+          type: string
+          format: date-time
+    QueuedTask:
+      type: object
+      required: [taskId, topic, identifier, state, priority, claims, failures, createdAt, runAt]
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        identifier:
+          type: string
+        state:
+          $ref: '#/components/schemas/QueueState'
+        priority:
+          type: integer
+          format: int32
+        claims:
+          type: integer
+          format: int32
+        failures:
+          type: integer
+          format: int32
+        createdAt:
+          type: string
+          format: date-time
+        runAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+        nodeName:
+          type: [string, 'null']
+        cancelRequestedAt:
+          type: [string, 'null']
+          format: date-time
+        suspendReason:
+          type: [string, 'null']
+        progress:
+          oneOf:
+            - $ref: '#/components/schemas/TaskProgress'
+            - type: 'null'
+    DeadLetterTask:
+      type: object
+      required: [taskId, topic, identifier, claims, failures, createdAt, deadAt, contentType, headers]
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        identifier:
+          type: string
+        claims:
+          type: integer
+          format: int32
+        failures:
+          type: integer
+          format: int32
+        createdAt:
+          type: string
+          format: date-time
+        deadAt:
+          type: string
+          format: date-time
+        contentType:
+          type: string
+        payload:
+          type: [string, 'null']
+          format: byte
+          description: Base64-encoded raw payload bytes
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        lastError:
+          type: [string, 'null']
+    DecodeCheck:
+      type: object
+      required: [taskId, contentType]
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        contentType:
+          type: string
+        error:
+          type: [string, 'null']
+    NodeInfo:
+      type: object
+      required: [id, name, startedAt, heartbeatAt, expiresAt, alive, topics]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        heartbeatAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        stoppedAt:
+          type: [string, 'null']
+          format: date-time
+        alive:
+          type: boolean
+        topics:
+          type: array
+          items:
+            type: string
+    BatchInfo:
+      type: object
+      required: [batchId, name, state, total, pending, succeeded, deadLettered, cancelled, filtered, expired, createdAt]
+      properties:
+        batchId:
+          type: integer
+          format: int64
+        name:
+          type: string
+        state:
+          type: string
+          enum: [OPEN, SEALED, COMPLETED, CANCELLED]
+        total:
+          type: integer
+          format: int32
+        pending:
+          type: integer
+          format: int32
+        succeeded:
+          type: integer
+          format: int32
+        deadLettered:
+          type: integer
+          format: int32
+        cancelled:
+          type: integer
+          format: int32
+        filtered:
+          type: integer
+          format: int32
+        expired:
+          type: integer
+          format: int32
+        onCompleteTopic:
+          type: [string, 'null']
+        onCompleteIdentifier:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        sealedAt:
+          type: [string, 'null']
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+    TopicQueueSnapshot:
+      type: object
+      required: [topic, ready, active, scheduled, deadLetter, failing, takenAt, suspended]
+      properties:
+        topic:
+          type: string
+        ready:
+          type: integer
+          format: int64
+        active:
+          type: integer
+          format: int64
+        scheduled:
+          type: integer
+          format: int64
+        deadLetter:
+          type: integer
+          format: int64
+        failing:
+          type: integer
+          format: int64
+        oldestReadyAt:
+          type: [string, 'null']
+          format: date-time
+        oldestFailingAt:
+          type: [string, 'null']
+          format: date-time
+        takenAt:
+          type: string
+          format: date-time
+        suspended:
+          type: integer
+          format: int64
+    TaskSummary:
+      type: object
+      required: [taskId, topic, identifier, state, claims, failures, createdAt, headers]
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        identifier:
+          type: string
+        state:
+          type: string
+        claims:
+          type: integer
+          format: int32
+        failures:
+          type: integer
+          format: int32
+        parentId:
+          type: [integer, 'null']
+          format: int64
+        rootId:
+          type: [integer, 'null']
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time
+        lastError:
+          type: [string, 'null']
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        discardReason:
+          type: [string, 'null']
+        discardedBy:
+          type: [string, 'null']
+    TaskExplanation:
+      type: object
+      required: [taskId, topic, reasons]
+      properties:
+        taskId:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskExplanationReason'
+    TaskExplanationReason:
+      type: object
+      required: [cause, message]
+      properties:
+        cause:
+          type: string
+          enum:
+            - FINISHED
+            - RUNNING
+            - NODE_LOST
+            - SUSPENDED
+            - TOPIC_PAUSED
+            - NO_NODE
+            - NO_HANDLER
+            - SCHEDULED
+            - KEY_RUNNING
+            - KEY_RETRYING
+            - KEY_SUSPENDED
+            - KEY_DEAD_LETTER
+            - KEY_LIMIT
+            - KEY_QUEUE
+            - QUEUE
+            - NOT_HANDLED_HERE
+            - GATE
+            - NODE_BUSY
+            - NOTHING
+        message:
+          type: string
+        taskId:
+          type: [integer, 'null']
+          format: int64
+        at:
+          type: [string, 'null']
+          format: date-time
+    ConcurrencyOverride:
+      type: object
+      required: [topic, perNode, updatedAt]
+      properties:
+        topic:
+          type: string
+        perNode:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 10000
+        updatedAt:
+          type: string
+          format: date-time
+        updatedBy:
+          type: [string, 'null']
+    RateLimitOverride:
+      type: object
+      required: [topic, permits, per, burst, updatedAt, revision]
+      properties:
+        topic:
+          type: string
+        permits:
+          type: integer
+          format: int32
+        per:
+          type: string
+          description: ISO-8601 duration
+        burst:
+          type: integer
+          format: int32
+        updatedAt:
+          type: string
+          format: date-time
+        updatedBy:
+          type: [string, 'null']
+        revision:
+          type: integer
+          format: int64
+    PauseRequest:
+      type: object
+      properties:
+        reason:
+          type: [string, 'null']
+        pausedBy:
+          type: [string, 'null']
+    ManualTaskRequest:
+      type: object
+      required: [identifier]
+      properties:
+        identifier:
+          type: string
+          minLength: 1
+        contentType:
+          type: [string, 'null']
+          default: json
+        payload:
+          type: [string, 'null']
+          description: UTF-8 string stored as payload bytes
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        insertion:
+          oneOf:
+            - $ref: '#/components/schemas/Insertion'
+            - type: 'null'
+        runAt:
+          type: [string, 'null']
+          format: date-time
+        suspended:
+          type: [boolean, 'null']
+        suspendReason:
+          type: [string, 'null']
+    RevivePayloadRequest:
+      type: object
+      properties:
+        contentType:
+          type: [string, 'null']
+          default: json
+        payload:
+          type: [string, 'null']
+          description: UTF-8 string stored as payload bytes
+    BulkActionRequest:
+      type: object
+      properties:
+        taskIds:
+          type: [array, 'null']
+          items:
+            type: integer
+            format: int64
+          description: Explicit task ids to act on; when present, selector filters are ignored and an empty list changes nothing
+        identifier:
+          type: [string, 'null']
+        errorContains:
+          type: [string, 'null']
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 100
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+    DiscardDeadLettersRequest:
+      type: object
+      properties:
+        taskIds:
+          type: [array, 'null']
+          items:
+            type: integer
+            format: int64
+        identifier:
+          type: [string, 'null']
+        errorContains:
+          type: [string, 'null']
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 100
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+        reason:
+          type: [string, 'null']
+        discardedBy:
+          type: [string, 'null']
+    SuspendRequest:
+      type: object
+      properties:
+        taskIds:
+          type: [array, 'null']
+          items:
+            type: integer
+            format: int64
+        identifier:
+          type: [string, 'null']
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 100
+        reason:
+          type: [string, 'null']
+    RescheduleRequest:
+      type: object
+      required: [runAt]
+      properties:
+        runAt:
+          type: string
+          format: date-time
+        identifier:
+          type: [string, 'null']
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 100
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        taskIds:
+          type: [array, 'null']
+          items:
+            type: integer
+            format: int64
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+    QueryRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          $ref: '#/components/schemas/SelectorScope'
+        identifier:
+          type: [string, 'null']
+        state:
+          oneOf:
+            - $ref: '#/components/schemas/QueueState'
+            - type: 'null'
+        errorContains:
+          type: [string, 'null']
+        outcome:
+          oneOf:
+            - $ref: '#/components/schemas/Outcome'
+            - type: 'null'
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+        completedAfter:
+          type: [string, 'null']
+          format: date-time
+        completedBefore:
+          type: [string, 'null']
+          format: date-time
+        afterTaskId:
+          type: [integer, 'null']
+          format: int64
+        beforeTaskId:
+          type: [integer, 'null']
+          format: int64
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 50
+        descending:
+          type: [boolean, 'null']
+          default: false
+    DryRunRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          $ref: '#/components/schemas/SelectorScope'
+        identifier:
+          type: [string, 'null']
+        state:
+          oneOf:
+            - $ref: '#/components/schemas/QueueState'
+            - type: 'null'
+        errorContains:
+          type: [string, 'null']
+        outcome:
+          oneOf:
+            - $ref: '#/components/schemas/Outcome'
+            - type: 'null'
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 50
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+        completedAfter:
+          type: [string, 'null']
+          format: date-time
+        completedBefore:
+          type: [string, 'null']
+          format: date-time
+        afterTaskId:
+          type: [integer, 'null']
+          format: int64
+        beforeTaskId:
+          type: [integer, 'null']
+          format: int64
+    DryRunResponse:
+      type: object
+      required: [count, preview]
+      properties:
+        count:
+          type: integer
+          format: int64
+        preview:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskSummary'
+    ConcurrencyRequest:
+      type: object
+      required: [perNode]
+      properties:
+        perNode:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 10000
+    RateLimitRequest:
+      type: object
+      required: [permits, per]
+      properties:
+        permits:
+          type: integer
+          format: int32
+          minimum: 1
+        per:
+          type: string
+          description: ISO-8601 duration (e.g. `PT1S`, `PT5S`)
+        burst:
+          type: [integer, 'null']
+          format: int32
+          description: Defaults to `permits` when omitted
+        updatedBy:
+          type: [string, 'null']
+          description: Defaults to the authenticated request `Principal` when omitted
+        expectedRevision:
+          type: [integer, 'null']
+          format: int64
+          description: Optimistic concurrency revision (`0` creates only if absent)

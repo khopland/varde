@@ -81,6 +81,12 @@ public final class CronExpression {
         this.repeats = repeats;
     }
 
+    /**
+     * Parses a 5-field Vixie-compatible cron expression (or one of the standard {@code @hourly}..{@code @annually}
+     * nicknames).
+     *
+     * @throws IllegalArgumentException if the expression is malformed or never matches any calendar date
+     */
     public static CronExpression parse(String expression) {
         Objects.requireNonNull(expression, "expression");
         String trimmed = expression.trim();
@@ -113,6 +119,7 @@ public final class CronExpression {
         return months.stream().anyMatch(month -> firstDay <= Month.of(month).maxLength());
     }
 
+    /** Returns the trimmed cron expression string as passed to {@link #parse(String)}. */
     public String expression() {
         return expression;
     }
@@ -154,6 +161,15 @@ public final class CronExpression {
         Instant next = nextOnce(after, zone, rules);
         Instant repeated = repeats ? nextRepeated(after, next, rules) : null;
         return repeated != null ? repeated : next;
+    }
+
+    /**
+     * Returns the first date-time strictly after {@code after} matching this cron expression, in {@code after}'s
+     * {@link ZoneId}.
+     */
+    public ZonedDateTime nextAfter(ZonedDateTime after) {
+        Objects.requireNonNull(after, "after");
+        return nextAfter(after.toInstant(), after.getZone()).atZone(after.getZone());
     }
 
     /** The first match between {@code after} and {@code before} in an hour that the clock showed for the second time. */

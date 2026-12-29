@@ -203,7 +203,7 @@ Path mdbook() throws Exception {
     }
     Files.createDirectories(directory);
     Path archive = directory.resolve("mdbook.tar.gz");
-    run("curl", "-fsSL", "--retry", "3", "-o", archive.toString(),
+    run("curl", "-fsSL", "--retry", "3", "--retry-all-errors", "-o", archive.toString(),
         "https://github.com/rust-lang/mdBook/releases/download/v" + MDBOOK + "/mdbook-v" + MDBOOK + "-" + platform + ".tar.gz");
     String actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archive)));
     if (!actual.equals(MDBOOK_SHA256.get(platform))) {

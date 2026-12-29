@@ -18,38 +18,59 @@ import org.jspecify.annotations.Nullable;
  * any insertion other than {@code APPEND}.
  *
  * @param <T> payload type
- * @param dedupWindow how long {@code dedupKey} stays taken after this task's push, whether or not the task has finished
- *     by then; {@code null} when the key only deduplicates against queued and running tasks. See
- *     {@link Builder#dedupKey(String, Duration)}
- * @param suspended true when the task is inserted directly into {@link VardeAdmin.QueueState#SUSPENDED}
- * @param suspendReason optional reason recorded when {@code suspended} is true
- * @param batchId the batch this task joins, or {@code null}. See {@link Builder#batch(long)}
- * @param fairnessKey the key an {@link Ordering#FAIR} topic shares its workers by, if it is not the identifier;
- *     {@code null} otherwise. See {@link Builder#fairnessKey(String)}
  */
-public record TaskDraft<T>(
-    String topicName,
-    TypeRef<T> payloadType,
-    String identifier,
-    @Nullable T payload,
-    Insertion insertion,
-    short priority,
-    @Nullable String dedupKey,
-    @Nullable Duration dedupWindow,
-    @Nullable Duration delay,
-    @Nullable Instant runAt,
-    @Nullable Duration ttl,
-    Map<String, String> headers,
-    boolean suspended,
-    @Nullable String suspendReason,
-    @Nullable Long batchId,
-    @Nullable String fairnessKey
-) {
+public final class TaskDraft<T> {
 
-    public TaskDraft {
-        Checks.notBlank(topicName, "topicName");
-        Objects.requireNonNull(payloadType, "payloadType");
-        Checks.notBlank(identifier, "identifier");
+    private final String topicName;
+    private final TypeRef<T> payloadType;
+    private final String identifier;
+    private final @Nullable T payload;
+    private final Insertion insertion;
+    private final short priority;
+    private final @Nullable String dedupKey;
+    private final @Nullable Duration dedupWindow;
+    private final @Nullable Duration delay;
+    private final @Nullable Instant runAt;
+    private final @Nullable Duration ttl;
+    private final Map<String, String> headers;
+    private final boolean suspended;
+    private final @Nullable String suspendReason;
+    private final @Nullable Long batchId;
+    private final @Nullable String fairnessKey;
+
+    TaskDraft(
+        String topicName,
+        TypeRef<T> payloadType,
+        String identifier,
+        @Nullable T payload,
+        Insertion insertion,
+        short priority,
+        @Nullable String dedupKey,
+        @Nullable Duration dedupWindow,
+        @Nullable Duration delay,
+        @Nullable Instant runAt,
+        @Nullable Duration ttl,
+        Map<String, String> headers,
+        boolean suspended,
+        @Nullable String suspendReason,
+        @Nullable Long batchId,
+        @Nullable String fairnessKey
+    ) {
+        this.topicName = Checks.notBlank(topicName, "topicName");
+        this.payloadType = Objects.requireNonNull(payloadType, "payloadType");
+        this.identifier = Checks.notBlank(identifier, "identifier");
+        this.payload = payload;
+        this.insertion = Objects.requireNonNull(insertion, "insertion");
+        this.priority = priority;
+        this.dedupKey = dedupKey;
+        this.dedupWindow = dedupWindow;
+        this.delay = delay;
+        this.runAt = runAt;
+        this.ttl = ttl;
+        this.suspended = suspended;
+        this.suspendReason = suspendReason;
+        this.batchId = batchId;
+        this.fairnessKey = fairnessKey;
         String conflict = null;
         if (dedupKey != null && insertion != Insertion.APPEND) {
             conflict = "dedupKey cannot be combined with " + insertion;
@@ -61,7 +82,83 @@ public record TaskDraft<T>(
         if (conflict != null) {
             throw new IllegalArgumentException(conflict + " (topic '" + topicName + "', identifier '" + identifier + "')");
         }
-        headers = headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+        this.headers = headers.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+    }
+
+    public String topicName() {
+        return topicName;
+    }
+
+    public TypeRef<T> payloadType() {
+        return payloadType;
+    }
+
+    public String identifier() {
+        return identifier;
+    }
+
+    public @Nullable T payload() {
+        return payload;
+    }
+
+    public Insertion insertion() {
+        return insertion;
+    }
+
+    public short priority() {
+        return priority;
+    }
+
+    public @Nullable String dedupKey() {
+        return dedupKey;
+    }
+
+    /**
+     * How long {@code dedupKey} stays taken after this task's push, whether or not the task has finished by then;
+     * {@code null} when the key only deduplicates against queued and running tasks. See
+     * {@link Builder#dedupKey(String, Duration)}.
+     */
+    public @Nullable Duration dedupWindow() {
+        return dedupWindow;
+    }
+
+    public @Nullable Duration delay() {
+        return delay;
+    }
+
+    public @Nullable Instant runAt() {
+        return runAt;
+    }
+
+    public @Nullable Duration ttl() {
+        return ttl;
+    }
+
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    /** True when the task is inserted directly into {@link VardeAdmin.QueueState#SUSPENDED}. */
+    public boolean suspended() {
+        return suspended;
+    }
+
+    /** Optional reason recorded when {@link #suspended()} is true. */
+    public @Nullable String suspendReason() {
+        return suspendReason;
+    }
+
+    /** The batch this task joins, or {@code null}. See {@link Builder#batch(long)}. */
+    public @Nullable Long batchId() {
+        return batchId;
+    }
+
+    /**
+     * The key an {@link Ordering#FAIR} topic shares its workers by, if it is not the identifier; {@code null}
+     * otherwise. See {@link Builder#fairnessKey(String)}.
+     */
+    public @Nullable String fairnessKey() {
+        return fairnessKey;
     }
 
     public static <T> TaskDraft<T> of(TopicRef<T> topic, String identifier, @Nullable T payload) {
@@ -116,6 +213,38 @@ public record TaskDraft<T>(
         b.batchId = batchId;
         b.fairnessKey = fairnessKey;
         return b;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof TaskDraft<?> other
+            && priority == other.priority
+            && suspended == other.suspended
+            && topicName.equals(other.topicName)
+            && payloadType.equals(other.payloadType)
+            && identifier.equals(other.identifier)
+            && Objects.equals(payload, other.payload)
+            && insertion == other.insertion
+            && Objects.equals(dedupKey, other.dedupKey)
+            && Objects.equals(dedupWindow, other.dedupWindow)
+            && Objects.equals(delay, other.delay)
+            && Objects.equals(runAt, other.runAt)
+            && Objects.equals(ttl, other.ttl)
+            && headers.equals(other.headers)
+            && Objects.equals(suspendReason, other.suspendReason)
+            && Objects.equals(batchId, other.batchId)
+            && Objects.equals(fairnessKey, other.fairnessKey);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+            topicName, payloadType, identifier, payload, insertion, priority, dedupKey, dedupWindow,
+            delay, runAt, ttl, headers, suspended, suspendReason, batchId, fairnessKey
+        );
     }
 
     /** Leaves out the payload and the headers, which may hold secrets. */

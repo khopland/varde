@@ -197,4 +197,45 @@ class PublicApiPolishTest {
             }
         }
     }
+
+    @Test
+    void topicOptionsAndTaskDraftAreFinalClassesWithoutPublicConstructors() {
+        assertThat(TopicOptions.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(TopicOptions.class.getModifiers())).isTrue();
+        assertThat(TopicOptions.class.getConstructors()).isEmpty();
+
+        TopicOptions opts = TopicOptions.builder()
+            .ordering(Ordering.FAIR)
+            .concurrency(4)
+            .maxConcurrencyPerKey(2)
+            .executionTimeout(Duration.ofSeconds(10))
+            .build();
+        TopicOptions copy = opts.toBuilder().build();
+        assertThat(copy).isEqualTo(opts).hasSameHashCodeAs(opts);
+        assertThat(opts.toString()).startsWith("TopicOptions[").contains("ordering=FAIR");
+        assertThat(opts.toBuilder().concurrency(8).build()).isNotEqualTo(opts);
+
+        assertThat(TaskDraft.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(TaskDraft.class.getModifiers())).isTrue();
+        assertThat(TaskDraft.class.getConstructors()).isEmpty();
+
+        TaskDraft<String> draft = TaskDraft.builder(DEMO_TOPIC, "id-1")
+            .payload("hello")
+            .priority(5)
+            .header("k", "v")
+            .fairnessKey("tenant-1")
+            .build();
+        TaskDraft<String> draftCopy = draft.toBuilder().build();
+        assertThat(draftCopy).isEqualTo(draft).hasSameHashCodeAs(draft);
+        assertThat(draft.toString()).isEqualTo("TaskDraft[topic=demo, identifier=id-1, insertion=APPEND]");
+        assertThat(draft.toBuilder().priority(6).build()).isNotEqualTo(draft);
+    }
+
+    @Test
+    void taskDoesNotExposeTopicPushOverloads() {
+        assertThat(java.util.Arrays.stream(Task.class.getMethods())
+            .filter(m -> m.getName().equals("push") || m.getName().equals("replace") || m.getName().equals("coalesce"))
+            .filter(m -> m.getParameterCount() > 0 && m.getParameterTypes()[0].equals(Topic.class)))
+            .isEmpty();
+    }
 }

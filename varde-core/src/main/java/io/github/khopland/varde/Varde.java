@@ -58,14 +58,23 @@ public interface Varde extends AutoCloseable {
     /** Detailed health snapshot including topic config drift and extension diagnostics. */
     VardeHealth health();
 
-    /** Enqueues a single task, joining the active {@link TransactionBinding} if one exists. */
+    /**
+     * Enqueues a single task directly to the database, joining the active {@link TransactionBinding} if one exists.
+     *
+     * <p>Unlike the {@link TopicRef} shortcuts ({@link #push(TopicRef, String, Object)}) and {@link Topic} handles,
+     * this method never stages onto an active {@link TopicScope}. Inside a handler, use {@link Task#push(TaskDraft)}
+     * (or the {@link TopicRef} / {@link Topic} shortcuts) to stage downstream tasks onto the current task.
+     */
     <T> PushResult push(TaskDraft<T> draft);
 
     /**
-     * Enqueues a batch of tasks on the same topic in one transaction (the caller's, if one is bound).
-     * Large batches are sent in chunks of up to 1,000 drafts per statement, all on the same
-     * connection, so the batch still commits or rolls back as a whole. Every draft is encoded and
-     * validated before the first chunk is sent. Results are in draft order.
+     * Enqueues a batch of tasks on the same topic directly to the database in one transaction (the caller's, if one is
+     * bound). Large batches are sent in chunks of up to 1,000 drafts per statement, all on the same connection, so the
+     * batch still commits or rolls back as a whole. Every draft is encoded and validated before the first chunk is
+     * sent. Results are in draft order.
+     *
+     * <p>Never stages onto an active {@link TopicScope}; inside a handler, use {@link Task#pushAll(List)} or
+     * {@link Topic#pushAll} to stage downstream tasks onto the current task.
      */
     <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
 

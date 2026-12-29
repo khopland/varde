@@ -18,7 +18,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The tester takes a {@code Topic} as well as a {@code TopicRef}. */
+/** The tester takes a {@code TopicRef} as well as a topic name ({@code String}). */
 class VardeTesterTopicHandlesTest {
 
     static final TopicRef<String> ORDERS_TOPIC = TopicRef.of("orders", String.class);
@@ -53,7 +53,7 @@ class VardeTesterTopicHandlesTest {
             _ -> Decision.success()));
 
     @Test
-    void followsAChainByTopicHandle() {
+    void followsAChainByTopicName() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
 
@@ -61,26 +61,26 @@ class VardeTesterTopicHandlesTest {
         Topic<Void> notify = varde.topic(NOTIFY_TOPIC);
 
         orders.push("ord-1", "payload-1");
-        tester.assertPushed(orders, 1);
-        assertThat(tester.pushedPayloads(orders)).containsExactly("payload-1");
-        tester.assertNothingPushed(notify);
+        tester.assertPushed(orders.name(), 1);
+        assertThat(tester.pushedPayloads(ORDERS_TOPIC)).containsExactly("payload-1");
+        tester.assertNothingPushed(notify.name());
 
         // Drain only the first hop; downstream push is staged and stays queued
-        tester.drainOnly(orders);
-        tester.assertSucceeded(orders, "ord-1");
-        tester.assertPushed(notify, 1);
-        assertThat(tester.pushedIdentifiers(notify)).containsExactly("ord-1");
+        tester.drainOnly(orders.name());
+        tester.assertSucceeded(orders.name(), "ord-1");
+        tester.assertPushed(notify.name(), 1);
+        assertThat(tester.pushedIdentifiers(notify.name())).containsExactly("ord-1");
         assertThat(notified).isEmpty();
 
-        // Now drain the second hop and assert full lineage from the root Topic handle
-        tester.drain(notify);
-        tester.assertSucceeded(notify, "ord-1");
+        // Now drain the second hop and assert full lineage by topic name
+        tester.drain(notify.name());
+        tester.assertSucceeded(notify.name(), "ord-1");
         assertThat(notified).containsExactly("ord-1");
-        assertThat(tester.lineage(orders, "ord-1"))
+        assertThat(tester.lineage(orders.name(), "ord-1"))
             .extracting(s -> s.topic() + ":" + s.identifier() + ":" + s.state())
             .containsExactly("orders:ord-1:succeeded", "notify:ord-1:succeeded");
-        tester.assertNoDeadLetters(orders);
-        tester.assertNoDeadLetters(notify);
+        tester.assertNoDeadLetters(orders.name());
+        tester.assertNoDeadLetters(notify.name());
     }
 
     @Test
@@ -110,18 +110,18 @@ class VardeTesterTopicHandlesTest {
     }
 
     @Test
-    void injectsFailuresByTopicHandleAndByTopicRef() {
+    void injectsFailuresByTopicNameAndByTopicRef() {
         Varde varde = ext.varde();
         VardeTester tester = ext.tester();
         Topic<Void> jobs = varde.topic(JOBS_TOPIC);
 
-        tester.failNext(jobs, 1, new IllegalStateException("injected"));
-        assertThat(tester.pendingInjectedFailures(jobs)).isEqualTo(1);
+        tester.failNext(jobs.name(), 1, new IllegalStateException("injected"));
+        assertThat(tester.pendingInjectedFailures(jobs.name())).isEqualTo(1);
         jobs.push("job-fail");
 
-        tester.drain(jobs);
-        tester.assertDeadLettered(jobs, "job-fail", err -> err.contains("injected"));
-        assertThat(tester.pendingInjectedFailures(jobs)).isZero();
+        tester.drain(jobs.name());
+        tester.assertDeadLettered(jobs.name(), "job-fail", err -> err.contains("injected"));
+        assertThat(tester.pendingInjectedFailures(jobs.name())).isZero();
 
         tester.failNext(JOBS_TOPIC, 1, new IllegalStateException("injected-by-ref"));
         assertThat(tester.pendingInjectedFailures(JOBS_TOPIC)).isEqualTo(1);

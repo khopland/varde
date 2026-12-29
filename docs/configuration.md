@@ -243,7 +243,8 @@ follow the engine's schema.
 
 With more than one `DataSource` bean, annotate Varde's with `@VardeDataSource` or name it in `varde.data-source`.
 Otherwise Varde uses the primary one. A push joins your `@Transactional` only if that transaction is on Varde's data
-source.
+source. With Spring Data JPA and Hibernate on the same `DataSource`, pushes inside `@Transactional` join that transaction
+automatically; see [Spring Data JPA and Hibernate](tasks.md#spring-data-jpa-and-hibernate) for how to write from handlers.
 
 ## JDBC settings
 

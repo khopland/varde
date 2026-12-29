@@ -124,7 +124,7 @@ commit hooks, cursors, progress, and all `Decision` variants:
 
 ```java
 var task = TestTask.of(Topics.ORDERS, "order-42", order);
-assertThat(handler.handle(task)).isSuccess();
+assertThat(task.run(handler)).isSuccess();
 assertThat(task)
     .stagedPush(Topics.SHIPMENTS, "order-42", expectedShipment)
     .registeredCommitHooks(1);
@@ -251,9 +251,12 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 
 ## Without a database
 
-- `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. It records staged pushes and commit
-  hooks. Use `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(Handler.class, codecs, identifier, payload)`)
-  to round-trip the payload through its codec first and catch serialization bugs without a database.
+- `TestTask.of(identifier, payload)` is a `Task` for calling a handler directly. Call `task.run(handler)` (for a
+  `TaskHandler` or `TopicHandler`) to bind `TopicScope` automatically so `Decision.next(...)` and `TopicScope.current()`
+  work as they do in the engine. `TestTask` records staged pushes and commit hooks; `task.runCommitHooks(connection)`
+  also binds `TopicScope` and invokes `TopicScope.afterCompletion(...)` callbacks. Use
+  `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(topic, codecs, identifier, payload)`) to
+  round-trip the payload through its codec first and catch serialization bugs without a database.
 - `TestTask` also has `withHeader(...)`, and `withOnce(step, result)` and `onceResults()` for
   [steps that run once](tasks.md#steps-that-run-once).
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).

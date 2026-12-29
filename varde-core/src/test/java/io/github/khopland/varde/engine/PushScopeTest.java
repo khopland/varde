@@ -214,7 +214,7 @@ class PushScopeTest {
     }
 
     private static ManualTask raw(int bytes) {
-        return new ManualTask("k", "text", new byte[bytes], Map.of(), Insertion.APPEND, null, false, null);
+        return ManualTask.builder("k").contentType("text").payload(new byte[bytes]).build();
     }
 
     /** In a transaction, that is up to the caller. */

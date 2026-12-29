@@ -7,11 +7,10 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
-import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.engine.VardeEngine;
-import io.github.khopland.varde.recurring.CronExpression;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.github.khopland.varde.recurring.VardeScheduler;
@@ -93,8 +92,17 @@ public class VardeRecurringAutoConfiguration {
 
     private static RecurringSchedule<Void> schedule(VardeMethodHandlers.ScheduledMethod m) {
         try {
-            return new RecurringSchedule<>(m.name(), m.topicName(), TypeRef.of(Void.class), m.name(), null, Map.of(),
-                m.cron() == null ? null : CronExpression.parse(m.cron()), m.interval(), m.zone());
+            TopicRef<Void> topic = TopicRef.of(m.topicName(), Void.class);
+            if (m.cron() != null && m.interval() != null) {
+                throw new IllegalArgumentException("Exactly one of cron or interval must be set");
+            }
+            if (m.cron() != null) {
+                return RecurringSchedule.cron(m.name(), topic, m.name(), m.cron(), m.zone());
+            }
+            if (m.interval() != null) {
+                return RecurringSchedule.fixedRate(m.name(), topic, m.name(), m.interval());
+            }
+            throw new IllegalArgumentException("Exactly one of cron or interval must be set");
         } catch (IllegalArgumentException e) {
             throw new VardeSetupException("@VardeScheduled on " + m.method() + " has a schedule that can't be used: "
                 + e.getMessage() + ".", "Write a cron expression such as 0 7 * * MON-FRI, or a fixedRate of 1ms or more.", e);

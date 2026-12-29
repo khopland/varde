@@ -164,7 +164,8 @@ class VardeRuntimeHintsTest {
         for (Method method : Class.forName("io.github.khopland.varde.ui.UiJson").getDeclaredMethods()) {
             for (Type parameter : method.getGenericParameterTypes()) {
                 Type type = parameter instanceof ParameterizedType list ? list.getActualTypeArguments()[0] : parameter;
-                if (type instanceof Class<?> written && written.isRecord()) {
+                if (type instanceof Class<?> written && written.getName().startsWith("io.github.khopland.varde.")
+                        && !written.isEnum() && !written.isInterface()) {
                     records.add(written.getName());
                 }
             }
@@ -208,10 +209,19 @@ class VardeRuntimeHintsTest {
                     addWithWhatItHolds(argument, found);
                 }
             }
-            case Class<?> known when known.isRecord() && known.getName().startsWith("io.github.khopland.varde.") -> {
+            case Class<?> known when !known.isEnum() && !known.isInterface() && !known.isArray()
+                    && known.getName().startsWith("io.github.khopland.varde.") -> {
                 if (found.add(known.getName())) {
-                    for (RecordComponent component : known.getRecordComponents()) {
-                        addWithWhatItHolds(component.getGenericType(), found);
+                    if (known.isRecord()) {
+                        for (RecordComponent component : known.getRecordComponents()) {
+                            addWithWhatItHolds(component.getGenericType(), found);
+                        }
+                    } else {
+                        for (java.lang.reflect.Field field : known.getDeclaredFields()) {
+                            if (!Modifier.isStatic(field.getModifiers())) {
+                                addWithWhatItHolds(field.getGenericType(), found);
+                            }
+                        }
                     }
                 }
             }

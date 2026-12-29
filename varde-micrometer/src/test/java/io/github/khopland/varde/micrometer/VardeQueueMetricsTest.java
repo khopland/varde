@@ -200,7 +200,7 @@ class VardeQueueMetricsTest {
 
     private static VardeAdmin.TopicQueueSnapshot snapshot(String topic, long ready) {
         Instant now = Instant.now();
-        return new VardeAdmin.TopicQueueSnapshot(topic, ready, 0, 0, 0, 0, now, null, now, 0);
+        return VardeAdmin.TopicQueueSnapshot.builder(topic, now).ready(ready).oldestReadyAt(now).build();
     }
 
     private static VardeAdmin fakeAdmin(

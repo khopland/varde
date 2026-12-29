@@ -35,24 +35,32 @@ final class AdminCluster implements ClusterAdmin {
         Set<String> local = admin.engine.processingTopicNames();
         return admin.list(admin.db.sql(TOPICS), rs -> {
             Integer[] days = (Integer[]) rs.getArray("retention").getArray();
-            return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
-                Retention.defaults()
-                    .withSucceeded(Duration.ofDays(days[0]))
-                    .withFiltered(Duration.ofDays(days[4]))
-                    .withCancelled(Duration.ofDays(days[1]))
-                    .withExpired(Duration.ofDays(days[2]))
-                    .withDiscarded(Duration.ofDays(days[3]))
-                    .withDeadLetters(days[5] != null ? Duration.ofDays(days[5]) : null),
-                Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
-                rs.getString("paused_by"), LaneBlocking.fromCode(rs.getShort("lane_blocking")));
+            return TopicInfo.builder(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
+                    Retention.defaults()
+                        .withSucceeded(Duration.ofDays(days[0]))
+                        .withFiltered(Duration.ofDays(days[4]))
+                        .withCancelled(Duration.ofDays(days[1]))
+                        .withExpired(Duration.ofDays(days[2]))
+                        .withDiscarded(Duration.ofDays(days[3]))
+                        .withDeadLetters(days[5] != null ? Duration.ofDays(days[5]) : null))
+                .pausedAt(Db.instant(rs, "paused_at"))
+                .processingLocally(local.contains(rs.getString("name")))
+                .pausedReason(rs.getString("paused_reason"))
+                .pausedBy(rs.getString("paused_by"))
+                .laneBlocking(LaneBlocking.fromCode(rs.getShort("lane_blocking")))
+                .build();
         });
     }
 
     @Override
     public List<NodeInfo> nodes() {
-        return admin.list(admin.db.sql(NODES).set("limit", MAX_NODES), rs -> new NodeInfo(rs.getLong("id"), rs.getString("name"),
-            Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"), Db.time(rs, "expires_at"), Db.instant(rs, "stopped_at"),
-            rs.getBoolean("live"), List.of((String[]) rs.getArray("topics").getArray())));
+        return admin.list(admin.db.sql(NODES).set("limit", MAX_NODES), rs -> NodeInfo.builder(
+                rs.getLong("id"), rs.getString("name"), Db.time(rs, "started_at"), Db.time(rs, "heartbeat_at"),
+                Db.time(rs, "expires_at"))
+            .stoppedAt(Db.instant(rs, "stopped_at"))
+            .alive(rs.getBoolean("live"))
+            .topics(List.of((String[]) rs.getArray("topics").getArray()))
+            .build());
     }
 
     @Override

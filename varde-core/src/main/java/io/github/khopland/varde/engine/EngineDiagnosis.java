@@ -266,8 +266,11 @@ final class EngineDiagnosis {
         String because = reason != null ? reason.message() : "";
         Long other = reason != null ? reason.taskId() : null;
         return switch (cause) {
-            case TOPIC_PAUSED -> new Finding(Problem.TOPIC_PAUSED, waits + ". " + because,
-                "Resume the topic when what it was paused for is over.", topic.topic, null, reason != null ? reason.at() : null);
+            case TOPIC_PAUSED -> Finding.builder(Problem.TOPIC_PAUSED, waits + ". " + because,
+                    "Resume the topic when what it was paused for is over.")
+                .topic(topic.topic)
+                .since(reason != null ? reason.at() : null)
+                .build();
             case NO_HANDLER -> {
                 String msg = waits + ". Nodes are running, but none of them runs it";
                 String advice = "If the handler was renamed, keep the topic's name in TopicRef.of(\"" + topic.topic
@@ -275,19 +278,38 @@ final class EngineDiagnosis {
                     + "exclude-topics), let one of them run it. Otherwise start a node that has the handler, or delete the topic "
                     + "if nobody needs it any more. ClusterAdmin.nodes() lists which topics each node runs.";
                 Diagnostic diag = EngineDiagnostics.noHandler(topic.topic, msg, engine.lifecycle.workerTopics.keySet(), topic.since);
-                yield new Finding(Problem.NO_HANDLER, msg, advice, topic.topic, null, topic.since, diag);
+                yield Finding.builder(Problem.NO_HANDLER, msg, advice)
+                    .topic(topic.topic)
+                    .since(topic.since)
+                    .diagnostic(diag)
+                    .build();
             }
-            case KEY_DEAD_LETTER -> new Finding(Problem.KEY_BLOCKED, waits + ". " + because,
-                "Look at why task " + other + " failed. Revive it once that is fixed, or discard it to let the others go on without it.",
-                topic.topic, other, topic.since);
-            case KEY_SUSPENDED -> new Finding(Problem.KEY_BLOCKED, waits + ". " + because,
-                "Resume task " + other + " when what it was suspended for is over, or cancel it.", topic.topic, other, topic.since);
-            case KEY_RETRYING -> new Finding(Problem.KEY_BLOCKED, waits + ". " + because,
-                "Look at why task " + other + " fails. The others of its key go on once it succeeds or is out of attempts. Run it now "
-                + "if the cause is gone, or cancel it.", topic.topic, other, topic.since);
-            case GATE -> new Finding(Problem.GATE, waits + ". " + because,
-                "If the topic has a rate limit, it may be too low for what comes in. If an extension of your own holds it back, "
-                + "ask that why. The errors of the topic's latest tasks may tell.", topic.topic, topic.taskId, topic.since);
+            case KEY_DEAD_LETTER -> Finding.builder(Problem.KEY_BLOCKED, waits + ". " + because,
+                    "Look at why task " + other + " failed. Revive it once that is fixed, or discard it to let the others go on without it.")
+                .topic(topic.topic)
+                .taskId(other)
+                .since(topic.since)
+                .build();
+            case KEY_SUSPENDED -> Finding.builder(Problem.KEY_BLOCKED, waits + ". " + because,
+                    "Resume task " + other + " when what it was suspended for is over, or cancel it.")
+                .topic(topic.topic)
+                .taskId(other)
+                .since(topic.since)
+                .build();
+            case KEY_RETRYING -> Finding.builder(Problem.KEY_BLOCKED, waits + ". " + because,
+                    "Look at why task " + other + " fails. The others of its key go on once it succeeds or is out of attempts. Run it now "
+                    + "if the cause is gone, or cancel it.")
+                .topic(topic.topic)
+                .taskId(other)
+                .since(topic.since)
+                .build();
+            case GATE -> Finding.builder(Problem.GATE, waits + ". " + because,
+                    "If the topic has a rate limit, it may be too low for what comes in. If an extension of your own holds it back, "
+                    + "ask that why. The errors of the topic's latest tasks may tell.")
+                .topic(topic.topic)
+                .taskId(topic.taskId)
+                .since(topic.since)
+                .build();
             case KEY_RUNNING, KEY_LIMIT, KEY_QUEUE -> backlog(topic, waits + ". " + because,
                 "Few tasks of the same key run at a time, whatever the number of nodes. If most tasks have that key, spread them over "
                 + "more keys, raise maxConcurrencyPerKey if the topic is FAIR, or make the handler faster.");
@@ -299,18 +321,26 @@ final class EngineDiagnosis {
     }
 
     private static Finding backlog(Waiting topic, String message, String advice) {
-        return new Finding(Problem.BACKLOG, message, advice, topic.topic, topic.taskId, topic.since);
+        return Finding.builder(Problem.BACKLOG, message, advice)
+            .topic(topic.topic)
+            .taskId(topic.taskId)
+            .since(topic.since)
+            .build();
     }
 
     private List<Finding> failing() {
         return list(engine.db.sql(FAILING).set("most", UnhandledTopics.MOST).set("least", MANY_FAILED).set("topics", MOST_TOPICS), rs -> {
             String topic = rs.getString("name");
             Instant since = Db.instant(rs, "failing_since");
-            return new Finding(Problem.FAILING, UnhandledTopics.count(rs.getInt("tasks")) + " tasks of \"" + topic
-                + "\" have failed and wait for another attempt"
-                + (since != null ? ". The first of them failed " + time(Duration.between(since, engine.now())) + " ago" : ""),
-                "Look at the errors of one of them. If something that the handler calls is down, they succeed by themselves once it is up "
-                + "again. Pause the topic if that takes long, so that they don't run out of attempts.", topic, rs.getLong("task_id"), since);
+            return Finding.builder(Problem.FAILING, UnhandledTopics.count(rs.getInt("tasks")) + " tasks of \"" + topic
+                    + "\" have failed and wait for another attempt"
+                    + (since != null ? ". The first of them failed " + time(Duration.between(since, engine.now())) + " ago" : ""),
+                    "Look at the errors of one of them. If something that the handler calls is down, they succeed by themselves once it is up "
+                    + "again. Pause the topic if that takes long, so that they don't run out of attempts.")
+                .topic(topic)
+                .taskId(rs.getLong("task_id"))
+                .since(since)
+                .build();
         });
     }
 
@@ -328,10 +358,13 @@ final class EngineDiagnosis {
         return drifts.entrySet().stream().map(topic -> {
             String summary = topic.getValue().stream().map(TopicStore::formatComparison).collect(Collectors.joining(", "));
             Diagnostic diag = EngineDiagnostics.topicSettingsDriftRuntime(topic.getKey(), topic.getValue());
-            return new Finding(Problem.SETTINGS_DIFFER, "This node's options of \"" + topic.getKey()
-                + "\" are not the ones that are stored, which other nodes may use: " + summary,
-                "This is normal while a new version is rolled out. If it lasts, run the same version of the application on every node. A "
-                + "topic whose options change needs a higher settingsVersion.", topic.getKey(), null, null, diag);
+            return Finding.builder(Problem.SETTINGS_DIFFER, "This node's options of \"" + topic.getKey()
+                    + "\" are not the ones that are stored, which other nodes may use: " + summary,
+                    "This is normal while a new version is rolled out. If it lasts, run the same version of the application on every node. A "
+                    + "topic whose options change needs a higher settingsVersion.")
+                .topic(topic.getKey())
+                .diagnostic(diag)
+                .build();
         }).toList();
     }
 
@@ -419,13 +452,13 @@ final class EngineDiagnosis {
     // ---- formatting ----
 
     private static Finding nodeFinding(Problem problem, String message, String advice) {
-        return new Finding(problem, message, advice, null, null, null);
+        return Finding.builder(problem, message, advice).build();
     }
 
     private static Finding nodeFinding(
         Problem problem, String message, String advice, @Nullable Instant since, @Nullable Diagnostic diagnostic
     ) {
-        return new Finding(problem, message, advice, null, null, since, diagnostic);
+        return Finding.builder(problem, message, advice).since(since).diagnostic(diagnostic).build();
     }
 
     private static String plural(long n, String one, String many) {

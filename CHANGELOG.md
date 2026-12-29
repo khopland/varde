@@ -7,6 +7,16 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** `Retention`, `VardeAdmin.ReviveOptions`, `VardeAdmin.ManualTask`, `VardeAdmin.QueuedTask`,
+  `VardeAdmin.AttemptError`, `VardeAdmin.TopicInfo`, `VardeAdmin.TopicQueueSnapshot`, `VardeAdmin.TaskSummary`,
+  `VardeAdmin.NodeInfo`, `VardeHealth`, `Diagnosis.Finding`, and `RecurringSchedule` are now `final` classes with
+  package-private constructors instead of public `record`s so future fields can be added in 1.x without breaking binary
+  or source compatibility. Accessor methods, `equals`/`hashCode`/`toString`, static factories, `with*` methods, and
+  Jackson 3 JSON serialization are preserved; construct them via their `builder(...)` or static factory methods instead
+  of `new`.
+- **Breaking:** removed the 0.x `default` `UnsupportedOperationException` stubs on `Varde.batches()`,
+  `Varde.Pusher.batches()`, `TopicAdmin.deadLetterGroups(int)`, and `TaskAdmin.revive(VardeAdmin.ReviveOptions)`; they
+  are now regular abstract interface methods.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

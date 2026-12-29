@@ -221,9 +221,12 @@ final class EngineAdmin implements VardeAdmin {
 
     @Override
     public List<AttemptError> attemptErrors(long taskId) {
-        return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> new AttemptError(rs.getInt("attempt"),
-            Db.time(rs, "failed_at"), rs.getString("node"), AttemptKind.fromCode(rs.getShort("kind")), rs.getString("error"),
-            rs.getString("trace")));
+        return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> AttemptError.builder(
+                rs.getInt("attempt"), Db.time(rs, "failed_at"), AttemptKind.fromCode(rs.getShort("kind")))
+            .node(rs.getString("node"))
+            .error(rs.getString("error"))
+            .trace(rs.getString("trace"))
+            .build());
     }
 
     @Override
@@ -283,16 +286,32 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     List<TopicQueueSnapshot> snapshots(@Nullable String topic) {
-        return list(db.sql(SNAPSHOTS).set("topic", topic), rs -> new TopicQueueSnapshot(rs.getString("name"), rs.getLong("ready"),
-            rs.getLong("active"), rs.getLong("scheduled"), rs.getLong("dead_letter"), rs.getLong("failing"),
-            Db.instant(rs, "oldest_ready_at"), Db.instant(rs, "oldest_failing_at"), Db.time(rs, "taken_at"), rs.getLong("suspended")));
+        return list(db.sql(SNAPSHOTS).set("topic", topic), rs -> TopicQueueSnapshot.builder(
+                rs.getString("name"), Db.time(rs, "taken_at"))
+            .ready(rs.getLong("ready"))
+            .active(rs.getLong("active"))
+            .scheduled(rs.getLong("scheduled"))
+            .deadLetter(rs.getLong("dead_letter"))
+            .failing(rs.getLong("failing"))
+            .oldestReadyAt(Db.instant(rs, "oldest_ready_at"))
+            .oldestFailingAt(Db.instant(rs, "oldest_failing_at"))
+            .suspended(rs.getLong("suspended"))
+            .build());
     }
 
     static TaskSummary summary(ResultSet rs) throws SQLException {
-        return new TaskSummary(rs.getLong("id"), rs.getString("topic"), rs.getString("identifier"), rs.getString("state"),
-            rs.getInt("claims"), rs.getInt("failures"), Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.time(rs, "created_at"),
-            Db.instant(rs, "completed_at"), rs.getString("last_error"), HeadersJson.decode(rs.getString("headers")),
-            rs.getString("discard_reason"), rs.getString("discarded_by"));
+        return TaskSummary.builder(rs.getLong("id"), rs.getString("topic"), rs.getString("identifier"),
+                rs.getString("state"), Db.time(rs, "created_at"))
+            .claims(rs.getInt("claims"))
+            .failures(rs.getInt("failures"))
+            .parentId(Db.id(rs, "parent_id"))
+            .rootId(Db.id(rs, "root_id"))
+            .completedAt(Db.instant(rs, "completed_at"))
+            .lastError(rs.getString("last_error"))
+            .headers(HeadersJson.decode(rs.getString("headers")))
+            .discardReason(rs.getString("discard_reason"))
+            .discardedBy(rs.getString("discarded_by"))
+            .build();
     }
 
     private final class AllBatches implements BatchAdmin {

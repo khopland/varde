@@ -260,7 +260,7 @@ final class TasksUiHandler {
         double rate = Double.parseDouble(rateParam);
         int burst = Integer.parseInt(call.param("burst", "1"));
         Instant startAt = call.instant("startAt");
-        return new VardeAdmin.ReviveOptions(rate, burst, startAt);
+        return VardeAdmin.ReviveOptions.atRate(rate, burst).withStartAt(startAt);
     }
 
     private static UiAnswer deleteTopic(VardeAdmin admin, String topic) {

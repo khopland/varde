@@ -77,6 +77,10 @@ class CronExpressionTest {
 
     @Test
     void recurringSchedulesWithTheSameCronAreEqual() {
+        assertThat(RecurringSchedule.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(RecurringSchedule.class.getModifiers())).isTrue();
+        assertThat(RecurringSchedule.class.getConstructors()).isEmpty();
+
         RecurringSchedule<String> first = new RecurringSchedule<>(
             "nightly", "reports", TypeRef.of(String.class), "nightly", "p", Map.of("a", "b"),
             CronExpression.parse("0 3 * * *"), null, ZoneId.of("Europe/Oslo"));

@@ -139,7 +139,7 @@ class AdminHistoryTest {
         ext.tester().drain(ORDERS);
         long again = kari().replay(repaired).orElseThrow();
         long pushed = kari().topic(ORDERS).pushRaw(
-            new ManualTask("by-hand", "json", null, Map.of(), Insertion.APPEND, null, true, null));
+            ManualTask.builder("by-hand").contentType("json").suspended().build());
 
         assertThat(all()).extracting(AdminAction::kind, AdminAction::detail, AdminAction::taskIds, AdminAction::copyIds)
             .containsExactly(

@@ -92,7 +92,7 @@ class RefusedCallsTest {
     }
 
     private static ManualTask raw(String key, byte[] payload, boolean suspended, @Nullable String reason) {
-        return new ManualTask(key, "txt", payload, Map.of(), Insertion.APPEND, null, suspended, reason);
+        return ManualTask.builder(key).contentType("txt").payload(payload).suspended(suspended).suspendReason(reason).build();
     }
 
     // ---- batches ----
@@ -219,7 +219,7 @@ class RefusedCallsTest {
     @Test
     void aTopicThatABatchWaitsToPushToIsNotDeleted() {
         TopicAdmin later = admin.topic("later");
-        later.pushRaw(new ManualTask("k", "txt", null, Map.of(), Insertion.APPEND, null, false, null));
+        later.pushRaw(ManualTask.builder("k").contentType("txt").build());
         long batch = varde.batches().create("b").onComplete(TaskDraft.ofInternal("later", TestDb.STRING, "done", "v")).open();
         assertThat(admin.searchByIdentifier("k", 1)).singleElement().satisfies(task -> admin.tasks(task.taskId()).cancel());
         assertThatThrownBy(later::delete).isInstanceOf(VardeAdmin.TopicInUseException.class)

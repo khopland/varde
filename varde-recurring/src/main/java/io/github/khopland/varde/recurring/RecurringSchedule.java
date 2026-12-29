@@ -16,19 +16,29 @@ import org.jspecify.annotations.Nullable;
  *
  * @param <T> payload type
  */
-public record RecurringSchedule<T>(
-    String name,
-    String topicName,
-    TypeRef<T> payloadType,
-    String identifier,
-    @Nullable T payload,
-    Map<String, String> headers,
-    @Nullable CronExpression cron,
-    @Nullable Duration interval,
-    ZoneId zone
-) {
+public final class RecurringSchedule<T> {
 
-    public RecurringSchedule {
+    private final String name;
+    private final String topicName;
+    private final TypeRef<T> payloadType;
+    private final String identifier;
+    private final @Nullable T payload;
+    private final Map<String, String> headers;
+    private final @Nullable CronExpression cron;
+    private final @Nullable Duration interval;
+    private final ZoneId zone;
+
+    RecurringSchedule(
+        String name,
+        String topicName,
+        TypeRef<T> payloadType,
+        String identifier,
+        @Nullable T payload,
+        Map<String, String> headers,
+        @Nullable CronExpression cron,
+        @Nullable Duration interval,
+        ZoneId zone
+    ) {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(topicName, "topicName");
         Objects.requireNonNull(payloadType, "payloadType");
@@ -47,7 +57,51 @@ public record RecurringSchedule<T>(
         if (interval != null && interval.toMillis() <= 0) {
             throw new IllegalArgumentException("interval must be >= 1 millisecond");
         }
-        headers = Map.copyOf(headers);
+        this.name = name;
+        this.topicName = topicName;
+        this.payloadType = payloadType;
+        this.identifier = identifier;
+        this.payload = payload;
+        this.headers = Map.copyOf(headers);
+        this.cron = cron;
+        this.interval = interval;
+        this.zone = zone;
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public String topicName() {
+        return topicName;
+    }
+
+    public TypeRef<T> payloadType() {
+        return payloadType;
+    }
+
+    public String identifier() {
+        return identifier;
+    }
+
+    public @Nullable T payload() {
+        return payload;
+    }
+
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    public @Nullable CronExpression cron() {
+        return cron;
+    }
+
+    public @Nullable Duration interval() {
+        return interval;
+    }
+
+    public ZoneId zone() {
+        return zone;
     }
 
     public RecurringSchedule<T> withHeaders(Map<String, String> headers) {
@@ -97,5 +151,42 @@ public record RecurringSchedule<T>(
         ZoneId zone
     ) {
         return cron(name, topic, identifier, null, cronExpression, zone);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof RecurringSchedule<?> other
+            && name.equals(other.name)
+            && topicName.equals(other.topicName)
+            && payloadType.equals(other.payloadType)
+            && identifier.equals(other.identifier)
+            && Objects.equals(payload, other.payload)
+            && headers.equals(other.headers)
+            && Objects.equals(cron, other.cron)
+            && Objects.equals(interval, other.interval)
+            && zone.equals(other.zone);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(name, topicName, payloadType, identifier, payload, headers, cron, interval, zone);
+    }
+
+    @Override
+    public String toString() {
+        return "RecurringSchedule["
+            + "name=" + name
+            + ", topicName=" + topicName
+            + ", payloadType=" + payloadType
+            + ", identifier=" + identifier
+            + ", payload=" + payload
+            + ", headers=" + headers
+            + ", cron=" + cron
+            + ", interval=" + interval
+            + ", zone=" + zone
+            + ']';
     }
 }

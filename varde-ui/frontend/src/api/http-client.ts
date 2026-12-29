@@ -463,6 +463,26 @@ export const httpClient = {
     return raw.map(adaptTaskSummary);
   },
 
+  exportTask: async (id: number): Promise<string> => {
+    const response = await fetch(`${getBasePath()}/api/tasks/${id}/export`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      let errMsg = `HTTP ${response.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed.error === 'string') errMsg = parsed.error;
+      } catch {
+        // leave default error message
+      }
+      throw new ApiError(response.status, errMsg);
+    }
+    return text;
+  },
+
   retryTask: async (id: number): Promise<{ affected: number }> => {
     const res = await request<{ revived: number }>(`/api/dead-letters/${id}/revive`, 'POST');
     return { affected: res.revived };

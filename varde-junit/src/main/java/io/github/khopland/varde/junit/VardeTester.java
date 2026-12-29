@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +17,7 @@ import java.util.function.Predicate;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -406,6 +409,34 @@ public final class VardeTester implements AutoCloseable {
     /** Injected failures not used yet on the named topic. */
     public int pendingInjectedFailures(String topicName) {
         return faults.pendingInjectedFailures(topicName);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Repro bundle seeding
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Seeds a task exported via {@link VardeAdmin#exportTask(long)} directly into this test database's queue,
+     * preserving payload, headers, {@code cursor}, saved {@code once} results, {@code signals},
+     * {@code idempotencyKey}, {@code scheduledFor}, and {@code batchSummary}.
+     *
+     * <p>Drain the topic afterwards or run it inside {@link #crashTest()} ({@code crashTest().assertScenario(...)})
+     * to verify crash safety against embedded Postgres.
+     *
+     * @return the newly assigned task id in this test database
+     */
+    public long seedExport(TaskExport export) {
+        return primaryEngine().testHooks().seedExportedTask(Objects.requireNonNull(export, "export"));
+    }
+
+    /** Parses exported JSON and seeds the task; see {@link #seedExport(TaskExport)}. */
+    public long seedExport(String json) {
+        return seedExport(TaskExport.fromJson(json));
+    }
+
+    /** Reads an exported JSON file and seeds the task; see {@link #seedExport(TaskExport)}. */
+    public long seedExport(Path file) throws IOException {
+        return seedExport(TaskExport.fromFile(file));
     }
 
     // ---------------------------------------------------------------------------------------------

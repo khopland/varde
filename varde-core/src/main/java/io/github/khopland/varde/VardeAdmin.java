@@ -80,6 +80,26 @@ public interface VardeAdmin {
     Optional<TaskSummary> find(long taskId);
 
     /**
+     * Exports a self-contained repro bundle for a task (queued or retained in outcome history), including its payload,
+     * headers, cursor, saved {@link Task#once} step results, signals, schedule time, batch metadata, and failed
+     * attempt errors.
+     *
+     * <p>Does not record outbound HTTP calls or domain database reads made outside {@code task.once(...)}. Load the
+     * exported JSON in {@code varde-junit} via {@code TestTask.fromExport(...)} or {@code VardeTester.seedExport(...)}.
+     *
+     * @return the exported bundle, or empty if the task is unknown or no longer kept
+     */
+    default Optional<TaskExport> exportTask(long taskId) {
+        return exportTask(taskId, ExportOptions.defaults());
+    }
+
+    /**
+     * As {@link #exportTask(long)}, applying {@code options} to redact sensitive headers, payload, or step state
+     * before sharing or committing the bundle.
+     */
+    Optional<TaskExport> exportTask(long taskId, ExportOptions options);
+
+    /**
      * What is wrong with the queue now, and what to do about it: topics that stand still and why, transactions that keep
      * Postgres from cleaning up, connections that are short, settings that differ, and so on. What concerns nodes is about
      * this one. It answers within some ten seconds when the database doesn't, and says so if it could not check something.

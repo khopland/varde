@@ -6,6 +6,7 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeAdmin;
@@ -217,5 +218,52 @@ class UiUsersTest {
             }
         }
         assertThat(ext.varde().admin().topic("strict").deadLetters(5)).hasSize(2);
+    }
+
+    @Test
+    void exportEndpointRequiresPayloadVisibilityAndSupportsRedaction() throws Exception {
+        long id = ext.varde().push(TaskDraft.builderInternal("mail", STRING, "m-export")
+            .payload("top-secret-body")
+            .header("Authorization", "Bearer tok")
+            .header("x-tenant", "acme")
+            .build()).taskId();
+        ext.tester().drain("mail");
+
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna");
+                 UiClient blind = new UiClient(server, "carl");
+                 UiClient viewer = new UiClient(server, "bob")) {
+                // Users without seesPayloads cannot export repro bundles
+                assertThat(viewer.get("/api/tasks/" + id + "/export").statusCode()).isEqualTo(403);
+                assertThat(blind.get("/api/tasks/" + id + "/export").statusCode()).isEqualTo(403);
+
+                // Operator gets full TaskExport JSON
+                HttpResponse<String> full = operator.get("/api/tasks/" + id + "/export");
+                assertThat(full.statusCode()).isEqualTo(200);
+                TaskExport bundle = TaskExport.fromJson(full.body());
+                assertThat(bundle.schemaVersion()).isEqualTo(TaskExport.SCHEMA_VERSION);
+                assertThat(bundle.taskId()).isEqualTo(id);
+                assertThat(bundle.topic()).isEqualTo("mail");
+                assertThat(bundle.state()).isEqualTo("dead_letter");
+                assertThat(new String(bundle.payloadBytes(), StandardCharsets.UTF_8)).isEqualTo("top-secret-body");
+                assertThat(bundle.headers()).containsEntry("Authorization", "Bearer tok");
+
+                // Redaction query parameters strip secrets
+                HttpResponse<String> redacted = operator.get(
+                    "/api/tasks/" + id + "/export?omitPayload=true&redactHeaders=authorization&omitTraces=true");
+                assertThat(redacted.statusCode()).isEqualTo(200);
+                assertThat(redacted.body()).doesNotContain("top-secret-body", "Bearer tok");
+                TaskExport redactedBundle = TaskExport.fromJson(redacted.body());
+                assertThat(redactedBundle.payload()).isNull();
+                assertThat(redactedBundle.headers()).containsEntry("Authorization", "[REDACTED]")
+                    .containsEntry("x-tenant", "acme");
+                assertThat(redactedBundle.redactions().payloadOmitted()).isTrue();
+                assertThat(redactedBundle.redactions().tracesOmitted()).isTrue();
+
+                // Unknown task returns 404
+                assertThat(operator.get("/api/tasks/999999999/export").statusCode()).isEqualTo(404);
+            }
+        }
     }
 }

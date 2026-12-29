@@ -1,12 +1,15 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeAdmin;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -237,6 +240,46 @@ public final class EngineTestHooks {
 
     public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
         return new EngineAdmin(engine).lineageOf(rootTaskId, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Seeds an exported task directly into {@code varde.run_queue}, preserving payload, headers, cursor,
+     * saved {@code once} results, signals, {@code idempotencyKey}, {@code scheduledFor}, and {@code batchSummary}.
+     *
+     * @return the newly assigned task id in this test database
+     */
+    public long seedExportedTask(TaskExport export) {
+        Objects.requireNonNull(export, "export");
+        Map<String, String> systemMeta = AdminExport.toSystemMeta(export);
+        short priority = export.priority() != null ? export.priority().shortValue() : 0;
+        EncodedPush push = new EncodedPush(
+            export.identifier(),
+            export.contentType(),
+            export.payloadBytes(),
+            HeadersJson.encodeNullable(export.headers()),
+            HeadersJson.encodeNullable(systemMeta),
+            Insertion.APPEND,
+            priority,
+            null,
+            null,
+            null,
+            null,
+            null,
+            export.parentId(),
+            export.rootId(),
+            false,
+            null,
+            null,
+            false
+        );
+        List<Long> readyBatches = new ArrayList<>();
+        long taskId = engine.tx.tx(conn -> {
+            int topicId = engine.topicStore.idOf(conn, export.topic(), null);
+            List<PushResult> results = engine.tasks.push(conn, topicId, List.of(push), true, readyBatches);
+            return results.getFirst().taskId();
+        });
+        engine.announceReady(export.topic());
+        return taskId;
     }
 
     // ---- workers ----

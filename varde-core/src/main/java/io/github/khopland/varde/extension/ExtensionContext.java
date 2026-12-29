@@ -3,6 +3,7 @@ package io.github.khopland.varde.extension;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.Map;
+import java.util.Optional;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
@@ -79,4 +80,13 @@ public interface ExtensionContext {
      * Wakes local workers and schedules a cross-node {@code NOTIFY} wake-up for {@code topic}.
      */
     void announceReady(String topic);
+
+    /**
+     * Point-in-time read-only snapshot of the engine's connection pool utilization and recent
+     * wait pressure, or empty when the underlying {@link DataSource} is unpooled or does not
+     * expose pool metrics (HikariCP and Agroal with metrics enabled are supported).
+     */
+    default Optional<PoolUsage> poolUsage() {
+        return Optional.empty();
+    }
 }

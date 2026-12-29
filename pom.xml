@@ -42,6 +42,7 @@
     <module>varde-recurring</module>
     <module>varde-micrometer</module>
     <module>varde-ratelimit</module>
+    <module>varde-concurrency</module>
     <module>varde-pipeline</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
@@ -145,6 +146,11 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-ratelimit</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-concurrency</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

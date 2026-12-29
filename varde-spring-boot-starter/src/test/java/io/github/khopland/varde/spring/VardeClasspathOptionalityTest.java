@@ -3,6 +3,8 @@ package io.github.khopland.varde.spring;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.concurrency.AdaptiveConcurrency;
+import io.github.khopland.varde.concurrency.PoolBackpressure;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTestClock;
@@ -36,6 +38,7 @@ class VardeClasspathOptionalityTest {
         .withConfiguration(AutoConfigurations.of(
             VardeHeartbeatPoolAutoConfiguration.class,
             VardeObservabilityAutoConfiguration.class,
+            VardeConcurrencyAutoConfiguration.class,
             VardeAutoConfiguration.class,
             VardeMetricsAutoConfiguration.class,
             VardeRecurringAutoConfiguration.class,
@@ -53,6 +56,8 @@ class VardeClasspathOptionalityTest {
                 ObservationRegistry.class,
                 VardeScheduler.class,
                 VardeUiServer.class,
+                AdaptiveConcurrency.class,
+                PoolBackpressure.class,
                 tools.jackson.databind.json.JsonMapper.class,
                 com.fasterxml.jackson.annotation.JsonProperty.class
             ))

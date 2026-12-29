@@ -13,6 +13,18 @@ schema; the release's section says what changed and what to do about it.
   with opt-in redaction (`ExportOptions`). Load bundles directly in DB-free JUnit tests via `TestTask.fromExport(...)` (short-circuiting
   already-completed `task.once(...)` steps) or into embedded Postgres via `VardeTester.seedExport(...)`, and download them from the
   dashboard via `GET /api/tasks/{id}/export` (requiring `UiUser.seesPayloads()`).
+- `varde-concurrency`: new companion module with `AdaptiveConcurrency` (AIMD backoff + Vegas/Gradient latency-aware
+  concurrency control, wave-safe cooldowns, `Decision.Retry#retryAfter` claim pauses, optional `.shared()` budgets,
+  optional soft cluster fair-share `globalMaxConcurrency(N)`, and exact `ClaimGate` permit accounting) and
+  `PoolBackpressure` (automatic JDBC pool headroom shedding with hysteresis, wait-spike detection, per-topic floors,
+  and immediate wake on recovery). Zero SQL changes and zero overhead on topics that do not opt in. See
+  [adaptive concurrency](docs/concurrency.md).
+- `varde-core`, `varde-junit`: added read-only `PoolUsage` and `ExtensionContext.poolUsage()` (backed by `PoolInfo`
+  for HikariCP/Agroal and short-window `ConnectionWaits` spikes), plus `ExtensionHarness.poolUsage(...)` for
+  deterministic pool-pressure tests.
+- `varde-micrometer`, `varde-spring-boot-starter`: added `VardeConcurrencyMetrics` (`varde.concurrency.*` and
+  `varde.pool.backpressure.*` meters) and opt-in Spring Boot auto-configuration under `varde.concurrency.*` and
+  `varde.pool-backpressure.*`. See [configuration](docs/configuration.md#modules).
 - `varde-core`: a task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
   `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells the handler
   whether the signal has come, has not, or never will because the timeout has passed. A signal that comes first is kept. The topic

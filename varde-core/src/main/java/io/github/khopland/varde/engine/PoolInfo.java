@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.extension.PoolUsage;
 import java.lang.reflect.Method;
 import java.security.Principal;
 import java.sql.Connection;
@@ -62,6 +63,30 @@ final class PoolInfo {
             return open instanceof Number all && active instanceof Number busy && waiting instanceof Number queue
                 ? Optional.of(new Use(all.longValue(), busy.longValue(), queue.longValue())) : Optional.empty();
         }
+    }
+
+    /** Window over which recent connection wait spikes are surfaced in {@link PoolUsage}. */
+    static final Duration POOL_WAIT_WINDOW = Duration.ofSeconds(5);
+
+    /**
+     * Read-only snapshot of pool utilization and recent wait pressure for extensions, or empty when
+     * the {@link DataSource} is unpooled or does not expose pool metrics.
+     */
+    static Optional<PoolUsage> snapshot(DataSource dataSource, ConnectionWaits waits) {
+        if (unpooled(dataSource)) {
+            return Optional.empty();
+        }
+        OptionalInt most = maximumSize(dataSource);
+        if (most.isEmpty()) {
+            return Optional.empty();
+        }
+        return use(dataSource).map(u -> PoolUsage.of(
+            most.getAsInt(),
+            (int) Math.clamp(u.open(), 0L, Integer.MAX_VALUE),
+            (int) Math.clamp(u.active(), 0L, Integer.MAX_VALUE),
+            (int) Math.clamp(u.waiting(), 0L, Integer.MAX_VALUE),
+            waits.longestWaitWithin(POOL_WAIT_WINDOW)
+        ));
     }
 
     static Optional<Use> use(DataSource dataSource) {

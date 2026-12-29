@@ -288,7 +288,8 @@ class PublicApiPolishTest {
             VardeAdmin.TaskSummary.class,
             VardeAdmin.NodeInfo.class,
             VardeHealth.class,
-            Diagnosis.Finding.class
+            Diagnosis.Finding.class,
+            io.github.khopland.varde.extension.PoolUsage.class
         );
         for (Class<?> type : types) {
             assertThat(type.isRecord()).as("%s should not be a record", type.getName()).isFalse();

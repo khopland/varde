@@ -34,6 +34,11 @@
       <optional>true</optional>
     </dependency>
     <dependency>
+      <groupId>io.github.khopland.varde</groupId>
+      <artifactId>varde-concurrency</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-core</artifactId>
     </dependency>

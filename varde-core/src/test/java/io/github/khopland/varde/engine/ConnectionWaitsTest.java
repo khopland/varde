@@ -111,4 +111,32 @@ class ConnectionWaitsTest {
             }
         }
     }
+
+    @Test
+    void tracksShortWindowWaitSpikesAndSnapshotsHikariPool() throws Exception {
+        Duration window = Duration.ofSeconds(5);
+        waitFor(waits, ConnectionWaits.SPIKE.minusNanos(1));
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(Duration.ZERO);
+
+        waitFor(waits, Duration.ofMillis(120));
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(Duration.ofMillis(120));
+        assertThat(waits.recent()).as("below 1s diagnostic threshold").isEmpty();
+
+        nanos.addAndGet(window.toNanos() + 1L);
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(Duration.ZERO);
+
+        assertThat(PoolInfo.snapshot(new PGSimpleDataSource(), waits)).isEmpty();
+        try (HikariDataSource pool = TestDb.createEmpty(4)) {
+            ConnectionWaits poolWaits = new ConnectionWaits(pool, nanos::get);
+            try (Connection _ = pool.getConnection(); Connection _ = pool.getConnection()) {
+                var snapshot = PoolInfo.snapshot(pool, poolWaits).orElseThrow();
+                assertThat(snapshot.maximumSize()).isEqualTo(4);
+                assertThat(snapshot.activeConnections()).isEqualTo(2);
+                assertThat(snapshot.utilization()).isEqualTo(0.5);
+                assertThat(snapshot.headroom()).isEqualTo(2);
+                assertThat(snapshot.threadsAwaitingConnection()).isZero();
+                assertThat(snapshot.longestWait()).isEqualTo(Duration.ZERO);
+            }
+        }
+    }
 }

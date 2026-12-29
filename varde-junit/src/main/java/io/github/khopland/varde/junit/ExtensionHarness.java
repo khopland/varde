@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -26,6 +27,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
+import io.github.khopland.varde.extension.PoolUsage;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -72,6 +74,8 @@ public final class ExtensionHarness implements AutoCloseable {
     private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
     private final Map<String, List<PushInterceptor>> pushInterceptors = new LinkedHashMap<>();
     private final AtomicInteger liveNodes = new AtomicInteger(1);
+    private final AtomicReference<Supplier<Optional<PoolUsage>>> poolUsageSupplier =
+        new AtomicReference<>(Optional::empty);
     private @Nullable DataSource dataSource;
     private boolean started;
     private boolean closed;
@@ -113,6 +117,25 @@ public final class ExtensionHarness implements AutoCloseable {
             throw new IllegalArgumentException("count must be >= 1 (this node is alive)");
         }
         liveNodes.set(count);
+        return this;
+    }
+
+    /**
+     * Sets a dynamic supplier for {@link ExtensionContext#poolUsage()} (default: {@link Optional#empty()}).
+     * Can be updated before or after {@link #start()} to simulate pool pressure spikes and recovery.
+     */
+    public ExtensionHarness poolUsage(Supplier<Optional<PoolUsage>> supplier) {
+        poolUsageSupplier.set(Objects.requireNonNull(supplier, "supplier"));
+        return this;
+    }
+
+    /**
+     * Sets a fixed {@link PoolUsage} snapshot for {@link ExtensionContext#poolUsage()}, or {@code null}
+     * to report unavailable pool metrics. Can be updated before or after {@link #start()}.
+     */
+    public ExtensionHarness poolUsage(@Nullable PoolUsage usage) {
+        Optional<PoolUsage> value = Optional.ofNullable(usage);
+        poolUsageSupplier.set(() -> value);
         return this;
     }
 
@@ -518,6 +541,11 @@ public final class ExtensionHarness implements AutoCloseable {
         @Override
         public void announceReady(String topic) {
             woken.add(topic);
+        }
+
+        @Override
+        public Optional<PoolUsage> poolUsage() {
+            return Objects.requireNonNull(poolUsageSupplier.get().get(), "poolUsage supplier returned null");
         }
     }
 }

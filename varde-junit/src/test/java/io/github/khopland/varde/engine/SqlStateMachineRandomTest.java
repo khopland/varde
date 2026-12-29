@@ -526,8 +526,9 @@ class SqlStateMachineRandomTest {
         }
 
         private void bulkDead() throws SQLException {
-            int t = rnd.nextInt(topics.size());
-            String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
+            Dead chosen = !dead.isEmpty() && rnd.nextBoolean() ? pick(List.copyOf(dead.values())) : null;
+            int t = chosen != null ? chosen.topic() : rnd.nextInt(topics.size());
+            String ident = rnd.nextBoolean() ? (chosen != null ? chosen.ident() : pick(IDENTS)) : null;
             int limit = 1 + rnd.nextInt(3);
             boolean revive = rnd.nextInt(3) != 0;
             TaskSelector sel = TaskSelector.builder(topics.get(t).name())
@@ -570,8 +571,12 @@ class SqlStateMachineRandomTest {
                 insertion = Insertion.APPEND;
             }
             if (insertion == Insertion.REPLACE && rnd.nextBoolean()) { // chance alone seldom hits a dead letter
-                List<Dead> replaced = dead.values().stream().filter(d -> d.topic() == t).toList();
-                ident = replaced.isEmpty() ? ident : pick(replaced).ident();
+                List<Dead> replaced = dead.values().stream().filter(d -> topics.get(d.topic()).replaceable()).toList();
+                if (!replaced.isEmpty()) {
+                    Dead target = pick(replaced);
+                    t = target.topic();
+                    ident = target.ident();
+                }
             }
             push(t, ident, insertion, dedup);
         }
@@ -762,7 +767,7 @@ class SqlStateMachineRandomTest {
         private void failTask() throws SQLException {
             // Often one that has failed before, as few others run out of attempts or budget
             List<Row> failedBefore = queue.values().stream().filter(r -> r.state == 1 && r.failures > 0).toList();
-            Token tok = failedBefore.isEmpty() || rnd.nextBoolean() ? activeToken() : token(pick(failedBefore));
+            Token tok = failedBefore.isEmpty() || rnd.nextInt(3) == 0 ? activeToken() : token(pick(failedBefore));
             if (tok == null) {
                 return;
             }
@@ -843,13 +848,22 @@ class SqlStateMachineRandomTest {
         }
 
         private void waitFor() throws SQLException {
-            Token tok = activeToken();
+            // Bias toward active tasks that received a signal since claim, so wait.signalled-before is reliably exercised
+            List<Row> signalled = queue.values().stream()
+                .filter(r -> r.state == 1 && r.signals.entrySet().stream()
+                    .anyMatch(e -> !e.getValue().equals(r.seen.get(e.getKey()))))
+                .toList();
+            Token tok = !signalled.isEmpty() && rnd.nextBoolean() ? token(pick(signalled)) : activeToken();
             if (tok == null) {
                 return;
             }
-            String signal = pick(SIGNALS);
-            long timeout = pick(List.of(MINUTE, 5 * MINUTE));
             Row row = matching(tok);
+            List<String> fresh = row == null ? List.of() : row.signals.entrySet().stream()
+                .filter(e -> !e.getValue().equals(row.seen.get(e.getKey())))
+                .map(Map.Entry::getKey)
+                .toList();
+            String signal = !fresh.isEmpty() && rnd.nextBoolean() ? pick(fresh) : pick(SIGNALS);
+            long timeout = pick(List.of(MINUTE, 5 * MINUTE));
             String seen = row != null ? row.seen.get(signal) : null;
             note("waitFor %s %s timeout=%d seen=%s".formatted(tok, signal, timeout, seen));
             TaskStore.Settled settled = commit(List.of(new TaskStore.Decided(held(tok), (short) -6, signal, seen, micros(timeout), false)),
@@ -879,11 +893,28 @@ class SqlStateMachineRandomTest {
 
         private void signal() throws SQLException {
             List<Row> waiting = queue.values().stream().filter(r -> r.waitsFor != null && topics.get(r.topic).replaceable()).toList();
-            Row target = waiting.isEmpty() || rnd.nextInt(3) == 0 ? null : pick(waiting);
+            List<Row> activeOrTimedOut = queue.values().stream()
+                .filter(r -> topics.get(r.topic).replaceable() && (r.state == 1 || r.signals.containsValue("")))
+                .toList();
+            Row target;
+            if (!waiting.isEmpty() && rnd.nextInt(3) != 0) {
+                target = pick(waiting);
+            } else if (!activeOrTimedOut.isEmpty() && rnd.nextBoolean()) {
+                target = pick(activeOrTimedOut);
+            } else {
+                target = null;
+            }
             List<Integer> replaceable = IntStream.range(0, topics.size()).filter(i -> topics.get(i).replaceable()).boxed().toList();
             int t = target != null ? target.topic : pick(replaceable);
             String ident = target != null ? target.ident : pick(IDENTS);
-            String signal = target != null && rnd.nextInt(3) != 0 ? Objects.requireNonNull(target.waitsFor) : pick(SIGNALS);
+            String signal;
+            if (target != null && target.waitsFor != null && rnd.nextInt(3) != 0) {
+                signal = target.waitsFor;
+            } else if (target != null && target.signals.containsValue("") && rnd.nextBoolean()) {
+                signal = pick(target.signals.entrySet().stream().filter(e -> "".equals(e.getValue())).map(Map.Entry::getKey).toList());
+            } else {
+                signal = pick(SIGNALS);
+            }
             String value = step + " text eA==";
             note("signal %s %s %s".formatted(topics.get(t).name(), ident, signal));
             int got = op(c -> engine.tasks.signal(c, topicIds[t], ident, signal, value)).tasks();

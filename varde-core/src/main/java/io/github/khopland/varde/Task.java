@@ -86,6 +86,22 @@ public interface Task<T> {
 
     @Nullable T payload();
 
+    /**
+     * Returns this task's payload, or throws if it is null.
+     *
+     * <p>Handy in {@code @NullMarked}, NullAway, or Kotlin handlers for topics that always carry a
+     * payload, avoiding a null check on {@link #payload()}.
+     *
+     * @throws IllegalStateException if the task has no payload
+     */
+    default T requirePayload() {
+        @Nullable T payload = payload();
+        if (payload == null) {
+            throw new IllegalStateException("Task " + id() + " on topic '" + topic() + "' has no payload");
+        }
+        return payload;
+    }
+
     /** Pure user headers (never contains internal engine metadata). */
     Map<String, String> headers();
 

@@ -120,7 +120,8 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
     }
 
     /**
-     * A task with more options, from {@link Topic#draft(String)}, {@link ConnectionPusher} or {@link TaskPusher}.
+     * A task with more options, from {@link Varde#draft(TopicRef, String)}, {@link Topic#draft(String)},
+     * {@link Varde.Pusher#draft(TopicRef, String)}, {@link ConnectionPusher} or {@link TaskPusher}.
      *
      * @param <T> payload type
      * @param <R> what a push returns
@@ -150,7 +151,7 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
     public static final class ConnectionPusher<T> extends TopicPushes<T, PushResult, List<PushResult>> {
         private final Varde.Pusher pusher;
 
-        private ConnectionPusher(String name, TypeRef<T> payloadType, Varde.Pusher pusher) {
+        ConnectionPusher(String name, TypeRef<T> payloadType, Varde.Pusher pusher) {
             super(name, payloadType);
             this.pusher = pusher;
         }

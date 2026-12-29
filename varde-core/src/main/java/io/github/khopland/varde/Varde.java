@@ -116,6 +116,28 @@ public interface Varde extends AutoCloseable {
     }
 
     /**
+     * Starts a task draft on {@code topic} to push with more options (delay, headers, dedup key, etc.).
+     * Automatically stages onto the active {@link TopicScope} task when called inside a handler
+     * (returning {@code null} on push).
+     */
+    default <T> Topic.DraftBuilder<T, @Nullable PushResult> draft(TopicRef<T> topic, String identifier) {
+        return topic(topic).draft(identifier);
+    }
+
+    /**
+     * Starts a task draft on {@code topic} with {@code payload} to push with more options (delay, headers,
+     * dedup key, etc.). Automatically stages onto the active {@link TopicScope} task when called inside a
+     * handler (returning {@code null} on push).
+     */
+    default <T> Topic.DraftBuilder<T, @Nullable PushResult> draft(
+        TopicRef<T> topic,
+        String identifier,
+        @Nullable T payload
+    ) {
+        return topic(topic).draft(identifier, payload);
+    }
+
+    /**
      * Cancels every waiting, never-claimed task for {@code identifier} on {@code topic}, joining the
      * active {@link TransactionBinding} if one exists.
      */
@@ -250,6 +272,51 @@ public interface Varde extends AutoCloseable {
 
         /** Same chunking as {@link Varde#pushAll}; every chunk runs on this pusher's connection. */
         <T> List<PushResult> pushAll(List<TaskDraft<T>> drafts);
+
+        /** Enqueues a task on {@code topic} with {@link Insertion#APPEND}, on this pusher's connection. */
+        default <T> PushResult push(TopicRef<T> topic, String identifier, @Nullable T payload) {
+            return push(TaskDraft.of(topic, identifier, payload));
+        }
+
+        /** Enqueues a payload-less key-only task on {@code topic} with {@link Insertion#APPEND}, on this pusher's connection. */
+        default PushResult push(TopicRef<Void> topic, String identifier) {
+            return push(TaskDraft.of(topic, identifier));
+        }
+
+        /** Enqueues a task on {@code topic} with {@link Insertion#REPLACE}, on this pusher's connection. */
+        default <T> PushResult replace(TopicRef<T> topic, String identifier, @Nullable T payload) {
+            return push(TaskDraft.builder(topic, identifier).payload(payload).replace().build());
+        }
+
+        /** Enqueues a key-only task on {@code topic} with {@link Insertion#REPLACE}, on this pusher's connection. */
+        default PushResult replace(TopicRef<Void> topic, String identifier) {
+            return push(TaskDraft.builder(topic, identifier).replace().build());
+        }
+
+        /** Enqueues a task on {@code topic} with {@link Insertion#COALESCE}, on this pusher's connection. */
+        default <T> PushResult coalesce(TopicRef<T> topic, String identifier, @Nullable T payload) {
+            return push(TaskDraft.builder(topic, identifier).payload(payload).coalesce().build());
+        }
+
+        /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}, on this pusher's connection. */
+        default PushResult coalesce(TopicRef<Void> topic, String identifier) {
+            return push(TaskDraft.builder(topic, identifier).coalesce().build());
+        }
+
+        /** Starts a task draft on {@code topic} bound to this pusher's connection, to push with more options. */
+        default <T> Topic.DraftBuilder<T, PushResult> draft(TopicRef<T> topic, String identifier) {
+            Objects.requireNonNull(topic, "topic");
+            return new Topic.ConnectionPusher<>(topic.name(), topic.payloadType(), this).draft(identifier);
+        }
+
+        /**
+         * Starts a task draft on {@code topic} with {@code payload} bound to this pusher's connection,
+         * to push with more options.
+         */
+        default <T> Topic.DraftBuilder<T, PushResult> draft(TopicRef<T> topic, String identifier, @Nullable T payload) {
+            Objects.requireNonNull(topic, "topic");
+            return new Topic.ConnectionPusher<>(topic.name(), topic.payloadType(), this).draft(identifier, payload);
+        }
 
         /** Same as {@link Varde#cancelPending(TopicRef, String)}, on this pusher's connection. */
         default int cancelPending(TopicRef<?> topic, String identifier) {

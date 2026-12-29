@@ -69,7 +69,7 @@ varde.push(Topics.ORDERS, "order-42", order);       // always a new task
 varde.coalesce(Topics.STATS, "customer-7", stats);  // merge into one that is waiting and never ran
 varde.replace(Topics.PRICES, "sku-1", price);       // cancel ready/scheduled/suspended and dead letters, then add this
 
-varde.topic(Topics.ORDERS).draft("order-42", order)
+varde.draft(Topics.ORDERS, "order-42", order)
     .delay(Duration.ofMinutes(10))
     .ttl(Duration.ofHours(1))
     .header("source", "web")
@@ -91,7 +91,7 @@ or running), `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` 
 one that went through, even once its task has finished, so at most one task per key and window is enqueued:
 
 ```java
-varde.topic(Topics.REPORTS).draft("customer-7", request)
+varde.draft(Topics.REPORTS, "customer-7", request)
     .dedupKey("daily-report:customer-7", Duration.ofHours(24))
     .push();
 ```
@@ -106,7 +106,7 @@ nothing extra.
 With the Spring starter, a push joins the active `@Transactional`. A push from an `afterCommit` callback comes too late for
 that, so it commits by itself. This works for every transaction manager that is a bean; for any other, call
 `SpringTransactionBinding.watch(transactionManager)` once, or such a push may be lost. Without Spring, use
-`varde.on(connection)` and call `afterCommit()` on it once you have committed. Without that call, workers find the tasks on
+`varde.on(connection)` (which has the same `push`, `replace`, `coalesce` and `draft` shortcuts) and call `afterCommit()` on it once you have committed. Without that call, workers find the tasks on
 their next poll. A `TransactionBinding` lets pushes join the transactions of
 [another framework](configuration.md#other-frameworks).
 
@@ -528,7 +528,7 @@ TopicHandler.of(
         .concurrency(16),
     task -> reports.render(task.payload()));
 
-varde.topic(Topics.REPORTS).draft("report-981", request)
+varde.draft(Topics.REPORTS, "report-981", request)
     .fairnessKey("tenant-7")      // optional: defaults to the identifier
     .push();
 ```

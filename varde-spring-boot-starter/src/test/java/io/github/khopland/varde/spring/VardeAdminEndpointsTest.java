@@ -119,7 +119,9 @@ class VardeAdminEndpointsTest {
                 // MVC: list topics & stats
                 mvc.perform(get("/varde/admin/topics"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$[0].name").exists());
+                    .andExpect(jsonPath("$[0].name").exists())
+                    .andExpect(jsonPath("$[0].retention.succeeded").isNotEmpty())
+                    .andExpect(jsonPath("$[0].retention.filtered").isNotEmpty());
 
                 // MVC: pause & resume
                 mvc.perform(post("/varde/admin/topics/admin-demo/pause"))

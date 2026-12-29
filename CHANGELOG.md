@@ -12,6 +12,12 @@ schema; the release's section says what changed and what to do about it.
   `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the
   existing partial unique index `run_queue_coalesce_uq` with no schema changes or extra cost on other push modes.
   See [pushing](docs/tasks.md#pushing).
+- `varde-core`, `varde-junit`, `varde-ui`: added dead-letter repro bundles (`VardeAdmin.exportTask(long)` / `exportTask(long, ExportOptions)`),
+  producing a self-contained, zero-dependency versioned JSON snapshot (`TaskExport`) of a task's payload (UTF-8 or base64),
+  headers, cursor, saved `task.once(...)` results, signals, schedule time, batch metadata, idempotency key, and failed attempt errors,
+  with opt-in redaction (`ExportOptions`). Load bundles directly in DB-free JUnit tests via `TestTask.fromExport(...)` (short-circuiting
+  already-completed `task.once(...)` steps) or into embedded Postgres via `VardeTester.seedExport(...)`, and download them from the
+  dashboard via `GET /api/tasks/{id}/export` (requiring `UiUser.seesPayloads()`).
 - `varde-core`: a task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
   `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells the handler
   whether the signal has come, has not, or never will because the timeout has passed. A signal that comes first is kept. The topic

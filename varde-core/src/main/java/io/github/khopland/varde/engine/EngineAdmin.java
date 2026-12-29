@@ -5,8 +5,10 @@ import io.github.khopland.varde.BatchAdmin;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Diagnosis;
+import io.github.khopland.varde.ExportOptions;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicRef;
@@ -180,6 +182,11 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public Optional<TaskSummary> find(long taskId) {
         return first(list(db.sql(FIND).set("task", taskId).set("limit", 1), EngineAdmin::summary));
+    }
+
+    @Override
+    public Optional<TaskExport> exportTask(long taskId, ExportOptions options) {
+        return new AdminExport(this).export(taskId, options);
     }
 
     @Override

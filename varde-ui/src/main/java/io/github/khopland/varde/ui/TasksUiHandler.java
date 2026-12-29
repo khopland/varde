@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.ExportOptions;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -96,6 +98,7 @@ final class TasksUiHandler {
             case "tasks/*/lineage" -> UiAnswer.json(admin.lineage(call.id(), call.limit(500)));
             case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::write));
             case "tasks/*/attempts" -> UiAnswer.json(admin.attemptErrors(call.id()));
+            case "tasks/*/export" -> exportTask(admin, call);
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =
                     VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
@@ -213,6 +216,39 @@ final class TasksUiHandler {
             case "schedules/*/run-now" -> UiAnswer.done("fired", UiQueries.runScheduleNow(dataSource, varde, call.name()));
             default -> null;
         };
+    }
+
+    /** Exports a self-contained repro bundle for one task, for users permitted to see payloads. */
+    private static UiAnswer exportTask(VardeAdmin admin, UiCall call) {
+        if (!call.user().seesPayloads()) {
+            return UiAnswer.error(403, "forbidden");
+        }
+        ExportOptions.Builder opts = ExportOptions.builder();
+        if ("true".equals(call.param("omitPayload"))) {
+            opts.omitPayload();
+        }
+        if ("true".equals(call.param("redactAllHeaders"))) {
+            opts.redactAllHeaders();
+        }
+        String redactHeaders = call.param("redactHeaders");
+        if (redactHeaders != null) {
+            for (String header : redactHeaders.split(",", -1)) {
+                String trimmed = header.strip();
+                if (!trimmed.isEmpty()) {
+                    opts.redactHeader(trimmed);
+                }
+            }
+        }
+        if ("true".equals(call.param("omitOnce"))) {
+            opts.omitOnceResults();
+        }
+        if ("true".equals(call.param("omitSignals"))) {
+            opts.omitSignals();
+        }
+        if ("true".equals(call.param("omitTraces"))) {
+            opts.omitErrorTraces();
+        }
+        return found(admin.exportTask(call.id(), opts.build()).map(TaskExport::toJson));
     }
 
     /** Revives a dead letter with the payload in the body, for those who may see and change payloads. */

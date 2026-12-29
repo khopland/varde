@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -110,12 +111,12 @@ public class VardeActuatorEndpoint {
             case "pause" -> Map.of("paused", admin.topic(topic).pause());
             case "resume" -> Map.of("resumed", admin.topic(topic).resume());
             case "revive" -> Map.of("revived",
-                admin.tasks(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()).revive());
+                admin.tasks(TaskSelector.builder(topic).limit(effectiveLimit).build()).revive());
             case "discard" -> Map.of("discarded",
-                admin.tasks(VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build()).discard());
+                admin.tasks(TaskSelector.builder(topic).limit(effectiveLimit).build()).discard());
             case "dry-run" -> {
                 VardeAdmin.SelectorScope effectiveScope = scope != null ? scope : VardeAdmin.SelectorScope.DEAD_LETTER;
-                VardeAdmin.Selector selector = VardeAdmin.Selector.builder(topic).limit(effectiveLimit).build();
+                TaskSelector selector = TaskSelector.builder(topic).limit(effectiveLimit).build();
                 yield Map.of(
                     "count", admin.count(effectiveScope, selector),
                     "preview", admin.preview(effectiveScope, selector));

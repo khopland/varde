@@ -8,10 +8,10 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.DeletedTopic;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TaskSummary;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -92,8 +92,8 @@ class AdminWordsTest {
         assertThat(found(SelectorScope.OUTCOME, selector -> selector.completedBefore(yesterday))).containsExactly(tasks.get(2));
     }
 
-    private List<Long> found(SelectorScope scope, UnaryOperator<Selector.Builder> filter) {
-        Selector selector = filter.apply(Selector.builder("mail").limit(10)).build();
+    private List<Long> found(SelectorScope scope, UnaryOperator<TaskSelector.Builder> filter) {
+        TaskSelector selector = filter.apply(TaskSelector.builder("mail").limit(10)).build();
         List<Long> found = varde.admin().query(scope, selector, false).stream().map(TaskSummary::taskId).toList();
         assertThat(varde.admin().count(scope, selector)).isEqualTo(found.size());
         return found;

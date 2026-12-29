@@ -79,17 +79,17 @@ class PublicApiPolishTest {
             new VardeAdmin.ManualTask("id-1", "json", null, nullValue, Insertion.APPEND, null, false, null));
 
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("   "));
+            TaskSelector.builder("   "));
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.Selector("  ", null, null, null, null, null, null, null, null, null, null, null, 0, 0, Map.of(), 10));
+            new TaskSelector("  ", null, null, null, null, null, null, null, null, null, null, null, 0, 0, Map.of(), 10));
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("demo").afterTaskId(-1).limit(10).build());
+            TaskSelector.builder("demo").afterTaskId(-1).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("demo").headers(nullKey).limit(10).build());
+            TaskSelector.builder("demo").headers(nullKey).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            VardeAdmin.Selector.builder("demo").headers(nullValue).limit(10).build());
+            TaskSelector.builder("demo").headers(nullValue).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.Selector("demo", null, null, null, null, null, null, null, null, null, null, null, 0, 0, nullValue, 10));
+            new TaskSelector("demo", null, null, null, null, null, null, null, null, null, null, null, 0, 0, nullValue, 10));
     }
 
     @Test
@@ -274,18 +274,18 @@ class PublicApiPolishTest {
         assertThat(retention.toString()).startsWith("Retention[").contains("succeeded=PT72H");
         assertThat(retention.withDiscarded(Duration.ofDays(30))).isNotEqualTo(retention);
 
-        assertThat(VardeAdmin.Selector.class.isRecord()).isFalse();
-        assertThat(java.lang.reflect.Modifier.isFinal(VardeAdmin.Selector.class.getModifiers())).isTrue();
-        assertThat(VardeAdmin.Selector.class.getConstructors()).isEmpty();
+        assertThat(TaskSelector.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(TaskSelector.class.getModifiers())).isTrue();
+        assertThat(TaskSelector.class.getConstructors()).isEmpty();
 
-        VardeAdmin.Selector selector = VardeAdmin.Selector.builder(DEMO_TOPIC)
+        TaskSelector selector = TaskSelector.builder(DEMO_TOPIC)
             .identifier("order-1")
             .header("k", "v")
             .limit(100)
             .build();
-        VardeAdmin.Selector selectorCopy = selector.toBuilder().build();
+        TaskSelector selectorCopy = selector.toBuilder().build();
         assertThat(selectorCopy).isEqualTo(selector).hasSameHashCodeAs(selector);
-        assertThat(selector.toString()).startsWith("Selector[").contains("topic=demo");
+        assertThat(selector.toString()).startsWith("TaskSelector[").contains("topic=demo");
         assertThat(selector.withAfterTaskId(42)).isNotEqualTo(selector);
     }
 

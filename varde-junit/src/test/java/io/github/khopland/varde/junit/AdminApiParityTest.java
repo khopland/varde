@@ -10,10 +10,10 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.Selector;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -106,7 +106,7 @@ class AdminApiParityTest {
         pushLater(PARITY_TOPIC, "s-1");
         pushLater(PARITY_TOPIC, "s-2");
 
-        assertThat(admin().tasks(Selector.builder(PARITY_TOPIC).limit(10).build()).suspend()).isEqualTo(2);
+        assertThat(admin().tasks(TaskSelector.builder(PARITY_TOPIC).limit(10).build()).suspend()).isEqualTo(2);
         assertThat(admin().topic(PARITY_TOPIC).stats().suspended()).isEqualTo(2);
     }
 
@@ -115,10 +115,10 @@ class AdminApiParityTest {
         Instant from = Instant.parse("2026-01-01T00:00:00Z");
         Instant to = from.plus(Duration.ofDays(1));
 
-        Selector split = Selector.builder(PARITY_TOPIC).completedAfter(from).completedBefore(to).limit(5).build();
+        TaskSelector split = TaskSelector.builder(PARITY_TOPIC).completedAfter(from).completedBefore(to).limit(5).build();
 
-        assertThat(split).isEqualTo(Selector.builder(PARITY_TOPIC).completedBetween(from, to).limit(5).build());
-        assertThat(Selector.builder(PARITY_TOPIC).completedAfter(from).limit(5).build().completedBefore()).isNull();
+        assertThat(split).isEqualTo(TaskSelector.builder(PARITY_TOPIC).completedBetween(from, to).limit(5).build());
+        assertThat(TaskSelector.builder(PARITY_TOPIC).completedAfter(from).limit(5).build().completedBefore()).isNull();
     }
 
     @Test
@@ -126,19 +126,19 @@ class AdminApiParityTest {
         Instant early = Instant.parse("2026-01-01T00:00:00Z");
         Instant late = early.plusSeconds(60);
 
-        assertThatThrownBy(() -> Selector.builder(PARITY_TOPIC).createdAfter(late).createdBefore(early).limit(1).build())
+        assertThatThrownBy(() -> TaskSelector.builder(PARITY_TOPIC).createdAfter(late).createdBefore(early).limit(1).build())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("createdAfter");
-        assertThatThrownBy(() -> Selector.builder(PARITY_TOPIC).deadAfter(late).deadBefore(early).limit(1).build())
+        assertThatThrownBy(() -> TaskSelector.builder(PARITY_TOPIC).deadAfter(late).deadBefore(early).limit(1).build())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("deadAfter");
-        assertThatThrownBy(() -> Selector.builder(PARITY_TOPIC).completedBetween(late, early).limit(1).build())
+        assertThatThrownBy(() -> TaskSelector.builder(PARITY_TOPIC).completedBetween(late, early).limit(1).build())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("completedAfter");
-        assertThatThrownBy(() -> Selector.builder(PARITY_TOPIC).afterTaskId(10).beforeTaskId(10).limit(1).build())
+        assertThatThrownBy(() -> TaskSelector.builder(PARITY_TOPIC).afterTaskId(10).beforeTaskId(10).limit(1).build())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("afterTaskId");
-        Selector bounded = Selector.builder(PARITY_TOPIC).beforeTaskId(10).limit(1).build();
+        TaskSelector bounded = TaskSelector.builder(PARITY_TOPIC).beforeTaskId(10).limit(1).build();
         assertThatThrownBy(() -> bounded.withAfterTaskId(11)).isInstanceOf(IllegalArgumentException.class);
 
         // Equal time bounds are an empty range, and beforeTaskId 0 is unbounded
-        assertThatCode(() -> Selector.builder(PARITY_TOPIC).createdAfter(early).createdBefore(early)
+        assertThatCode(() -> TaskSelector.builder(PARITY_TOPIC).createdAfter(early).createdBefore(early)
             .afterTaskId(99).limit(1).build()).doesNotThrowAnyException();
     }
 

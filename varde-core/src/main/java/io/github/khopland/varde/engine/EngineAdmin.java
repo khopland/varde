@@ -7,6 +7,7 @@ import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
@@ -132,7 +133,7 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public TaskAdmin tasks(Selector selector) {
+    public TaskAdmin tasks(TaskSelector selector) {
         return taskOps.bySelector(selector);
     }
 
@@ -157,7 +158,7 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public List<DecodeCheck> checkDecode(Selector selector) {
+    public List<DecodeCheck> checkDecode(TaskSelector selector) {
         return taskOps.checkDecode(selector);
     }
 
@@ -172,7 +173,7 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public ReplayResult replay(Selector selector) {
+    public ReplayResult replay(TaskSelector selector) {
         return taskOps.replay(selector);
     }
 
@@ -208,12 +209,12 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public long count(SelectorScope scope, Selector selector) {
+    public long count(SelectorScope scope, TaskSelector selector) {
         return list(AdminTarget.of(scope, selector).bind(db.sql(sql(COUNT, scope))).set("limit", null), rs -> rs.getLong(1)).getFirst();
     }
 
     @Override
-    public List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending) {
+    public List<TaskSummary> query(SelectorScope scope, TaskSelector selector, boolean descending) {
         return list(AdminTarget.of(scope, selector).bind(db.sql(sql(descending ? LIST_NEWEST_FIRST : LIST, scope))),
             EngineAdmin::summary);
     }

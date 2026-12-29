@@ -17,6 +17,7 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
@@ -288,7 +289,7 @@ class VardeAdminEndpointsTest {
                 varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b2", "2"));
                 varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b3", "3"));
 
-                VardeAdmin.Selector sel = VardeAdmin.Selector.builder(BEAN_BACKLOG_HANDLER_TOPIC).limit(2).build();
+                TaskSelector sel = TaskSelector.builder(BEAN_BACKLOG_HANDLER_TOPIC).limit(2).build();
                 assertThat(admin.count(VardeAdmin.SelectorScope.QUEUE, sel)).isEqualTo(3);
                 assertThat(admin.preview(VardeAdmin.SelectorScope.QUEUE, sel)).hasSize(2);
 

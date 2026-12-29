@@ -4,12 +4,12 @@ import io.github.khopland.varde.AdminAction.Kind;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskAdmin;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin.DecodeCheck;
 import io.github.khopland.varde.VardeAdmin.ReplayResult;
 import io.github.khopland.varde.VardeAdmin.ReviveOptions;
 import io.github.khopland.varde.VardeAdmin.ReviveResult;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TaskSummary;
 import io.github.khopland.varde.engine.ActionLog.Changed;
@@ -105,7 +105,7 @@ final class AdminTasks {
         return new Selection(scope -> AdminTarget.ids(scope, topic, ids), null);
     }
 
-    TaskAdmin bySelector(Selector selector) {
+    TaskAdmin bySelector(TaskSelector selector) {
         Objects.requireNonNull(selector, "selector");
         return new Selection(scope -> AdminTarget.of(scope, selector), selector);
     }
@@ -286,7 +286,7 @@ final class AdminTasks {
         }));
     }
 
-    List<DecodeCheck> checkDecode(Selector selector) {
+    List<DecodeCheck> checkDecode(TaskSelector selector) {
         PayloadCodec<?> codec = localCodec(Objects.requireNonNull(selector, "selector").topic());
         if (codec == null) {
             throw new IllegalStateException("This node does not run the handler of topic '" + selector.topic()
@@ -346,7 +346,7 @@ final class AdminTasks {
         return copy(replay(AdminTarget.ids(SelectorScope.OUTCOME, null, taskId), completedAt));
     }
 
-    ReplayResult replay(Selector selector) {
+    ReplayResult replay(TaskSelector selector) {
         List<Changed> tasks = replay(AdminTarget.of(SelectorScope.OUTCOME, selector), null);
         return new ReplayResult(tasks.size(), tasks.isEmpty() ? selector.afterTaskId() : tasks.getLast().taskId());
     }
@@ -363,9 +363,9 @@ final class AdminTasks {
     private final class Selection implements TaskAdmin {
 
         private final Function<SelectorScope, AdminTarget> target;
-        private final @Nullable Selector selector;
+        private final @Nullable TaskSelector selector;
 
-        Selection(Function<SelectorScope, AdminTarget> target, @Nullable Selector selector) {
+        Selection(Function<SelectorScope, AdminTarget> target, @Nullable TaskSelector selector) {
             this.target = target;
             this.selector = selector;
         }

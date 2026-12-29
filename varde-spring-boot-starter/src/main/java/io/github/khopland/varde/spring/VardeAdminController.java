@@ -14,6 +14,7 @@ import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -136,7 +137,7 @@ public class VardeAdminController {
     }
 
     @GetMapping("/topics/{topic}/active")
-    public List<VardeAdmin.ActiveTaskInfo> activeTasks(
+    public List<VardeAdmin.QueuedTask> activeTasks(
         @PathVariable String topic,
         @RequestParam(defaultValue = "50") int limit
     ) {
@@ -356,7 +357,7 @@ public class VardeAdminController {
         if (body == null || body.scope() == null) {
             throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
         }
-        VardeAdmin.Selector selector = VardeAdminRequests.toSelector(topic, body, 50);
+        TaskSelector selector = VardeAdminRequests.toSelector(topic, body, 50);
         long count = admin.count(body.scope(), selector);
         List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);

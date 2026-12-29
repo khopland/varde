@@ -161,18 +161,18 @@ and rate limits are not changed through `VardeAdmin`, so what the dashboard does
 
 ### Bulk actions
 
-Pass task ids, or a `VardeAdmin.Selector`: one topic, optional filters (identifier, state, time ranges, error text, headers,
+Pass task ids, or a `TaskSelector`: one topic, optional filters (identifier, state, time ranges, error text, headers,
 outcome) and a `limit` of at most 10,000. One call is one statement. It skips rows that others have locked and returns how
 many it changed, so loop until it returns 0:
 
 ```java
 // A bad deploy dead-lettered 50k tasks with the same error
-Selector failed = Selector.builder(Topics.ORDERS).errorContains("NoSuchMethodError").limit(1_000).build();
+TaskSelector failed = TaskSelector.builder(Topics.ORDERS).errorContains("NoSuchMethodError").limit(1_000).build();
 while (admin.tasks(failed).revive() > 0) { }
 
 // A downstream outage: push the topic's queued tasks out by 30 minutes (compute the time once)
 Instant runAt = Instant.now().plus(Duration.ofMinutes(30));
-Selector queued = Selector.builder(Topics.ORDERS).limit(1_000).build();
+TaskSelector queued = TaskSelector.builder(Topics.ORDERS).limit(1_000).build();
 while (admin.tasks(queued).reschedule(runAt) > 0) { }
 ```
 
@@ -204,7 +204,7 @@ bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, 
 
 Every dead letter records a normalized `error_signature` (`<rootCauseClass> @ <class.method>`, without line numbers so
 rolling deploys keep one outage in one bucket). Group dead letters on a topic with
-`admin.topic(Topics.ORDERS).deadLetterGroups(100)` and scope any `Selector` to one bucket with
+`admin.topic(Topics.ORDERS).deadLetterGroups(100)` and scope any `TaskSelector` to one bucket with
 `.errorSignature(sig)`.
 
 To avoid flooding downstream services during incident recovery, pass `ReviveOptions.atRate(50.0)` (or `atRate(50.0, 10)`)

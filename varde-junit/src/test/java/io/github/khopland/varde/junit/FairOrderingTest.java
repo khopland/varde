@@ -25,6 +25,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -463,7 +464,7 @@ class FairOrderingTest {
             assertThat(admin.topic(TENANTS).stats().deadLetter()).isEqualTo(1);
 
             fail.set(false);
-            assertThat(admin.tasks(VardeAdmin.Selector.builder(TENANT_TOPIC).limit(10).build()).revive()).isEqualTo(1);
+            assertThat(admin.tasks(TaskSelector.builder(TENANT_TOPIC).limit(10).build()).revive()).isEqualTo(1);
             assertThat(count(node.dataSource(),
                 "SELECT count(*) FROM varde.run_queue WHERE lane_key = 'tenant-a'")).isEqualTo(1);
             node.tester().drain(TENANT_TOPIC);

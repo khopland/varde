@@ -9,6 +9,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -19,7 +20,6 @@ import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.QueuedTask;
 import io.github.khopland.varde.VardeAdmin.ReviveOptions;
 import io.github.khopland.varde.VardeAdmin.ReviveResult;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -85,7 +85,7 @@ class DeadLetterOpsTest {
             assertThat(groups.get(1).count()).isEqualTo(2);
             assertThat(groups.get(1).signature()).startsWith(IllegalArgumentException.class.getName() + " @ ");
 
-            Selector badOnly = Selector.builder(ORDER_TOPIC)
+            TaskSelector badOnly = TaskSelector.builder(ORDER_TOPIC)
                 .errorSignature(groups.get(1).signature())
                 .limit(100)
                 .build();
@@ -125,7 +125,7 @@ class DeadLetterOpsTest {
 
             // Page 1: 4 tasks at 2/sec (burst 2 -> 1s per tick: tasks 0,1 at T0; tasks 2,3 at T0+1s; nextRunAt = T0+2s)
             Instant startAt = Instant.now().truncatedTo(ChronoUnit.MICROS).plusSeconds(60);
-            Selector page1Sel = Selector.builder(ORDER_TOPIC).limit(4).build();
+            TaskSelector page1Sel = TaskSelector.builder(ORDER_TOPIC).limit(4).build();
             ReviveResult page1 = varde.admin().tasks(page1Sel).revive(ReviveOptions.atRate(2.0, 2).withStartAt(startAt));
             assertThat(page1.revived()).isEqualTo(4);
             assertThat(page1.nextRunAt()).isEqualTo(startAt.plusSeconds(2));
@@ -142,7 +142,7 @@ class DeadLetterOpsTest {
             assertThat(Duration.between(queued.get(0).runAt(), queued.get(4).runAt())).isEqualTo(Duration.ofSeconds(2));
 
             // SINGULAR paced revive sets lane_slot = -task_id on staged tasks
-            ReviveResult singularRes = varde.admin().tasks(Selector.builder(SINGULAR_TOPIC).limit(10).build())
+            ReviveResult singularRes = varde.admin().tasks(TaskSelector.builder(SINGULAR_TOPIC).limit(10).build())
                 .revive(ReviveOptions.atRate(1.0).withStartAt(startAt));
             assertThat(singularRes.revived()).isEqualTo(3);
 

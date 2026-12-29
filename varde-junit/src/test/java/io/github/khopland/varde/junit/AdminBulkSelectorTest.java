@@ -20,11 +20,11 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.Selector;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -128,7 +128,7 @@ class AdminBulkSelectorTest {
         assertThat(admin().topic(DL_TOPIC).stats().deadLetter()).isEqualTo(9);
         healthy.set(true);
 
-        Selector sel = Selector.builder(DL_TOPIC).identifier("acct-a").errorContains("timeout").limit(2).build();
+        TaskSelector sel = TaskSelector.builder(DL_TOPIC).identifier("acct-a").errorContains("timeout").limit(2).build();
         List<Integer> batches = new ArrayList<>();
         int n;
         while ((n = admin().tasks(sel).revive()) > 0) {
@@ -168,7 +168,7 @@ class AdminBulkSelectorTest {
         }
         assertThat(paged).hasSize(7).isSorted();
 
-        Selector early = Selector.builder("bulk-dl").deadBefore(boundary).limit(Selector.MAX_LIMIT).build();
+        TaskSelector early = TaskSelector.builder("bulk-dl").deadBefore(boundary).limit(TaskSelector.MAX_LIMIT).build();
         assertThat(admin().tasks(early).discard()).isEqualTo(4);
         assertThat(admin().tasks(early).discard()).isZero();
         assertThat(admin().topic(DL_TOPIC).deadLetters(0, 100)).extracting(VardeAdmin.DeadLetterTask::identifier)
@@ -191,14 +191,14 @@ class AdminBulkSelectorTest {
         PushResult newer = ext.varde().push(TaskDraft.builder(Q_TOPIC, "x").payload("newer").delay(Duration.ofHours(2)).build());
 
         // runNow only touches scheduled tasks created before the boundary
-        Selector oldScheduled = Selector.builder(Q_TOPIC).createdBefore(boundary).limit(2).build();
+        TaskSelector oldScheduled = TaskSelector.builder(Q_TOPIC).createdBefore(boundary).limit(2).build();
         assertThat(admin().tasks(oldScheduled).runNow()).isEqualTo(2);
         assertThat(admin().tasks(oldScheduled).runNow()).isEqualTo(1);
         assertThat(admin().tasks(oldScheduled).runNow()).isZero();
         assertThat(admin().topic(Q_TOPIC).stats().scheduled()).isEqualTo(1);
         assertThat(admin().find(newer.taskId()).orElseThrow().state()).isEqualTo("scheduled");
 
-        Selector ready = Selector.builder(Q_TOPIC).state(QueueState.READY).limit(4).build();
+        TaskSelector ready = TaskSelector.builder(Q_TOPIC).state(QueueState.READY).limit(4).build();
         assertThat(admin().tasks(ready).cancel()).isEqualTo(4);
         assertThat(admin().tasks(ready).cancel()).isEqualTo(2);
         assertThat(admin().tasks(ready).cancel()).isZero();
@@ -216,7 +216,7 @@ class AdminBulkSelectorTest {
         // Postgres keeps microseconds (rounding the rest), so compare at the precision it stores
         Instant runAt = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(30)).truncatedTo(ChronoUnit.MICROS);
 
-        Selector sel = Selector.builder(Q_TOPIC).identifier("r").limit(10).build();
+        TaskSelector sel = TaskSelector.builder(Q_TOPIC).identifier("r").limit(10).build();
         assertThat(admin().tasks(sel).reschedule(runAt)).isEqualTo(2);
         assertThat(admin().tasks(sel).reschedule(runAt)).isZero(); // already there: a bulk loop terminates
         assertThat(admin().topic(Q_TOPIC).queuedTasks(QueueState.SCHEDULED, 0, 10))
@@ -250,7 +250,7 @@ class AdminBulkSelectorTest {
         PushResult three = ext.varde().push(TaskDraft.of(Q_TOPIC, "three", "three"));
 
         assertThat(admin().tasks(three.taskId()).reprioritize(5)).isEqualTo(1);
-        Selector two = Selector.builder(Q_TOPIC).identifier("two").limit(10).build();
+        TaskSelector two = TaskSelector.builder(Q_TOPIC).identifier("two").limit(10).build();
         assertThat(admin().tasks(two).reprioritize(3)).isEqualTo(1);
         assertThat(admin().tasks(two).reprioritize(3)).isZero();
         assertThatThrownBy(() -> admin().tasks(three.taskId()).reprioritize(1 << 16))
@@ -262,7 +262,7 @@ class AdminBulkSelectorTest {
 
         admin().topic(SING_TOPIC).pause();
         PushResult sing = ext.varde().push(TaskDraft.of(SING_TOPIC, "k", "s"));
-        assertThatThrownBy(() -> admin().tasks(Selector.builder(SING_TOPIC).limit(10).build()).reprioritize(9))
+        assertThatThrownBy(() -> admin().tasks(TaskSelector.builder(SING_TOPIC).limit(10).build()).reprioritize(9))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("SINGULAR");
         assertThat(admin().tasks(sing.taskId()).reprioritize(9)).isZero();
@@ -284,14 +284,14 @@ class AdminBulkSelectorTest {
         Instant runAt = Instant.now().plus(ext.clockOffset()).plus(Duration.ofHours(1));
 
         assertThat(admin().tasks(ids).reschedule(runAt)).isEqualTo(4);
-        assertThat(admin().tasks(Selector.builder(Q_TWIN_TOPIC).limit(100).build()).reschedule(runAt)).isEqualTo(4);
+        assertThat(admin().tasks(TaskSelector.builder(Q_TWIN_TOPIC).limit(100).build()).reschedule(runAt)).isEqualTo(4);
         assertThat(admin().tasks(ids[0], ids[1]).reprioritize(7)).isEqualTo(2);
-        assertThat(admin().tasks(Selector.builder(Q_TWIN_TOPIC).identifier("p0").limit(100).build()).reprioritize(7))
+        assertThat(admin().tasks(TaskSelector.builder(Q_TWIN_TOPIC).identifier("p0").limit(100).build()).reprioritize(7))
             .isEqualTo(1);
-        assertThat(admin().tasks(Selector.builder(Q_TWIN_TOPIC).identifier("p1").limit(100).build()).reprioritize(7))
+        assertThat(admin().tasks(TaskSelector.builder(Q_TWIN_TOPIC).identifier("p1").limit(100).build()).reprioritize(7))
             .isEqualTo(1);
         assertThat(admin().tasks(ids[3]).cancel()).isEqualTo(1);
-        assertThat(admin().tasks(Selector.builder(Q_TWIN_TOPIC).identifier("p3").limit(100).build()).cancel()).isEqualTo(1);
+        assertThat(admin().tasks(TaskSelector.builder(Q_TWIN_TOPIC).identifier("p3").limit(100).build()).cancel()).isEqualTo(1);
 
         assertThat(rowState(Q_TWIN_TOPIC)).isEqualTo(rowState(Q_TOPIC)).hasSize(3);
     }
@@ -312,12 +312,12 @@ class AdminBulkSelectorTest {
             }
             // Never waits on the row a claim holds, and does not count it
             int cancelled = CompletableFuture
-                .supplyAsync(() -> admin().tasks(Selector.builder(Q_TOPIC).limit(10).build()).cancel())
+                .supplyAsync(() -> admin().tasks(TaskSelector.builder(Q_TOPIC).limit(10).build()).cancel())
                 .get(5, TimeUnit.SECONDS);
             assertThat(cancelled).isEqualTo(2);
             claimer.rollback();
         }
-        assertThat(admin().tasks(Selector.builder(Q_TOPIC).limit(10).build()).cancel()).isEqualTo(1);
+        assertThat(admin().tasks(TaskSelector.builder(Q_TOPIC).limit(10).build()).cancel()).isEqualTo(1);
     }
 
     @Test
@@ -331,7 +331,7 @@ class AdminBulkSelectorTest {
         // Pause Q so replayed tasks stay queued while paging and cannot race the completedBetween upper bound
         admin().topic(Q_TOPIC).pause();
         Instant until = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(1));
-        Selector sel = Selector.builder(Q_TOPIC).outcome(VardeAdmin.Outcome.SUCCEEDED).completedBetween(null, until).limit(2).build();
+        TaskSelector sel = TaskSelector.builder(Q_TOPIC).outcome(VardeAdmin.Outcome.SUCCEEDED).completedBetween(null, until).limit(2).build();
         VardeAdmin.ReplayResult first = admin().replay(sel);
         assertThat(first.replayed()).isEqualTo(2);
         VardeAdmin.ReplayResult second = admin().replay(sel.withAfterTaskId(first.lastTaskId()));
@@ -354,7 +354,7 @@ class AdminBulkSelectorTest {
 
         assertThat(admin().tasks(byId).discard("duplicate invoice", "alice@example.com")).isEqualTo(1);
         assertThat(admin().topic("bulk-dl").tasks(byTopic).discard("fixed manually", "bob@example.com")).isEqualTo(1);
-        Selector sel = Selector.builder(DL_TOPIC).identifier("audit-sel").limit(10).build();
+        TaskSelector sel = TaskSelector.builder(DL_TOPIC).identifier("audit-sel").limit(10).build();
         assertThat(admin().tasks(sel).discard("obsolete after migration", "carol@example.com")).isEqualTo(1);
         assertThat(admin().tasks(plain).discard()).isEqualTo(1);
 
@@ -388,18 +388,18 @@ class AdminBulkSelectorTest {
 
     @Test
     void selectorsAreBoundedAndRejectFiltersThatDoNotApply() {
-        assertThatThrownBy(() -> Selector.builder(Q_TOPIC).build()).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Selector.builder(Q_TOPIC).limit(Selector.MAX_LIMIT + 1).build())
+        assertThatThrownBy(() -> TaskSelector.builder(Q_TOPIC).build()).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> TaskSelector.builder(Q_TOPIC).limit(TaskSelector.MAX_LIMIT + 1).build())
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> admin().tasks(Selector.builder(Q_TOPIC).errorContains("x").limit(1).build()).cancel())
+        assertThatThrownBy(() -> admin().tasks(TaskSelector.builder(Q_TOPIC).errorContains("x").limit(1).build()).cancel())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("errorContains");
-        assertThatThrownBy(() -> admin().tasks(Selector.builder(DL_TOPIC).state(QueueState.READY).limit(1).build()).revive())
+        assertThatThrownBy(() -> admin().tasks(TaskSelector.builder(DL_TOPIC).state(QueueState.READY).limit(1).build()).revive())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("state");
-        assertThatThrownBy(() -> admin().tasks(Selector.builder(Q_TOPIC).deadAfter(Instant.EPOCH).limit(1).build()).runNow())
+        assertThatThrownBy(() -> admin().tasks(TaskSelector.builder(Q_TOPIC).deadAfter(Instant.EPOCH).limit(1).build()).runNow())
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("dead");
-        assertThatThrownBy(() -> admin().replay(Selector.builder(Q_TOPIC).deadAfter(Instant.EPOCH).limit(1).build()))
+        assertThatThrownBy(() -> admin().replay(TaskSelector.builder(Q_TOPIC).deadAfter(Instant.EPOCH).limit(1).build()))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThat(admin().tasks(Selector.builder("no-such-topic").limit(1).build()).cancel()).isZero();
+        assertThat(admin().tasks(TaskSelector.builder("no-such-topic").limit(1).build()).cancel()).isZero();
     }
 
     /** Queue rows of a topic as (identifier, state, priority, run_at offset from created_at) in identifier order. */

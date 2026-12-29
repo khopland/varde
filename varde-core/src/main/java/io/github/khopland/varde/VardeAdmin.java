@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -16,14 +15,14 @@ import org.jspecify.annotations.Nullable;
  * Looks at and changes what is in the queue, on every node and for tasks of any kind: {@link Varde#admin()}.
  *
  * <p>{@link #topic(TopicRef)} has what concerns one topic, {@link #tasks} what can be done to tasks, by their ids or by a
- * bounded {@link Selector}, {@link #batches()} what concerns batches, {@link #cluster()} what can be read about all topics
+ * bounded {@link TaskSelector}, {@link #batches()} what concerns batches, {@link #cluster()} what can be read about all topics
  * and nodes, and this interface the rest:
  *
  * <pre>{@code
  * admin.topic(ORDERS).pause("the ERP is down", "kari");
  * admin.tasks(4711).cancel();
  *
- * TaskAdmin refused = admin.tasks(Selector.builder(ORDERS).errorContains("Connection refused").limit(1_000).build());
+ * TaskAdmin refused = admin.tasks(TaskSelector.builder(ORDERS).errorContains("Connection refused").limit(1_000).build());
  * while (refused.revive() > 0) { }
  * }</pre>
  *
@@ -64,7 +63,7 @@ public interface VardeAdmin {
     TaskAdmin tasks(long... taskIds);
 
     /** The tasks that {@code selector} picks at the time of each call. */
-    TaskAdmin tasks(Selector selector);
+    TaskAdmin tasks(TaskSelector selector);
 
     /** The batches of {@link Varde#batches()}. */
     BatchAdmin batches();
@@ -130,15 +129,15 @@ public interface VardeAdmin {
     /**
      * Tries to decode the payloads of the dead letters that {@code selector} picks, with the codec that this node's handler
      * for the topic uses, and changes nothing. Before a bulk revive it tells which of them would only fail again because
-     * their handler cannot read them. Pages like the other calls: up to {@link Selector#limit()} dead letters, from
-     * {@link Selector#afterTaskId()} on.
+     * their handler cannot read them. Pages like the other calls: up to {@link TaskSelector#limit()} dead letters, from
+     * {@link TaskSelector#afterTaskId()} on.
      *
      * @throws IllegalStateException if this node does not run the topic's handler, and so does not know how to read it
      */
-    List<DecodeCheck> checkDecode(Selector selector);
+    List<DecodeCheck> checkDecode(TaskSelector selector);
 
     /**
-     * Whether a dead letter's payload decodes ({@link #checkDecode(Selector)}).
+     * Whether a dead letter's payload decodes ({@link #checkDecode(TaskSelector)}).
      *
      * @param error why it does not, or null if it does
      */
@@ -229,33 +228,33 @@ public interface VardeAdmin {
     // ---- many tasks ----
 
     /**
-     * Replays up to {@link Selector#limit()} finished tasks, the lowest ids above {@link Selector#afterTaskId()} first. They
+     * Replays up to {@link TaskSelector#limit()} finished tasks, the lowest ids above {@link TaskSelector#afterTaskId()} first. They
      * stay where they are, so page with {@link ReplayResult#lastTaskId()}, and bound the selection with
-     * {@link Selector.Builder#completedBetween(Instant, Instant) completedBetween(from, to)} so that later pages don't pick up
+     * {@link TaskSelector.Builder#completedBetween(Instant, Instant) completedBetween(from, to)} so that later pages don't pick up
      * the replayed tasks when they have finished:
      *
      * <pre>{@code
-     * Selector sel = Selector.builder(topic).completedBetween(from, to).limit(1_000).build();
+     * TaskSelector sel = TaskSelector.builder(topic).completedBetween(from, to).limit(1_000).build();
      * for (ReplayResult r = admin.replay(sel); r.replayed() > 0; r = admin.replay(sel.withAfterTaskId(r.lastTaskId()))) { }
      * }</pre>
      *
      * Accepts identifier, headers, created, completed, outcome and error filters. Skips tasks whose payload is not kept.
      */
-    ReplayResult replay(Selector selector);
+    ReplayResult replay(TaskSelector selector);
 
-    /** How many tasks {@code selector} matches in {@code scope}, whatever its {@link Selector#limit()}. */
-    long count(SelectorScope scope, Selector selector);
+    /** How many tasks {@code selector} matches in {@code scope}, whatever its {@link TaskSelector#limit()}. */
+    long count(SelectorScope scope, TaskSelector selector);
 
-    /** Up to {@link Selector#limit()} tasks that {@code selector} matches in {@code scope}, by ascending task id. */
-    default List<TaskSummary> preview(SelectorScope scope, Selector selector) {
+    /** Up to {@link TaskSelector#limit()} tasks that {@code selector} matches in {@code scope}, by ascending task id. */
+    default List<TaskSummary> preview(SelectorScope scope, TaskSelector selector) {
         return query(scope, selector, false);
     }
 
     /**
      * One page of the tasks that {@code selector} matches in {@code scope}, by task id. Page with
-     * {@link Selector#withAfterTaskId(long)}, or with {@link Selector#withBeforeTaskId(long)} when {@code descending}.
+     * {@link TaskSelector#withAfterTaskId(long)}, or with {@link TaskSelector#withBeforeTaskId(long)} when {@code descending}.
      */
-    List<TaskSummary> query(SelectorScope scope, Selector selector, boolean descending);
+    List<TaskSummary> query(SelectorScope scope, TaskSelector selector, boolean descending);
 
     /** Tasks of every topic with exactly this identifier, newest id first. */
     List<TaskSummary> searchByIdentifier(String identifier, int limit);
@@ -305,7 +304,7 @@ public interface VardeAdmin {
      */
     record IndexStats(String name, long sizeBytes, double estimatedBloat, boolean valid) {}
 
-    /** Which tasks a {@link Selector} targets during dry-run {@link #count} and {@link #preview} calls. */
+    /** Which tasks a {@link TaskSelector} targets during dry-run {@link #count} and {@link #preview} calls. */
     enum SelectorScope {
         /** Ready, active, and scheduled tasks in {@code varde.run_queue}. */
         QUEUE,
@@ -350,7 +349,7 @@ public interface VardeAdmin {
             this.identifier = Checks.notBlank(identifier, "identifier");
             this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
             this.payload = payload;
-            this.headers = copyHeaders(headers);
+            this.headers = Checks.copyHeaders(headers);
             this.insertion = insertion == null ? Insertion.APPEND : insertion;
             this.runAt = runAt;
             this.suspended = suspended;
@@ -374,411 +373,10 @@ public interface VardeAdmin {
     }
 
     /**
-     * Result of {@link #replay(Selector)}: how many tasks were replayed, and the highest original task id replayed
-     * (the cursor for the next page, or {@link Selector#afterTaskId()} when nothing matched).
+     * Result of {@link #replay(TaskSelector)}: how many tasks were replayed, and the highest original task id replayed
+     * (the cursor for the next page, or {@link TaskSelector#afterTaskId()} when nothing matched).
      */
     record ReplayResult(int replayed, long lastTaskId) {}
-
-    /**
-     * Some of one topic's tasks, for {@link VardeAdmin#tasks(Selector)}, {@link #replay(Selector)} and the queries.
-     *
-     * <p>Lower time bounds ({@code ...After}) are inclusive and upper bounds ({@code ...Before}) exclusive. Each
-     * operation accepts only the filters that apply to the rows it touches and rejects the rest with
-     * {@link IllegalArgumentException}, so a filter is never silently ignored:
-     *
-     * <table>
-     *   <caption>Filters per operation</caption>
-     *   <tr><th>Operation</th><th>Filters</th></tr>
-     *   <tr><td>{@code cancel}, {@code runNow}, {@code reschedule}, {@code reprioritize}, {@code suspend}</td>
-     *       <td>identifier, headers, created, state</td></tr>
-     *   <tr><td>{@code resume}</td><td>identifier, headers, created, errorContains (the reason)</td></tr>
-     *   <tr><td>{@code revive}, {@code discard}</td>
-     *       <td>identifier, headers, created, dead, errorContains</td></tr>
-     *   <tr><td>{@code replay}</td><td>identifier, headers, created, completed, outcome, errorContains, afterTaskId</td></tr>
-     * </table>
-     */
-    final class Selector {
-        /** Upper bound on {@link #limit()}, so every bulk statement stays short. */
-        public static final int MAX_LIMIT = 10_000;
-
-        private final String topic;
-        private final @Nullable String identifier;
-        private final @Nullable QueueState state;
-        private final @Nullable Instant createdAfter;
-        private final @Nullable Instant createdBefore;
-        private final @Nullable Instant deadAfter;
-        private final @Nullable Instant deadBefore;
-        private final @Nullable Instant completedAfter;
-        private final @Nullable Instant completedBefore;
-        private final @Nullable String errorContains;
-        private final @Nullable String errorSignature;
-        private final @Nullable Outcome outcome;
-        private final long afterTaskId;
-        private final long beforeTaskId;
-        private final Map<String, String> headers;
-        private final int limit;
-
-        Selector(
-            String topic,
-            @Nullable String identifier,
-            @Nullable QueueState state,
-            @Nullable Instant createdAfter,
-            @Nullable Instant createdBefore,
-            @Nullable Instant deadAfter,
-            @Nullable Instant deadBefore,
-            @Nullable Instant completedAfter,
-            @Nullable Instant completedBefore,
-            @Nullable String errorContains,
-            @Nullable String errorSignature,
-            @Nullable Outcome outcome,
-            long afterTaskId,
-            long beforeTaskId,
-            Map<String, String> headers,
-            int limit
-        ) {
-            Checks.notBlank(topic, "topic");
-            if (limit < 1 || limit > MAX_LIMIT) {
-                throw new IllegalArgumentException("limit must be between 1 and " + MAX_LIMIT + ": " + limit);
-            }
-            if (errorContains != null && errorContains.isEmpty()) {
-                throw new IllegalArgumentException("errorContains must not be empty");
-            }
-            if (errorSignature != null && errorSignature.isEmpty()) {
-                throw new IllegalArgumentException("errorSignature must not be empty");
-            }
-            Checks.atLeast(0, afterTaskId, "afterTaskId");
-            Checks.atLeast(0, beforeTaskId, "beforeTaskId");
-            if (beforeTaskId != 0 && afterTaskId >= beforeTaskId) {
-                throw new IllegalArgumentException(
-                    "afterTaskId must be < beforeTaskId: " + afterTaskId + " >= " + beforeTaskId);
-            }
-            checkRange("created", createdAfter, createdBefore);
-            checkRange("dead", deadAfter, deadBefore);
-            checkRange("completed", completedAfter, completedBefore);
-            this.topic = topic;
-            this.identifier = identifier;
-            this.state = state;
-            this.createdAfter = createdAfter;
-            this.createdBefore = createdBefore;
-            this.deadAfter = deadAfter;
-            this.deadBefore = deadBefore;
-            this.completedAfter = completedAfter;
-            this.completedBefore = completedBefore;
-            this.errorContains = errorContains;
-            this.errorSignature = errorSignature;
-            this.outcome = outcome;
-            this.afterTaskId = afterTaskId;
-            this.beforeTaskId = beforeTaskId;
-            this.headers = copyHeaders(headers);
-            this.limit = limit;
-        }
-
-        /** Topic name (required). */
-        public String topic() {
-            return topic;
-        }
-
-        /** Exact task identifier, or {@code null} for any. */
-        public @Nullable String identifier() {
-            return identifier;
-        }
-
-        /** Queue state of {@code run_queue} rows, or {@code null} for any the operation touches. */
-        public @Nullable QueueState state() {
-            return state;
-        }
-
-        /** Inclusive lower bound on the task's creation time. */
-        public @Nullable Instant createdAfter() {
-            return createdAfter;
-        }
-
-        /** Exclusive upper bound on the task's creation time. */
-        public @Nullable Instant createdBefore() {
-            return createdBefore;
-        }
-
-        /** Inclusive lower bound on when the task was dead-lettered. */
-        public @Nullable Instant deadAfter() {
-            return deadAfter;
-        }
-
-        /** Exclusive upper bound on when the task was dead-lettered. */
-        public @Nullable Instant deadBefore() {
-            return deadBefore;
-        }
-
-        /** Inclusive lower bound on when the task finished. */
-        public @Nullable Instant completedAfter() {
-            return completedAfter;
-        }
-
-        /** Exclusive upper bound on when the task finished. */
-        public @Nullable Instant completedBefore() {
-            return completedBefore;
-        }
-
-        /** Case-sensitive substring of the last error. */
-        public @Nullable String errorContains() {
-            return errorContains;
-        }
-
-        /** Exact match on the normalized dead-letter error signature. */
-        public @Nullable String errorSignature() {
-            return errorSignature;
-        }
-
-        /** Finished-task outcome. */
-        public @Nullable Outcome outcome() {
-            return outcome;
-        }
-
-        /** Only tasks with a larger task id (keyset cursor for {@link #replay(Selector)}). */
-        public long afterTaskId() {
-            return afterTaskId;
-        }
-
-        /** Only tasks with a strictly smaller task id ({@code 0} means unbounded). */
-        public long beforeTaskId() {
-            return beforeTaskId;
-        }
-
-        /** JSON headers that matching tasks must contain. */
-        public Map<String, String> headers() {
-            return headers;
-        }
-
-        /** Maximum rows one call touches, {@code 1..}{@value #MAX_LIMIT}. */
-        public int limit() {
-            return limit;
-        }
-
-        private static void checkRange(String name, @Nullable Instant after, @Nullable Instant before) {
-            if (after != null && before != null && after.isAfter(before)) {
-                throw new IllegalArgumentException(
-                    name + "After must not be after " + name + "Before: " + after + " > " + before);
-            }
-        }
-
-        public static Builder builder(String topic) {
-            return new Builder(Checks.notBlank(topic, "topic"));
-        }
-
-        public static Builder builder(TopicRef<?> topic) {
-            return builder(Objects.requireNonNull(topic, "topic").name());
-        }
-
-        /** Returns a builder pre-filled with this selector's values. */
-        public Builder toBuilder() {
-            return new Builder(topic)
-                .identifier(identifier)
-                .state(state)
-                .createdAfter(createdAfter)
-                .createdBefore(createdBefore)
-                .deadAfter(deadAfter)
-                .deadBefore(deadBefore)
-                .completedAfter(completedAfter)
-                .completedBefore(completedBefore)
-                .errorContains(errorContains)
-                .errorSignature(errorSignature)
-                .outcome(outcome)
-                .afterTaskId(afterTaskId)
-                .beforeTaskId(beforeTaskId)
-                .headers(headers)
-                .limit(limit);
-        }
-
-        /** This selector with a new {@link #afterTaskId()} cursor. */
-        public Selector withAfterTaskId(long taskId) {
-            return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, errorSignature, outcome, taskId, beforeTaskId, headers, limit);
-        }
-
-        /** This selector with a new {@link #beforeTaskId()} cursor. */
-        public Selector withBeforeTaskId(long taskId) {
-            return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, errorSignature, outcome, afterTaskId, taskId, headers, limit);
-        }
-
-        @Override
-        public boolean equals(@Nullable Object o) {
-            if (this == o) {
-                return true;
-            }
-            return o instanceof Selector other
-                && afterTaskId == other.afterTaskId
-                && beforeTaskId == other.beforeTaskId
-                && limit == other.limit
-                && topic.equals(other.topic)
-                && Objects.equals(identifier, other.identifier)
-                && state == other.state
-                && Objects.equals(createdAfter, other.createdAfter)
-                && Objects.equals(createdBefore, other.createdBefore)
-                && Objects.equals(deadAfter, other.deadAfter)
-                && Objects.equals(deadBefore, other.deadBefore)
-                && Objects.equals(completedAfter, other.completedAfter)
-                && Objects.equals(completedBefore, other.completedBefore)
-                && Objects.equals(errorContains, other.errorContains)
-                && Objects.equals(errorSignature, other.errorSignature)
-                && outcome == other.outcome
-                && headers.equals(other.headers);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(
-                topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                completedAfter, completedBefore, errorContains, errorSignature, outcome,
-                afterTaskId, beforeTaskId, headers, limit
-            );
-        }
-
-        @Override
-        public String toString() {
-            return "Selector["
-                + "topic=" + topic
-                + ", identifier=" + identifier
-                + ", state=" + state
-                + ", createdAfter=" + createdAfter
-                + ", createdBefore=" + createdBefore
-                + ", deadAfter=" + deadAfter
-                + ", deadBefore=" + deadBefore
-                + ", completedAfter=" + completedAfter
-                + ", completedBefore=" + completedBefore
-                + ", errorContains=" + errorContains
-                + ", errorSignature=" + errorSignature
-                + ", outcome=" + outcome
-                + ", afterTaskId=" + afterTaskId
-                + ", beforeTaskId=" + beforeTaskId
-                + ", headers=" + headers
-                + ", limit=" + limit
-                + ']';
-        }
-
-        /** Builder for {@link Selector}; {@link #limit(int)} is required. */
-        public static final class Builder {
-            private final String topic;
-            private @Nullable String identifier;
-            private @Nullable QueueState state;
-            private @Nullable Instant createdAfter;
-            private @Nullable Instant createdBefore;
-            private @Nullable Instant deadAfter;
-            private @Nullable Instant deadBefore;
-            private @Nullable Instant completedAfter;
-            private @Nullable Instant completedBefore;
-            private @Nullable String errorContains;
-            private @Nullable String errorSignature;
-            private @Nullable Outcome outcome;
-            private long afterTaskId;
-            private long beforeTaskId;
-            private final Map<String, String> headers = new LinkedHashMap<>();
-            private int limit;
-
-            private Builder(String topic) {
-                this.topic = topic;
-            }
-
-            public Builder identifier(@Nullable String identifier) {
-                this.identifier = identifier;
-                return this;
-            }
-
-            public Builder state(@Nullable QueueState state) {
-                this.state = state;
-                return this;
-            }
-
-            public Builder createdAfter(@Nullable Instant createdAfter) {
-                this.createdAfter = createdAfter;
-                return this;
-            }
-
-            public Builder createdBefore(@Nullable Instant createdBefore) {
-                this.createdBefore = createdBefore;
-                return this;
-            }
-
-            public Builder deadAfter(@Nullable Instant deadAfter) {
-                this.deadAfter = deadAfter;
-                return this;
-            }
-
-            public Builder deadBefore(@Nullable Instant deadBefore) {
-                this.deadBefore = deadBefore;
-                return this;
-            }
-
-            /** Inclusive lower bound on when the task finished. */
-            public Builder completedAfter(@Nullable Instant completedAfter) {
-                this.completedAfter = completedAfter;
-                return this;
-            }
-
-            /** Exclusive upper bound on when the task finished. */
-            public Builder completedBefore(@Nullable Instant completedBefore) {
-                this.completedBefore = completedBefore;
-                return this;
-            }
-
-            /** Tasks that finished in {@code [from, to)}; either bound may be {@code null}. */
-            public Builder completedBetween(@Nullable Instant from, @Nullable Instant to) {
-                this.completedAfter = from;
-                this.completedBefore = to;
-                return this;
-            }
-
-            public Builder errorContains(@Nullable String errorContains) {
-                this.errorContains = errorContains;
-                return this;
-            }
-
-            /** Exact match on the normalized dead-letter error signature (see {@link TopicAdmin#deadLetterGroups(int)}). */
-            public Builder errorSignature(@Nullable String errorSignature) {
-                this.errorSignature = errorSignature;
-                return this;
-            }
-
-            public Builder outcome(@Nullable Outcome outcome) {
-                this.outcome = outcome;
-                return this;
-            }
-
-            public Builder afterTaskId(long afterTaskId) {
-                this.afterTaskId = afterTaskId;
-                return this;
-            }
-
-            /** Only tasks with a strictly smaller task id ({@code task_id < beforeTaskId}). {@code 0} means unbounded. */
-            public Builder beforeTaskId(long beforeTaskId) {
-                this.beforeTaskId = beforeTaskId;
-                return this;
-            }
-
-            /** Matches tasks whose JSON headers contain {@code key = value}. */
-            public Builder header(String key, String value) {
-                this.headers.put(key, value);
-                return this;
-            }
-
-            /** Matches tasks whose JSON headers contain every entry in {@code headers}. */
-            public Builder headers(Map<String, String> headers) {
-                this.headers.putAll(headers);
-                return this;
-            }
-
-            /** Maximum rows one call touches, {@code 1..}{@value Selector#MAX_LIMIT}. */
-            public Builder limit(int limit) {
-                this.limit = limit;
-                return this;
-            }
-
-            public Selector build() {
-                return new Selector(topic, identifier, state, createdAfter, createdBefore, deadAfter, deadBefore,
-                    completedAfter, completedBefore, errorContains, errorSignature, outcome, afterTaskId, beforeTaskId,
-                    headers, limit);
-            }
-        }
-    }
 
     /**
      * What one topic's queue looked like at one moment.
@@ -818,7 +416,7 @@ public interface VardeAdmin {
         @Nullable String discardedBy
     ) {
         public TaskSummary {
-            headers = copyHeaders(headers);
+            headers = Checks.copyHeaders(headers);
         }
 
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter/suspend reason. */
@@ -865,22 +463,6 @@ public interface VardeAdmin {
         }
     }
 
-    /**
-     * A running task, with its cancel request and what it last said about its progress
-     * ({@link Task#reportProgress(int, String)}): at once on the node that runs it, a heartbeat later on the others.
-     */
-    record ActiveTaskInfo(
-        long taskId,
-        String topic,
-        String identifier,
-        int claims,
-        int failures,
-        @Nullable String nodeName,
-        Instant createdAt,
-        @Nullable Instant cancelRequestedAt,
-        @Nullable TaskProgress progress
-    ) {}
-
     /** State of a task that is still in {@code varde.run_queue}. */
     enum QueueState {
         READY(0),
@@ -906,8 +488,9 @@ public interface VardeAdmin {
     }
 
     /**
-     * A ready, scheduled, suspended, or active task in {@code varde.run_queue}. An active one has the progress it last
-     * reported, as {@link ActiveTaskInfo} has it.
+     * A ready, scheduled, suspended, or active task in {@code varde.run_queue}. An active one carries its cancel request
+     * and the progress it last reported ({@link Task#reportProgress(int, String)}): at once on the node that runs it, a
+     * heartbeat later on the others.
      */
     record QueuedTask(
         long taskId,
@@ -1013,13 +596,5 @@ public interface VardeAdmin {
         public static Outcome fromCode(short code) {
             return Checks.ofCode(values(), Outcome::code, code);
         }
-    }
-
-    private static Map<String, String> copyHeaders(@Nullable Map<String, String> headers) {
-        Map<String, String> copy = headers == null ? Map.of() : new LinkedHashMap<>(headers);
-        if (copy.entrySet().stream().anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
-            throw new IllegalArgumentException("header keys and values must not be null");
-        }
-        return Collections.unmodifiableMap(copy);
     }
 }

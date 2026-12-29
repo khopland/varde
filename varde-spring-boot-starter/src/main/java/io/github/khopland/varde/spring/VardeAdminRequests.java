@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
@@ -56,13 +57,13 @@ final class VardeAdminRequests {
         return out;
     }
 
-    static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body) {
+    static TaskSelector toSelector(String topic, @Nullable SelectorFields body) {
         return toSelector(topic, body, 100);
     }
 
     /** The selector a request's filters describe; {@code defaultLimit} applies when it sets no limit. */
-    static VardeAdmin.Selector toSelector(String topic, @Nullable SelectorFields body, int defaultLimit) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(topic)
+    static TaskSelector toSelector(String topic, @Nullable SelectorFields body, int defaultLimit) {
+        TaskSelector.Builder b = TaskSelector.builder(topic)
             .limit(body != null && body.limit() != null ? body.limit() : defaultLimit);
         if (body == null) {
             return b.build();

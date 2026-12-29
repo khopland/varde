@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-import io.github.khopland.varde.VardeAdmin.ActiveTaskInfo;
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
@@ -75,8 +74,8 @@ public interface TopicAdmin {
      */
     List<QueuedTask> queuedTasks(@Nullable QueueState state, long afterTaskId, int limit);
 
-    /** The tasks of the topic that run now, with the node and any cancel request. */
-    List<ActiveTaskInfo> activeTasks(int limit);
+    /** The tasks of the topic that run now, with the node, any cancel request, and reported progress. */
+    List<QueuedTask> activeTasks(int limit);
 
     /** The topic's latest finished tasks, newest first, without dead letters. */
     List<CompletedTask> recentOutcomes(int limit);

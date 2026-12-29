@@ -3,9 +3,9 @@ package io.github.khopland.varde.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.VardeAdmin.Outcome;
 import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.time.Instant;
 import java.util.function.UnaryOperator;
@@ -26,8 +26,8 @@ class AdminTargetTest {
         only(SelectorScope.OUTCOME, "outcome", b -> b.outcome(Outcome.CANCELLED));
     }
 
-    private static void only(SelectorScope scope, String filter, UnaryOperator<Selector.Builder> set) {
-        Selector selector = set.apply(Selector.builder("topic").limit(10)).build();
+    private static void only(SelectorScope scope, String filter, UnaryOperator<TaskSelector.Builder> set) {
+        TaskSelector selector = set.apply(TaskSelector.builder("topic").limit(10)).build();
         for (SelectorScope other : SelectorScope.values()) {
             if (other == scope) {
                 assertThat(AdminTarget.of(other, selector).isBulk()).isTrue();
@@ -45,12 +45,12 @@ class AdminTargetTest {
 
     @Test
     void ofTheQueuedTasksOnlySuspendedOnesHaveAReasonToSearch() {
-        Selector selector = Selector.builder("topic").limit(10).errorContains("x").build();
+        TaskSelector selector = TaskSelector.builder("topic").limit(10).errorContains("x").build();
         assertThatThrownBy(() -> AdminTarget.of(SelectorScope.QUEUE, selector)).hasMessageContaining("[errorContains]");
         assertThat(AdminTarget.of(SelectorScope.QUEUE, selector, true).isBulk()).isTrue();
         assertThat(AdminTarget.of(SelectorScope.DEAD_LETTER, selector).isBulk()).isTrue();
         assertThat(AdminTarget.of(SelectorScope.OUTCOME, selector).isBulk()).isTrue();
-        assertThat(AdminTarget.of(SelectorScope.QUEUE, Selector.builder("topic").limit(10).state(QueueState.SUSPENDED).errorContains("x").build())
+        assertThat(AdminTarget.of(SelectorScope.QUEUE, TaskSelector.builder("topic").limit(10).state(QueueState.SUSPENDED).errorContains("x").build())
             .isBulk()).isTrue();
     }
 
@@ -59,6 +59,6 @@ class AdminTargetTest {
         assertThat(AdminTarget.ids(SelectorScope.QUEUE, null, 3, 1).isBulk()).isFalse();
         assertThat(AdminTarget.ids(SelectorScope.QUEUE, null, 3, 1).isEmpty()).isFalse();
         assertThat(AdminTarget.ids(SelectorScope.QUEUE, null).isEmpty()).isTrue();
-        assertThat(AdminTarget.of(SelectorScope.QUEUE, Selector.builder("topic").limit(10).build()).isEmpty()).isFalse();
+        assertThat(AdminTarget.of(SelectorScope.QUEUE, TaskSelector.builder("topic").limit(10).build()).isEmpty()).isFalse();
     }
 }

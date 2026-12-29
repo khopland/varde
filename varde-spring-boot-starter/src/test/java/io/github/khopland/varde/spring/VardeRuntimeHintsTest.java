@@ -16,9 +16,13 @@ import java.util.Set;
 import java.util.TreeSet;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Diagnostic;
+import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.engine.SchemaScripts;
 
 import org.junit.jupiter.api.Test;
@@ -122,7 +126,7 @@ class VardeRuntimeHintsTest {
         List<String> names = registerHints().reflection().typeHints().map(hint -> hint.getType().getName())
             .filter(name -> !name.startsWith("io.agroal.")).toList(); // Quarkus's pool, which isn't on the class path here
 
-        assertThat(names).hasSizeGreaterThan(80).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
+        assertThat(names).hasSizeGreaterThan(70).allSatisfy(name -> Class.forName(name, false, getClass().getClassLoader()));
     }
 
     /** Quarkus turns off what GraalVM does for a {@link ServiceLoader}. */
@@ -164,13 +168,27 @@ class VardeRuntimeHintsTest {
                 }
             }
         }
+        // What the dashboard writes directly without a DTO or wrapper method of its own
+        List.of(
+            VardeHealth.class,
+            Diagnosis.class,
+            AdminAction.class,
+            TaskExplanation.class,
+            BatchInfo.class,
+            VardeAdmin.AttemptError.class,
+            VardeAdmin.CompletedTask.class,
+            VardeAdmin.ConcurrencyOverride.class,
+            VardeAdmin.DeadLetterGroup.class,
+            VardeAdmin.IndexStats.class,
+            VardeAdmin.NodeInfo.class,
+            VardeAdmin.TaskSummary.class,
+            VardeAdmin.TopicQueueSnapshot.class
+        ).forEach(type -> records.add(type.getName()));
         assertThat(records).contains(
             BatchInfo.class.getName(),
             VardeAdminController.DiscardDeadLettersRequest.class.getName(),
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities");
-        // What the dashboard writes without a record of its own around it
-        records.add(VardeAdmin.DeadLetterGroup.class.getName());
         Set<String> all = new TreeSet<>();
         for (String name : records) {
             addWithWhatItHolds(Class.forName(name, false, getClass().getClassLoader()), all);

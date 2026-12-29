@@ -1,5 +1,7 @@
 package io.github.khopland.varde.junit;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -28,6 +30,7 @@ import io.github.khopland.varde.Signal;
 import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.TopicHandler;
@@ -35,6 +38,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeException;
 
 import org.jspecify.annotations.Nullable;
 
@@ -69,11 +73,15 @@ public final class TestTask<T> implements Task<T> {
         @Nullable Long batchId,
         @Nullable BatchSummary batchSummary,
         @Nullable Instant scheduledFor,
+        @Nullable String idempotencyKey,
         @Nullable String cursor,
         Map<String, Optional<Object>> onceResults,
-        Map<String, Signal<?>> signals
+        Map<String, TaskExport.OnceResult> exportedOnce,
+        Map<String, Signal<?>> signals,
+        Map<String, TaskExport.ExportedSignal> exportedSignals
     ) {
-        static final Origin NONE = new Origin(null, null, null, null, null, null, null, Map.of(), Map.of());
+        static final Origin NONE = new Origin(null, null, null, null, null, null, null, null,
+            Map.of(), Map.of(), Map.of(), Map.of());
     }
 
     private final long id;
@@ -87,12 +95,14 @@ public final class TestTask<T> implements Task<T> {
     private final Origin origin;
     private final InstantSource clock;
     private final Map<Class<?>, Object> contexts;
+    private final PayloadCodecs codecs;
 
     private final List<CommitHook> commitHooks = new CopyOnWriteArrayList<>();
     private final List<TaskDraft<?>> stagedPushes = new CopyOnWriteArrayList<>();
     private final AtomicReference<Instant> deadline;
     private final AtomicReference<@Nullable TaskProgress> progress = new AtomicReference<>();
     private final Map<String, Optional<Object>> onceResults;
+    private final Map<String, TaskExport.OnceResult> pendingExportedOnce;
     private volatile boolean cancelRequested;
     private volatile boolean shuttingDown;
     private volatile boolean committing;
@@ -112,7 +122,8 @@ public final class TestTask<T> implements Task<T> {
         Origin origin,
         Instant deadline,
         InstantSource clock,
-        Map<Class<?>, Object> contexts
+        Map<Class<?>, Object> contexts,
+        PayloadCodecs codecs
     ) {
         this.id = id;
         this.topic = topic;
@@ -124,9 +135,11 @@ public final class TestTask<T> implements Task<T> {
         this.createdAt = createdAt;
         this.origin = origin;
         this.onceResults = new ConcurrentHashMap<>(origin.onceResults);
+        this.pendingExportedOnce = new ConcurrentHashMap<>(origin.exportedOnce);
         this.deadline = new AtomicReference<>(deadline);
         this.clock = clock;
         this.contexts = Map.copyOf(contexts);
+        this.codecs = codecs;
     }
 
     /** A task on topic {@code "test"}. */
@@ -135,7 +148,7 @@ public final class TestTask<T> implements Task<T> {
         return new TestTask<>(
             IDS.incrementAndGet(), "test", Objects.requireNonNull(identifier, "identifier"), payload,
             Map.of(), 0, 1, now, Origin.NONE, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
-            InstantSource.system(), Map.of());
+            InstantSource.system(), Map.of(), PayloadCodecs.builtIn());
     }
 
     /** A task on this topic. */
@@ -188,19 +201,132 @@ public final class TestTask<T> implements Task<T> {
         return encoded((PayloadCodec<T>) codec, identifier, payload).withTopic(topic.name());
     }
 
+    /**
+     * Hydrates a {@link TestTask} from a {@link TaskExport} bundle exported via {@code VardeAdmin.exportTask(...)},
+     * restoring payload, headers, {@code cursor}, saved {@code once} results, {@code signals}, {@code scheduledFor},
+     * {@code batchId}/{@code batchSummary}, {@code idempotencyKey}, and attempt/failure counts.
+     *
+     * <p>Saved {@link #once} results and {@link #signal} values are lazily decoded with {@code codecs} (falling back
+     * to {@link PayloadCodecs#builtIn()}) when the handler calls {@code task.once(...)} or {@code task.signal(...)},
+     * so steps that already completed in production are not re-executed.
+     */
+    public static <T> TestTask<T> fromExport(TaskExport export, PayloadCodecs codecs, TopicRef<T> topic) {
+        Objects.requireNonNull(export, "export");
+        Objects.requireNonNull(codecs, "codecs");
+        Objects.requireNonNull(topic, "topic");
+        if (!export.topic().equals(topic.name())) {
+            throw new IllegalArgumentException(
+                "TaskExport is for topic '" + export.topic() + "', not '" + topic.name() + "'");
+        }
+        PayloadCodec<T> payloadCodec = resolveCodec(codecs, topic.name(), topic.payloadType());
+        return fromExportInternal(export, payloadCodec, codecs);
+    }
+
+    /** Hydrates a {@link TestTask} from exported JSON; see {@link #fromExport(TaskExport, PayloadCodecs, TopicRef)}. */
+    public static <T> TestTask<T> fromExport(String json, PayloadCodecs codecs, TopicRef<T> topic) {
+        return fromExport(TaskExport.fromJson(json), codecs, topic);
+    }
+
+    /** Hydrates a {@link TestTask} from an exported JSON file; see {@link #fromExport(TaskExport, PayloadCodecs, TopicRef)}. */
+    public static <T> TestTask<T> fromExport(Path file, PayloadCodecs codecs, TopicRef<T> topic) throws IOException {
+        return fromExport(TaskExport.fromFile(file), codecs, topic);
+    }
+
+    /** {@link #fromExport(TaskExport, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
+    public static <T> TestTask<T> fromExport(TaskExport export, TopicRef<T> topic) {
+        return fromExport(export, PayloadCodecs.builtIn(), topic);
+    }
+
+    /** {@link #fromExport(String, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
+    public static <T> TestTask<T> fromExport(String json, TopicRef<T> topic) {
+        return fromExport(TaskExport.fromJson(json), PayloadCodecs.builtIn(), topic);
+    }
+
+    /** {@link #fromExport(Path, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
+    public static <T> TestTask<T> fromExport(Path file, TopicRef<T> topic) throws IOException {
+        return fromExport(TaskExport.fromFile(file), PayloadCodecs.builtIn(), topic);
+    }
+
+    /**
+     * Hydrates a {@link TestTask} from {@code export} using an explicit {@link PayloadCodec} for the task payload
+     * and {@link PayloadCodecs#builtIn()} for saved {@code once} and {@code signal} values.
+     */
+    public static <T> TestTask<T> fromExport(TaskExport export, PayloadCodec<T> codec) {
+        Objects.requireNonNull(export, "export");
+        Objects.requireNonNull(codec, "codec");
+        return fromExportInternal(export, codec, PayloadCodecs.builtIn());
+    }
+
+    private static <T> TestTask<T> fromExportInternal(
+        TaskExport export, PayloadCodec<T> payloadCodec, PayloadCodecs codecs
+    ) {
+        TaskExport.EncodedValue rawPayload = export.payload();
+        @Nullable T decoded = rawPayload != null
+            ? payloadCodec.decode(rawPayload.decodeBytes(), rawPayload.contentType())
+            : null;
+        Instant now = InstantSource.system().instant();
+        Origin origin = new Origin(
+            export.parentId(),
+            export.rootId(),
+            export.revivedFrom(),
+            export.batchId(),
+            export.batchSummary(),
+            export.scheduledFor(),
+            export.idempotencyKey(),
+            export.cursor(),
+            Map.of(),
+            export.once(),
+            Map.of(),
+            export.signals()
+        );
+        return new TestTask<>(
+            export.taskId(),
+            export.topic(),
+            export.identifier(),
+            decoded,
+            export.headers(),
+            export.failures(),
+            Math.max(1, export.claims()),
+            export.createdAt(),
+            origin,
+            now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
+            InstantSource.system(),
+            Map.of(),
+            codecs
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <R> PayloadCodec<R> resolveCodec(PayloadCodecs codecs, String topic, TypeRef<R> type) {
+        PayloadCodec<?> codec = codecs.codecFor(topic, type);
+        if (codec == null) {
+            codec = PayloadCodecs.builtIn().codecFor(topic, type);
+        }
+        if (codec == null) {
+            throw new IllegalStateException("No PayloadCodec registered for " + type + " on topic '" + topic + "'");
+        }
+        return (PayloadCodec<R>) codec;
+    }
+
     public TestTask<T> withId(long id) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, origin, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withTopic(String topic) {
         return new TestTask<>(id, Objects.requireNonNull(topic, "topic"), identifier, payload, headers,
-            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts);
+            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts, codecs);
+    }
+
+    /** Returns a copy with a different payload (handy when overriding a redacted or exported payload). */
+    public TestTask<T> withPayload(@Nullable T payload) {
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
+            createdAt, origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withHeaders(Map<String, String> headers) {
         return new TestTask<>(id, topic, identifier, payload, Objects.requireNonNull(headers, "headers"),
-            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts);
+            failures, claimToken, createdAt, origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withHeader(String name, String value) {
@@ -213,61 +339,117 @@ public final class TestTask<T> implements Task<T> {
         return withHeader(key.name(), key.encode(value));
     }
 
+    /** Returns a copy without the named header. */
+    public TestTask<T> withoutHeader(String name) {
+        Objects.requireNonNull(name, "name");
+        if (!headers.containsKey(name)) {
+            return this;
+        }
+        Map<String, String> next = new HashMap<>(headers);
+        next.remove(name);
+        return withHeaders(next);
+    }
+
     /** As if the task had failed this many times before; the claim token follows. */
     public TestTask<T> withFailures(int failures) {
         if (failures < 0) {
             throw new IllegalArgumentException("failures must be >= 0");
         }
         return new TestTask<>(id, topic, identifier, payload, headers, failures, failures + 1,
-            createdAt, origin, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts, codecs);
+    }
+
+    /** Sets the claim token explicitly without altering {@link #failures()}. */
+    public TestTask<T> withClaimToken(int claimToken) {
+        if (claimToken < 1) {
+            throw new IllegalArgumentException("claimToken must be >= 1");
+        }
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
+            createdAt, origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withCreatedAt(Instant createdAt) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            Objects.requireNonNull(createdAt, "createdAt"), origin, deadline.get(), clock, contexts);
+            Objects.requireNonNull(createdAt, "createdAt"), origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withLineage(@Nullable Long parentId, @Nullable Long rootId) {
         return withOrigin(new Origin(parentId, rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor, origin.onceResults, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if the task had been revived from the dead letter with this id. */
     public TestTask<T> withRevivedFrom(@Nullable Long revivedFrom) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor, origin.onceResults, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if the task were a member of this batch. */
     public TestTask<T> withBatchId(@Nullable Long batchId) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor, origin.onceResults, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if the task were the {@code onComplete} task of a batch that ended like this. */
     public TestTask<T> withBatchSummary(@Nullable BatchSummary batchSummary) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, batchSummary,
-            origin.scheduledFor, origin.cursor, origin.onceResults, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if a schedule had pushed the task for this time. */
     public TestTask<T> withScheduledFor(@Nullable Instant scheduledFor) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            scheduledFor, origin.cursor, origin.onceResults, origin.signals));
+            scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
+    }
+
+    /** Sets an explicit {@link #idempotencyKey()}, or {@code null} to compute the default from topic, id and createdAt. */
+    public TestTask<T> withIdempotencyKey(@Nullable String idempotencyKey) {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if an earlier attempt had saved this cursor. */
     public TestTask<T> withCursor(@Nullable String cursor) {
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, cursor, origin.onceResults, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, cursor, origin.onceResults, origin.exportedOnce,
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if an earlier attempt had run this step of {@link #once} and got {@code result}. */
     public TestTask<T> withOnce(String step, @Nullable Object result) {
+        Objects.requireNonNull(step, "step");
         Map<String, Optional<Object>> next = new LinkedHashMap<>(origin.onceResults);
-        next.put(Objects.requireNonNull(step, "step"), Optional.ofNullable(result));
+        next.put(step, Optional.ofNullable(result));
+        Map<String, TaskExport.OnceResult> nextExported = new LinkedHashMap<>(origin.exportedOnce);
+        nextExported.remove(step);
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor, next, origin.signals));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, next, nextExported,
+            origin.signals, origin.exportedSignals));
+    }
+
+    /** Clears a saved {@link #once} step so the next run re-executes it. */
+    public TestTask<T> withoutOnce(String step) {
+        Objects.requireNonNull(step, "step");
+        Map<String, Optional<Object>> next = new LinkedHashMap<>(origin.onceResults);
+        next.remove(step);
+        Map<String, TaskExport.OnceResult> nextExported = new LinkedHashMap<>(origin.exportedOnce);
+        nextExported.remove(step);
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, next, nextExported,
+            origin.signals, origin.exportedSignals));
+    }
+
+    /** Clears all saved {@link #once} steps so every step executes fresh. */
+    public TestTask<T> withoutAllOnce() {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, Map.of(), Map.of(),
+            origin.signals, origin.exportedSignals));
     }
 
     /** As if this signal had come. */
@@ -280,21 +462,49 @@ public final class TestTask<T> implements Task<T> {
         return withSignal(signal, new Signal.TimedOut<>());
     }
 
-    private TestTask<T> withSignal(SignalRef<?> signal, Signal<?> state) {
+    /** Clears a received or timed-out signal so {@link #signal(SignalRef)} returns {@link Signal.NotYet}. */
+    public TestTask<T> withoutSignal(SignalRef<?> signal) {
+        return withoutSignal(Objects.requireNonNull(signal, "signal").name());
+    }
+
+    /** Clears the named signal so {@link #signal(SignalRef)} returns {@link Signal.NotYet}. */
+    public TestTask<T> withoutSignal(String signalName) {
+        Objects.requireNonNull(signalName, "signalName");
         Map<String, Signal<?>> next = new HashMap<>(origin.signals);
-        next.put(signal.name(), state);
+        next.remove(signalName);
+        Map<String, TaskExport.ExportedSignal> nextExported = new LinkedHashMap<>(origin.exportedSignals);
+        nextExported.remove(signalName);
         return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
-            origin.scheduledFor, origin.cursor, origin.onceResults, next));
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            next, nextExported));
+    }
+
+    /** Clears all signals so every signal returns {@link Signal.NotYet}. */
+    public TestTask<T> withoutAllSignals() {
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            Map.of(), Map.of()));
+    }
+
+    private TestTask<T> withSignal(SignalRef<?> signal, Signal<?> state) {
+        String name = Objects.requireNonNull(signal, "signal").name();
+        Map<String, Signal<?>> next = new HashMap<>(origin.signals);
+        next.put(name, state);
+        Map<String, TaskExport.ExportedSignal> nextExported = new LinkedHashMap<>(origin.exportedSignals);
+        nextExported.remove(name);
+        return withOrigin(new Origin(origin.parentId, origin.rootId, origin.revivedFrom, origin.batchId, origin.batchSummary,
+            origin.scheduledFor, origin.idempotencyKey, origin.cursor, origin.onceResults, origin.exportedOnce,
+            next, nextExported));
     }
 
     private TestTask<T> withOrigin(Origin origin) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, origin, deadline.get(), clock, contexts);
+            createdAt, origin, deadline.get(), clock, contexts, codecs);
     }
 
     public TestTask<T> withDeadline(Instant deadline) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, origin, Objects.requireNonNull(deadline, "deadline"), clock, contexts);
+            createdAt, origin, Objects.requireNonNull(deadline, "deadline"), clock, contexts, codecs);
     }
 
     /**
@@ -303,7 +513,13 @@ public final class TestTask<T> implements Task<T> {
      */
     public TestTask<T> withClock(InstantSource clock) {
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, origin, deadline.get(), Objects.requireNonNull(clock, "clock"), contexts);
+            createdAt, origin, deadline.get(), Objects.requireNonNull(clock, "clock"), contexts, codecs);
+    }
+
+    /** Sets the {@link PayloadCodecs} used to decode exported {@link #once} and {@link #signal} values. */
+    public TestTask<T> withCodecs(PayloadCodecs codecs) {
+        return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
+            createdAt, origin, deadline.get(), clock, contexts, Objects.requireNonNull(codecs, "codecs"));
     }
 
     /** Binds a batch context instance retrievable via {@link #context(Class)} and {@link #findContext(Class)}. */
@@ -313,7 +529,7 @@ public final class TestTask<T> implements Task<T> {
         Map<Class<?>, Object> next = new HashMap<>(contexts);
         next.put(type, context);
         return new TestTask<>(id, topic, identifier, payload, headers, failures, claimToken,
-            createdAt, origin, deadline.get(), clock, next);
+            createdAt, origin, deadline.get(), clock, next, codecs);
     }
 
     /** Makes {@link #isCancelRequested()} true, as an operator's cancel would. */
@@ -459,6 +675,11 @@ public final class TestTask<T> implements Task<T> {
     }
 
     @Override
+    public String idempotencyKey() {
+        return origin.idempotencyKey != null ? origin.idempotencyKey : Task.super.idempotencyKey();
+    }
+
+    @Override
     public @Nullable Long parentId() {
         return origin.parentId;
     }
@@ -552,31 +773,82 @@ public final class TestTask<T> implements Task<T> {
         }
     }
 
-    /** {@link Signal.NotYet}, unless {@link #withSignal} or {@link #withTimedOut} says otherwise. It does not check the topic. */
+    /**
+     * {@link Signal.NotYet}, unless {@link #withSignal}, {@link #withTimedOut}, or {@link #fromExport} says
+     * otherwise. Exported signals are decoded with {@code codecs} on first read.
+     */
     @Override
     @SuppressWarnings("unchecked") // put there with a ref of this name
     public <S> Signal<S> signal(SignalRef<S> signal) {
-        Signal<?> state = origin.signals.get(Objects.requireNonNull(signal, "signal").name());
-        return state != null ? (Signal<S>) state : new Signal.NotYet<>();
+        Objects.requireNonNull(signal, "signal");
+        Signal<?> state = origin.signals.get(signal.name());
+        if (state != null) {
+            return (Signal<S>) state;
+        }
+        TaskExport.ExportedSignal exported = origin.exportedSignals.get(signal.name());
+        if (exported == null) {
+            return new Signal.NotYet<>();
+        }
+        if (exported.status() == TaskExport.SignalStatus.TIMED_OUT) {
+            return new Signal.TimedOut<>();
+        }
+        TaskExport.EncodedValue value = exported.value();
+        if (value == null) {
+            return new Signal.Received<>(null);
+        }
+        PayloadCodec<S> codec = resolveCodec(codecs, topic, signal.valueType());
+        try {
+            return new Signal.Received<>(codec.decode(value.decodeBytes(), value.contentType()));
+        } catch (RuntimeException e) {
+            throw new VardeException("The exported task has signal '" + signal.name()
+                + "', but its value can't be read as " + signal.valueType(), e);
+        }
     }
 
     /**
-     * Runs the action and keeps its result for {@link #onceResults}, unless {@link #withOnce} or an earlier call has one. It
-     * does not encode the result.
+     * Runs the action and keeps its result for {@link #onceResults}, unless {@link #withOnce}, {@link #fromExport},
+     * or an earlier call has one. Exported step results are lazily decoded with {@code codecs} on first access.
      */
     @Override
     @SuppressWarnings({"unchecked", "NullAway"}) // the test says what the step gave, which may be null
     public <R extends @Nullable Object, X extends Throwable> R once(
         String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
     ) throws X {
+        Objects.requireNonNull(step, "step");
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(action, "action");
         checkNotCompleted("once");
-        Optional<Object> earlier = onceResults.get(Objects.requireNonNull(step, "step"));
+        Optional<Object> earlier = onceResults.get(step);
         if (earlier != null) {
             return (R) earlier.orElse(null);
+        }
+        TaskExport.OnceResult exported = pendingExportedOnce.get(step);
+        if (exported != null) {
+            R decoded = decodeExportedOnce(step, type, exported);
+            onceResults.put(step, Optional.ofNullable(decoded));
+            pendingExportedOnce.remove(step);
+            return decoded;
         }
         R result = action.call();
         onceResults.put(step, Optional.ofNullable(result));
         return result;
+    }
+
+    @SuppressWarnings("NullAway")
+    private <R extends @Nullable Object> R decodeExportedOnce(
+        String step, TypeRef<R> type, TaskExport.OnceResult exported
+    ) {
+        TaskExport.EncodedValue value = exported.value();
+        if (value == null) {
+            return null;
+        }
+        PayloadCodec<R> codec = resolveCodec(codecs, topic, type);
+        try {
+            return codec.decode(value.decodeBytes(), value.contentType());
+        } catch (RuntimeException e) {
+            throw new VardeException("The exported step '" + step + "' ran in production, but its result can't be read as "
+                + type + ". Call withoutOnce(\"" + step + "\") to re-run it", e);
+        }
     }
 
     /** The steps of {@link #once} that have a result, with the ones from {@link #withOnce}. An empty one was null. */

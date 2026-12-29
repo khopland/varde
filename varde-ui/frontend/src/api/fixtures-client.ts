@@ -28,6 +28,28 @@ export const fixturesClient: ApiClient = {
   taskReasons: async (id) => fixtures.getFixtureReasons(id),
   taskAttempts: async (id) => fixtures.getFixtureAttempts(id),
   taskTree: async (id) => fixtures.getFixtureTree(id),
+  exportTask: async (id) => {
+    const detail = found(fixtures.getFixtureTaskDetail(id), 'task');
+    return JSON.stringify(
+      {
+        schemaVersion: 1,
+        taskId: detail.id,
+        topic: detail.topic,
+        identifier: detail.identifier ?? `task-${detail.id}`,
+        state: detail.state.toLowerCase(),
+        createdAt: detail.createdAt,
+        contentType: detail.contentType ?? 'json',
+        payload: detail.payload ? { encoding: 'utf-8', data: detail.payload } : null,
+        headers: detail.headers ? JSON.parse(detail.headers) : {},
+        cursor: null,
+        once: {},
+        signals: {},
+        attempts: [],
+      },
+      null,
+      2,
+    );
+  },
   retryTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'READY')),
   discardTask: async (id) => affected(fixtures.mutateFixtureTaskState(id, 'CANCELED')),
   reviveWithPayload: async (id) => {

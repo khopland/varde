@@ -1,6 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FastForward, GitBranch, PauseCircle, Pencil, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
+import { Download, FastForward, GitBranch, PauseCircle, Pencil, PlayCircle, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/api/client';
@@ -104,13 +104,36 @@ export function TaskDetailDrawer() {
   );
 
   const canMutate = capabilities?.canMutate ?? false;
+  const canSeePayloads = capabilities?.seesPayloads ?? false;
   const isDeadLetter = task?.state === 'FAILED';
   const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const editBlocker = editPayloadBlocker(task, capabilities);
   const actions = taskActions(task?.state);
   const canRunNow = actions.runNow;
   const canCancel = actions.cancel;
   const isSuspended = task?.state === 'SUSPENDED';
+
+  const handleExport = async (id: number) => {
+    setExporting(true);
+    try {
+      const json = await api.exportTask(id);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `varde-repro-task-${id}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported repro bundle for task #${id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to export repro bundle');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <Sheet open={selectedTaskId != null} onOpenChange={(open) => !open && setSelectedTaskId(null)}>
@@ -238,8 +261,22 @@ export function TaskDetailDrawer() {
                 )}
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="outline"
                   className="ml-auto"
+                  disabled={!canSeePayloads || exporting}
+                  title={
+                    canSeePayloads
+                      ? 'Download self-contained JSON repro bundle for TestTask.fromExport(...)'
+                      : 'Requires payload visibility permission'
+                  }
+                  onClick={() => void handleExport(task.id)}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export repro
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
                   onClick={() => {
                     const id = task.id;
                     setSelectedTaskId(null);

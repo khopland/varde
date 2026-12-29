@@ -34,7 +34,8 @@ import org.springframework.transaction.support.TransactionSynchronizationUtils;
  * {@code EntityManagerHolder} and would commit or roll back in a separate transaction. If a JPA
  * {@code EntityManagerHolder} is bound when {@link #bind(Runnable)} owns the transaction, this class
  * fails fast with an {@link IllegalStateException} so Varde rolls back the completion transaction
- * instead of committing a split-brain write.
+ * instead of committing a split-brain write. Call {@link Task#complete()} inside a {@code @Transactional}
+ * method instead: that finishes the task in the transaction of JPA.
  */
 public final class VardeCommitTransaction {
 
@@ -146,8 +147,8 @@ public final class VardeCommitTransaction {
             "A JPA/Hibernate EntityManager (EntityManagerHolder) was bound inside VardeCommitTransaction.bind(...). "
                 + "JPA/Hibernate cannot join Varde's JDBC completion connection and would commit or roll back in a "
                 + "separate transaction, breaking atomic task completion. Use JdbcClient, JdbcTemplate, or Spring Data "
-                + "JDBC inside task.onCommit(...), or call an idempotent @Transactional JPA service method directly in "
-                + "the handler (optionally wrapped in task.once(...)). "
+                + "JDBC inside task.onCommit(...), or call a @Transactional JPA service method directly in the handler, "
+                + "with task.complete() as its last line. "
                 + "See docs/tasks.md#spring-data-jpa-and-hibernate.");
     }
 

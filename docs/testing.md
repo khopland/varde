@@ -163,7 +163,7 @@ To repeat one of them alone, use crashTest().only(4)
 The places are:
 
 - before and after each JDBC statement of the handler and its `onCommit` hooks, and each commit that the handler does itself
-- before and after `task.saveCursor(...)` and `task.once(...)` save
+- before and after `task.saveCursor(...)` and `task.once(...)` save, and `task.complete()`
 - before the commit of the task
 - before and after each call that you mark
 

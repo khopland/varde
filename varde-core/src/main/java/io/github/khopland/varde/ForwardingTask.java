@@ -133,6 +133,11 @@ public abstract class ForwardingTask<T> implements Task<T> {
     }
 
     @Override
+    public void complete() {
+        delegate().complete();
+    }
+
+    @Override
     public Instant deadline() {
         return delegate().deadline();
     }

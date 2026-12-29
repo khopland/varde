@@ -18,7 +18,7 @@ import org.junit.jupiter.api.function.Executable;
 
 /**
  * Runs the same work again and again, and each time lets the node die at another place: before and after each JDBC statement
- * and commit of the handler and its commit hooks, around {@code saveCursor} and {@code once}, at what {@link CrashPoints}
+ * and commit of the handler and its commit hooks, around {@code saveCursor}, {@code once} and {@code complete}, at what {@link CrashPoints}
  * marks, and before the commit of the task. Varde then runs the task again, and the test checks what came of it.
  *
  * <p>Get one from {@link VardeTester#crashTest()}; {@link VardeTester#assertSurvivesEveryCrash} is the short form.

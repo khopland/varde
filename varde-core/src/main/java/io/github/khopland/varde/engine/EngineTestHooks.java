@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
@@ -89,7 +90,7 @@ public final class EngineTestHooks {
         TaskProbe asked = probe.get();
         if (asked != null) {
             List<TaskProbe.Fate> fates = tasks.stream()
-                .map(task -> asked.commit(task, Objects.requireNonNull(task.decision))).distinct().toList();
+                .map(task -> asked.commit(task, Objects.requireNonNullElse(task.decision, Decision.success()))).distinct().toList();
             if (fates.size() > 1) {
                 throw new LostCommit(0);
             } else if (!fates.contains(TaskProbe.Fate.KEPT)) {

@@ -7,6 +7,13 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: added `task.complete()`, which finishes the task in the transaction that the handler has open, such as that of a
+  `@Transactional` method. So what a handler writes with JPA happens once, together with the task's outcome, hooks and follow-up
+  tasks. See [finish in your own transaction](docs/tasks.md#finish-in-your-own-transaction). `TestTask.isCompleted()` tells
+  whether a handler called it. A `TransactionBinding` of your own should implement `afterCompletion`, and `rolledBackPartly` if its
+  transactions have savepoints.
+- `varde-core`: when a commit hook throws in `task.saveCursor(...)` inside a transaction of the handler, and the handler catches that
+  and commits, nothing of the call stays. The cursor was saved without what the hook should have written.
 - `varde-core`: added `Varde.draft(TopicRef, ...)` (`TopicScope`-aware, like `Varde.push(TopicRef, ...)`) and `TopicRef`
   shortcuts (`push`, `replace`, `coalesce`, `draft`) on `Varde.Pusher` (`varde.on(connection)`).
 - `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints

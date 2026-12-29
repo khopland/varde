@@ -131,6 +131,14 @@ public final class TestTaskAssert<T> extends AbstractAssert<TestTaskAssert<T>, T
         return this;
     }
 
+    /** Asserts that the handler finished the task with {@link TestTask#complete()}. */
+    public TestTaskAssert<T> isCompleted() {
+        if (!task().isCompleted()) {
+            failWithMessage("Expected the handler to call complete() on %s", task());
+        }
+        return this;
+    }
+
     /** Asserts that progress was reported with {@code expectedPercent}. */
     public TestTaskAssert<T> reportedProgress(int expectedPercent) {
         TaskProgress progress = task().progress();

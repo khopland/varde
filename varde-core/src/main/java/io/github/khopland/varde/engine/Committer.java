@@ -12,6 +12,7 @@ import io.github.khopland.varde.engine.TaskStore.Decided;
 import io.github.khopland.varde.engine.TaskStore.Settled;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -281,7 +282,7 @@ final class Committer<T> {
         long start = System.nanoTime();
         List<ActiveTaskHandle<T>> succeeded = succeeded(done);
         boolean transactional = !contextHooks.isEmpty() || isTransactional(done);
-        List<Decided> decisions = done.stream().map(Committer::decide).toList();
+        List<Decided> decisions = done.stream().map(task -> decide(task, Objects.requireNonNull(task.decision))).toList();
         List<PushPath.Pushed> pushed = new ArrayList<>();
         Committed committed;
         boolean[] written = new boolean[1];
@@ -339,13 +340,13 @@ final class Committer<T> {
         return committed;
     }
 
-    private static Decided decide(ActiveTaskHandle<?> task) {
+    private static Decided decide(ActiveTaskHandle<?> task, Decision decision) {
         int kind;
         String detail = null;
         String trace = null;
         String signature = null;
         Long delay = null;
-        switch (Objects.requireNonNull(task.decision)) {
+        switch (decision) {
             case Decision.Success s -> {
                 kind = 1;
                 detail = s.detail();
@@ -460,20 +461,8 @@ final class Committer<T> {
         };
         try {
             if (bound.isPresent()) {
-                caller.run(false, (conn, afterCommit) -> {
-                    List<PushPath.Pushed> pushed = work.run(conn);
-                    afterCommit.accept(() -> pushed.forEach(engine.pushes::announce));
-                    return pushed;
-                });
-                TaskStaging.Written written = task.takeWritten();
-                bound.get().afterCompletion(committed -> {
-                    if (committed) {
-                        task.close(written);
-                    } else {
-                        task.putBack(written);
-                    }
-                    ended(completions, committed);
-                });
+                join(caller, task, work);
+                afterCompletion(task, bound.get(), completions);
             } else {
                 List<PushPath.Pushed> pushed = engine.tx.retrying(false, () -> {
                     ended(completions, false);
@@ -488,6 +477,100 @@ final class Committer<T> {
             ended(completions, false);
             throw t;
         }
+    }
+
+    /** Finishes a task, with what it has staged, in the transaction that its handler has open. */
+    void complete(ActiveTaskHandle<T> task) {
+        CallerTx caller = new CallerTx(engine, null);
+        TransactionBinding.ActiveTransaction bound = caller.bound().orElseThrow(() -> new IllegalStateException(
+            "task.complete() finishes the task in the transaction that the handler has open, and there is none that Varde knows of. "
+                + "Call it inside a @Transactional method, or return Decision.success() instead"));
+        if (worker.hasContexts()) {
+            throw new IllegalStateException("task.complete() can't be called on topic '" + worker.topic
+                + "': it has a ClaimContext, so all tasks of a claim commit together. Return Decision.success() instead");
+        }
+        long start = System.nanoTime();
+        List<ActiveTaskHandle<T>> one = List.of(task);
+        List<Consumer<Boolean>> completions = new ArrayList<>(0);
+        Settled[] settled = new Settled[1];
+        try {
+            join(caller, task, conn -> {
+                Settled result = engine.tasks.commit(conn, List.of(decide(task, Decision.success())), null, true).settled().get(task.id());
+                if (result == null) {
+                    throw claimLost(task);
+                }
+                settled[0] = result;
+                runHooks(conn, one, List.of(), completions);
+                List<PushPath.Pushed> pushed = pushStaged(conn, one);
+                engine.testHooks.maybeLoseCommit(worker.topic, one);
+                return pushed;
+            });
+        } catch (Throwable t) {
+            task.notWritten();
+            ended(completions, false);
+            throw t;
+        }
+        task.staging.completing(new TaskStaging.Completion(settled[0], System.nanoTime() - start));
+        bound.afterCompletion(committed -> {
+            task.staging.completed(committed);
+            task.lost = committed && bound.rolledBackPartly(); // the row may be back, and nobody would run it
+        });
+        afterCompletion(task, bound, completions);
+    }
+
+    /** Writes in the caller's transaction, all or nothing: the caller may catch what a hook throws, and commit. */
+    private void join(CallerTx caller, ActiveTaskHandle<T> task, EngineTx.Work<List<PushPath.Pushed>> work) {
+        caller.run(false, (conn, afterCommit) -> {
+            Savepoint before = task.needsTransaction() ? conn.setSavepoint() : null;
+            List<PushPath.Pushed> pushed;
+            try {
+                pushed = work.run(conn);
+            } catch (Throwable t) {
+                if (before != null) {
+                    try {
+                        conn.rollback(before);
+                    } catch (SQLException e) {
+                        t.addSuppressed(e); // the connection is gone, and the transaction with it
+                    }
+                }
+                throw t;
+            }
+            afterCommit.accept(() -> pushed.forEach(engine.pushes::announce));
+            return pushed;
+        });
+    }
+
+    /** What a task had staged is written in the caller's transaction, and waits again if that rolls back. */
+    private void afterCompletion(
+        ActiveTaskHandle<T> task, TransactionBinding.ActiveTransaction bound, List<Consumer<Boolean>> completions
+    ) {
+        TaskStaging.Written written = task.takeWritten();
+        bound.afterCompletion(committed -> {
+            if (committed) {
+                task.close(written);
+            } else {
+                task.putBack(written);
+            }
+            ended(completions, committed);
+        });
+    }
+
+    /** Leaves out the tasks that their handlers have finished, and tells the observers of them. */
+    List<ActiveTaskHandle<T>> withoutCompleted(List<ActiveTaskHandle<T>> done) {
+        if (done.stream().allMatch(task -> task.completion() == null)) {
+            return done;
+        }
+        List<ActiveTaskHandle<T>> open = new ArrayList<>(done.size());
+        for (ActiveTaskHandle<T> task : done) {
+            TaskStaging.Completion completion = task.completion();
+            if (completion == null) {
+                open.add(task);
+                continue;
+            }
+            engine.completeBatches(List.of(completion.settled()));
+            report(List.of(task), Map.of(task.id(), completion.settled()), System.nanoTime() - completion.nanos(), null);
+        }
+        return open;
     }
 
     /** Saves what a step gave, together with the results before it. */

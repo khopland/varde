@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints
+  (`varde.headers.propagate`, `varde.headers.mdc.keys`, `varde.ui.path`, `varde.admin.path`, `varde.schema`),
+  entries for `management.info.varde.enabled` and `varde.test.observe-data-source`, and error-level deprecation hints
+  for removed 0.3 properties pointing to their 0.4 replacements.
 - **Breaking:** `Retention`, `VardeAdmin.ReviveOptions`, `VardeAdmin.ManualTask`, `VardeAdmin.QueuedTask`,
   `VardeAdmin.AttemptError`, `VardeAdmin.TopicInfo`, `VardeAdmin.TopicQueueSnapshot`, `VardeAdmin.TaskSummary`,
   `VardeAdmin.NodeInfo`, `VardeHealth`, `Diagnosis.Finding`, and `RecurringSchedule` are now `final` classes with
@@ -28,7 +32,6 @@ schema; the release's section says what changed and what to do about it.
 - `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
   the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
   schedules.
-
 - `varde-spring-boot-starter`: `VardeCommitTransaction.bind(...)` now fails fast with an `IllegalStateException` if a
   JPA/Hibernate `EntityManagerHolder` is bound while Varde owns the completion transaction, preventing silent split-brain
   writes. Added a [Spring Data JPA and Hibernate](docs/tasks.md#spring-data-jpa-and-hibernate) guide.

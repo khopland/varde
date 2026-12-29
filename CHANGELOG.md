@@ -7,6 +7,9 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- Docs: added prominent links to the documentation site, Javadoc, and Admin HTTP API in `README.md`, plus a full Admin HTTP
+  API reference (`docs/admin-api.md`) and OpenAPI 3.1 specification (`docs/admin-openapi.yaml`) verified against the Spring
+  controllers by `AdminOpenApiSyncTest`.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

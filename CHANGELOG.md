@@ -7,6 +7,12 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- **Breaking:** `varde-spring-boot-starter`: removed the deprecated `varde.processing.enabled`, `varde.processing.include`, and
+  `varde.processing.exclude` properties (`VardeProperties.Processing`). Use `varde.mode=producer-only`,
+  `varde.worker.include-topics`, and `varde.worker.exclude-topics` instead. Extracted `VardeProperties.TopicOverride` (with
+  `RetryOverride` and `RetentionOverride`) into the top-level `VardeTopicProperties` class; `varde.defaults.*` and
+  `varde.topics.<name>.*` property bindings are unchanged.
+
 - **Breaking:** `TopicOptions` and `TaskDraft` are now `final` classes with package-private constructors instead of public
   `record`s so future options can be added in 1.x without breaking binary or source compatibility. Accessor methods,
   `equals`/`hashCode`/`toString`, static factories, `toBuilder()`, and `Builder` are unchanged; construct them via

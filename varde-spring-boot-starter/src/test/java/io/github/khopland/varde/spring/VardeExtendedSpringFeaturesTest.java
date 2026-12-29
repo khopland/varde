@@ -152,7 +152,7 @@ class VardeExtendedSpringFeaturesTest {
             .withUserConfiguration(AdminConfig.class)
             .withPropertyValues(
                 "varde.admin.enabled=true",
-                "varde.processing.enabled=false"
+                "varde.mode=producer-only"
             )
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();

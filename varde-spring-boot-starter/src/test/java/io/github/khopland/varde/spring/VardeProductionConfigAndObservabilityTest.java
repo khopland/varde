@@ -37,8 +37,6 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.TypeReference;
@@ -206,19 +204,7 @@ class VardeProductionConfigAndObservabilityTest {
     }
 
     @Test
-    void theOlderNamesOfTheWorkerTopicsStillWork() {
-        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
-            baseRunner(db)
-                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
-                .withBean(OrdersSync.class, () -> new OrdersSync(_ -> Decision.success()))
-                .withPropertyValues("varde.processing.include[0]=orders.*", "varde.worker.exclude-topics[0]=reports.*")
-                .run(ctx -> assertThat(((VardeEngine) ctx.getBean(Varde.class)).processingTopicNames()).containsExactly("orders.sync"));
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"varde.mode=producer-only", "varde.processing.enabled=false"})
-    void producerOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming(String property) {
+    void producerOnlyModeRegistersTopicsAndAllowsPushingWithoutClaiming() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             List<String> processed = new CopyOnWriteArrayList<>();
             ApplicationContextRunner runner = baseRunner(db)
@@ -227,7 +213,7 @@ class VardeProductionConfigAndObservabilityTest {
                     return Decision.success();
                 }));
             runner
-                .withPropertyValues(property)
+                .withPropertyValues("varde.mode=producer-only")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
                     VardeEngine engine = (VardeEngine) ctx.getBean(Varde.class);
@@ -246,7 +232,7 @@ class VardeProductionConfigAndObservabilityTest {
 
             // A producer-only node runs no topics, so it can't be told which
             runner
-                .withPropertyValues(property, "varde.worker.include-topics[0]=reports.*")
+                .withPropertyValues("varde.mode=producer-only", "varde.worker.include-topics[0]=reports.*")
                 .run(ctx -> {
                     assertThat(ctx).hasFailed();
                     assertThat(ctx.getStartupFailure()).hasRootCauseInstanceOf(VardeSetupException.class)
@@ -507,7 +493,7 @@ class VardeProductionConfigAndObservabilityTest {
                 .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
                 .withBean(ReportsHeavy.class, () -> new ReportsHeavy(_ -> Decision.success()))
                 .withPropertyValues(
-                    "varde.processing.enabled=false",
+                    "varde.mode=producer-only",
                     "varde.health.max-total-queue-size=2"
                 )
                 .run(ctx -> {

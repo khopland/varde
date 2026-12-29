@@ -56,7 +56,7 @@ class VardePropertiesTest {
                 .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class))
                 .withBean(DataSource.class, db::dataSource)
                 .withBean(TopicHandler.class, () -> handler)
-                .withPropertyValues("varde.processing.enabled=false")
+                .withPropertyValues("varde.mode=producer-only")
                 .withPropertyValues(properties)
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();

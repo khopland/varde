@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
@@ -31,7 +32,7 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Reads {@link ExtensionContext#poolUsage()} before claims without touching SQL or adding
  * round trips. When active connections exceed {@link PoolHeadroom#maxUtilization()} or threads
- * wait for connections, matching topics automatically defer claims (or throttle to a configurable
+ * wait on a full pool, matching topics automatically defer claims (or throttle to a configurable
  * per-topic floor) so background workers never starve live web traffic sharing the same HikariCP
  * or Agroal pool.
  *
@@ -55,6 +56,7 @@ public final class PoolBackpressure implements TopicExtension {
     private final @Nullable Duration probeInterval;
     private final PoolHeadroomGuard guard;
 
+    private final AtomicBoolean started = new AtomicBoolean();
     private final Map<String, TopicGate> topicGates = new ConcurrentHashMap<>();
     private final LongAdder deferredClaims = new LongAdder();
     private final LongAdder throttledClaims = new LongAdder();
@@ -69,7 +71,7 @@ public final class PoolBackpressure implements TopicExtension {
             ? builder.floorFor
             : (_, _) -> this.policy.floorConcurrency();
         this.probeInterval = builder.probeInterval;
-        this.guard = new PoolHeadroomGuard(this.policy);
+        this.guard = new PoolHeadroomGuard(this.name, this.policy);
     }
 
     public static Builder builder() {
@@ -88,10 +90,17 @@ public final class PoolBackpressure implements TopicExtension {
 
     @Override
     public void onStart(ExtensionContext context) {
+        if (!started.compareAndSet(false, true)) {
+            throw new IllegalStateException(
+                "PoolBackpressure '" + name + "' is already attached to a running Varde instance; "
+                    + "create a separate instance per Varde engine");
+        }
         stopProbe();
         topicGates.clear();
         guard.reset();
         this.context = context;
+        // Sample once at startup so unsupported pools warn immediately instead of silently staying inactive
+        guard.evaluate(context);
         if (probeInterval != null) {
             ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().daemon(true).name("varde-" + name + "-probe").factory());
@@ -105,6 +114,7 @@ public final class PoolBackpressure implements TopicExtension {
     public void onClose() {
         stopProbe();
         context = null;
+        started.set(false);
     }
 
     private void stopProbe() {
@@ -121,8 +131,11 @@ public final class PoolBackpressure implements TopicExtension {
         }
         try {
             refresh();
-        } catch (RuntimeException e) {
-            log.debug("Pool backpressure probe failed for '{}': {}", name, e.toString());
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                throw t;
+            }
+            log.warn("Pool backpressure probe failed for '{}': {}", name, t.toString());
         }
     }
 
@@ -133,8 +146,9 @@ public final class PoolBackpressure implements TopicExtension {
             throw new IllegalArgumentException(
                 "floorFor returned negative floor " + floor + " for topic '" + topic + "'");
         }
-        TopicGate gate = topicGates.computeIfAbsent(topic, t -> new TopicGate(t, floor));
-        return gate;
+        boolean batchTopic = context != null && context.isBatchTopic(topic);
+        int unitSize = batchTopic ? options.batchSize() : 1;
+        return topicGates.computeIfAbsent(topic, t -> new TopicGate(t, floor, unitSize));
     }
 
     /**
@@ -155,11 +169,12 @@ public final class PoolBackpressure implements TopicExtension {
         return assessment.shedding();
     }
 
-    /** Returns an immutable snapshot of current pool-protection state and counters. */
+    /** Returns a pure, read-only immutable snapshot of the last evaluated pool-protection state and counters. */
     public PoolBackpressureSnapshot snapshot() {
         PoolHeadroomGuard.Assessment last = guard.lastAssessment();
         return new PoolBackpressureSnapshot(
-            last.shedding(), last.usage(), last.reason(), deferredClaims.sum(), throttledClaims.sum());
+            last.shedding(), last.usage(), last.reason(),
+            last.shedTransitions(), deferredClaims.sum(), throttledClaims.sum());
     }
 
     /** Current in-flight claimed tasks tracked by this extension on {@code topic}. */
@@ -183,7 +198,12 @@ public final class PoolBackpressure implements TopicExtension {
         return Set.copyOf(topicGates.keySet());
     }
 
-    /** Total claims deferred due to pool pressure. */
+    /** Total number of times shedding engaged from healthy state. */
+    public long shedTransitions() {
+        return guard.lastAssessment().shedTransitions();
+    }
+
+    /** Total claim attempts deferred due to pool pressure. */
     public long deferredCount() {
         return deferredClaims.sum();
     }
@@ -193,18 +213,14 @@ public final class PoolBackpressure implements TopicExtension {
         return throttledClaims.sum();
     }
 
+    /** Pure read-only diagnostics for {@code Varde.health()}; never triggers pool probes or topic wakes. */
     @Override
     public Map<String, String> diagnostics() {
-        ExtensionContext active = context;
-        PoolHeadroomGuard.Assessment assessment = active != null
-            ? guard.evaluate(active)
-            : guard.lastAssessment();
-        if (active != null && assessment.recovered()) {
-            wakeDeferred(active);
-        }
+        PoolHeadroomGuard.Assessment assessment = guard.lastAssessment();
         Map<String, String> out = new LinkedHashMap<>();
         out.put("pool", PoolHeadroomGuard.formatUsage(assessment.usage()));
         out.put("state", (assessment.shedding() ? "SHEDDING" : "HEALTHY") + " (" + assessment.reason() + ")");
+        out.put("shedTransitions", Long.toString(assessment.shedTransitions()));
         out.put("deferred", Long.toString(deferredClaims.sum()));
         if (throttledClaims.sum() > 0L) {
             out.put("throttled", Long.toString(throttledClaims.sum()));
@@ -232,13 +248,15 @@ public final class PoolBackpressure implements TopicExtension {
     private final class TopicGate implements ClaimGate {
         private final String topic;
         private final int floor;
+        private final int unitSize;
         private final ReentrantLock lock = new ReentrantLock();
         private int inFlight;
         private boolean deferred;
 
-        private TopicGate(String topic, int floor) {
+        private TopicGate(String topic, int floor, int unitSize) {
             this.topic = topic;
             this.floor = floor;
+            this.unitSize = unitSize;
         }
 
         int inFlight() {
@@ -278,12 +296,14 @@ public final class PoolBackpressure implements TopicExtension {
                     inFlight += maxTasks;
                     return ClaimPermit.allow(maxTasks);
                 }
-                if (floor == 0) {
+                int effectiveFloor = assessment.trickleAllowed() ? Math.max(floor, 1) : floor;
+                if (effectiveFloor == 0) {
                     deferred = true;
                     deferredClaims.increment();
                     return ClaimPermit.defer(policy.deferDelay());
                 }
-                int available = floor - inFlight;
+                int taskCap = (int) Math.min(Integer.MAX_VALUE, (long) effectiveFloor * unitSize);
+                int available = taskCap - inFlight;
                 if (available <= 0) {
                     deferred = true;
                     deferredClaims.increment();
@@ -320,7 +340,7 @@ public final class PoolBackpressure implements TopicExtension {
             lock.lock();
             try {
                 inFlight = Math.max(0, inFlight - claimed);
-                if (deferred && (!guard.isShedding() || (floor > 0 && inFlight < floor))) {
+                if (deferred && (!guard.isShedding() || (floor > 0 && inFlight < (long) floor * unitSize))) {
                     deferred = false;
                     shouldWake = true;
                 }
@@ -401,15 +421,18 @@ public final class PoolBackpressure implements TopicExtension {
             return this;
         }
 
-        /** Recent connection wait duration that triggers shedding immediately (default {@code 100 ms}). */
+        /**
+         * Recent connection wait duration (within Varde's 5-second spike window) that triggers
+         * shedding immediately (default {@code 100 ms}, minimum {@code 50 ms}).
+         */
         public Builder maxWait(Duration maxWait) {
             this.headroom.maxWait(maxWait);
             return this;
         }
 
         /**
-         * Maximum in-flight tasks allowed per topic while shedding (default {@code 0}: defer all
-         * non-urgent claims while pool pressure is high).
+         * Maximum in-flight tasks (or batches, for {@link io.github.khopland.varde.BatchHandler}
+         * topics) allowed per topic while shedding (default {@code 0}).
          */
         public Builder floorConcurrency(int floorConcurrency) {
             this.headroom.floorConcurrency(floorConcurrency);
@@ -432,9 +455,17 @@ public final class PoolBackpressure implements TopicExtension {
         }
 
         /**
+         * Maximum continuous shedding duration before allowing 1 trickle task per topic when no
+         * threads are actively awaiting a connection ({@link Duration#ZERO} disables; default {@code 30 s}).
+         */
+        public Builder maxShedDuration(Duration maxShedDuration) {
+            this.headroom.maxShedDuration(maxShedDuration);
+            return this;
+        }
+
+        /**
          * Optional background probe interval that wakes deferred topics early if pool pressure
-         * drops while workers are sleeping in a defer (default: disabled; workers re-check on
-         * {@link #deferDelay(Duration)} or when {@link PoolBackpressure#refresh()} is called).
+         * drops while workers are sleeping in a defer.
          */
         public Builder probeInterval(Duration probeInterval) {
             Objects.requireNonNull(probeInterval, "probeInterval");

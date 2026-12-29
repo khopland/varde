@@ -67,6 +67,7 @@ public final class ExtensionHarness implements AutoCloseable {
 
     private final List<TopicExtension> extensions;
     private final Map<String, TopicOptions> topics = new LinkedHashMap<>();
+    private final java.util.Set<String> batchTopics = new java.util.LinkedHashSet<>();
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
     private final AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
     private final InstantSource clock = now::get;
@@ -98,6 +99,18 @@ public final class ExtensionHarness implements AutoCloseable {
     public ExtensionHarness topic(String topic, TopicOptions options) {
         requireNotStarted();
         topics.put(Objects.requireNonNull(topic, "topic"), Objects.requireNonNull(options, "options"));
+        return this;
+    }
+
+    /** Registers a batch-handler worker topic with default options. */
+    public ExtensionHarness batchTopic(String topic) {
+        return batchTopic(topic, TopicOptions.builder().build());
+    }
+
+    /** Registers a batch-handler worker topic with these options. */
+    public ExtensionHarness batchTopic(String topic, TopicOptions options) {
+        topic(topic, options);
+        batchTopics.add(topic);
         return this;
     }
 
@@ -546,6 +559,11 @@ public final class ExtensionHarness implements AutoCloseable {
         @Override
         public Optional<PoolUsage> poolUsage() {
             return Objects.requireNonNull(poolUsageSupplier.get().get(), "poolUsage supplier returned null");
+        }
+
+        @Override
+        public boolean isBatchTopic(String topic) {
+            return batchTopics.contains(Objects.requireNonNull(topic, "topic"));
         }
     }
 }

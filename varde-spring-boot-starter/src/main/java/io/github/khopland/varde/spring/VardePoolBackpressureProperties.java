@@ -42,6 +42,9 @@ public class VardePoolBackpressureProperties {
     /** Delay returned in {@code ClaimPermit.defer} while shedding (default {@code 200ms}). */
     private Duration deferDelay = Duration.ofMillis(200);
 
+    /** Maximum continuous shedding duration before allowing 1 trickle task per topic ({@code 0} disables). */
+    private Duration maxShedDuration = Duration.ofSeconds(30);
+
     /** Optional background probe interval that wakes deferred topics early when pool pressure clears. */
     private @Nullable Duration probeInterval;
 
@@ -115,6 +118,14 @@ public class VardePoolBackpressureProperties {
 
     public void setDeferDelay(Duration deferDelay) {
         this.deferDelay = deferDelay;
+    }
+
+    public Duration getMaxShedDuration() {
+        return maxShedDuration;
+    }
+
+    public void setMaxShedDuration(Duration maxShedDuration) {
+        this.maxShedDuration = maxShedDuration;
     }
 
     public @Nullable Duration getProbeInterval() {

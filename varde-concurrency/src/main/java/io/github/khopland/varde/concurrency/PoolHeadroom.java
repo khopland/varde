@@ -8,17 +8,19 @@ import org.jspecify.annotations.Nullable;
 /**
  * Policy for protecting a shared JDBC connection pool from background worker saturation.
  *
- * <p>When pool utilization reaches {@link #maxUtilization()} or callers wait on the pool
- * ({@code threadsAwaitingConnection > 0} or recent wait reaches {@link #maxWait()}), shedding
- * activates and remains active until utilization drops to or below {@link #resumeUtilization()}
- * and wait pressure clears.
+ * <p>When pool utilization reaches {@link #maxUtilization()} or callers wait on a full pool
+ * ({@code openConnections >= maximumSize && threadsAwaitingConnection > 0}, or recent wait spike
+ * within Varde's 5-second wait window reaches {@link #maxWait()}), shedding activates and remains
+ * active until utilization drops to or below {@link #resumeUtilization()} and wait pressure clears.
  */
 public final class PoolHeadroom {
 
     public static final double DEFAULT_MAX_UTILIZATION = 0.75;
+    public static final Duration MIN_MAX_WAIT = Duration.ofMillis(50);
     public static final Duration DEFAULT_MAX_WAIT = Duration.ofMillis(100);
     public static final int DEFAULT_FLOOR_CONCURRENCY = 0;
     public static final Duration DEFAULT_DEFER_DELAY = Duration.ofMillis(200);
+    public static final Duration DEFAULT_MAX_SHED_DURATION = Duration.ofSeconds(30);
 
     private static final PoolHeadroom DEFAULTS = builder().build();
 
@@ -27,13 +29,15 @@ public final class PoolHeadroom {
     private final Duration maxWait;
     private final int floorConcurrency;
     private final Duration deferDelay;
+    private final Duration maxShedDuration;
 
     private PoolHeadroom(
         double maxUtilization,
         double resumeUtilization,
         Duration maxWait,
         int floorConcurrency,
-        Duration deferDelay
+        Duration deferDelay,
+        Duration maxShedDuration
     ) {
         if (!Double.isFinite(maxUtilization) || maxUtilization <= 0.0 || maxUtilization > 1.0) {
             throw new IllegalArgumentException(
@@ -45,8 +49,9 @@ public final class PoolHeadroom {
                     + ", maxUtilization=" + maxUtilization + ")");
         }
         Objects.requireNonNull(maxWait, "maxWait");
-        if (maxWait.isNegative() || maxWait.isZero()) {
-            throw new IllegalArgumentException("maxWait must be positive (got " + maxWait + ")");
+        if (maxWait.compareTo(MIN_MAX_WAIT) < 0) {
+            throw new IllegalArgumentException(
+                "maxWait must be >= " + MIN_MAX_WAIT.toMillis() + "ms (got " + maxWait + ")");
         }
         if (floorConcurrency < 0) {
             throw new IllegalArgumentException(
@@ -56,14 +61,19 @@ public final class PoolHeadroom {
         if (deferDelay.isNegative() || deferDelay.isZero()) {
             throw new IllegalArgumentException("deferDelay must be positive (got " + deferDelay + ")");
         }
+        Objects.requireNonNull(maxShedDuration, "maxShedDuration");
+        if (maxShedDuration.isNegative()) {
+            throw new IllegalArgumentException("maxShedDuration must be >= 0 (got " + maxShedDuration + ")");
+        }
         this.maxUtilization = maxUtilization;
         this.resumeUtilization = resumeUtilization;
         this.maxWait = maxWait;
         this.floorConcurrency = floorConcurrency;
         this.deferDelay = deferDelay;
+        this.maxShedDuration = maxShedDuration;
     }
 
-    /** Returns the default headroom policy (shed at 75%, resume at 65%, wait spike 100 ms, floor 0). */
+    /** Returns the default headroom policy (shed at 75%, resume at 65%, wait spike 100 ms, floor 0, max shed 30 s). */
     public static PoolHeadroom defaults() {
         return DEFAULTS;
     }
@@ -78,7 +88,8 @@ public final class PoolHeadroom {
             .resumeUtilization(resumeUtilization)
             .maxWait(maxWait)
             .floorConcurrency(floorConcurrency)
-            .deferDelay(deferDelay);
+            .deferDelay(deferDelay)
+            .maxShedDuration(maxShedDuration);
     }
 
     /** Pool active/max fraction at or above which shedding engages (default {@code 0.75}). */
@@ -91,14 +102,17 @@ public final class PoolHeadroom {
         return resumeUtilization;
     }
 
-    /** Recent connection-wait duration at or above which shedding engages immediately (default {@code 100 ms}). */
+    /**
+     * Recent connection-wait duration (observed within Varde's 5-second spike window while the pool
+     * was full) at or above which shedding engages immediately (default {@code 100 ms}, minimum {@code 50 ms}).
+     */
     public Duration maxWait() {
         return maxWait;
     }
 
     /**
      * Maximum in-flight tasks per topic allowed while shedding: {@code 0} defers all claims until
-     * pressure drops; {@code >= 1} throttles down to that floor.
+     * pressure drops (or {@link #maxShedDuration()} elapses); {@code >= 1} throttles down to that floor.
      */
     public int floorConcurrency() {
         return floorConcurrency;
@@ -107,6 +121,16 @@ public final class PoolHeadroom {
     /** How long deferred worker slots sleep before re-checking pool pressure unless woken earlier. */
     public Duration deferDelay() {
         return deferDelay;
+    }
+
+    /**
+     * Safety valve against indefinite starvation when {@link #floorConcurrency()} is {@code 0}:
+     * after shedding continuously for this long with no threads actively awaiting a connection,
+     * one trickle task at a time is allowed through per topic while logging a warning.
+     * {@link Duration#ZERO} disables the safety valve (default {@code 30 s}).
+     */
+    public Duration maxShedDuration() {
+        return maxShedDuration;
     }
 
     @Override
@@ -119,12 +143,13 @@ public final class PoolHeadroom {
             && Double.compare(resumeUtilization, other.resumeUtilization) == 0
             && floorConcurrency == other.floorConcurrency
             && maxWait.equals(other.maxWait)
-            && deferDelay.equals(other.deferDelay);
+            && deferDelay.equals(other.deferDelay)
+            && maxShedDuration.equals(other.maxShedDuration);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(maxUtilization, resumeUtilization, maxWait, floorConcurrency, deferDelay);
+        return Objects.hash(maxUtilization, resumeUtilization, maxWait, floorConcurrency, deferDelay, maxShedDuration);
     }
 
     @Override
@@ -135,6 +160,7 @@ public final class PoolHeadroom {
             + ", maxWait=" + maxWait
             + ", floorConcurrency=" + floorConcurrency
             + ", deferDelay=" + deferDelay
+            + ", maxShedDuration=" + maxShedDuration
             + ']';
     }
 
@@ -144,6 +170,7 @@ public final class PoolHeadroom {
         private Duration maxWait = DEFAULT_MAX_WAIT;
         private int floorConcurrency = DEFAULT_FLOOR_CONCURRENCY;
         private Duration deferDelay = DEFAULT_DEFER_DELAY;
+        private Duration maxShedDuration = DEFAULT_MAX_SHED_DURATION;
 
         private Builder() {}
 
@@ -157,6 +184,7 @@ public final class PoolHeadroom {
             return this;
         }
 
+        /** Recent wait spike threshold; must be at least {@link PoolHeadroom#MIN_MAX_WAIT} (50 ms). */
         public Builder maxWait(Duration maxWait) {
             this.maxWait = Objects.requireNonNull(maxWait, "maxWait");
             return this;
@@ -172,11 +200,21 @@ public final class PoolHeadroom {
             return this;
         }
 
+        /**
+         * Maximum continuous shedding duration before allowing 1 trickle task per topic when no
+         * threads are actively awaiting a connection ({@link Duration#ZERO} disables; default {@code 30 s}).
+         */
+        public Builder maxShedDuration(Duration maxShedDuration) {
+            this.maxShedDuration = Objects.requireNonNull(maxShedDuration, "maxShedDuration");
+            return this;
+        }
+
         public PoolHeadroom build() {
             double effectiveResume = resumeUtilization >= 0.0
                 ? resumeUtilization
                 : Math.max(0.0, maxUtilization - 0.10);
-            return new PoolHeadroom(maxUtilization, effectiveResume, maxWait, floorConcurrency, deferDelay);
+            return new PoolHeadroom(
+                maxUtilization, effectiveResume, maxWait, floorConcurrency, deferDelay, maxShedDuration);
         }
     }
 }

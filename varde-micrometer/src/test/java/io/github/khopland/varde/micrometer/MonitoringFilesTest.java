@@ -18,6 +18,8 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.concurrency.AdaptiveConcurrency;
+import io.github.khopland.varde.concurrency.PoolBackpressure;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.ratelimit.RateLimit;
 
@@ -73,6 +75,10 @@ class MonitoringFilesTest {
         schedulerObserver.onFired("nightly", "mail", false, 1);
         schedulerObserver.onFireFailed("nightly", "mail", new IllegalStateException("boom"), 1);
         new VardeRateLimitMetrics(List.of(RateLimit.builder(1, Duration.ofSeconds(1)).name("slow").build())).bindTo(registry);
+        new VardeConcurrencyMetrics(
+            List.of(AdaptiveConcurrency.builder().name("ac").build()),
+            List.of(PoolBackpressure.builder().name("pb").build())
+        ).bindTo(registry);
 
         try (VardeQueueMetrics queue = VardeQueueMetrics.builder(ext.varde()).build()) {
             queue.bindTo(registry);

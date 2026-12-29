@@ -48,6 +48,9 @@ public class VardeConcurrencyProperties {
     /** Additive increase per full window of healthy completions. */
     private double additiveIncrease = 1.0;
 
+    /** Minimum fraction of current limit in flight required before healthy completions grow the limit. */
+    private double minUtilizationToGrow = 0.5;
+
     /** Cooldown after a multiplicative drop preventing repeated wave drops and premature ramp-up. */
     private Duration backoffCooldown = Duration.ofSeconds(1);
 
@@ -60,23 +63,29 @@ public class VardeConcurrencyProperties {
     /** Defer delay when all adaptive permits are currently in flight. */
     private Duration deferDelay = Duration.ofMillis(100);
 
-    /** Ratio {@code smoothedRtt / baselineRtt} above which Vegas/Gradient trims concurrency. */
+    /** Enable opt-in short-EWMA vs long-EWMA latency throttling (default {@code false}: plain AIMD). */
+    private boolean latencyControlEnabled = false;
+
+    /** Ratio {@code shortRtt / longRtt} above which opt-in latency control trims concurrency. */
     private double latencyTolerance = 2.0;
 
-    /** Ratio {@code smoothedRtt / baselineRtt} above which additive ramp-up holds steady. */
+    /** Ratio {@code shortRtt / longRtt} above which opt-in latency control holds steady. */
     private double latencyHoldThreshold = 1.5;
 
     /** EWMA smoothing factor for short-window RTT, in {@code (0.0, 1.0]}. */
     private double latencySmoothing = 0.25;
 
-    /** Slow upward drift factor allowing stale baseline RTT minimums to relax over time. */
-    private double baselineDecay = 0.01;
+    /** EWMA smoothing factor for long-window baseline RTT, in {@code (0.0, latencySmoothing)}. */
+    private double longLatencySmoothing = 0.02;
 
-    /** Minimum healthy latency samples before Vegas/Gradient latency trimming activates. */
-    private int minLatencySamples = 3;
+    /** Minimum healthy latency samples before opt-in latency trimming activates. */
+    private int minLatencySamples = 20;
 
-    /** Minimum baseline RTT below which latency ratios are ignored as timer noise. */
+    /** Minimum long-window RTT below which latency ratios are ignored as timer noise. */
     private Duration minLatencyFloor = Duration.ofMillis(1);
+
+    /** Minimum fraction of tasks in a batch that must fail with backpressure causes to drop concurrency. */
+    private double batchBackpressureThreshold = 0.5;
 
     public boolean isEnabled() {
         return enabled;
@@ -166,6 +175,14 @@ public class VardeConcurrencyProperties {
         this.additiveIncrease = additiveIncrease;
     }
 
+    public double getMinUtilizationToGrow() {
+        return minUtilizationToGrow;
+    }
+
+    public void setMinUtilizationToGrow(double minUtilizationToGrow) {
+        this.minUtilizationToGrow = minUtilizationToGrow;
+    }
+
     public Duration getBackoffCooldown() {
         return backoffCooldown;
     }
@@ -198,6 +215,14 @@ public class VardeConcurrencyProperties {
         this.deferDelay = deferDelay;
     }
 
+    public boolean isLatencyControlEnabled() {
+        return latencyControlEnabled;
+    }
+
+    public void setLatencyControlEnabled(boolean latencyControlEnabled) {
+        this.latencyControlEnabled = latencyControlEnabled;
+    }
+
     public double getLatencyTolerance() {
         return latencyTolerance;
     }
@@ -222,12 +247,12 @@ public class VardeConcurrencyProperties {
         this.latencySmoothing = latencySmoothing;
     }
 
-    public double getBaselineDecay() {
-        return baselineDecay;
+    public double getLongLatencySmoothing() {
+        return longLatencySmoothing;
     }
 
-    public void setBaselineDecay(double baselineDecay) {
-        this.baselineDecay = baselineDecay;
+    public void setLongLatencySmoothing(double longLatencySmoothing) {
+        this.longLatencySmoothing = longLatencySmoothing;
     }
 
     public int getMinLatencySamples() {
@@ -244,5 +269,13 @@ public class VardeConcurrencyProperties {
 
     public void setMinLatencyFloor(Duration minLatencyFloor) {
         this.minLatencyFloor = minLatencyFloor;
+    }
+
+    public double getBatchBackpressureThreshold() {
+        return batchBackpressureThreshold;
+    }
+
+    public void setBatchBackpressureThreshold(double batchBackpressureThreshold) {
+        this.batchBackpressureThreshold = batchBackpressureThreshold;
     }
 }

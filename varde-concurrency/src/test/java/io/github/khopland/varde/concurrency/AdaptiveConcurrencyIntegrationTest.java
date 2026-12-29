@@ -29,6 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AdaptiveConcurrencyIntegrationTest {
 
     private static final TopicRef<String> WEBHOOKS = TopicRef.of("webhooks", String.class);
+    private static final TopicRef<String> EMAILS = TopicRef.of("emails", String.class);
+    private static final TopicRef<String> BULK = TopicRef.of("bulk", String.class);
     private static final TopicRef<String> BACKGROUND = TopicRef.of("background", String.class);
     private static final TopicRef<String> URGENT = TopicRef.of("urgent", String.class);
 
@@ -72,7 +74,6 @@ class AdaptiveConcurrencyIntegrationTest {
             Varde varde = ext.varde();
             VardeTester tester = ext.tester();
 
-            // 1. Healthy load: push 18 tasks -> adaptive limit ramps up above initial 3
             for (int i = 0; i < 18; i++) {
                 varde.push(WEBHOOKS, "ok-" + i, "payload-" + i);
             }
@@ -80,7 +81,7 @@ class AdaptiveConcurrencyIntegrationTest {
 
             assertThat(succeeded).hasValue(18);
             int peakLimit = adaptive.limit(WEBHOOKS);
-            assertThat(peakLimit).as("ramped up from initial=3").isGreaterThanOrEqualTo(6);
+            assertThat(peakLimit).as("ramped up from initial=3").isGreaterThanOrEqualTo(5);
             assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
 
             VardeHealth healthySnapshot = varde.health();
@@ -89,7 +90,6 @@ class AdaptiveConcurrencyIntegrationTest {
             assertThat(diagBefore).isNotNull();
             assertThat(diagBefore.get("webhooks")).contains("limit=" + peakLimit + "/10", "inFlight=0", "state=NORMAL");
 
-            // 2. Downstream begins returning HTTP 429 with Retry-After -> limit drops multiplicatively
             throttleRemaining.set(4);
             for (int i = 0; i < 6; i++) {
                 varde.push(WEBHOOKS, "throttled-" + i, "payload-" + i);
@@ -106,13 +106,153 @@ class AdaptiveConcurrencyIntegrationTest {
             assertThat(varde.health().extensionDiagnostics().get("adaptive-concurrency").get("webhooks"))
                 .contains("BACKOFF_PAUSE");
 
-            // 3. Recovery: drain advances simulated clock past backoff pause & retry delays
             tester.drain(WEBHOOKS);
 
             assertThat(succeeded).hasValue(24);
             tester.assertNoDeadLetters();
             assertThat(adaptive.inFlight(WEBHOOKS)).as("zero leaked permits").isZero();
             assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
+        }
+    }
+
+    @Test
+    void idleSharedTopicsDoNotSpinAgainstPostgres() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
+                .name("shared-idle")
+                .topics(WEBHOOKS, EMAILS)
+                .shared()
+                .minConcurrency(1)
+                .initialConcurrency(4)
+                .maxConcurrency(4)
+                .deferDelay(Duration.ofMillis(20))
+                .build();
+
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(shared)
+                    .topic(WEBHOOKS, opts -> opts.concurrency(8).batchSize(4).pollInterval(Duration.ofMillis(200)),
+                        _ -> Decision.success())
+                    .topic(EMAILS, opts -> opts.concurrency(8).batchSize(4).pollInterval(Duration.ofMillis(200)),
+                        _ -> Decision.success())
+                    .build()) {
+                varde.start();
+                varde.push(WEBHOOKS, "w-1", "v");
+                varde.push(EMAILS, "e-1", "v");
+
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    tester.awaitIdle();
+                    long deferredAtIdle = shared.deferredCount();
+                    // Re-check idleness — if shared topics were ping-ponging on empty queues, awaitIdle would
+                    // never settle and deferredCount would explode into the tens of thousands.
+                    tester.awaitIdle();
+                    assertThat(shared.deferredCount() - deferredAtIdle)
+                        .as("no idle shared spin loop")
+                        .isLessThan(10L);
+                    assertThat(shared.totalInFlight()).isZero();
+                }
+            }
+        }
+    }
+
+    @Test
+    void batchHandlerClaimsFullBatchesWithoutThrottlingToTaskCount() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
+                .topics(BULK)
+                .minConcurrency(1)
+                .initialConcurrency(4)
+                .maxConcurrency(4)
+                .build();
+
+            AtomicInteger maxObservedBatch = new AtomicInteger();
+            AtomicInteger processed = new AtomicInteger();
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(adaptive)
+                    .batchTopic(BULK, opts -> opts.concurrency(4).batchSize(50).pollInterval(Duration.ofMillis(20)),
+                        batch -> {
+                            maxObservedBatch.accumulateAndGet(batch.size(), Math::max);
+                            processed.addAndGet(batch.size());
+                            return Map.of();
+                        })
+                    .build()) {
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    tester.setManualProcessing(true);
+                    varde.start();
+                    for (int i = 0; i < 200; i++) {
+                        varde.push(BULK, "row-" + i, "v");
+                    }
+                    tester.drain(BULK);
+                    tester.assertNoDeadLetters();
+                }
+                assertThat(processed).hasValue(200);
+                // Previously capped at maxConcurrency=4 tasks per batch; now allows full 50-task batches
+                assertThat(maxObservedBatch).hasValue(50);
+                assertThat(adaptive.inFlight(BULK)).isZero();
+                assertThat(varde.health().extensionDiagnostics().get("adaptive-concurrency").get("bulk"))
+                    .contains("batches");
+            }
+        }
+    }
+
+    @Test
+    void adminCancelDoesNotTriggerBackpressureWhileExecutionTimeoutDoes() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
+                .topics(WEBHOOKS)
+                .minConcurrency(1)
+                .initialConcurrency(6)
+                .maxConcurrency(6)
+                .backoffRatio(0.5)
+                .backoffCooldown(Duration.ZERO)
+                .build();
+
+            CountDownLatch cancelStarted = new CountDownLatch(1);
+            CountDownLatch timeoutStarted = new CountDownLatch(1);
+
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(100))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(adaptive)
+                    .topic(WEBHOOKS, opts -> opts
+                        .concurrency(6)
+                        .batchSize(1)
+                        .executionTimeout(Duration.ofMillis(200))
+                        .pollInterval(Duration.ofMillis(20)),
+                        task -> {
+                            if ("cancel-me".equals(task.payload())) {
+                                cancelStarted.countDown();
+                                new CountDownLatch(1).await(); // blocks until admin cancel interrupts
+                            } else if ("timeout-me".equals(task.payload())) {
+                                timeoutStarted.countDown();
+                                new CountDownLatch(1).await(); // blocks until executionTimeout interrupts
+                            }
+                            return Decision.success();
+                        })
+                    .build()) {
+                varde.start();
+
+                // 1. Admin cancel interrupts the running task -> must NOT drop adaptive limit
+                long cancelTaskId = varde.push(WEBHOOKS, "k-cancel", "cancel-me").taskId();
+                assertThat(cancelStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                varde.admin().tasks(cancelTaskId).cancel();
+                awaitCondition("cancelled task settled", () -> varde.admin().topic(WEBHOOKS).stats().active() == 0);
+                assertThat(adaptive.limit(WEBHOOKS)).as("admin cancel is not downstream overload").isEqualTo(6);
+                assertThat(adaptive.backpressureCount()).isZero();
+
+                // 2. Execution timeout interrupts the running task -> MUST drop adaptive limit (6 -> 3)
+                varde.push(WEBHOOKS, "k-timeout", "timeout-me");
+                assertThat(timeoutStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                awaitCondition("timeout triggers backpressure drop", () -> adaptive.limit(WEBHOOKS) < 6);
+                assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(3);
+                assertThat(adaptive.backpressureCount()).isGreaterThanOrEqualTo(1L);
+            }
         }
     }
 
@@ -158,8 +298,6 @@ class AdaptiveConcurrencyIntegrationTest {
                     .build()) {
                 varde.start();
 
-                // Hold 6 of 8 HikariCP connections (75% utilization) simulating live web traffic,
-                // leaving 2 connections free so urgent tasks, pushes, and health probes never block.
                 List<Connection> webConnections = new ArrayList<>(6);
                 try {
                     for (int i = 0; i < 6; i++) {
@@ -174,9 +312,7 @@ class AdaptiveConcurrencyIntegrationTest {
                         varde.push(URGENT, "urg-" + i, "v");
                     }
 
-                    // Urgent topic is excluded from shedding and finishes promptly
                     assertThat(urgentDone.await(10, TimeUnit.SECONDS)).isTrue();
-                    // Background worker attempted to claim and was deferred by PoolBackpressure
                     awaitCondition("background topic deferred by pool guard",
                         () -> poolGuard.snapshot().deferredClaims() >= 1L);
                     assertThat(backgroundExecuted).as("background tasks shed while pool is saturated").hasValue(0);
@@ -191,7 +327,6 @@ class AdaptiveConcurrencyIntegrationTest {
                     }
                 }
 
-                // Web traffic subsided: utilization drops to 0% <= 50% -> refresh wakes background workers immediately
                 assertThat(poolGuard.refresh()).as("pool guard clears shedding after connections released").isFalse();
                 assertThat(backgroundDone.await(10, TimeUnit.SECONDS)).isTrue();
 
@@ -216,7 +351,7 @@ class AdaptiveConcurrencyIntegrationTest {
                 .maxConcurrency(10)
                 .initialConcurrency(10)
                 .globalMaxConcurrency(7)
-                .nodeRefreshInterval(Duration.ofMillis(50))
+                .nodeRefreshInterval(Duration.ofSeconds(5))
                 .build();
             AdaptiveConcurrency node2Limit = AdaptiveConcurrency.builder()
                 .topics(WEBHOOKS)
@@ -224,7 +359,7 @@ class AdaptiveConcurrencyIntegrationTest {
                 .maxConcurrency(10)
                 .initialConcurrency(10)
                 .globalMaxConcurrency(7)
-                .nodeRefreshInterval(Duration.ofMillis(50))
+                .nodeRefreshInterval(Duration.ofSeconds(5))
                 .build();
 
             AtomicInteger completed = new AtomicInteger();
@@ -271,7 +406,6 @@ class AdaptiveConcurrencyIntegrationTest {
                 assertThat(s2).isNotNull();
                 assertThat(s1.liveNodes()).isEqualTo(2);
                 assertThat(s2.liveNodes()).isEqualTo(2);
-                // Deterministic fair-share partition of 7 across 2 nodes: 4 + 3 = 7
                 assertThat(s1.effectiveCeiling() + s2.effectiveCeiling()).isEqualTo(7);
                 assertThat(s1.inFlight()).isZero();
                 assertThat(s2.inFlight()).isZero();

@@ -81,10 +81,12 @@ class VardeConcurrencyAutoConfigurationTest {
                 assertThat(adaptive.appliesTo("other", TopicOptions.defaults())).isFalse();
 
                 MeterRegistry registry = ctx.getBean(MeterRegistry.class);
-                assertThat(registry.find(VardeConcurrencyMetrics.CONCURRENCY_LIMIT)
-                    .tag("limiter", "ac-webhooks").gauge()).isNotNull();
+                assertThat(registry.find(VardeConcurrencyMetrics.CONCURRENCY_BACKPRESSURE)
+                    .tag("limiter", "ac-webhooks").functionCounter()).isNotNull();
                 assertThat(registry.find(VardeConcurrencyMetrics.POOL_SHEDDING)
                     .tag("limiter", "pb-web").gauge()).isNotNull();
+                assertThat(registry.find(VardeConcurrencyMetrics.POOL_SHED_TRANSITIONS)
+                    .tag("limiter", "pb-web").functionCounter()).isNotNull();
             });
     }
 

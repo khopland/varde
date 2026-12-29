@@ -14,6 +14,7 @@ public final class PoolBackpressureSnapshot {
     private final boolean shedding;
     private final @Nullable PoolUsage lastPoolUsage;
     private final String reason;
+    private final long shedTransitions;
     private final long deferredClaims;
     private final long throttledClaims;
 
@@ -21,12 +22,14 @@ public final class PoolBackpressureSnapshot {
         boolean shedding,
         @Nullable PoolUsage lastPoolUsage,
         String reason,
+        long shedTransitions,
         long deferredClaims,
         long throttledClaims
     ) {
         this.shedding = shedding;
         this.lastPoolUsage = lastPoolUsage;
         this.reason = Objects.requireNonNull(reason, "reason");
+        this.shedTransitions = shedTransitions;
         this.deferredClaims = deferredClaims;
         this.throttledClaims = throttledClaims;
     }
@@ -46,7 +49,12 @@ public final class PoolBackpressureSnapshot {
         return reason;
     }
 
-    /** Total number of claims deferred because of pool pressure. */
+    /** Total number of times shedding transitioned from healthy to active. */
+    public long shedTransitions() {
+        return shedTransitions;
+    }
+
+    /** Total number of claim attempts deferred because of pool pressure. */
     public long deferredClaims() {
         return deferredClaims;
     }
@@ -63,6 +71,7 @@ public final class PoolBackpressureSnapshot {
         }
         return o instanceof PoolBackpressureSnapshot other
             && shedding == other.shedding
+            && shedTransitions == other.shedTransitions
             && deferredClaims == other.deferredClaims
             && throttledClaims == other.throttledClaims
             && Objects.equals(lastPoolUsage, other.lastPoolUsage)
@@ -71,7 +80,7 @@ public final class PoolBackpressureSnapshot {
 
     @Override
     public int hashCode() {
-        return Objects.hash(shedding, lastPoolUsage, reason, deferredClaims, throttledClaims);
+        return Objects.hash(shedding, lastPoolUsage, reason, shedTransitions, deferredClaims, throttledClaims);
     }
 
     @Override
@@ -80,6 +89,7 @@ public final class PoolBackpressureSnapshot {
             + "shedding=" + shedding
             + ", lastPoolUsage=" + lastPoolUsage
             + ", reason=" + reason
+            + ", shedTransitions=" + shedTransitions
             + ", deferredClaims=" + deferredClaims
             + ", throttledClaims=" + throttledClaims
             + ']';

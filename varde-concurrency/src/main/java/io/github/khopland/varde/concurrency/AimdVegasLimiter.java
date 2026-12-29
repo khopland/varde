@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -15,40 +16,39 @@ import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * Thread-safe AIMD + Vegas/Gradient concurrency controller with exact {@link ClaimGate} permit
- * accounting, wave-safe cooldowns, optional {@code retryAfter} pauses, optional cluster fair-share
- * ceilings, and optional {@link PoolHeadroomGuard} integration.
+ * Thread-safe AIMD + opt-in Gradient (short/long EWMA) concurrency controller with exact
+ * {@link ClaimGate} permit accounting, start-timestamp wave-safe cooldowns, utilization-gated
+ * growth, optional {@code retryAfter} pauses, optional cluster fair-share ceilings, and optional
+ * {@link PoolHeadroomGuard} integration.
  */
 final class AimdVegasLimiter {
 
-    private static final Logger log = LoggerFactory.getLogger(AimdVegasLimiter.class);
     private static final double EPSILON = 1e-9;
 
     record Config(
         int minConcurrency,
         int maxConcurrency,
         int initialConcurrency,
+        int unitSize,
         @Nullable Integer globalMaxConcurrency,
-        Duration nodeRefreshInterval,
         double backoffRatio,
         double additiveIncrease,
+        double minUtilizationToGrow,
         Duration backoffCooldown,
         Duration maxBackoffPause,
         boolean honorRetryAfter,
         Duration deferDelay,
+        boolean latencyControlEnabled,
         double latencyTolerance,
         double latencyHoldThreshold,
         double latencySmoothing,
-        double baselineDecay,
+        double longLatencySmoothing,
         int minLatencySamples,
         Duration minLatencyFloor
     ) {}
 
-    private final String key;
     private final Config config;
     private final @Nullable PoolHeadroomGuard poolGuard;
     private final Set<String> boundTopics = ConcurrentHashMap.newKeySet();
@@ -57,10 +57,11 @@ final class AimdVegasLimiter {
     // Guarded by lock
     private double fractionalLimit;
     private int inFlight;
-    private boolean waitingForPermit;
-    private double baselineRttNanos;
-    private double smoothedRttNanos;
+    private final Set<String> waitingTopics = new LinkedHashSet<>();
+    private double longRttNanos;
+    private double shortRttNanos;
     private long latencySamples;
+    private @Nullable Instant lastDropAt;
     private @Nullable Instant cooldownUntil;
     private @Nullable Instant pauseUntil;
 
@@ -70,23 +71,26 @@ final class AimdVegasLimiter {
     private long deferredClaims;
     private long poolShedEvents;
 
-    // Cluster fair-share cache (only used when config.globalMaxConcurrency != null)
     private int effectiveCeiling;
     private int liveNodes = 1;
-    private @Nullable Instant nextClusterRefresh;
 
-    AimdVegasLimiter(String key, Config config, @Nullable PoolHeadroomGuard poolGuard) {
-        this.key = key;
+    AimdVegasLimiter(Config config, @Nullable PoolHeadroomGuard poolGuard) {
         this.config = config;
         this.poolGuard = poolGuard;
         this.effectiveCeiling = config.globalMaxConcurrency() != null
-            ? Math.clamp(config.globalMaxConcurrency(), config.minConcurrency(), config.maxConcurrency())
+            ? Math.min(config.globalMaxConcurrency(), config.maxConcurrency())
             : config.maxConcurrency();
-        this.fractionalLimit = Math.clamp(config.initialConcurrency(), config.minConcurrency(), this.effectiveCeiling);
+        this.fractionalLimit = effectiveCeiling == 0
+            ? 0.0
+            : Math.clamp(config.initialConcurrency(), config.minConcurrency(), this.effectiveCeiling);
     }
 
     void bindTopic(String topic) {
         boundTopics.add(topic);
+    }
+
+    Set<String> boundTopics() {
+        return Set.copyOf(boundTopics);
     }
 
     int currentLimit() {
@@ -143,26 +147,21 @@ final class AimdVegasLimiter {
         }
     }
 
-    ClaimGate.ClaimPermit beforeClaim(String topic, int maxTasks, ExtensionContext context) {
-        Instant now = context.clock().instant();
-        maybeRefreshClusterCeiling(topic, context, now);
-
-        PoolHeadroomGuard.Assessment poolAssessment = null;
-        if (poolGuard != null) {
-            poolAssessment = poolGuard.evaluate(context);
-            if (poolAssessment.recovered()) {
-                wakeWaiting(context);
-            }
-        }
-
+    ClaimGate.ClaimPermit beforeClaim(
+        String topic,
+        int maxTasks,
+        Instant now,
+        PoolHeadroomGuard.@Nullable Assessment poolAssessment
+    ) {
         lock.lock();
         try {
             int limit = effectiveLimitLocked();
             boolean poolShedding = poolAssessment != null && poolAssessment.shedding();
-            if (poolShedding && poolGuard != null) {
-                int floor = poolGuard.policy().floorConcurrency();
+            if (poolAssessment != null && poolAssessment.shedding() && poolGuard != null) {
+                int configuredFloor = poolGuard.policy().floorConcurrency();
+                int floor = poolAssessment.trickleAllowed() ? Math.max(configuredFloor, 1) : configuredFloor;
                 if (floor == 0) {
-                    waitingForPermit = true;
+                    waitingTopics.add(topic);
                     deferredClaims++;
                     poolShedEvents++;
                     return ClaimGate.ClaimPermit.defer(poolGuard.policy().deferDelay());
@@ -172,16 +171,23 @@ final class AimdVegasLimiter {
 
             if (pauseUntil != null) {
                 if (now.isBefore(pauseUntil)) {
-                    waitingForPermit = true;
+                    waitingTopics.add(topic);
                     deferredClaims++;
                     return ClaimGate.ClaimPermit.defer(Duration.between(now, pauseUntil));
                 }
                 pauseUntil = null;
             }
 
-            int available = limit - inFlight;
+            if (limit <= 0) {
+                waitingTopics.add(topic);
+                deferredClaims++;
+                return ClaimGate.ClaimPermit.defer(config.deferDelay());
+            }
+
+            int taskCapacity = (int) Math.min(Integer.MAX_VALUE, (long) limit * config.unitSize());
+            int available = taskCapacity - inFlight;
             if (available <= 0) {
-                waitingForPermit = true;
+                waitingTopics.add(topic);
                 deferredClaims++;
                 if (poolShedding && poolGuard != null) {
                     poolShedEvents++;
@@ -190,6 +196,7 @@ final class AimdVegasLimiter {
                 return ClaimGate.ClaimPermit.defer(config.deferDelay());
             }
 
+            waitingTopics.remove(topic);
             int grant = Math.min(maxTasks, available);
             inFlight += grant;
             if (poolShedding && grant < maxTasks) {
@@ -201,70 +208,54 @@ final class AimdVegasLimiter {
         }
     }
 
-    void afterClaim(String topic, int allowed, int claimed, @Nullable ExtensionContext context) {
+    /**
+     * Refunds unused permits without waking any topic. Waking peer topics when a claim returns zero
+     * rows would cause idle topics in {@code shared()} mode to ping-pong claim queries endlessly.
+     */
+    void afterClaim(int allowed, int claimed) {
         int unused = allowed - claimed;
         if (unused <= 0) {
             return;
         }
-        boolean shouldWakeOthers = false;
         lock.lock();
         try {
             inFlight = Math.max(0, inFlight - unused);
-            // Never wake the topic that just came up short/empty (would ping-pong slots on an empty queue).
-            // In shared() mode, other bound topics may still have ready work waiting for the refunded permits.
-            if (waitingForPermit && boundTopics.size() > 1 && hasRoomLocked(context)) {
-                waitingForPermit = false;
-                shouldWakeOthers = true;
-            }
         } finally {
             lock.unlock();
-        }
-        if (shouldWakeOthers && context != null) {
-            for (String bound : boundTopics) {
-                if (!bound.equals(topic)) {
-                    context.wakeTopic(bound);
-                }
-            }
         }
     }
 
     void onBatchFinished(int claimed, @Nullable ExtensionContext context) {
-        boolean shouldWake = false;
+        List<String> toWake = List.of();
         lock.lock();
         try {
             inFlight = Math.max(0, inFlight - claimed);
-            if (waitingForPermit && hasRoomLocked(context)) {
-                waitingForPermit = false;
-                shouldWake = true;
+            if (!waitingTopics.isEmpty() && hasRoomLocked(context)) {
+                toWake = drainWaitingLocked();
             }
         } finally {
             lock.unlock();
         }
-        if (shouldWake && context != null) {
-            wakeBoundTopics(context);
-        }
+        wakeTopics(context, toWake);
     }
 
-    void recordSuccess(Duration latency, ExtensionContext context) {
+    void recordSuccess(Duration latency, Instant taskStartedAt, ExtensionContext context) {
         Instant now = context.clock().instant();
-        boolean shouldWake = false;
+        List<String> toWake = List.of();
         lock.lock();
         try {
             healthyCompletions++;
             long sampleNanos = Math.max(0L, latency.toNanos());
             if (sampleNanos > 0L) {
                 latencySamples++;
-                if (baselineRttNanos == 0.0) {
-                    baselineRttNanos = sampleNanos;
-                    smoothedRttNanos = sampleNanos;
+                if (longRttNanos == 0.0) {
+                    longRttNanos = sampleNanos;
+                    shortRttNanos = sampleNanos;
                 } else {
-                    double alpha = config.latencySmoothing();
-                    smoothedRttNanos = alpha * sampleNanos + (1.0 - alpha) * smoothedRttNanos;
-                    if (sampleNanos < baselineRttNanos) {
-                        baselineRttNanos = sampleNanos;
-                    } else if (smoothedRttNanos > baselineRttNanos && config.baselineDecay() > 0.0) {
-                        baselineRttNanos += config.baselineDecay() * (smoothedRttNanos - baselineRttNanos);
-                    }
+                    double shortAlpha = config.latencySmoothing();
+                    double longAlpha = config.longLatencySmoothing();
+                    shortRttNanos = shortAlpha * sampleNanos + (1.0 - shortAlpha) * shortRttNanos;
+                    longRttNanos = longAlpha * sampleNanos + (1.0 - longAlpha) * longRttNanos;
                 }
             }
 
@@ -275,17 +266,20 @@ final class AimdVegasLimiter {
                 cooldownUntil = null;
             }
 
-            long minFloorNanos = config.minLatencyFloor().toNanos();
-            if (latencySamples >= config.minLatencySamples()
-                    && baselineRttNanos > 0.0
-                    && baselineRttNanos >= minFloorNanos) {
-                double ratio = smoothedRttNanos / baselineRttNanos;
-                double sampleRatio = sampleNanos / baselineRttNanos;
+            if (config.latencyControlEnabled()
+                    && latencySamples >= config.minLatencySamples()
+                    && longRttNanos > 0.0
+                    && longRttNanos >= config.minLatencyFloor().toNanos()) {
+                double ratio = shortRttNanos / longRttNanos;
+                double sampleRatio = sampleNanos / longRttNanos;
                 if (ratio > config.latencyTolerance() && sampleRatio > config.latencyHoldThreshold()) {
-                    double gradient = baselineRttNanos / smoothedRttNanos;
-                    double factor = Math.max(config.backoffRatio(), Math.min(gradient, 0.95));
-                    latencyTrimEvents++;
-                    applyDropLocked(now, factor, null);
+                    // Wave-safe: only trim if this task started after the previous drop
+                    if (lastDropAt == null || taskStartedAt.isAfter(lastDropAt)) {
+                        double gradient = longRttNanos / shortRttNanos;
+                        double factor = Math.max(config.backoffRatio(), Math.min(gradient, 0.95));
+                        latencyTrimEvents++;
+                        applyDropLocked(now, factor, null);
+                    }
                     return;
                 }
                 if (ratio > config.latencyHoldThreshold()) {
@@ -294,29 +288,27 @@ final class AimdVegasLimiter {
             }
 
             int before = effectiveLimitLocked();
-            if (before < effectiveCeiling) {
+            if (before > 0 && before < effectiveCeiling && isUtilizedEnoughToGrowLocked(before)) {
                 double step = config.additiveIncrease() / before;
                 fractionalLimit = Math.min(effectiveCeiling, fractionalLimit + step);
                 int after = effectiveLimitLocked();
-                if (after > before && waitingForPermit && hasRoomLocked(context)) {
-                    waitingForPermit = false;
-                    shouldWake = true;
+                if (after > before && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
+                    toWake = drainWaitingLocked();
                 }
             }
         } finally {
             lock.unlock();
         }
-        if (shouldWake) {
-            wakeBoundTopics(context);
-        }
+        wakeTopics(context, toWake);
     }
 
-    void recordBackpressure(@Nullable Duration retryAfter, ExtensionContext context) {
+    void recordBackpressure(Instant taskStartedAt, @Nullable Duration retryAfter, ExtensionContext context) {
         Instant now = context.clock().instant();
         lock.lock();
         try {
+            boolean oldWave = lastDropAt != null && !taskStartedAt.isAfter(lastDropAt);
             boolean inCooldown = cooldownUntil != null && now.isBefore(cooldownUntil);
-            if (inCooldown) {
+            if (oldWave || inCooldown) {
                 backpressureEvents++;
                 extendPauseLocked(now, retryAfter);
             } else {
@@ -328,46 +320,73 @@ final class AimdVegasLimiter {
         }
     }
 
-    void wakeWaiting(ExtensionContext context) {
-        boolean shouldWake = false;
-        lock.lock();
-        try {
-            if (waitingForPermit) {
-                waitingForPermit = false;
-                shouldWake = true;
-            }
-        } finally {
-            lock.unlock();
-        }
-        if (shouldWake) {
-            wakeBoundTopics(context);
-        }
-    }
-
-    void refreshClusterNow(ExtensionContext context) {
-        if (config.globalMaxConcurrency() == null) {
+    void applyClusterNodes(List<VardeAdmin.NodeInfo> nodes, ExtensionContext context) {
+        Integer globalMax = config.globalMaxConcurrency();
+        if (globalMax == null) {
             return;
         }
-        String topic = boundTopics.stream().findFirst().orElse(key);
-        Instant now = context.clock().instant();
+        long myNodeId = context.nodeId();
+        List<VardeAdmin.NodeInfo> alive = nodes.stream().filter(VardeAdmin.NodeInfo::alive).toList();
+        boolean hasTopicLists = alive.stream().anyMatch(n -> !n.topics().isEmpty());
+        Set<String> topics = boundTopics;
+
+        List<Long> matchingIds = new ArrayList<>();
+        for (VardeAdmin.NodeInfo node : alive) {
+            if (!hasTopicLists || node.id() == myNodeId || handlesAny(node.topics(), topics)) {
+                matchingIds.add(node.id());
+            }
+        }
+        if (myNodeId > 0L && !matchingIds.contains(myNodeId)) {
+            matchingIds.add(myNodeId);
+        }
+        matchingIds.sort(Comparator.naturalOrder());
+
+        int count = Math.max(1, matchingIds.size());
+        int rank = myNodeId > 0L ? Math.max(0, matchingIds.indexOf(myNodeId)) : 0;
+        int share = globalMax / count + (rank < globalMax % count ? 1 : 0);
+        // Never lift share above globalMax/count distribution so cluster sum never exceeds globalMax
+        int newCeiling = Math.min(share, config.maxConcurrency());
+
+        List<String> toWake = List.of();
         lock.lock();
         try {
-            nextClusterRefresh = null;
+            int previousCeiling = effectiveCeiling;
+            liveNodes = count;
+            effectiveCeiling = newCeiling;
+            if (effectiveCeiling == 0) {
+                fractionalLimit = 0.0;
+            } else {
+                int floor = Math.min(config.minConcurrency(), effectiveCeiling);
+                if (fractionalLimit > effectiveCeiling) {
+                    fractionalLimit = effectiveCeiling;
+                } else if (fractionalLimit < floor) {
+                    fractionalLimit = floor;
+                }
+            }
+            if (effectiveCeiling > previousCeiling && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
+                toWake = drainWaitingLocked();
+            }
         } finally {
             lock.unlock();
         }
-        maybeRefreshClusterCeiling(topic, context, now);
+        wakeTopics(context, toWake);
     }
 
+    void wakeWaiting(ExtensionContext context) {
+        List<String> toWake;
+        lock.lock();
+        try {
+            toWake = drainWaitingLocked();
+        } finally {
+            lock.unlock();
+        }
+        wakeTopics(context, toWake);
+    }
+
+    /** Pure read-only snapshot; never queries the pool or triggers topic wakes. */
     ConcurrencySnapshot snapshot(@Nullable ExtensionContext context) {
         Instant now = context != null ? context.clock().instant() : Instant.EPOCH;
-        PoolHeadroomGuard.Assessment poolAssessment = null;
-        if (poolGuard != null) {
-            poolAssessment = context != null ? poolGuard.evaluate(context) : poolGuard.lastAssessment();
-            if (context != null && poolAssessment.recovered()) {
-                wakeWaiting(context);
-            }
-        }
+        PoolHeadroomGuard.Assessment poolAssessment = poolGuard != null ? poolGuard.lastAssessment() : null;
         lock.lock();
         try {
             int limit = effectiveLimitLocked();
@@ -382,8 +401,8 @@ final class AimdVegasLimiter {
                 state = ConcurrencySnapshot.State.COOLDOWN;
                 remaining = Duration.between(now, cooldownUntil);
             }
-            Duration baseline = baselineRttNanos > 0.0 ? Duration.ofNanos((long) baselineRttNanos) : null;
-            Duration smoothed = smoothedRttNanos > 0.0 ? Duration.ofNanos((long) smoothedRttNanos) : null;
+            Duration baseline = longRttNanos > 0.0 ? Duration.ofNanos((long) longRttNanos) : null;
+            Duration smoothed = shortRttNanos > 0.0 ? Duration.ofNanos((long) shortRttNanos) : null;
             return new ConcurrencySnapshot(
                 limit,
                 effectiveCeiling,
@@ -406,16 +425,20 @@ final class AimdVegasLimiter {
         }
     }
 
+    /** Pure read-only diagnostic string for {@code Varde.health()}. */
     String formatDiagnostic(@Nullable ExtensionContext context) {
         ConcurrencySnapshot snap = snapshot(context);
         StringBuilder sb = new StringBuilder();
         sb.append("limit=").append(snap.currentLimit()).append('/').append(snap.effectiveCeiling());
+        if (config.unitSize() > 1) {
+            sb.append(" batches");
+        }
         if (config.globalMaxConcurrency() != null) {
             sb.append(" (global=").append(config.globalMaxConcurrency()).append(", nodes=").append(snap.liveNodes()).append(')');
         }
         sb.append(", inFlight=").append(snap.inFlight());
         if (snap.smoothedRtt() != null && snap.baselineRtt() != null) {
-            sb.append(String.format(Locale.ROOT, ", rtt=%dms (baseline=%dms)",
+            sb.append(String.format(Locale.ROOT, ", rtt=%dms (long=%dms)",
                 snap.smoothedRtt().toMillis(), snap.baselineRtt().toMillis()));
         }
         sb.append(", state=").append(snap.state());
@@ -427,14 +450,29 @@ final class AimdVegasLimiter {
         return sb.toString();
     }
 
+    private boolean isUtilizedEnoughToGrowLocked(int currentLimit) {
+        if (config.minUtilizationToGrow() <= 0.0) {
+            return true;
+        }
+        int requiredUnits = Math.max(1, (int) Math.ceil(currentLimit * config.minUtilizationToGrow()));
+        int inFlightUnits = (int) Math.ceil((double) inFlight / config.unitSize());
+        return inFlightUnits >= requiredUnits;
+    }
+
     private void applyDropLocked(Instant now, double factor, @Nullable Duration retryAfter) {
         backpressureEvents++;
+        lastDropAt = now;
+        if (effectiveCeiling <= 0) {
+            extendPauseLocked(now, retryAfter);
+            return;
+        }
+        int floor = Math.min(config.minConcurrency(), effectiveCeiling);
         int before = effectiveLimitLocked();
         double reduced = Math.floor(fractionalLimit * factor + EPSILON);
-        if (before > config.minConcurrency() && reduced >= before) {
+        if (before > floor && reduced >= before) {
             reduced = before - 1;
         }
-        fractionalLimit = Math.clamp(reduced, config.minConcurrency(), effectiveCeiling);
+        fractionalLimit = Math.clamp(reduced, floor, effectiveCeiling);
         if (!config.backoffCooldown().isZero()) {
             cooldownUntil = now.plus(config.backoffCooldown());
         }
@@ -453,13 +491,17 @@ final class AimdVegasLimiter {
     }
 
     private int effectiveLimitLocked() {
-        return Math.clamp((int) Math.floor(fractionalLimit + EPSILON), config.minConcurrency(), effectiveCeiling);
+        if (effectiveCeiling <= 0) {
+            return 0;
+        }
+        int floor = Math.min(config.minConcurrency(), effectiveCeiling);
+        return Math.clamp((int) Math.floor(fractionalLimit + EPSILON), floor, effectiveCeiling);
     }
 
     private boolean hasRoomLocked(@Nullable ExtensionContext context) {
         if (poolGuard != null && poolGuard.isShedding()) {
             int floor = poolGuard.policy().floorConcurrency();
-            if (floor == 0 || inFlight >= floor) {
+            if (floor == 0 || inFlight >= (long) floor * config.unitSize()) {
                 return false;
             }
         }
@@ -467,74 +509,33 @@ final class AimdVegasLimiter {
         if (pauseUntil != null && now != null && now.isBefore(pauseUntil)) {
             return false;
         }
-        return inFlight < effectiveLimitLocked();
+        int limit = effectiveLimitLocked();
+        return limit > 0 && inFlight < (long) limit * config.unitSize();
     }
 
-    private void maybeRefreshClusterCeiling(String topic, ExtensionContext context, Instant now) {
-        Integer globalMax = config.globalMaxConcurrency();
-        if (globalMax == null) {
-            return;
+    private List<String> drainWaitingLocked() {
+        if (waitingTopics.isEmpty()) {
+            return List.of();
         }
-        lock.lock();
-        try {
-            if (nextClusterRefresh != null && now.isBefore(nextClusterRefresh)) {
-                return;
-            }
-            nextClusterRefresh = now.plus(config.nodeRefreshInterval());
-        } finally {
-            lock.unlock();
-        }
-
-        List<VardeAdmin.NodeInfo> nodes;
-        try {
-            nodes = context.admin().cluster().nodes();
-        } catch (RuntimeException e) {
-            log.debug("Could not refresh cluster nodes for adaptive limiter '{}': {}", key, e.toString());
-            return;
-        }
-
-        long myNodeId = context.nodeId();
-        List<VardeAdmin.NodeInfo> alive = nodes.stream().filter(VardeAdmin.NodeInfo::alive).toList();
-        boolean hasTopicLists = alive.stream().anyMatch(n -> !n.topics().isEmpty());
-        List<Long> matchingIds = new ArrayList<>();
-        for (VardeAdmin.NodeInfo node : alive) {
-            if (!hasTopicLists || node.id() == myNodeId || node.topics().contains(topic)) {
-                matchingIds.add(node.id());
-            }
-        }
-        if (myNodeId > 0L && !matchingIds.contains(myNodeId)) {
-            matchingIds.add(myNodeId);
-        }
-        matchingIds.sort(Comparator.naturalOrder());
-
-        int count = Math.max(1, matchingIds.size());
-        int rank = myNodeId > 0L ? Math.max(0, matchingIds.indexOf(myNodeId)) : 0;
-        int share = globalMax / count + (rank < globalMax % count ? 1 : 0);
-        int newCeiling = Math.clamp(share, config.minConcurrency(), config.maxConcurrency());
-
-        boolean wake = false;
-        lock.lock();
-        try {
-            int previousCeiling = effectiveCeiling;
-            liveNodes = count;
-            effectiveCeiling = newCeiling;
-            if (fractionalLimit > effectiveCeiling) {
-                fractionalLimit = effectiveCeiling;
-            }
-            if (effectiveCeiling > previousCeiling && waitingForPermit) {
-                waitingForPermit = false;
-                wake = true;
-            }
-        } finally {
-            lock.unlock();
-        }
-        if (wake) {
-            wakeBoundTopics(context);
-        }
+        List<String> copy = List.copyOf(waitingTopics);
+        waitingTopics.clear();
+        return copy;
     }
 
-    private void wakeBoundTopics(ExtensionContext context) {
-        for (String topic : boundTopics) {
+    private static boolean handlesAny(List<String> nodeTopics, Set<String> targetTopics) {
+        for (String t : targetTopics) {
+            if (nodeTopics.contains(t)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void wakeTopics(@Nullable ExtensionContext context, List<String> topics) {
+        if (context == null || topics.isEmpty()) {
+            return;
+        }
+        for (String topic : topics) {
             context.wakeTopic(topic);
         }
     }

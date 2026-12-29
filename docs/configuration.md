@@ -87,24 +87,28 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.concurrency.node-refresh-interval` | `5s` | How often live cluster nodes are refreshed when `global-max-concurrency` is set |
 | `varde.concurrency.backoff-ratio` | `0.7` | Multiplicative decrease factor on backpressure, in `(0.0, 1.0)` |
 | `varde.concurrency.additive-increase` | `1.0` | Additive increase per full window of healthy completions |
-| `varde.concurrency.backoff-cooldown` | `1s` | Cooldown after a drop preventing repeated wave drops and premature ramp-up |
+| `varde.concurrency.min-utilization-to-grow` | `0.5` | Minimum fraction of current limit in flight required before healthy completions grow the limit (`0.0` disables) |
+| `varde.concurrency.backoff-cooldown` | `1s` | Cooldown after a drop preventing repeated drops and premature ramp-up |
 | `varde.concurrency.max-backoff-pause` | `5s` | Maximum claim pause applied when honoring `Decision.Retry#retryAfter()` |
 | `varde.concurrency.honor-retry-after` | `true` | Pause new claims when a retry carries a positive `retryAfter` delay |
 | `varde.concurrency.defer-delay` | `100ms` | Defer delay when all adaptive permits are currently in flight |
-| `varde.concurrency.latency-tolerance` | `2.0` | `smoothedRtt / baselineRtt` ratio above which latency trimming engages |
-| `varde.concurrency.latency-hold-threshold` | `1.5` | `smoothedRtt / baselineRtt` ratio above which additive ramp-up holds steady |
+| `varde.concurrency.latency-control-enabled` | `false` | Enable opt-in short-EWMA vs long-EWMA latency throttling (`false`: plain AIMD) |
+| `varde.concurrency.latency-tolerance` | `2.0` | `shortRtt / longRtt` ratio above which opt-in latency trimming engages |
+| `varde.concurrency.latency-hold-threshold` | `1.5` | `shortRtt / longRtt` ratio above which opt-in latency control holds steady |
 | `varde.concurrency.latency-smoothing` | `0.25` | EWMA smoothing factor for short-window RTT |
-| `varde.concurrency.baseline-decay` | `0.01` | Slow upward drift factor for stale baseline RTT minimums |
-| `varde.concurrency.min-latency-samples` | `3` | Healthy samples needed before latency trimming activates |
-| `varde.concurrency.min-latency-floor` | `1ms` | Minimum baseline RTT below which latency ratios are ignored |
+| `varde.concurrency.long-latency-smoothing` | `0.02` | EWMA smoothing factor for long-window baseline RTT |
+| `varde.concurrency.min-latency-samples` | `20` | Healthy samples needed before opt-in latency trimming activates |
+| `varde.concurrency.min-latency-floor` | `1ms` | Minimum long-window RTT below which latency ratios are ignored |
+| `varde.concurrency.batch-backpressure-threshold` | `0.5` | Minimum fraction of a batch that must fail with backpressure causes to drop concurrency |
 | `varde.pool-backpressure.enabled` | `false` | Auto-configure [`PoolBackpressure`](concurrency.md#database-pool-headroom-protection) (`varde-concurrency`) |
 | `varde.pool-backpressure.name` | `pool-backpressure` | Name shown in logs, metrics, and health diagnostics |
 | `varde.pool-backpressure.include-topics`, `.exclude-topics` | `[]` | Topics to shed under pool pressure, or urgent topics to exclude (mutually exclusive) |
 | `varde.pool-backpressure.max-utilization` | `0.75` | Pool `active / max` fraction at or above which shedding activates |
 | `varde.pool-backpressure.resume-utilization` | `max-utilization - 0.10` | Pool `active / max` fraction at or below which shedding clears |
-| `varde.pool-backpressure.max-wait` | `100ms` | Recent connection wait spike that triggers shedding immediately |
-| `varde.pool-backpressure.floor-concurrency` | `0` | In-flight tasks allowed per topic while shedding (`0` defers all claims) |
+| `varde.pool-backpressure.max-wait` | `100ms` | Recent connection wait spike (within Varde's 5 s wait window; min `50ms`) that triggers shedding |
+| `varde.pool-backpressure.floor-concurrency` | `0` | In-flight tasks (or batches) allowed per topic while shedding (`0` defers all claims) |
 | `varde.pool-backpressure.defer-delay` | `200ms` | Defer delay while shedding |
+| `varde.pool-backpressure.max-shed-duration` | `30s` | Maximum continuous shedding before allowing 1 trickle task/batch per topic when no threads await (`0` disables) |
 | `varde.pool-backpressure.probe-interval` | unset | Optional background probe interval to wake deferred topics early on recovery |
 
 Each module binds its own properties bean, which you can inject: `VardeProperties` (`varde.*`), `VardeUiProperties`

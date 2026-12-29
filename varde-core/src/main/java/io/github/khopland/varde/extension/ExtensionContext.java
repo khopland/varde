@@ -89,4 +89,13 @@ public interface ExtensionContext {
     default Optional<PoolUsage> poolUsage() {
         return Optional.empty();
     }
+
+    /**
+     * True when {@code topic} is registered with a {@link io.github.khopland.varde.BatchHandler}
+     * on this node (whose {@link TopicOptions#concurrency()} counts concurrent batches rather than
+     * individual tasks).
+     */
+    default boolean isBatchTopic(String topic) {
+        return false;
+    }
 }

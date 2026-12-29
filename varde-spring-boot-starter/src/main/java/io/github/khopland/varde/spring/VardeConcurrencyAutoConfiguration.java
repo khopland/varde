@@ -36,7 +36,8 @@ public class VardeConcurrencyAutoConfiguration {
             .maxUtilization(properties.getMaxUtilization())
             .maxWait(properties.getMaxWait())
             .floorConcurrency(properties.getFloorConcurrency())
-            .deferDelay(properties.getDeferDelay());
+            .deferDelay(properties.getDeferDelay())
+            .maxShedDuration(properties.getMaxShedDuration());
         if (properties.getResumeUtilization() != null) {
             builder.resumeUtilization(properties.getResumeUtilization());
         }
@@ -62,16 +63,19 @@ public class VardeConcurrencyAutoConfiguration {
             .nodeRefreshInterval(properties.getNodeRefreshInterval())
             .backoffRatio(properties.getBackoffRatio())
             .additiveIncrease(properties.getAdditiveIncrease())
+            .minUtilizationToGrow(properties.getMinUtilizationToGrow())
             .backoffCooldown(properties.getBackoffCooldown())
             .maxBackoffPause(properties.getMaxBackoffPause())
             .honorRetryAfter(properties.isHonorRetryAfter())
             .deferDelay(properties.getDeferDelay())
+            .latencyControl(properties.isLatencyControlEnabled())
             .latencyTolerance(properties.getLatencyTolerance())
             .latencyHoldThreshold(properties.getLatencyHoldThreshold())
             .latencySmoothing(properties.getLatencySmoothing())
-            .baselineDecay(properties.getBaselineDecay())
+            .longLatencySmoothing(properties.getLongLatencySmoothing())
             .minLatencySamples(properties.getMinLatencySamples())
-            .minLatencyFloor(properties.getMinLatencyFloor());
+            .minLatencyFloor(properties.getMinLatencyFloor())
+            .batchBackpressureThreshold(properties.getBatchBackpressureThreshold());
         if (!properties.getTopics().isEmpty()) {
             builder.topicNames(properties.getTopics().toArray(String[]::new));
         }

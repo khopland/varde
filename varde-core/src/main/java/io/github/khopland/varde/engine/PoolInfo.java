@@ -11,6 +11,7 @@ import java.util.Collection;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
@@ -68,12 +69,33 @@ final class PoolInfo {
     /** Window over which recent connection wait spikes are surfaced in {@link PoolUsage}. */
     static final Duration POOL_WAIT_WINDOW = Duration.ofSeconds(5);
 
+    private enum PoolKind { HIKARI, AGROAL, UNSUPPORTED }
+
+    private static final WeakHashMap<DataSource, PoolKind> KIND_CACHE = new WeakHashMap<>();
+
+    private static PoolKind detectKind(DataSource dataSource) {
+        synchronized (KIND_CACHE) {
+            PoolKind cached = KIND_CACHE.get(dataSource);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        PoolKind detected = unpooled(dataSource) ? PoolKind.UNSUPPORTED
+            : hikari(dataSource).isPresent() ? PoolKind.HIKARI
+            : agroal(dataSource).isPresent() ? PoolKind.AGROAL
+            : PoolKind.UNSUPPORTED;
+        synchronized (KIND_CACHE) {
+            KIND_CACHE.put(dataSource, detected);
+        }
+        return detected;
+    }
+
     /**
      * Read-only snapshot of pool utilization and recent wait pressure for extensions, or empty when
      * the {@link DataSource} is unpooled or does not expose pool metrics.
      */
     static Optional<PoolUsage> snapshot(DataSource dataSource, ConnectionWaits waits) {
-        if (unpooled(dataSource)) {
+        if (detectKind(dataSource) == PoolKind.UNSUPPORTED) {
             return Optional.empty();
         }
         OptionalInt most = maximumSize(dataSource);

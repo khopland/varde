@@ -518,6 +518,12 @@ final class EngineLifecycle {
         public Optional<PoolUsage> poolUsage() {
             return PoolInfo.snapshot(engine.config.dataSource(), engine.tx.waits);
         }
+
+        @Override
+        public boolean isBatchTopic(String topic) {
+            InternalTopic<?> reg = engine.topics.get(Objects.requireNonNull(topic, "topic"));
+            return reg != null && reg.batchHandler() != null;
+        }
     }
 
     private <T> TopicWorker<T> worker(InternalTopic<T> registration) {

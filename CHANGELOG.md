@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
+  the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
+  schedules.
+
 - `varde-spring-boot-starter`: `VardeCommitTransaction.bind(...)` now fails fast with an `IllegalStateException` if a
   JPA/Hibernate `EntityManagerHolder` is bound while Varde owns the completion transaction, preventing silent split-brain
   writes. Added a [Spring Data JPA and Hibernate](docs/tasks.md#spring-data-jpa-and-hibernate) guide.

@@ -16,6 +16,7 @@ import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.PoolUsage;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
@@ -30,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
@@ -510,6 +512,17 @@ final class EngineLifecycle {
         public void announceReady(String topic) {
             engine.announceReady(topic);
             wakeTopic(topic);
+        }
+
+        @Override
+        public Optional<PoolUsage> poolUsage() {
+            return PoolInfo.snapshot(engine.config.dataSource(), engine.tx.waits);
+        }
+
+        @Override
+        public boolean isBatchTopic(String topic) {
+            InternalTopic<?> reg = engine.topics.get(Objects.requireNonNull(topic, "topic"));
+            return reg != null && reg.batchHandler() != null;
         }
     }
 

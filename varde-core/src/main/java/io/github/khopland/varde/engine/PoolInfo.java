@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.extension.PoolUsage;
 import java.lang.reflect.Method;
 import java.security.Principal;
 import java.sql.Connection;
@@ -10,6 +11,7 @@ import java.util.Collection;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Properties;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
@@ -62,6 +64,82 @@ final class PoolInfo {
             return open instanceof Number all && active instanceof Number busy && waiting instanceof Number queue
                 ? Optional.of(new Use(all.longValue(), busy.longValue(), queue.longValue())) : Optional.empty();
         }
+    }
+
+    /** Window over which recent connection wait spikes are surfaced in {@link PoolUsage}. */
+    static final Duration POOL_WAIT_WINDOW = Duration.ofSeconds(5);
+
+    private enum PoolKind { HIKARI, AGROAL, UNSUPPORTED }
+
+    private enum ProbeResult { FOUND, NOT_MATCHED, FAILED }
+
+    private static final WeakHashMap<DataSource, PoolKind> KIND_CACHE = new WeakHashMap<>();
+
+    private static PoolKind detectKind(DataSource dataSource) {
+        synchronized (KIND_CACHE) {
+            PoolKind cached = KIND_CACHE.get(dataSource);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        if (unpooled(dataSource)) {
+            cacheKind(dataSource, PoolKind.UNSUPPORTED);
+            return PoolKind.UNSUPPORTED;
+        }
+        ProbeResult hikariProbe = probePool(dataSource, HIKARI);
+        if (hikariProbe == ProbeResult.FOUND) {
+            cacheKind(dataSource, PoolKind.HIKARI);
+            return PoolKind.HIKARI;
+        }
+        ProbeResult agroalProbe = probePool(dataSource, AGROAL);
+        if (agroalProbe == ProbeResult.FOUND) {
+            cacheKind(dataSource, PoolKind.AGROAL);
+            return PoolKind.AGROAL;
+        }
+        // Only cache UNSUPPORTED when both probes definitively did not match; transient unwrap failures retry next call
+        if (hikariProbe == ProbeResult.NOT_MATCHED && agroalProbe == ProbeResult.NOT_MATCHED) {
+            cacheKind(dataSource, PoolKind.UNSUPPORTED);
+        }
+        return PoolKind.UNSUPPORTED;
+    }
+
+    private static void cacheKind(DataSource dataSource, PoolKind kind) {
+        synchronized (KIND_CACHE) {
+            KIND_CACHE.put(dataSource, kind);
+        }
+    }
+
+    private static ProbeResult probePool(DataSource dataSource, String name) {
+        try {
+            ClassLoader cl = dataSource.getClass().getClassLoader();
+            Class<?> type = Class.forName(name, false, cl);
+            return dataSource.isWrapperFor(type) ? ProbeResult.FOUND : ProbeResult.NOT_MATCHED;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return ProbeResult.NOT_MATCHED;
+        } catch (SQLException | RuntimeException e) {
+            return ProbeResult.FAILED;
+        }
+    }
+
+    /**
+     * Read-only snapshot of pool utilization and recent wait pressure for extensions, or empty when
+     * the {@link DataSource} is unpooled or does not expose pool metrics.
+     */
+    static Optional<PoolUsage> snapshot(DataSource dataSource, ConnectionWaits waits) {
+        if (detectKind(dataSource) == PoolKind.UNSUPPORTED) {
+            return Optional.empty();
+        }
+        OptionalInt most = maximumSize(dataSource);
+        if (most.isEmpty()) {
+            return Optional.empty();
+        }
+        return use(dataSource).map(u -> PoolUsage.of(
+            most.getAsInt(),
+            (int) Math.clamp(u.open(), 0L, Integer.MAX_VALUE),
+            (int) Math.clamp(u.active(), 0L, Integer.MAX_VALUE),
+            (int) Math.clamp(u.waiting(), 0L, Integer.MAX_VALUE),
+            waits.longestWaitWithin(POOL_WAIT_WINDOW)
+        ));
     }
 
     static Optional<Use> use(DataSource dataSource) {

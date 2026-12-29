@@ -1,6 +1,9 @@
 package io.github.khopland.varde.spring;
 
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.concurrency.AdaptiveConcurrency;
+import io.github.khopland.varde.concurrency.PoolBackpressure;
+import io.github.khopland.varde.micrometer.VardeConcurrencyMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
 import io.github.khopland.varde.micrometer.VardeRateLimitMetrics;
 import io.github.khopland.varde.ratelimit.RateLimit;
@@ -62,6 +65,24 @@ public class VardeMetricsAutoConfiguration {
             MeterRegistry meterRegistry
         ) {
             VardeRateLimitMetrics metrics = new VardeRateLimitMetrics(rateLimits.orderedStream().toList());
+            metrics.bindTo(meterRegistry);
+            return metrics;
+        }
+    }
+
+    @ConditionalOnClass({AdaptiveConcurrency.class, PoolBackpressure.class, VardeConcurrencyMetrics.class})
+    static class Concurrency {
+        @Bean
+        @ConditionalOnMissingBean(VardeConcurrencyMetrics.class)
+        VardeConcurrencyMetrics vardeConcurrencyMetrics(
+            ObjectProvider<AdaptiveConcurrency> adaptiveLimiters,
+            ObjectProvider<PoolBackpressure> poolGuards,
+            MeterRegistry meterRegistry
+        ) {
+            VardeConcurrencyMetrics metrics = new VardeConcurrencyMetrics(
+                adaptiveLimiters.orderedStream().toList(),
+                poolGuards.orderedStream().toList()
+            );
             metrics.bindTo(meterRegistry);
             return metrics;
         }

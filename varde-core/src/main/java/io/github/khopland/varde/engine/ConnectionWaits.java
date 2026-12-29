@@ -19,8 +19,11 @@ final class ConnectionWaits {
 
     /** A wait that is worth telling about. */
     static final Duration LONG = Duration.ofSeconds(1);
+    /** Shorter wait threshold tracked for real-time backpressure signals when the pool is full. */
+    static final Duration SPIKE = Duration.ofMillis(50);
     static final Duration MEMORY = Duration.ofMinutes(5);
     private static final int MOST = 1_000;
+    private static final int MOST_SPIKES = 64;
 
     private record Wait(long endNanos, long nanos) {}
 
@@ -29,6 +32,7 @@ final class ConnectionWaits {
     /** When each call that waits now began to. */
     private final Map<Object, Long> waiting = new ConcurrentHashMap<>();
     private final Deque<Wait> ended = new ArrayDeque<>();
+    private final Deque<Wait> spikes = new ArrayDeque<>();
 
     ConnectionWaits(DataSource pool) {
         this(pool, System::nanoTime);
@@ -51,8 +55,13 @@ final class ConnectionWaits {
         } finally {
             waiting.remove(call);
             long end = nanoTime.getAsLong();
-            if (end - start >= LONG.toNanos() && !PoolInfo.hasRoom(pool)) {
-                remember(new Wait(end, end - start));
+            long elapsed = end - start;
+            if (elapsed >= SPIKE.toNanos() && !PoolInfo.hasRoom(pool)) {
+                Wait wait = new Wait(end, elapsed);
+                rememberSpike(wait);
+                if (elapsed >= LONG.toNanos()) {
+                    remember(wait);
+                }
             }
         }
     }
@@ -62,6 +71,39 @@ final class ConnectionWaits {
             ended.removeFirst();
         }
         ended.addLast(wait);
+    }
+
+    private synchronized void rememberSpike(Wait wait) {
+        if (spikes.size() == MOST_SPIKES) {
+            spikes.removeFirst();
+        }
+        spikes.addLast(wait);
+    }
+
+    /** Longest wait of at least {@link #SPIKE} observed within {@code window} while the pool had no room. */
+    synchronized Duration longestWaitWithin(Duration window) {
+        long now = nanoTime.getAsLong();
+        long cutoff = window.toNanos();
+        spikes.removeIf(wait -> now - wait.endNanos > cutoff);
+        long longest = 0L;
+        for (Wait wait : spikes) {
+            longest = Math.max(longest, wait.nanos);
+        }
+        boolean checkedRoom = false;
+        boolean full = false;
+        for (long start : waiting.values()) {
+            long elapsed = now - start;
+            if (elapsed >= SPIKE.toNanos()) {
+                if (!checkedRoom) {
+                    checkedRoom = true;
+                    full = !PoolInfo.hasRoom(pool);
+                }
+                if (full) {
+                    longest = Math.max(longest, elapsed);
+                }
+            }
+        }
+        return longest == 0L ? Duration.ZERO : Duration.ofNanos(longest);
     }
 
     synchronized Optional<Recent> recent() {

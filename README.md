@@ -121,6 +121,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
+| [Adaptive concurrency](docs/concurrency.md) | AIMD adaptive concurrency limits and DB pool headroom backpressure (`varde-concurrency`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
@@ -141,6 +142,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-ratelimit` | Rate limits that all nodes share |
+| `varde-concurrency` | Adaptive concurrency limits and DB pool headroom backpressure |
 | `varde-pipeline` | Step-by-step batch pipelines on top of `BatchHandler` |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |

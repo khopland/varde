@@ -327,6 +327,11 @@ final class NodeLease {
         }
     }
 
+    /** Clears the node id from a previous run before starting afresh. */
+    void reset() {
+        id = -1;
+    }
+
     /** Ends the lease and puts back what still runs here. */
     void stop() {
         lock.lock();

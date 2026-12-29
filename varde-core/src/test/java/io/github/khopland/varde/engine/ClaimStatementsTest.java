@@ -122,7 +122,7 @@ class ClaimStatementsTest {
     private Claimed claim(Connection conn, int topic, Ordering ordering, int limit, int visit, String cursor) throws SQLException {
         List<String> keys = new ArrayList<>();
         List<Long> tasks = new ArrayList<>();
-        return engine.db.sql(ordering == Ordering.SINGULAR ? TaskStore.CLAIM_SINGULAR : TaskStore.CLAIM_FAIR).set("topic", topic)
+        return engine.db.sql(ordering == Ordering.SINGULAR ? ClaimStore.CLAIM_SINGULAR : ClaimStore.CLAIM_FAIR).set("topic", topic)
             .set("node", node).set("limit", limit).set("visit", visit).set("cursor", cursor).list(conn, rs -> {
                 if (rs.getString("identifier") != null) {
                     keys.add(rs.getString("identifier"));
@@ -320,7 +320,7 @@ class ClaimStatementsTest {
         try (Connection admin = ds.getConnection()) {
             admin.setAutoCommit(false);
             execute(admin, "SELECT 1 FROM varde.run_queue WHERE task_id = " + tasks.getFirst() + " FOR UPDATE");
-            assertThat(engine.db.sql(TaskStore.CLAIM_FIFO).set("topic", topic).set("node", node).set("limit", 5)
+            assertThat(engine.db.sql(ClaimStore.CLAIM_FIFO).set("topic", topic).set("node", node).set("limit", 5)
                 .set("cursor", Long.toString(Long.MIN_VALUE)).list(conn, rs -> rs.getLong("task_id"))).containsExactly(tasks.getLast());
             admin.rollback();
             admin.setAutoCommit(true);
@@ -550,7 +550,7 @@ class ClaimStatementsTest {
         boolean ready = !engine.db.sql(Sql.load("claim/ready_topics")).set("topics", List.of(topic)).set("cursors", List.of(cursor))
             .list(conn, rs -> rs.getInt(1)).isEmpty();
         conn.setAutoCommit(false);
-        boolean claims = !engine.db.sql(TaskStore.CLAIM_FIFO).set("topic", topic).set("node", node).set("limit", 1)
+        boolean claims = !engine.db.sql(ClaimStore.CLAIM_FIFO).set("topic", topic).set("node", node).set("limit", 1)
             .set("cursor", Long.toString(cursor)).list(conn, rs -> rs.getLong("task_id")).isEmpty();
         conn.rollback();
         conn.setAutoCommit(true);

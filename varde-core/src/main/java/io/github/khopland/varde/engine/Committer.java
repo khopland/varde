@@ -434,7 +434,7 @@ final class Committer<T> {
     private List<PushPath.Pushed> pushStaged(Connection conn, List<ActiveTaskHandle<T>> succeeded) throws SQLException {
         Map<String, PushPath.Prepared> byTopic = new LinkedHashMap<>();
         for (ActiveTaskHandle<T> task : succeeded) {
-            for (ActiveTaskHandle.Staged staged : task.staged()) {
+            for (TaskStaging.Staged staged : task.staged()) {
                 byTopic.merge(staged.push().topic(), staged.push(), PushPath.Prepared::and);
             }
         }
@@ -465,7 +465,7 @@ final class Committer<T> {
                     afterCommit.accept(() -> pushed.forEach(engine.pushes::announce));
                     return pushed;
                 });
-                ActiveTaskHandle.Written written = task.takeWritten();
+                TaskStaging.Written written = task.takeWritten();
                 bound.get().afterCompletion(committed -> {
                     if (committed) {
                         task.close(written);

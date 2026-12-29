@@ -25,10 +25,10 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The harness can't see the database host's disk or {@code pg_test_fsync} from a client, so those come in
  * as extras: {@code --fingerprint=disk=KINGSTON SNV3S1000G} on the command line, or environment variables
- * {@code VARDE_BENCH_FP_<NAME>} (for example {@code VARDE_BENCH_FP_ENVIRONMENT=kveldstad}).
+ * {@code VARDE_BENCH_FP_<NAME>} (for example {@code VARDE_BENCH_FP_ENVIRONMENT=homelab}).
  *
  * @param environment where the run happened, from the {@code environment} extra (for example {@code github},
- *     {@code kveldstad} or {@code local})
+ *     {@code homelab} or {@code local})
  * @param cpuModel the CPU model this JVM sees, from {@code /proc/cpuinfo} or {@code sysctl}
  * @param cpus the processors available to this JVM (after container limits)
  * @param memoryBytes total physical memory this JVM sees

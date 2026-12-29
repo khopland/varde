@@ -176,8 +176,6 @@ works, such as jOOQ. Leave committing, rolling back and closing it to Varde:
 task.onCommit(conn -> DSL.using(conn, SQLDialect.POSTGRES).update(ORDERS).set(ORDERS.PAID, true).execute());
 ```
 
-Hibernate and JPA write only in a transaction that they manage themselves, so use SQL in the hook instead.
-
 For Spring JDBC, `varde-spring-boot-starter` has:
 
 - `VardeCommitHooks.jdbcClient(jdbc -> ...)` and `VardeCommitHooks.jdbcTemplate(jdbc -> ...)`, which use that connection.
@@ -185,6 +183,70 @@ For Spring JDBC, `varde-spring-boot-starter` has:
   Data JDBC beans write in Varde's transaction without a second connection from the pool. What they register with
   `TransactionSynchronization`, such as `@TransactionalEventListener` methods, runs when that transaction ends. If they mark it as
   rollback-only, the attempt fails.
+
+### Spring Data JPA and Hibernate
+
+**Pushing from a JPA `@Transactional` method works out of the box.** When JPA and Varde share the same `DataSource`,
+`SpringTransactionBinding` joins the JDBC connection that `JpaTransactionManager` has bound to the transaction, so your
+entity writes and `varde.push(...)` commit or roll back together:
+
+```java
+@Transactional
+public Order placeOrder(OrderRequest request) {
+    Order order = orderRepository.save(Order.from(request));
+    varde.push(Topics.ORDERS, order.id().toString(), new OrderPlaced(order.id()));
+    return order;
+}
+```
+
+**Do not call JPA repositories inside `task.onCommit(...)` or `VardeCommitTransaction.bind(...)`.**
+`VardeCommitTransaction.bind(...)` binds Varde's completion `Connection` into Spring's `TransactionSynchronizationManager`
+as a JDBC `ConnectionHolder`, which `JdbcClient`, `JdbcTemplate`, and Spring Data JDBC pick up directly. Hibernate and
+Spring Data JPA repositories instead operate through an `EntityManager` (`EntityManagerHolder` managed by
+`JpaTransactionManager`), which cannot join a raw JDBC `ConnectionHolder` and would open a separate connection and
+transaction outside Varde's completion transaction.
+
+To prevent silent split-brain writes, `VardeCommitTransaction.bind(...)` fails fast with an `IllegalStateException` if an
+`EntityManagerHolder` is bound while Varde owns the completion transaction, rolling back the attempt. (When a Spring
+`@Transactional` transaction is already active — for example when calling [`saveCursor`](#long-tasks) inside a
+`@Transactional` method — the active JPA transaction owns the connection and `bind(...)` passes through.)
+
+When a handler needs to update JPA-managed tables, use one of two patterns:
+
+1. **Atomic update in `onCommit` with `JdbcClient` / `JdbcTemplate`** — use plain SQL for the status transition so it
+   commits atomically with task completion and any follow-up tasks:
+
+   ```java
+   @Override
+   public Decision handle(Task<OrderPlaced> task) {
+       String chargeId = payments.charge(task.payload(), task.idempotencyKey());
+       task.onCommit(commitTx.bind(() -> jdbcClient
+           .sql("UPDATE orders SET status = 'PAID', charge_id = :chargeId WHERE id = :id")
+           .param("chargeId", chargeId)
+           .param("id", task.payload().orderId())
+           .update()));
+       varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
+       return Decision.success();
+   }
+   ```
+
+2. **Idempotent `@Transactional` JPA service call in the handler** — run your Spring Data JPA repository logic in a
+   normal `@Transactional` service method before returning `Decision.success()` (optionally wrapped in
+   [`task.once(...)`](#steps-that-run-once) when the handler has multiple steps):
+
+   ```java
+   @Override
+   public Decision handle(Task<OrderPlaced> task) {
+       String chargeId = task.once("charge", String.class,
+           () -> payments.charge(task.payload(), task.idempotencyKey() + ":charge"));
+       orderService.markPaidIdempotently(task.payload().orderId(), chargeId); // @Transactional JPA method
+       varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
+       return Decision.success();
+   }
+   ```
+
+   Because Varde delivers at least once, keep the `@Transactional` JPA method idempotent (for example, guard on the current
+   status or a unique key) in case the worker crashes between the JPA commit and task completion.
 
 ## Batches
 

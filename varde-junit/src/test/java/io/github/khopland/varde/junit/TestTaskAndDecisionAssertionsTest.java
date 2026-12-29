@@ -73,6 +73,17 @@ class TestTaskAndDecisionAssertionsTest {
     }
 
     @Test
+    void requirePayloadReturnsPayloadOrThrowsWithIdAndTopic() {
+        TestTask<String> present = TestTask.of(SOURCE_TOPIC, "id-1", "hello").withId(7L);
+        org.assertj.core.api.Assertions.assertThat(present.requirePayload()).isEqualTo("hello");
+
+        TestTask<String> missing = TestTask.of(SOURCE_TOPIC, "id-2", null).withId(99L);
+        assertThatThrownBy(missing::requirePayload)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("Task 99 on topic 'source' has no payload");
+    }
+
+    @Test
     void assertsOnAllDecisionVariants() {
         assertThat(Decision.success()).isSuccess();
         assertThat(Decision.success("ok")).isSuccess().isSuccessWithDetail("ok");

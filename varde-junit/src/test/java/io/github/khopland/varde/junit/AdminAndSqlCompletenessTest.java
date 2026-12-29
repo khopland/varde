@@ -233,7 +233,7 @@ class AdminAndSqlCompletenessTest {
         try {
             assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            List<VardeAdmin.ActiveTaskInfo> active = ext.varde().admin().topic(ACTIVE_INSPECT_TOPIC).activeTasks(10);
+            List<VardeAdmin.QueuedTask> active = ext.varde().admin().topic(ACTIVE_INSPECT_TOPIC).activeTasks(10);
             assertThat(active).hasSize(1);
             assertThat(active.getFirst().taskId()).isEqualTo(p2.taskId());
 

@@ -6,11 +6,11 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * What an operator can do to some tasks: those with given ids ({@link VardeAdmin#tasks(long...)},
- * {@link TopicAdmin#tasks(long...)}), or those that a {@link VardeAdmin.Selector} picks
- * ({@link VardeAdmin#tasks(VardeAdmin.Selector)}).
+ * {@link TopicAdmin#tasks(long...)}), or those that a {@link TaskSelector} picks
+ * ({@link VardeAdmin#tasks(TaskSelector)}).
  *
  * <p>Every method returns how many tasks it changed, and leaves out the ones that it doesn't apply to: {@link #cancel()}
- * on a dead letter does nothing, for example. With a selector, one call changes at most {@link VardeAdmin.Selector#limit()}
+ * on a dead letter does nothing, for example. With a selector, one call changes at most {@link TaskSelector#limit()}
  * tasks, the lowest ids first, in one statement. It skips tasks that something else has locked just then, and does not
  * match the ones that it has changed again. So call it until it returns 0 to change them all.
  */

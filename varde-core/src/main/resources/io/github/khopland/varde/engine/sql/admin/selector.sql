@@ -1,4 +1,4 @@
--- The tasks that an admin call means: those in ids, or those that a Selector picks. A NULL parameter picks all.
+-- The tasks that an admin call means: those in ids, or those that a TaskSelector picks. A NULL parameter picks all.
 SELECT q.task_id
 FROM varde.{{table}} q
 WHERE {{where}}

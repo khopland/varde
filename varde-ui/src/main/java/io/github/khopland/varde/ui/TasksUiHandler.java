@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -98,7 +99,7 @@ final class TasksUiHandler {
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =
                     VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
-                VardeAdmin.Selector tasks = selector(call, 20);
+                TaskSelector tasks = selector(call, 20);
                 long count = admin.count(scope, tasks);
                 yield UiAnswer.ok(UiJson.preview(count, count > 0 ? admin.preview(scope, tasks) : List.of()));
             }
@@ -284,8 +285,8 @@ final class TasksUiHandler {
             Integer.parseInt(permits), Long.parseLong(perMs), Integer.parseInt(call.param("burst", permits)), call.user().name()));
     }
 
-    private static VardeAdmin.Selector selector(UiCall call, int defaultLimit) {
-        VardeAdmin.Selector.Builder b = VardeAdmin.Selector.builder(call.name()).limit(call.limit(defaultLimit));
+    private static TaskSelector selector(UiCall call, int defaultLimit) {
+        TaskSelector.Builder b = TaskSelector.builder(call.name()).limit(call.limit(defaultLimit));
         String identifier = call.param("identifier");
         if (identifier != null) {
             b.identifier(identifier);

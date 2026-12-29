@@ -1,8 +1,13 @@
 package io.github.khopland.varde;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.ToIntFunction;
+
+import org.jspecify.annotations.Nullable;
 
 /** Checks on arguments. Each names the argument in its message. */
 final class Checks {
@@ -44,5 +49,13 @@ final class Checks {
             throw new IllegalArgumentException(name + " must be " + range + ", got " + value);
         }
         return value;
+    }
+
+    static Map<String, String> copyHeaders(@Nullable Map<String, String> headers) {
+        Map<String, String> copy = headers == null ? Map.of() : new LinkedHashMap<>(headers);
+        if (copy.entrySet().stream().anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
+            throw new IllegalArgumentException("header keys and values must not be null");
+        }
+        return Collections.unmodifiableMap(copy);
     }
 }

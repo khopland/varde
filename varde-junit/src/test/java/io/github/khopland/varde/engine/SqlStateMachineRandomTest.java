@@ -33,6 +33,7 @@ import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -47,7 +48,7 @@ import org.junit.jupiter.api.TestFactory;
  *
  * <p>Each step runs one operation (push in every insertion mode, claim, complete, fail, later, filter,
  * cancel, cancel-pending, revive, discard, run-now, reschedule, reprioritize, replay, the bulk
- * {@code VardeAdmin.Selector} variants of the admin actions, housekeeping, node loss, pause/resume, and fenced
+ * {@code TaskSelector} variants of the admin actions, housekeeping, node loss, pause/resume, and fenced
  * probes with stale claim tokens) against embedded Postgres, then compares every row of {@code run_queue},
  * {@code task_outcome}, and node liveness with the model.
  *
@@ -400,7 +401,7 @@ class SqlStateMachineRandomTest {
         }
 
         /** A selector, or null for a task id. */
-        private record QueueTarget(VardeAdmin.@Nullable Selector selector, long id, List<Row> rows, String desc) {}
+        private record QueueTarget(@Nullable TaskSelector selector, long id, List<Row> rows, String desc) {}
 
         /** Per-id or bulk target over run_queue; returns the model rows the target would select. */
 
@@ -420,7 +421,7 @@ class SqlStateMachineRandomTest {
                 default -> null;
             };
             int limit = 1 + rnd.nextInt(3);
-            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(topics.get(t).name())
+            TaskSelector sel = TaskSelector.builder(topics.get(t).name())
                 .identifier(ident).state(state).limit(limit).build();
             List<Row> rows = queue.values().stream()
                 .filter(r -> r.topic == t && (ident == null || r.ident.equals(ident))
@@ -485,7 +486,7 @@ class SqlStateMachineRandomTest {
             String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
             int limit = 1 + rnd.nextInt(3);
             boolean cancel = rnd.nextBoolean();
-            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(topics.get(t).name())
+            TaskSelector sel = TaskSelector.builder(topics.get(t).name())
                 .identifier(ident).limit(limit).build();
             note("bulk %s %s ident=%s limit=%d".formatted(cancel ? "cancel" : "runNow", topics.get(t).name(), ident, limit));
             int got = op(_ -> cancel ? admin.tasks(sel).cancel() : admin.tasks(sel).runNow());
@@ -515,7 +516,7 @@ class SqlStateMachineRandomTest {
             String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
             int limit = 1 + rnd.nextInt(3);
             boolean revive = rnd.nextInt(3) != 0;
-            VardeAdmin.Selector sel = VardeAdmin.Selector.builder(topics.get(t).name())
+            TaskSelector sel = TaskSelector.builder(topics.get(t).name())
                 .identifier(ident).limit(limit).build();
             note("bulk %s %s ident=%s limit=%d".formatted(revive ? "revive" : "discard", topics.get(t).name(), ident, limit));
             List<Long> newIds = new ArrayList<>();

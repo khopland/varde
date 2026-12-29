@@ -13,6 +13,7 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
@@ -263,7 +264,7 @@ class CrossNodeAdminWakeUpTest {
         awaitTrue(() -> !worker.admin().topic(REVIVABLE_TOPIC).deadLetters(5).isEmpty());
         sleep(300);
 
-        VardeAdmin.Selector sel = VardeAdmin.Selector.builder(REVIVABLE_TOPIC).identifier("r-bulk").limit(10).build();
+        TaskSelector sel = TaskSelector.builder(REVIVABLE_TOPIC).identifier("r-bulk").limit(10).build();
         assertThat(adminNode.admin().tasks(sel).revive()).isEqualTo(1);
         awaitTrue(() -> revivableHandled.contains("bulk"));
     }
@@ -275,7 +276,7 @@ class CrossNodeAdminWakeUpTest {
         sleep(300);
         assertThat(delayedHandled).isEmpty();
 
-        assertThat(adminNode.admin().tasks(VardeAdmin.Selector.builder(DELAYED_TOPIC).identifier("d-bulk").limit(10).build()).runNow())
+        assertThat(adminNode.admin().tasks(TaskSelector.builder(DELAYED_TOPIC).identifier("d-bulk").limit(10).build()).runNow())
             .isEqualTo(1);
         awaitTrue(() -> delayedHandled.contains("bulk-now"));
 

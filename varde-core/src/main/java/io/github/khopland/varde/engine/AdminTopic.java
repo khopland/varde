@@ -5,8 +5,8 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskProgress;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicAdmin;
-import io.github.khopland.varde.VardeAdmin.ActiveTaskInfo;
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
@@ -18,7 +18,6 @@ import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
 import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
 import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TopicInUseException;
 import io.github.khopland.varde.VardeAdmin.TopicStats;
@@ -123,7 +122,7 @@ final class AdminTopic implements TopicAdmin {
     @Override
     public List<QueuedTask> queuedTasks(@Nullable QueueState state, long afterTaskId, int limit) {
         AdminTarget all = AdminTarget.of(SelectorScope.QUEUE,
-            Selector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
+            TaskSelector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
         List<QueuedTask> tasks = admin.list(all.bind(admin.db.sql(EngineAdmin.listSql(SelectorScope.QUEUE)))
             .set("limit", EngineAdmin.checkLimit(limit)),
             rs -> new QueuedTask(rs.getLong("id"), topic, rs.getString("identifier"),
@@ -138,9 +137,8 @@ final class AdminTopic implements TopicAdmin {
     }
 
     @Override
-    public List<ActiveTaskInfo> activeTasks(int limit) {
-        return queuedTasks(QueueState.ACTIVE, 0, limit).stream().map(t -> new ActiveTaskInfo(t.taskId(), topic,
-            t.identifier(), t.claims(), t.failures(), t.nodeName(), t.createdAt(), t.cancelRequestedAt(), t.progress())).toList();
+    public List<QueuedTask> activeTasks(int limit) {
+        return queuedTasks(QueueState.ACTIVE, 0, limit);
     }
 
     @Override

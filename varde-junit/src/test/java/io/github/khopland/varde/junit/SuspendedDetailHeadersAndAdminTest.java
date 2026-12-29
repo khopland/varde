@@ -17,6 +17,7 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
@@ -24,7 +25,6 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.VardeAdmin.Outcome;
 import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.Selector;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TaskSummary;
 import io.github.khopland.varde.VardeObserver;
@@ -189,7 +189,7 @@ class SuspendedDetailHeadersAndAdminTest {
         // Query suspended tasks by errorContains (allowed when state=SUSPENDED)
         List<TaskSummary> byReason = admin().query(
             SelectorScope.QUEUE,
-            Selector.builder(WORK_TOPIC).state(QueueState.SUSPENDED).errorContains("approval").limit(10).build(),
+            TaskSelector.builder(WORK_TOPIC).state(QueueState.SUSPENDED).errorContains("approval").limit(10).build(),
             false
         );
         assertThat(byReason).extracting(TaskSummary::identifier).containsExactly("push-parked");
@@ -200,7 +200,7 @@ class SuspendedDetailHeadersAndAdminTest {
 
         // Resume by selector (header + errorContains)
         int resumedBySel = admin().tasks(
-            Selector.builder(WORK_TOPIC).header("tenant", "north").errorContains("approval").limit(10).build()).resume();
+            TaskSelector.builder(WORK_TOPIC).header("tenant", "north").errorContains("approval").limit(10).build()).resume();
         assertThat(resumedBySel).isEqualTo(1);
 
         // Resume remaining by explicit ids
@@ -256,19 +256,19 @@ class SuspendedDetailHeadersAndAdminTest {
         Instant afterPush = Instant.now().plusSeconds(1);
 
         // Header filter on QUEUE count, preview, query (asc & desc), and keyset beforeTaskId/afterTaskId
-        Selector northSel = Selector.builder(WORK_TOPIC).header("tenant", "north").limit(10).build();
+        TaskSelector northSel = TaskSelector.builder(WORK_TOPIC).header("tenant", "north").limit(10).build();
         assertThat(admin().count(SelectorScope.QUEUE, northSel)).isEqualTo(2);
         assertThat(admin().query(SelectorScope.QUEUE, northSel, false))
             .extracting(TaskSummary::identifier).containsExactly("h1", "h3");
         assertThat(admin().query(SelectorScope.QUEUE, northSel, true))
             .extracting(TaskSummary::identifier).containsExactly("h3", "h1");
 
-        Selector northEu = Selector.builder(WORK_TOPIC)
+        TaskSelector northEu = TaskSelector.builder(WORK_TOPIC)
             .headers(Map.of("tenant", "north", "region", "eu")).limit(10).build();
         assertThat(admin().query(SelectorScope.QUEUE, northEu, false))
             .extracting(TaskSummary::identifier).containsExactly("h1");
 
-        Selector beforeT3 = Selector.builder(WORK_TOPIC).beforeTaskId(t3.taskId()).limit(10).build();
+        TaskSelector beforeT3 = TaskSelector.builder(WORK_TOPIC).beforeTaskId(t3.taskId()).limit(10).build();
         assertThat(admin().query(SelectorScope.QUEUE, beforeT3, true))
             .extracting(TaskSummary::identifier).containsExactly("h2", "h1");
 
@@ -287,7 +287,7 @@ class SuspendedDetailHeadersAndAdminTest {
         assertThat(resumedInfo.pausedBy()).isNull();
 
         ext.awaitIdle(WORK_TOPIC, Duration.ofSeconds(5));
-        Selector northOutcome = Selector.builder(WORK_TOPIC)
+        TaskSelector northOutcome = TaskSelector.builder(WORK_TOPIC)
             .header("tenant", "north").outcome(Outcome.SUCCEEDED).limit(10).build();
         assertThat(admin().count(SelectorScope.OUTCOME, northOutcome)).isEqualTo(2);
         assertThat(admin().query(SelectorScope.OUTCOME, northOutcome, true))
@@ -297,7 +297,7 @@ class SuspendedDetailHeadersAndAdminTest {
         ext.varde().push(TaskDraft.builder(FAIL_HDR_TOPIC, "dl-1").payload("a").header("tenant", "north").build());
         ext.varde().push(TaskDraft.builder(FAIL_HDR_TOPIC, "dl-2").payload("b").header("tenant", "south").build());
         ext.awaitIdle(FAIL_HDR_TOPIC, Duration.ofSeconds(5));
-        Selector northDl = Selector.builder(FAIL_HDR_TOPIC).header("tenant", "north").limit(10).build();
+        TaskSelector northDl = TaskSelector.builder(FAIL_HDR_TOPIC).header("tenant", "north").limit(10).build();
         assertThat(admin().count(SelectorScope.DEAD_LETTER, northDl)).isEqualTo(1);
         assertThat(admin().tasks(northDl).discard()).isEqualTo(1);
         assertThat(admin().topic(FAIL_HDR_TOPIC).stats().deadLetter()).isEqualTo(1);

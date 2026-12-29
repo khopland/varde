@@ -170,7 +170,7 @@ class VardePackagingAndAutoConfigPolishTest {
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TaskSummary.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.DeadLetterTask.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(
-            TypeReference.of("io.github.khopland.varde.spring.VardeAdminController$DryRunResponse"))).accepts(hints);
+            TypeReference.of("io.github.khopland.varde.spring.VardeAdminRequests$DryRunResponse"))).accepts(hints);
     }
 
     @Test

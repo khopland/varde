@@ -149,6 +149,7 @@ class VardeRuntimeHintsTest {
         RuntimeHints hints = registerHints();
         List<Class<?>> owners = List.of(
             VardeAdminController.class,
+            VardeAdminRequests.class,
             Class.forName("io.github.khopland.varde.ui.UiJson"),
             Class.forName("io.github.khopland.varde.ui.UiQueries"));
 
@@ -186,7 +187,7 @@ class VardeRuntimeHintsTest {
         ).forEach(type -> records.add(type.getName()));
         assertThat(records).contains(
             BatchInfo.class.getName(),
-            VardeAdminController.DiscardDeadLettersRequest.class.getName(),
+            VardeAdminRequests.DiscardDeadLettersRequest.class.getName(),
             "io.github.khopland.varde.ui.UiJson$TopicRow",
             "io.github.khopland.varde.ui.UiQueries$Capabilities");
         Set<String> all = new TreeSet<>();

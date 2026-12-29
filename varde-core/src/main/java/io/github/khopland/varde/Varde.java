@@ -163,9 +163,7 @@ public interface Varde extends AutoCloseable {
      * Fan-in batches: groups of tasks that push one {@code onComplete} task once all of them have finished. Joins the
      * active {@link TransactionBinding} transaction when there is one.
      */
-    default Batches batches() {
-        throw new UnsupportedOperationException("batches() is not supported by " + getClass().getName());
-    }
+    Batches batches();
 
     /** The Postgres schema Varde's tables live in ({@code varde} unless {@link Builder#schema} set another). */
     String schema();
@@ -265,9 +263,7 @@ public interface Varde extends AutoCloseable {
          * {@link Varde#batches()} on this pusher's connection: opening, sealing and cancelling batches commit with the
          * caller's transaction, and {@link #afterCommit()} wakes the workers for any {@code onComplete} task pushed.
          */
-        default Batches batches() {
-            throw new UnsupportedOperationException("batches() is not supported by " + getClass().getName());
-        }
+        Batches batches();
 
         /**
          * Wakes workers (on this node and, via {@code NOTIFY}, on other nodes) for everything pushed

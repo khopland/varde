@@ -81,8 +81,18 @@ final class EngineHealth {
 
     private VardeHealth result(Status status, List<String> drifts, List<TopicIssue> issues, List<Diagnostic> diagnostics) {
         boolean producerOnly = !engine.config.processingEnabled();
-        return new VardeHealth(status, engine.lease.id, producerOnly, engine.isRunning(), engine.lease.isFenced(), engine.lease.healthy,
-            producerOnly ? null : engine.lease.lastHeartbeatAt, drifts, engine.lifecycle.diagnostics(), issues, diagnostics);
+        return VardeHealth.builder(status)
+            .nodeId(engine.lease.id)
+            .producerOnly(producerOnly)
+            .running(engine.isRunning())
+            .fenced(engine.lease.isFenced())
+            .lastHeartbeatOk(engine.lease.healthy)
+            .lastHeartbeatAt(producerOnly ? null : engine.lease.lastHeartbeatAt)
+            .topicConfigDrifts(drifts)
+            .extensionDiagnostics(engine.lifecycle.diagnostics())
+            .topicIssues(issues)
+            .diagnostics(diagnostics)
+            .build();
     }
 
     /** The topics whose options this node declares. */

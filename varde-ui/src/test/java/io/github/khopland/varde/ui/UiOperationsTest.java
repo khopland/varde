@@ -197,7 +197,7 @@ final class UiOperationsTest {
 
     private long raw(String contentType, byte[] payload) {
         return ext.varde().admin().topic(DONE).pushRaw(
-            new ManualTask("raw", contentType, payload, Map.of(), Insertion.APPEND, null, false, null));
+            ManualTask.builder("raw").contentType(contentType).payload(payload).build());
     }
 
     @Test

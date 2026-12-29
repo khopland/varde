@@ -52,8 +52,12 @@ class MicrometerPolishRegressionTest {
                     if (err != null) {
                         throw err;
                     }
-                    yield List.of(new VardeAdmin.TopicQueueSnapshot(
-                        "orders", 3, 1, 2, 0, 0, Instant.now(), null, Instant.now(), 0));
+                    yield List.of(VardeAdmin.TopicQueueSnapshot.builder("orders", Instant.now())
+                        .ready(3)
+                        .active(1)
+                        .scheduled(2)
+                        .oldestReadyAt(Instant.now())
+                        .build());
                 }
                 case "indexStats" -> List.of(
                     new VardeAdmin.IndexStats("run_queue_pkey", 1024L, 0.05, true),

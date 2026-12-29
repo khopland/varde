@@ -304,16 +304,13 @@ class SuspendedDetailHeadersAndAdminTest {
 
         // Manual raw push (text codec stores UTF-8 string bytes directly)
         List<Long> rawIds = admin().topic(workName).pushRaw(List.of(
-            new ManualTask(
-                "raw-1",
-                "text",
-                "from-console".getBytes(StandardCharsets.UTF_8),
-                Map.of("origin", "manual"),
-                Insertion.APPEND,
-                null,
-                true,
-                "review before run"
-            )
+            ManualTask.builder("raw-1")
+                .contentType("text")
+                .payload("from-console".getBytes(StandardCharsets.UTF_8))
+                .headers(Map.of("origin", "manual"))
+                .insertion(Insertion.APPEND)
+                .suspended("review before run")
+                .build()
         ));
         assertThat(rawIds).hasSize(1);
         TaskSummary rawSummary = admin().find(rawIds.getFirst()).orElseThrow();

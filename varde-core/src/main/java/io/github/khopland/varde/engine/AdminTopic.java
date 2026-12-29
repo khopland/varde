@@ -125,15 +125,22 @@ final class AdminTopic implements TopicAdmin {
             TaskSelector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
         List<QueuedTask> tasks = admin.list(all.bind(admin.db.sql(EngineAdmin.listSql(SelectorScope.QUEUE)))
             .set("limit", EngineAdmin.checkLimit(limit)),
-            rs -> new QueuedTask(rs.getLong("id"), topic, rs.getString("identifier"),
-                QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)), rs.getInt("priority"), rs.getInt("claims"),
-                rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "run_at"), Db.instant(rs, "expires_at"),
-                rs.getString("node"), Db.instant(rs, "cancel_requested_at"), rs.getString("last_error"), null));
+            rs -> QueuedTask.builder(rs.getLong("id"), topic, rs.getString("identifier"),
+                    QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)),
+                    Db.time(rs, "created_at"), Db.time(rs, "run_at"))
+                .priority(rs.getInt("priority"))
+                .claims(rs.getInt("claims"))
+                .failures(rs.getInt("failures"))
+                .expiresAt(Db.instant(rs, "expires_at"))
+                .nodeName(rs.getString("node"))
+                .cancelRequestedAt(Db.instant(rs, "cancel_requested_at"))
+                .suspendReason(rs.getString("last_error"))
+                .build());
         Map<Long, TaskProgress> progress = progress(tasks.stream()
             .filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());
-        return progress.isEmpty() ? tasks : tasks.stream().map(t -> new QueuedTask(t.taskId(), t.topic(), t.identifier(),
-            t.state(), t.priority(), t.claims(), t.failures(), t.createdAt(), t.runAt(), t.expiresAt(), t.nodeName(),
-            t.cancelRequestedAt(), t.suspendReason(), progress.get(t.taskId()))).toList();
+        return progress.isEmpty() ? tasks : tasks.stream()
+            .map(t -> t.toBuilder().progress(progress.get(t.taskId())).build())
+            .toList();
     }
 
     @Override

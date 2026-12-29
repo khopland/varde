@@ -168,7 +168,7 @@ class WakeUpTest {
     void anAdmin() throws Exception {
         try (VardeEngine varde = start(node("n").internalTopic(topic("mail", o -> o)))) {
             runs(varde, "raw", () -> varde.admin().topic("mail")
-                .pushRaw(new ManualTask("raw", "json", "\"v\"".getBytes(), Map.of(), Insertion.APPEND, null, false, null)));
+                .pushRaw(ManualTask.builder("raw").contentType("json").payload("\"v\"".getBytes()).build()));
             for (int round = 0; round < 2; round++) {
                 long later = varde.push(draft("mail", "k").delay(HOUR).build()).taskId();
                 runs(varde, "k", () -> assertThat(varde.admin().tasks(later).reschedule(Instant.now().plus(SOON))).isEqualTo(1));

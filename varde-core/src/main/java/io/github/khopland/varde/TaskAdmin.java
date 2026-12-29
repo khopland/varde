@@ -26,9 +26,7 @@ public interface TaskAdmin {
      * Pushes dead letters again with optional rate-limiting / pacing. When {@link VardeAdmin.ReviveOptions#ratePerSecond()}
      * is set, revived copies are staggered into the future so downstream services are not flooded.
      */
-    default VardeAdmin.ReviveResult revive(VardeAdmin.ReviveOptions options) {
-        throw new UnsupportedOperationException("revive(ReviveOptions) is not supported by this TaskAdmin implementation");
-    }
+    VardeAdmin.ReviveResult revive(VardeAdmin.ReviveOptions options);
 
     /** {@link #discard(String, String)} without saying why. */
     default int discard() {

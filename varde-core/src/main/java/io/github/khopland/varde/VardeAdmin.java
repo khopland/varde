@@ -2,13 +2,16 @@ package io.github.khopland.varde;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -161,21 +164,44 @@ public interface VardeAdmin {
 
     /**
      * Pacing options for {@link TaskAdmin#revive(ReviveOptions)}.
-     *
-     * @param ratePerSecond tasks revived per second, or {@code null} to revive immediately
-     * @param burst         tasks released per tick when {@code ratePerSecond} is set ({@code >= 1})
-     * @param startAt       earliest {@code run_at} for the first revived task, or {@code null} for now; pass
-     *                      {@link ReviveResult#nextRunAt()} from the previous page to chain multi-page revives
      */
-    record ReviveOptions(@Nullable Double ratePerSecond, int burst, @Nullable Instant startAt) {
+    final class ReviveOptions {
 
-        public ReviveOptions {
+        private final @Nullable Double ratePerSecond;
+        private final int burst;
+        private final @Nullable Instant startAt;
+
+        ReviveOptions(@Nullable Double ratePerSecond, int burst, @Nullable Instant startAt) {
             if (ratePerSecond != null && (!Double.isFinite(ratePerSecond) || ratePerSecond <= 0.0)) {
                 throw new IllegalArgumentException("ratePerSecond must be finite and > 0: " + ratePerSecond);
             }
             if (burst < 1) {
                 throw new IllegalArgumentException("burst must be >= 1: " + burst);
             }
+            this.ratePerSecond = ratePerSecond;
+            this.burst = burst;
+            this.startAt = startAt;
+        }
+
+        /** Tasks revived per second, or {@code null} to revive immediately. */
+        @JsonProperty("ratePerSecond")
+        public @Nullable Double ratePerSecond() {
+            return ratePerSecond;
+        }
+
+        /** Tasks released per tick when {@code ratePerSecond} is set ({@code >= 1}). */
+        @JsonProperty("burst")
+        public int burst() {
+            return burst;
+        }
+
+        /**
+         * Earliest {@code run_at} for the first revived task, or {@code null} for now; pass
+         * {@link ReviveResult#nextRunAt()} from the previous page to chain multi-page revives.
+         */
+        @JsonProperty("startAt")
+        public @Nullable Instant startAt() {
+            return startAt;
         }
 
         /** Revives all matching dead letters immediately. */
@@ -196,6 +222,31 @@ public interface VardeAdmin {
         /** Returns a copy starting at {@code startAt} (typically {@link ReviveResult#nextRunAt()} of the previous page). */
         public ReviveOptions withStartAt(@Nullable Instant startAt) {
             return new ReviveOptions(ratePerSecond, burst, startAt);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof ReviveOptions other
+                && Objects.equals(ratePerSecond, other.ratePerSecond)
+                && burst == other.burst
+                && Objects.equals(startAt, other.startAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(ratePerSecond, burst, startAt);
+        }
+
+        @Override
+        public String toString() {
+            return "ReviveOptions["
+                + "ratePerSecond=" + ratePerSecond
+                + ", burst=" + burst
+                + ", startAt=" + startAt
+                + ']';
         }
     }
 
@@ -294,9 +345,133 @@ public interface VardeAdmin {
      * task became a dead letter: the stack trace of the exception and its causes, shortened to where each was thrown and the
      * application's own lines.
      */
-    record AttemptError(
-        int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
-    ) {}
+    final class AttemptError {
+
+        private final int attempt;
+        private final Instant failedAt;
+        private final @Nullable String node;
+        private final AttemptKind kind;
+        private final @Nullable String error;
+        private final @Nullable String trace;
+
+        AttemptError(
+            int attempt, Instant failedAt, @Nullable String node, AttemptKind kind, @Nullable String error, @Nullable String trace
+        ) {
+            this.attempt = attempt;
+            this.failedAt = Objects.requireNonNull(failedAt, "failedAt");
+            this.node = node;
+            this.kind = Objects.requireNonNull(kind, "kind");
+            this.error = error;
+            this.trace = trace;
+        }
+
+        @JsonProperty("attempt")
+        public int attempt() {
+            return attempt;
+        }
+
+        @JsonProperty("failedAt")
+        public Instant failedAt() {
+            return failedAt;
+        }
+
+        @JsonProperty("node")
+        public @Nullable String node() {
+            return node;
+        }
+
+        @JsonProperty("kind")
+        public AttemptKind kind() {
+            return kind;
+        }
+
+        @JsonProperty("error")
+        public @Nullable String error() {
+            return error;
+        }
+
+        @JsonProperty("trace")
+        public @Nullable String trace() {
+            return trace;
+        }
+
+        public static Builder builder(int attempt, Instant failedAt, AttemptKind kind) {
+            return new Builder(attempt, failedAt, kind);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(attempt, failedAt, kind)
+                .node(node)
+                .error(error)
+                .trace(trace);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof AttemptError other
+                && attempt == other.attempt
+                && failedAt.equals(other.failedAt)
+                && Objects.equals(node, other.node)
+                && kind == other.kind
+                && Objects.equals(error, other.error)
+                && Objects.equals(trace, other.trace);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(attempt, failedAt, node, kind, error, trace);
+        }
+
+        @Override
+        public String toString() {
+            return "AttemptError["
+                + "attempt=" + attempt
+                + ", failedAt=" + failedAt
+                + ", node=" + node
+                + ", kind=" + kind
+                + ", error=" + error
+                + ", trace=" + trace
+                + ']';
+        }
+
+        /** Builder for {@link AttemptError}. */
+        public static final class Builder {
+            private final int attempt;
+            private final Instant failedAt;
+            private final AttemptKind kind;
+            private @Nullable String node;
+            private @Nullable String error;
+            private @Nullable String trace;
+
+            private Builder(int attempt, Instant failedAt, AttemptKind kind) {
+                this.attempt = attempt;
+                this.failedAt = Objects.requireNonNull(failedAt, "failedAt");
+                this.kind = Objects.requireNonNull(kind, "kind");
+            }
+
+            public Builder node(@Nullable String node) {
+                this.node = node;
+                return this;
+            }
+
+            public Builder error(@Nullable String error) {
+                this.error = error;
+                return this;
+            }
+
+            public Builder trace(@Nullable String trace) {
+                this.trace = trace;
+                return this;
+            }
+
+            public AttemptError build() {
+                return new AttemptError(attempt, failedAt, node, kind, error, trace);
+            }
+        }
+    }
 
     /**
      * One {@code run_queue} index. {@code estimatedBloat} is the estimated dead-space fraction (0..1);
@@ -330,21 +505,20 @@ public interface VardeAdmin {
     }
 
     /** A task for {@link TopicAdmin#pushRaw}: what it carries is up to the caller. */
-    @SuppressWarnings("ArrayRecordComponent")
-    record ManualTask(
-        String identifier,
-        String contentType,
-        byte @Nullable [] payload,
-        Map<String, String> headers,
-        Insertion insertion,
-        @Nullable Instant runAt,
-        boolean suspended,
-        @Nullable String suspendReason
-    ) {
-        /** Written out because a compact constructor loses that the payload may be null. */
-        public ManualTask(
-            String identifier, String contentType, byte @Nullable [] payload, Map<String, String> headers, Insertion insertion,
-            @Nullable Instant runAt, boolean suspended, @Nullable String suspendReason
+    final class ManualTask {
+
+        private final String identifier;
+        private final String contentType;
+        private final byte @Nullable [] payload;
+        private final Map<String, String> headers;
+        private final Insertion insertion;
+        private final @Nullable Instant runAt;
+        private final boolean suspended;
+        private final @Nullable String suspendReason;
+
+        ManualTask(
+            String identifier, @Nullable String contentType, byte @Nullable [] payload, Map<String, String> headers,
+            @Nullable Insertion insertion, @Nullable Instant runAt, boolean suspended, @Nullable String suspendReason
         ) {
             this.identifier = Checks.notBlank(identifier, "identifier");
             this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
@@ -354,6 +528,169 @@ public interface VardeAdmin {
             this.runAt = runAt;
             this.suspended = suspended;
             this.suspendReason = suspendReason;
+        }
+
+        @JsonProperty("identifier")
+        public String identifier() {
+            return identifier;
+        }
+
+        @JsonProperty("contentType")
+        public String contentType() {
+            return contentType;
+        }
+
+        @JsonProperty("payload")
+        public byte @Nullable [] payload() {
+            return payload;
+        }
+
+        @JsonProperty("headers")
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        @JsonProperty("insertion")
+        public Insertion insertion() {
+            return insertion;
+        }
+
+        @JsonProperty("runAt")
+        public @Nullable Instant runAt() {
+            return runAt;
+        }
+
+        @JsonProperty("suspended")
+        public boolean suspended() {
+            return suspended;
+        }
+
+        @JsonProperty("suspendReason")
+        public @Nullable String suspendReason() {
+            return suspendReason;
+        }
+
+        public static Builder builder(String identifier) {
+            return new Builder(identifier);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(identifier)
+                .contentType(contentType)
+                .payload(payload)
+                .headers(headers)
+                .insertion(insertion)
+                .runAt(runAt)
+                .suspended(suspended)
+                .suspendReason(suspendReason);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof ManualTask other
+                && identifier.equals(other.identifier)
+                && contentType.equals(other.contentType)
+                && Arrays.equals(payload, other.payload)
+                && headers.equals(other.headers)
+                && insertion == other.insertion
+                && Objects.equals(runAt, other.runAt)
+                && suspended == other.suspended
+                && Objects.equals(suspendReason, other.suspendReason);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Objects.hash(identifier, contentType, headers, insertion, runAt, suspended, suspendReason);
+            return 31 * result + Arrays.hashCode(payload);
+        }
+
+        @Override
+        public String toString() {
+            return "ManualTask["
+                + "identifier=" + identifier
+                + ", contentType=" + contentType
+                + ", payload=" + Arrays.toString(payload)
+                + ", headers=" + headers
+                + ", insertion=" + insertion
+                + ", runAt=" + runAt
+                + ", suspended=" + suspended
+                + ", suspendReason=" + suspendReason
+                + ']';
+        }
+
+        /** Builder for {@link ManualTask}. */
+        public static final class Builder {
+            private final String identifier;
+            private @Nullable String contentType = "bin";
+            private byte @Nullable [] payload;
+            private final Map<String, String> headers = new LinkedHashMap<>();
+            private Insertion insertion = Insertion.APPEND;
+            private @Nullable Instant runAt;
+            private boolean suspended;
+            private @Nullable String suspendReason;
+
+            private Builder(String identifier) {
+                this.identifier = Checks.notBlank(identifier, "identifier");
+            }
+
+            public Builder contentType(@Nullable String contentType) {
+                this.contentType = contentType;
+                return this;
+            }
+
+            public Builder payload(byte @Nullable [] payload) {
+                this.payload = payload;
+                return this;
+            }
+
+            public Builder header(String key, String value) {
+                this.headers.put(key, value);
+                return this;
+            }
+
+            public Builder headers(Map<String, String> headers) {
+                this.headers.clear();
+                this.headers.putAll(Objects.requireNonNull(headers, "headers"));
+                return this;
+            }
+
+            public Builder insertion(Insertion insertion) {
+                this.insertion = Objects.requireNonNull(insertion, "insertion");
+                return this;
+            }
+
+            public Builder runAt(@Nullable Instant runAt) {
+                this.runAt = runAt;
+                return this;
+            }
+
+            public Builder suspended(boolean suspended) {
+                this.suspended = suspended;
+                return this;
+            }
+
+            public Builder suspended() {
+                this.suspended = true;
+                return this;
+            }
+
+            public Builder suspended(@Nullable String reason) {
+                this.suspended = true;
+                this.suspendReason = reason;
+                return this;
+            }
+
+            public Builder suspendReason(@Nullable String suspendReason) {
+                this.suspendReason = suspendReason;
+                return this;
+            }
+
+            public ManualTask build() {
+                return new ManualTask(identifier, contentType, payload, headers, insertion, runAt, suspended, suspendReason);
+            }
         }
     }
 
@@ -380,86 +717,819 @@ public interface VardeAdmin {
 
     /**
      * What one topic's queue looked like at one moment.
-     *
-     * @param failing         tasks in the queue that have failed at least once. Dead letters only count in {@code deadLetter}
-     * @param oldestReadyAt   when the ready task that has waited the longest became due, or null if none is ready
-     * @param oldestFailingAt when the {@code failing} task that has failed the longest did so for the first time, or null
      */
-    record TopicQueueSnapshot(
-        String topic,
-        long ready,
-        long active,
-        long scheduled,
-        long deadLetter,
-        long failing,
-        @Nullable Instant oldestReadyAt,
-        @Nullable Instant oldestFailingAt,
-        Instant takenAt,
-        long suspended
-    ) {}
+    final class TopicQueueSnapshot {
+
+        private final String topic;
+        private final long ready;
+        private final long active;
+        private final long scheduled;
+        private final long deadLetter;
+        private final long failing;
+        private final @Nullable Instant oldestReadyAt;
+        private final @Nullable Instant oldestFailingAt;
+        private final Instant takenAt;
+        private final long suspended;
+
+        TopicQueueSnapshot(
+            String topic,
+            long ready,
+            long active,
+            long scheduled,
+            long deadLetter,
+            long failing,
+            @Nullable Instant oldestReadyAt,
+            @Nullable Instant oldestFailingAt,
+            Instant takenAt,
+            long suspended
+        ) {
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.ready = ready;
+            this.active = active;
+            this.scheduled = scheduled;
+            this.deadLetter = deadLetter;
+            this.failing = failing;
+            this.oldestReadyAt = oldestReadyAt;
+            this.oldestFailingAt = oldestFailingAt;
+            this.takenAt = Objects.requireNonNull(takenAt, "takenAt");
+            this.suspended = suspended;
+        }
+
+        @JsonProperty("topic")
+        public String topic() {
+            return topic;
+        }
+
+        @JsonProperty("ready")
+        public long ready() {
+            return ready;
+        }
+
+        @JsonProperty("active")
+        public long active() {
+            return active;
+        }
+
+        @JsonProperty("scheduled")
+        public long scheduled() {
+            return scheduled;
+        }
+
+        @JsonProperty("deadLetter")
+        public long deadLetter() {
+            return deadLetter;
+        }
+
+        /** Tasks in the queue that have failed at least once. Dead letters only count in {@code deadLetter}. */
+        @JsonProperty("failing")
+        public long failing() {
+            return failing;
+        }
+
+        /** When the ready task that has waited the longest became due, or null if none is ready. */
+        @JsonProperty("oldestReadyAt")
+        public @Nullable Instant oldestReadyAt() {
+            return oldestReadyAt;
+        }
+
+        /** When the {@code failing} task that has failed the longest did so for the first time, or null. */
+        @JsonProperty("oldestFailingAt")
+        public @Nullable Instant oldestFailingAt() {
+            return oldestFailingAt;
+        }
+
+        @JsonProperty("takenAt")
+        public Instant takenAt() {
+            return takenAt;
+        }
+
+        @JsonProperty("suspended")
+        public long suspended() {
+            return suspended;
+        }
+
+        public static Builder builder(String topic, Instant takenAt) {
+            return new Builder(topic, takenAt);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(topic, takenAt)
+                .ready(ready)
+                .active(active)
+                .scheduled(scheduled)
+                .deadLetter(deadLetter)
+                .failing(failing)
+                .oldestReadyAt(oldestReadyAt)
+                .oldestFailingAt(oldestFailingAt)
+                .suspended(suspended);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof TopicQueueSnapshot other
+                && topic.equals(other.topic)
+                && ready == other.ready
+                && active == other.active
+                && scheduled == other.scheduled
+                && deadLetter == other.deadLetter
+                && failing == other.failing
+                && Objects.equals(oldestReadyAt, other.oldestReadyAt)
+                && Objects.equals(oldestFailingAt, other.oldestFailingAt)
+                && takenAt.equals(other.takenAt)
+                && suspended == other.suspended;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, ready, active, scheduled, deadLetter, failing,
+                oldestReadyAt, oldestFailingAt, takenAt, suspended);
+        }
+
+        @Override
+        public String toString() {
+            return "TopicQueueSnapshot["
+                + "topic=" + topic
+                + ", ready=" + ready
+                + ", active=" + active
+                + ", scheduled=" + scheduled
+                + ", deadLetter=" + deadLetter
+                + ", failing=" + failing
+                + ", oldestReadyAt=" + oldestReadyAt
+                + ", oldestFailingAt=" + oldestFailingAt
+                + ", takenAt=" + takenAt
+                + ", suspended=" + suspended
+                + ']';
+        }
+
+        /** Builder for {@link TopicQueueSnapshot}. */
+        public static final class Builder {
+            private final String topic;
+            private final Instant takenAt;
+            private long ready;
+            private long active;
+            private long scheduled;
+            private long deadLetter;
+            private long failing;
+            private @Nullable Instant oldestReadyAt;
+            private @Nullable Instant oldestFailingAt;
+            private long suspended;
+
+            private Builder(String topic, Instant takenAt) {
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.takenAt = Objects.requireNonNull(takenAt, "takenAt");
+            }
+
+            public Builder ready(long ready) {
+                this.ready = ready;
+                return this;
+            }
+
+            public Builder active(long active) {
+                this.active = active;
+                return this;
+            }
+
+            public Builder scheduled(long scheduled) {
+                this.scheduled = scheduled;
+                return this;
+            }
+
+            public Builder deadLetter(long deadLetter) {
+                this.deadLetter = deadLetter;
+                return this;
+            }
+
+            public Builder failing(long failing) {
+                this.failing = failing;
+                return this;
+            }
+
+            public Builder oldestReadyAt(@Nullable Instant oldestReadyAt) {
+                this.oldestReadyAt = oldestReadyAt;
+                return this;
+            }
+
+            public Builder oldestFailingAt(@Nullable Instant oldestFailingAt) {
+                this.oldestFailingAt = oldestFailingAt;
+                return this;
+            }
+
+            public Builder suspended(long suspended) {
+                this.suspended = suspended;
+                return this;
+            }
+
+            public TopicQueueSnapshot build() {
+                return new TopicQueueSnapshot(topic, ready, active, scheduled, deadLetter, failing,
+                    oldestReadyAt, oldestFailingAt, takenAt, suspended);
+            }
+        }
+    }
 
     /** Unified task inspection view across queue, dead letters, and completed outcomes. */
-    record TaskSummary(
-        long taskId,
-        String topic,
-        String identifier,
-        String state,
-        int claims,
-        int failures,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Instant createdAt,
-        @Nullable Instant completedAt,
-        @Nullable String lastError,
-        Map<String, String> headers,
-        @Nullable String discardReason,
-        @Nullable String discardedBy
-    ) {
-        public TaskSummary {
-            headers = Checks.copyHeaders(headers);
+    final class TaskSummary {
+
+        private final long taskId;
+        private final String topic;
+        private final String identifier;
+        private final String state;
+        private final int claims;
+        private final int failures;
+        private final @Nullable Long parentId;
+        private final @Nullable Long rootId;
+        private final Instant createdAt;
+        private final @Nullable Instant completedAt;
+        private final @Nullable String lastError;
+        private final Map<String, String> headers;
+        private final @Nullable String discardReason;
+        private final @Nullable String discardedBy;
+
+        TaskSummary(
+            long taskId,
+            String topic,
+            String identifier,
+            String state,
+            int claims,
+            int failures,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            Instant createdAt,
+            @Nullable Instant completedAt,
+            @Nullable String lastError,
+            Map<String, String> headers,
+            @Nullable String discardReason,
+            @Nullable String discardedBy
+        ) {
+            this.taskId = taskId;
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.identifier = Objects.requireNonNull(identifier, "identifier");
+            this.state = Objects.requireNonNull(state, "state");
+            this.claims = claims;
+            this.failures = failures;
+            this.parentId = parentId;
+            this.rootId = rootId;
+            this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+            this.completedAt = completedAt;
+            this.lastError = lastError;
+            this.headers = Checks.copyHeaders(headers);
+            this.discardReason = discardReason;
+            this.discardedBy = discardedBy;
+        }
+
+        @JsonProperty("taskId")
+        public long taskId() {
+            return taskId;
+        }
+
+        @JsonProperty("topic")
+        public String topic() {
+            return topic;
+        }
+
+        @JsonProperty("identifier")
+        public String identifier() {
+            return identifier;
+        }
+
+        @JsonProperty("state")
+        public String state() {
+            return state;
+        }
+
+        @JsonProperty("claims")
+        public int claims() {
+            return claims;
+        }
+
+        @JsonProperty("failures")
+        public int failures() {
+            return failures;
+        }
+
+        @JsonProperty("parentId")
+        public @Nullable Long parentId() {
+            return parentId;
+        }
+
+        @JsonProperty("rootId")
+        public @Nullable Long rootId() {
+            return rootId;
+        }
+
+        @JsonProperty("createdAt")
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        @JsonProperty("completedAt")
+        public @Nullable Instant completedAt() {
+            return completedAt;
+        }
+
+        @JsonProperty("lastError")
+        public @Nullable String lastError() {
+            return lastError;
+        }
+
+        @JsonProperty("headers")
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        @JsonProperty("discardReason")
+        public @Nullable String discardReason() {
+            return discardReason;
+        }
+
+        @JsonProperty("discardedBy")
+        public @Nullable String discardedBy() {
+            return discardedBy;
         }
 
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter/suspend reason. */
         public @Nullable String detail() {
             return lastError;
         }
+
+        public static Builder builder(long taskId, String topic, String identifier, String state, Instant createdAt) {
+            return new Builder(taskId, topic, identifier, state, createdAt);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(taskId, topic, identifier, state, createdAt)
+                .claims(claims)
+                .failures(failures)
+                .parentId(parentId)
+                .rootId(rootId)
+                .completedAt(completedAt)
+                .lastError(lastError)
+                .headers(headers)
+                .discardReason(discardReason)
+                .discardedBy(discardedBy);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof TaskSummary other
+                && taskId == other.taskId
+                && topic.equals(other.topic)
+                && identifier.equals(other.identifier)
+                && state.equals(other.state)
+                && claims == other.claims
+                && failures == other.failures
+                && Objects.equals(parentId, other.parentId)
+                && Objects.equals(rootId, other.rootId)
+                && createdAt.equals(other.createdAt)
+                && Objects.equals(completedAt, other.completedAt)
+                && Objects.equals(lastError, other.lastError)
+                && headers.equals(other.headers)
+                && Objects.equals(discardReason, other.discardReason)
+                && Objects.equals(discardedBy, other.discardedBy);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(taskId, topic, identifier, state, claims, failures, parentId, rootId,
+                createdAt, completedAt, lastError, headers, discardReason, discardedBy);
+        }
+
+        @Override
+        public String toString() {
+            return "TaskSummary["
+                + "taskId=" + taskId
+                + ", topic=" + topic
+                + ", identifier=" + identifier
+                + ", state=" + state
+                + ", claims=" + claims
+                + ", failures=" + failures
+                + ", parentId=" + parentId
+                + ", rootId=" + rootId
+                + ", createdAt=" + createdAt
+                + ", completedAt=" + completedAt
+                + ", lastError=" + lastError
+                + ", headers=" + headers
+                + ", discardReason=" + discardReason
+                + ", discardedBy=" + discardedBy
+                + ']';
+        }
+
+        /** Builder for {@link TaskSummary}. */
+        public static final class Builder {
+            private final long taskId;
+            private final String topic;
+            private final String identifier;
+            private final String state;
+            private final Instant createdAt;
+            private int claims;
+            private int failures;
+            private @Nullable Long parentId;
+            private @Nullable Long rootId;
+            private @Nullable Instant completedAt;
+            private @Nullable String lastError;
+            private Map<String, String> headers = Map.of();
+            private @Nullable String discardReason;
+            private @Nullable String discardedBy;
+
+            private Builder(long taskId, String topic, String identifier, String state, Instant createdAt) {
+                this.taskId = taskId;
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.state = Objects.requireNonNull(state, "state");
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+            }
+
+            public Builder claims(int claims) {
+                this.claims = claims;
+                return this;
+            }
+
+            public Builder failures(int failures) {
+                this.failures = failures;
+                return this;
+            }
+
+            public Builder parentId(@Nullable Long parentId) {
+                this.parentId = parentId;
+                return this;
+            }
+
+            public Builder rootId(@Nullable Long rootId) {
+                this.rootId = rootId;
+                return this;
+            }
+
+            public Builder completedAt(@Nullable Instant completedAt) {
+                this.completedAt = completedAt;
+                return this;
+            }
+
+            public Builder lastError(@Nullable String lastError) {
+                this.lastError = lastError;
+                return this;
+            }
+
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            public Builder discardReason(@Nullable String discardReason) {
+                this.discardReason = discardReason;
+                return this;
+            }
+
+            public Builder discardedBy(@Nullable String discardedBy) {
+                this.discardedBy = discardedBy;
+                return this;
+            }
+
+            public TaskSummary build() {
+                return new TaskSummary(taskId, topic, identifier, state, claims, failures, parentId, rootId,
+                    createdAt, completedAt, lastError, headers, discardReason, discardedBy);
+            }
+        }
     }
 
     /** Topic metadata and cluster-wide pause status. */
-    record TopicInfo(
-        String name,
-        Ordering ordering,
-        Retention retention,
-        @Nullable Instant pausedAt,
-        boolean processingLocally,
-        @Nullable String pausedReason,
-        @Nullable String pausedBy,
-        LaneBlocking laneBlocking
-    ) {
+    final class TopicInfo {
+
+        private final String name;
+        private final Ordering ordering;
+        private final Retention retention;
+        private final @Nullable Instant pausedAt;
+        private final boolean processingLocally;
+        private final @Nullable String pausedReason;
+        private final @Nullable String pausedBy;
+        private final LaneBlocking laneBlocking;
+
+        TopicInfo(
+            String name,
+            Ordering ordering,
+            Retention retention,
+            @Nullable Instant pausedAt,
+            boolean processingLocally,
+            @Nullable String pausedReason,
+            @Nullable String pausedBy,
+            LaneBlocking laneBlocking
+        ) {
+            this.name = Objects.requireNonNull(name, "name");
+            this.ordering = Objects.requireNonNull(ordering, "ordering");
+            this.retention = Objects.requireNonNull(retention, "retention");
+            this.pausedAt = pausedAt;
+            this.processingLocally = processingLocally;
+            this.pausedReason = pausedReason;
+            this.pausedBy = pausedBy;
+            this.laneBlocking = Objects.requireNonNull(laneBlocking, "laneBlocking");
+        }
+
+        @JsonProperty("name")
+        public String name() {
+            return name;
+        }
+
+        @JsonProperty("ordering")
+        public Ordering ordering() {
+            return ordering;
+        }
+
+        @JsonProperty("retention")
+        public Retention retention() {
+            return retention;
+        }
+
+        @JsonProperty("pausedAt")
+        public @Nullable Instant pausedAt() {
+            return pausedAt;
+        }
+
+        @JsonProperty("processingLocally")
+        public boolean processingLocally() {
+            return processingLocally;
+        }
+
+        @JsonProperty("pausedReason")
+        public @Nullable String pausedReason() {
+            return pausedReason;
+        }
+
+        @JsonProperty("pausedBy")
+        public @Nullable String pausedBy() {
+            return pausedBy;
+        }
+
+        @JsonProperty("laneBlocking")
+        public LaneBlocking laneBlocking() {
+            return laneBlocking;
+        }
+
         public boolean paused() {
             return pausedAt != null;
+        }
+
+        public static Builder builder(String name, Ordering ordering, Retention retention) {
+            return new Builder(name, ordering, retention);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(name, ordering, retention)
+                .pausedAt(pausedAt)
+                .processingLocally(processingLocally)
+                .pausedReason(pausedReason)
+                .pausedBy(pausedBy)
+                .laneBlocking(laneBlocking);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof TopicInfo other
+                && name.equals(other.name)
+                && ordering == other.ordering
+                && retention.equals(other.retention)
+                && Objects.equals(pausedAt, other.pausedAt)
+                && processingLocally == other.processingLocally
+                && Objects.equals(pausedReason, other.pausedReason)
+                && Objects.equals(pausedBy, other.pausedBy)
+                && laneBlocking == other.laneBlocking;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy, laneBlocking);
+        }
+
+        @Override
+        public String toString() {
+            return "TopicInfo["
+                + "name=" + name
+                + ", ordering=" + ordering
+                + ", retention=" + retention
+                + ", pausedAt=" + pausedAt
+                + ", processingLocally=" + processingLocally
+                + ", pausedReason=" + pausedReason
+                + ", pausedBy=" + pausedBy
+                + ", laneBlocking=" + laneBlocking
+                + ']';
+        }
+
+        /** Builder for {@link TopicInfo}. */
+        public static final class Builder {
+            private final String name;
+            private final Ordering ordering;
+            private final Retention retention;
+            private @Nullable Instant pausedAt;
+            private boolean processingLocally;
+            private @Nullable String pausedReason;
+            private @Nullable String pausedBy;
+            private LaneBlocking laneBlocking = LaneBlocking.NONE;
+
+            private Builder(String name, Ordering ordering, Retention retention) {
+                this.name = Objects.requireNonNull(name, "name");
+                this.ordering = Objects.requireNonNull(ordering, "ordering");
+                this.retention = Objects.requireNonNull(retention, "retention");
+            }
+
+            public Builder pausedAt(@Nullable Instant pausedAt) {
+                this.pausedAt = pausedAt;
+                return this;
+            }
+
+            public Builder processingLocally(boolean processingLocally) {
+                this.processingLocally = processingLocally;
+                return this;
+            }
+
+            public Builder pausedReason(@Nullable String pausedReason) {
+                this.pausedReason = pausedReason;
+                return this;
+            }
+
+            public Builder pausedBy(@Nullable String pausedBy) {
+                this.pausedBy = pausedBy;
+                return this;
+            }
+
+            public Builder laneBlocking(LaneBlocking laneBlocking) {
+                this.laneBlocking = Objects.requireNonNull(laneBlocking, "laneBlocking");
+                return this;
+            }
+
+            public TopicInfo build() {
+                return new TopicInfo(name, ordering, retention, pausedAt, processingLocally, pausedReason, pausedBy, laneBlocking);
+            }
         }
     }
 
     /**
      * A node that runs tasks, from {@code varde.node}: its lease, whether it is alive, and the topics it runs. Producer-only
      * nodes have no row, so they are not listed.
-     *
-     * @param topics the names of the topics it runs, in order: those it has handlers for, less what its
-     *               {@code includeTopics} and {@code excludeTopics} leave out
      */
-    record NodeInfo(
-        long id,
-        String name,
-        Instant startedAt,
-        Instant heartbeatAt,
-        Instant expiresAt,
-        @Nullable Instant stoppedAt,
-        boolean alive,
-        List<String> topics
-    ) {
-        public NodeInfo {
-            topics = List.copyOf(topics);
+    final class NodeInfo {
+
+        private final long id;
+        private final String name;
+        private final Instant startedAt;
+        private final Instant heartbeatAt;
+        private final Instant expiresAt;
+        private final @Nullable Instant stoppedAt;
+        private final boolean alive;
+        private final List<String> topics;
+
+        NodeInfo(
+            long id,
+            String name,
+            Instant startedAt,
+            Instant heartbeatAt,
+            Instant expiresAt,
+            @Nullable Instant stoppedAt,
+            boolean alive,
+            List<String> topics
+        ) {
+            this.id = id;
+            this.name = Objects.requireNonNull(name, "name");
+            this.startedAt = Objects.requireNonNull(startedAt, "startedAt");
+            this.heartbeatAt = Objects.requireNonNull(heartbeatAt, "heartbeatAt");
+            this.expiresAt = Objects.requireNonNull(expiresAt, "expiresAt");
+            this.stoppedAt = stoppedAt;
+            this.alive = alive;
+            this.topics = List.copyOf(topics);
+        }
+
+        @JsonProperty("id")
+        public long id() {
+            return id;
+        }
+
+        @JsonProperty("name")
+        public String name() {
+            return name;
+        }
+
+        @JsonProperty("startedAt")
+        public Instant startedAt() {
+            return startedAt;
+        }
+
+        @JsonProperty("heartbeatAt")
+        public Instant heartbeatAt() {
+            return heartbeatAt;
+        }
+
+        @JsonProperty("expiresAt")
+        public Instant expiresAt() {
+            return expiresAt;
+        }
+
+        @JsonProperty("stoppedAt")
+        public @Nullable Instant stoppedAt() {
+            return stoppedAt;
+        }
+
+        @JsonProperty("alive")
+        public boolean alive() {
+            return alive;
+        }
+
+        /**
+         * The names of the topics it runs, in order: those it has handlers for, less what its
+         * {@code includeTopics} and {@code excludeTopics} leave out.
+         */
+        @JsonProperty("topics")
+        public List<String> topics() {
+            return topics;
+        }
+
+        public static Builder builder(long id, String name, Instant startedAt, Instant heartbeatAt, Instant expiresAt) {
+            return new Builder(id, name, startedAt, heartbeatAt, expiresAt);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(id, name, startedAt, heartbeatAt, expiresAt)
+                .stoppedAt(stoppedAt)
+                .alive(alive)
+                .topics(topics);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof NodeInfo other
+                && id == other.id
+                && name.equals(other.name)
+                && startedAt.equals(other.startedAt)
+                && heartbeatAt.equals(other.heartbeatAt)
+                && expiresAt.equals(other.expiresAt)
+                && Objects.equals(stoppedAt, other.stoppedAt)
+                && alive == other.alive
+                && topics.equals(other.topics);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, name, startedAt, heartbeatAt, expiresAt, stoppedAt, alive, topics);
+        }
+
+        @Override
+        public String toString() {
+            return "NodeInfo["
+                + "id=" + id
+                + ", name=" + name
+                + ", startedAt=" + startedAt
+                + ", heartbeatAt=" + heartbeatAt
+                + ", expiresAt=" + expiresAt
+                + ", stoppedAt=" + stoppedAt
+                + ", alive=" + alive
+                + ", topics=" + topics
+                + ']';
+        }
+
+        /** Builder for {@link NodeInfo}. */
+        public static final class Builder {
+            private final long id;
+            private final String name;
+            private final Instant startedAt;
+            private final Instant heartbeatAt;
+            private final Instant expiresAt;
+            private @Nullable Instant stoppedAt;
+            private boolean alive;
+            private List<String> topics = List.of();
+
+            private Builder(long id, String name, Instant startedAt, Instant heartbeatAt, Instant expiresAt) {
+                this.id = id;
+                this.name = Objects.requireNonNull(name, "name");
+                this.startedAt = Objects.requireNonNull(startedAt, "startedAt");
+                this.heartbeatAt = Objects.requireNonNull(heartbeatAt, "heartbeatAt");
+                this.expiresAt = Objects.requireNonNull(expiresAt, "expiresAt");
+            }
+
+            public Builder stoppedAt(@Nullable Instant stoppedAt) {
+                this.stoppedAt = stoppedAt;
+                return this;
+            }
+
+            public Builder alive(boolean alive) {
+                this.alive = alive;
+                return this;
+            }
+
+            public Builder topics(List<String> topics) {
+                this.topics = Objects.requireNonNull(topics, "topics");
+                return this;
+            }
+
+            public NodeInfo build() {
+                return new NodeInfo(id, name, startedAt, heartbeatAt, expiresAt, stoppedAt, alive, topics);
+            }
         }
     }
 
@@ -492,22 +1562,265 @@ public interface VardeAdmin {
      * and the progress it last reported ({@link Task#reportProgress(int, String)}): at once on the node that runs it, a
      * heartbeat later on the others.
      */
-    record QueuedTask(
-        long taskId,
-        String topic,
-        String identifier,
-        QueueState state,
-        int priority,
-        int claims,
-        int failures,
-        Instant createdAt,
-        Instant runAt,
-        @Nullable Instant expiresAt,
-        @Nullable String nodeName,
-        @Nullable Instant cancelRequestedAt,
-        @Nullable String suspendReason,
-        @Nullable TaskProgress progress
-    ) {}
+    final class QueuedTask {
+
+        private final long taskId;
+        private final String topic;
+        private final String identifier;
+        private final QueueState state;
+        private final int priority;
+        private final int claims;
+        private final int failures;
+        private final Instant createdAt;
+        private final Instant runAt;
+        private final @Nullable Instant expiresAt;
+        private final @Nullable String nodeName;
+        private final @Nullable Instant cancelRequestedAt;
+        private final @Nullable String suspendReason;
+        private final @Nullable TaskProgress progress;
+
+        QueuedTask(
+            long taskId,
+            String topic,
+            String identifier,
+            QueueState state,
+            int priority,
+            int claims,
+            int failures,
+            Instant createdAt,
+            Instant runAt,
+            @Nullable Instant expiresAt,
+            @Nullable String nodeName,
+            @Nullable Instant cancelRequestedAt,
+            @Nullable String suspendReason,
+            @Nullable TaskProgress progress
+        ) {
+            this.taskId = taskId;
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.identifier = Objects.requireNonNull(identifier, "identifier");
+            this.state = Objects.requireNonNull(state, "state");
+            this.priority = priority;
+            this.claims = claims;
+            this.failures = failures;
+            this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+            this.runAt = Objects.requireNonNull(runAt, "runAt");
+            this.expiresAt = expiresAt;
+            this.nodeName = nodeName;
+            this.cancelRequestedAt = cancelRequestedAt;
+            this.suspendReason = suspendReason;
+            this.progress = progress;
+        }
+
+        @JsonProperty("taskId")
+        public long taskId() {
+            return taskId;
+        }
+
+        @JsonProperty("topic")
+        public String topic() {
+            return topic;
+        }
+
+        @JsonProperty("identifier")
+        public String identifier() {
+            return identifier;
+        }
+
+        @JsonProperty("state")
+        public QueueState state() {
+            return state;
+        }
+
+        @JsonProperty("priority")
+        public int priority() {
+            return priority;
+        }
+
+        @JsonProperty("claims")
+        public int claims() {
+            return claims;
+        }
+
+        @JsonProperty("failures")
+        public int failures() {
+            return failures;
+        }
+
+        @JsonProperty("createdAt")
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        @JsonProperty("runAt")
+        public Instant runAt() {
+            return runAt;
+        }
+
+        @JsonProperty("expiresAt")
+        public @Nullable Instant expiresAt() {
+            return expiresAt;
+        }
+
+        @JsonProperty("nodeName")
+        public @Nullable String nodeName() {
+            return nodeName;
+        }
+
+        @JsonProperty("cancelRequestedAt")
+        public @Nullable Instant cancelRequestedAt() {
+            return cancelRequestedAt;
+        }
+
+        @JsonProperty("suspendReason")
+        public @Nullable String suspendReason() {
+            return suspendReason;
+        }
+
+        @JsonProperty("progress")
+        public @Nullable TaskProgress progress() {
+            return progress;
+        }
+
+        public static Builder builder(
+            long taskId, String topic, String identifier, QueueState state, Instant createdAt, Instant runAt
+        ) {
+            return new Builder(taskId, topic, identifier, state, createdAt, runAt);
+        }
+
+        public Builder toBuilder() {
+            return new Builder(taskId, topic, identifier, state, createdAt, runAt)
+                .priority(priority)
+                .claims(claims)
+                .failures(failures)
+                .expiresAt(expiresAt)
+                .nodeName(nodeName)
+                .cancelRequestedAt(cancelRequestedAt)
+                .suspendReason(suspendReason)
+                .progress(progress);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof QueuedTask other
+                && taskId == other.taskId
+                && topic.equals(other.topic)
+                && identifier.equals(other.identifier)
+                && state == other.state
+                && priority == other.priority
+                && claims == other.claims
+                && failures == other.failures
+                && createdAt.equals(other.createdAt)
+                && runAt.equals(other.runAt)
+                && Objects.equals(expiresAt, other.expiresAt)
+                && Objects.equals(nodeName, other.nodeName)
+                && Objects.equals(cancelRequestedAt, other.cancelRequestedAt)
+                && Objects.equals(suspendReason, other.suspendReason)
+                && Objects.equals(progress, other.progress);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(taskId, topic, identifier, state, priority, claims, failures,
+                createdAt, runAt, expiresAt, nodeName, cancelRequestedAt, suspendReason, progress);
+        }
+
+        @Override
+        public String toString() {
+            return "QueuedTask["
+                + "taskId=" + taskId
+                + ", topic=" + topic
+                + ", identifier=" + identifier
+                + ", state=" + state
+                + ", priority=" + priority
+                + ", claims=" + claims
+                + ", failures=" + failures
+                + ", createdAt=" + createdAt
+                + ", runAt=" + runAt
+                + ", expiresAt=" + expiresAt
+                + ", nodeName=" + nodeName
+                + ", cancelRequestedAt=" + cancelRequestedAt
+                + ", suspendReason=" + suspendReason
+                + ", progress=" + progress
+                + ']';
+        }
+
+        /** Builder for {@link QueuedTask}. */
+        public static final class Builder {
+            private final long taskId;
+            private final String topic;
+            private final String identifier;
+            private final QueueState state;
+            private final Instant createdAt;
+            private final Instant runAt;
+            private int priority;
+            private int claims;
+            private int failures;
+            private @Nullable Instant expiresAt;
+            private @Nullable String nodeName;
+            private @Nullable Instant cancelRequestedAt;
+            private @Nullable String suspendReason;
+            private @Nullable TaskProgress progress;
+
+            private Builder(
+                long taskId, String topic, String identifier, QueueState state, Instant createdAt, Instant runAt
+            ) {
+                this.taskId = taskId;
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.state = Objects.requireNonNull(state, "state");
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+                this.runAt = Objects.requireNonNull(runAt, "runAt");
+            }
+
+            public Builder priority(int priority) {
+                this.priority = priority;
+                return this;
+            }
+
+            public Builder claims(int claims) {
+                this.claims = claims;
+                return this;
+            }
+
+            public Builder failures(int failures) {
+                this.failures = failures;
+                return this;
+            }
+
+            public Builder expiresAt(@Nullable Instant expiresAt) {
+                this.expiresAt = expiresAt;
+                return this;
+            }
+
+            public Builder nodeName(@Nullable String nodeName) {
+                this.nodeName = nodeName;
+                return this;
+            }
+
+            public Builder cancelRequestedAt(@Nullable Instant cancelRequestedAt) {
+                this.cancelRequestedAt = cancelRequestedAt;
+                return this;
+            }
+
+            public Builder suspendReason(@Nullable String suspendReason) {
+                this.suspendReason = suspendReason;
+                return this;
+            }
+
+            public Builder progress(@Nullable TaskProgress progress) {
+                this.progress = progress;
+                return this;
+            }
+
+            public QueuedTask build() {
+                return new QueuedTask(taskId, topic, identifier, state, priority, claims, failures,
+                    createdAt, runAt, expiresAt, nodeName, cancelRequestedAt, suspendReason, progress);
+            }
+        }
+    }
 
     @SuppressWarnings("ArrayRecordComponent")
     record DeadLetterTask(

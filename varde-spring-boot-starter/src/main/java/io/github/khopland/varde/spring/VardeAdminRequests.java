@@ -31,16 +31,15 @@ final class VardeAdminRequests {
             if (req.identifier() == null || req.identifier().isBlank()) {
                 throw new IllegalArgumentException("identifier is required and must not be blank");
             }
-            tasks.add(new VardeAdmin.ManualTask(
-                req.identifier(),
-                req.contentType() != null ? req.contentType() : "json",
-                req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null,
-                req.headers() != null ? req.headers() : Map.of(),
-                req.insertion() != null ? req.insertion() : Insertion.APPEND,
-                req.runAt(),
-                Boolean.TRUE.equals(req.suspended()),
-                req.suspendReason()
-            ));
+            tasks.add(VardeAdmin.ManualTask.builder(req.identifier())
+                .contentType(req.contentType() != null ? req.contentType() : "json")
+                .payload(req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null)
+                .headers(req.headers() != null ? req.headers() : Map.of())
+                .insertion(req.insertion() != null ? req.insertion() : Insertion.APPEND)
+                .runAt(req.runAt())
+                .suspended(Boolean.TRUE.equals(req.suspended()))
+                .suspendReason(req.suspendReason())
+                .build());
         }
         return tasks;
     }

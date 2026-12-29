@@ -53,7 +53,8 @@ class VardeClasspathOptionalityTest {
                 ObservationRegistry.class,
                 VardeScheduler.class,
                 VardeUiServer.class,
-                tools.jackson.databind.json.JsonMapper.class
+                tools.jackson.databind.json.JsonMapper.class,
+                com.fasterxml.jackson.annotation.JsonProperty.class
             ))
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();

@@ -276,11 +276,27 @@ class PublicApiPolishTest {
     }
 
     @Test
-    void retentionIsRecordForJsonSerialization() {
-        assertThat(Retention.class.isRecord()).isTrue();
-        assertThat(Retention.class.getRecordComponents())
-            .extracting(java.lang.reflect.RecordComponent::getName)
-            .containsExactly("succeeded", "filtered", "cancelled", "expired", "discarded", "deadLetters");
+    void evolvingPublicValueTypesAreFinalClassesWithoutPublicConstructorsAndSerializeWithJackson() throws Exception {
+        java.util.List<Class<?>> types = java.util.List.of(
+            Retention.class,
+            VardeAdmin.ReviveOptions.class,
+            VardeAdmin.ManualTask.class,
+            VardeAdmin.QueuedTask.class,
+            VardeAdmin.AttemptError.class,
+            VardeAdmin.TopicInfo.class,
+            VardeAdmin.TopicQueueSnapshot.class,
+            VardeAdmin.TaskSummary.class,
+            VardeAdmin.NodeInfo.class,
+            VardeHealth.class,
+            Diagnosis.Finding.class
+        );
+        for (Class<?> type : types) {
+            assertThat(type.isRecord()).as("%s should not be a record", type.getName()).isFalse();
+            assertThat(java.lang.reflect.Modifier.isFinal(type.getModifiers()))
+                .as("%s should be final", type.getName()).isTrue();
+            assertThat(type.getConstructors())
+                .as("%s should have no public constructors", type.getName()).isEmpty();
+        }
 
         Retention retention = Retention.defaults()
             .withSucceeded(Duration.ofDays(3))
@@ -291,6 +307,77 @@ class PublicApiPolishTest {
         assertThat(retentionCopy).isEqualTo(retention).hasSameHashCodeAs(retention);
         assertThat(retention.toString()).startsWith("Retention[").contains("succeeded=PT72H");
         assertThat(retention.withDiscarded(Duration.ofDays(30))).isNotEqualTo(retention);
+
+        tools.jackson.databind.json.JsonMapper mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        java.time.Instant now = java.time.Instant.parse("2026-01-01T00:00:00Z");
+
+        var retentionJson = mapper.readTree(mapper.writeValueAsString(retention));
+        assertThat(retentionJson.has("succeeded")).isTrue();
+        assertThat(retentionJson.has("filtered")).isTrue();
+        assertThat(retentionJson.has("cancelled")).isTrue();
+        assertThat(retentionJson.has("expired")).isTrue();
+        assertThat(retentionJson.has("discarded")).isTrue();
+        assertThat(retentionJson.has("deadLetters")).isTrue();
+        assertThat(retentionJson.has("longestOutcome")).isFalse();
+
+        VardeAdmin.TopicInfo topicInfo = VardeAdmin.TopicInfo.builder("orders", Ordering.FIFO, retention)
+            .processingLocally(true)
+            .laneBlocking(LaneBlocking.ON_DEAD_LETTER)
+            .build();
+        var topicInfoJson = mapper.readTree(mapper.writeValueAsString(topicInfo));
+        assertThat(topicInfoJson.get("name").asString()).isEqualTo("orders");
+        assertThat(topicInfoJson.get("retention").has("succeeded")).isTrue();
+        assertThat(topicInfoJson.has("paused")).isFalse();
+
+        VardeAdmin.TaskSummary summary = VardeAdmin.TaskSummary.builder(1L, "orders", "k", "succeeded", now)
+            .lastError("ok")
+            .build();
+        var summaryJson = mapper.readTree(mapper.writeValueAsString(summary));
+        assertThat(summaryJson.get("taskId").asLong()).isEqualTo(1L);
+        assertThat(summaryJson.get("lastError").asString()).isEqualTo("ok");
+        assertThat(summaryJson.has("detail")).isFalse();
+
+        VardeHealth health = VardeHealth.builder(VardeHealth.Status.UP).nodeId(7L).running(true).build();
+        var healthJson = mapper.readTree(mapper.writeValueAsString(health));
+        assertThat(healthJson.get("status").asString()).isEqualTo("UP");
+        assertThat(healthJson.get("nodeId").asLong()).isEqualTo(7L);
+
+        Diagnosis.Finding finding = Diagnosis.Finding.builder(Diagnosis.Problem.BACKLOG, "msg", "adv")
+            .topic("orders")
+            .build();
+        var findingJson = mapper.readTree(mapper.writeValueAsString(finding));
+        assertThat(findingJson.get("problem").asString()).isEqualTo("BACKLOG");
+        assertThat(findingJson.get("topic").asString()).isEqualTo("orders");
+
+        VardeAdmin.QueuedTask queued = VardeAdmin.QueuedTask.builder(2L, "orders", "k", VardeAdmin.QueueState.READY, now, now)
+            .priority(3)
+            .build();
+        assertThat(mapper.readTree(mapper.writeValueAsString(queued)).get("taskId").asLong()).isEqualTo(2L);
+
+        VardeAdmin.AttemptError attemptError = VardeAdmin.AttemptError.builder(1, now, VardeAdmin.AttemptKind.RETRY)
+            .error("boom")
+            .build();
+        assertThat(mapper.readTree(mapper.writeValueAsString(attemptError)).get("attempt").asInt()).isEqualTo(1);
+
+        VardeAdmin.TopicQueueSnapshot snapshot = VardeAdmin.TopicQueueSnapshot.builder("orders", now).ready(5).build();
+        assertThat(mapper.readTree(mapper.writeValueAsString(snapshot)).get("ready").asLong()).isEqualTo(5L);
+
+        VardeAdmin.NodeInfo node = VardeAdmin.NodeInfo.builder(1L, "n1", now, now, now).alive(true).build();
+        assertThat(mapper.readTree(mapper.writeValueAsString(node)).get("name").asString()).isEqualTo("n1");
+
+        VardeAdmin.ReviveOptions reviveOpts = VardeAdmin.ReviveOptions.atRate(5.0, 2).withStartAt(now);
+        assertThat(mapper.readTree(mapper.writeValueAsString(reviveOpts)).get("burst").asInt()).isEqualTo(2);
+
+        VardeAdmin.ManualTask manual = VardeAdmin.ManualTask.builder("id-1").contentType("json").build();
+        assertThat(mapper.readTree(mapper.writeValueAsString(manual)).get("identifier").asString()).isEqualTo("id-1");
+    }
+
+    @Test
+    void coreInterfaceMethodsAreAbstractRatherThanDefaultUnsupportedStubs() throws Exception {
+        assertThat(Varde.class.getMethod("batches").isDefault()).isFalse();
+        assertThat(Varde.Pusher.class.getMethod("batches").isDefault()).isFalse();
+        assertThat(TopicAdmin.class.getMethod("deadLetterGroups", int.class).isDefault()).isFalse();
+        assertThat(TaskAdmin.class.getMethod("revive", VardeAdmin.ReviveOptions.class).isDefault()).isFalse();
     }
 
     @Test

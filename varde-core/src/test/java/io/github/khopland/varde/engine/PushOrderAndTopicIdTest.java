@@ -188,7 +188,7 @@ class PushOrderAndTopicIdTest {
             admin.start();
             assertThat(admin.admin().topic(topic).delete()).isPresent();
             admin.admin().topic(topic).pushRaw(
-                new VardeAdmin.ManualTask("k", "text", null, Map.of(), Insertion.APPEND, null, false, null));
+                VardeAdmin.ManualTask.builder("k").contentType("text").build());
 
             assertThat(stale.cancelPending(topic, "k")).isEqualTo(1);
             assertThat(stale.cancelPending(topic, "k")).isZero();
@@ -343,7 +343,7 @@ class PushOrderAndTopicIdTest {
         try (Varde varde = producer("raw-refused", "raw-refused")) {
             varde.start();
             assertThatIllegalArgumentException().isThrownBy(() -> varde.admin().topic("raw-refused").pushRaw(
-                new VardeAdmin.ManualTask("k", "text", null, Map.of(), Insertion.COALESCE, null, true, null)));
+                VardeAdmin.ManualTask.builder("k").contentType("text").insertion(Insertion.COALESCE).suspended().build()));
             assertThat(waiting("raw-refused", "k")).isEmpty();
         }
     }

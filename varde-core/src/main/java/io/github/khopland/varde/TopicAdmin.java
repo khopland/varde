@@ -64,9 +64,7 @@ public interface TopicAdmin {
     }
 
     /** Dead letters of this topic grouped by normalized error signature, largest groups first. */
-    default List<DeadLetterGroup> deadLetterGroups(int limit) {
-        throw new UnsupportedOperationException("deadLetterGroups is not supported by this TopicAdmin implementation");
-    }
+    List<DeadLetterGroup> deadLetterGroups(int limit);
 
     /**
      * One page of the topic's queued tasks by ascending task id, in one state or, with {@code null}, in any. Pass {@code 0} as

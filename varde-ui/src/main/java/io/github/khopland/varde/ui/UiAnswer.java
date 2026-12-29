@@ -11,6 +11,10 @@ record UiAnswer(int status, String json) {
         return new UiAnswer(200, json);
     }
 
+    static UiAnswer json(Object value) {
+        return ok(UiJson.write(value));
+    }
+
     /** One field, which says what an action did. */
     static UiAnswer done(String field, Object value) {
         return ok(UiJson.write(Map.of(field, value)));

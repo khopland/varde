@@ -3,12 +3,7 @@ package io.github.khopland.varde.ui;
 import java.time.Instant;
 import java.util.List;
 
-import io.github.khopland.varde.AdminAction;
-import io.github.khopland.varde.BatchInfo;
-import io.github.khopland.varde.Diagnosis;
-import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeHealth;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -33,24 +28,6 @@ final class UiJson {
     ) {}
 
     record DeadLetterRow(long taskId, String identifier, int failures, Instant deadAt, @Nullable String lastError) {}
-
-    record HealthDto(
-        String status,
-        long nodeId,
-        boolean running,
-        boolean fenced,
-        boolean lastHeartbeatOk,
-        List<String> topicConfigDrifts
-    ) {}
-
-    record OutcomeDto(
-        long taskId,
-        String identifier,
-        String outcome,
-        int failures,
-        Instant completedAt,
-        @Nullable String lastError
-    ) {}
 
     record QueuedTaskDto(
         long taskId,
@@ -84,66 +61,9 @@ final class UiJson {
 
     record TaskDetailDto(VardeAdmin.TaskSummary summary, @Nullable TaskPayloadDto payload) {}
 
-    record RateLimitDto(String topic, int permits, long perMs, int burst, Instant updatedAt) {}
-
     record DeletedTopicDto(boolean deleted, long deadLetters, long outcomes) {}
 
     record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
-
-    static String health(VardeHealth h) {
-        return write(new HealthDto(
-            h.status().name(),
-            h.nodeId(),
-            h.running(),
-            h.fenced(),
-            h.lastHeartbeatOk(),
-            h.topicConfigDrifts()
-        ));
-    }
-
-    static String topics(List<TopicRow> rows) {
-        return write(rows);
-    }
-
-    static String diagnosis(Diagnosis diagnosis) {
-        return write(diagnosis);
-    }
-
-    static String actions(List<AdminAction> actions) {
-        return write(actions);
-    }
-
-    static String explanation(TaskExplanation explanation) {
-        return write(explanation);
-    }
-
-    static String attempts(List<VardeAdmin.AttemptError> list) {
-        return write(list);
-    }
-
-    static String deadLetterRows(List<DeadLetterRow> list) {
-        return write(list);
-    }
-
-    static String outcomes(List<VardeAdmin.CompletedTask> list) {
-        return write(list.stream()
-            .map(o -> new OutcomeDto(
-                o.taskId(), o.identifier(), o.outcome().name(), o.failures(), o.completedAt(), o.lastError()
-            ))
-            .toList());
-    }
-
-    static String nodes(List<VardeAdmin.NodeInfo> list) {
-        return write(list);
-    }
-
-    static String batches(List<BatchInfo> list) {
-        return write(list);
-    }
-
-    static String batch(BatchInfo batch) {
-        return write(batch);
-    }
 
     static String decodeChecks(List<VardeAdmin.DecodeCheck> checks, boolean seesPayloads) {
         return write(checks.stream().map(c -> new DecodeCheckDto(c.taskId(), c.contentType(), c.decodes(),
@@ -169,10 +89,6 @@ final class UiJson {
             .toList());
     }
 
-    static String taskSummaries(List<VardeAdmin.TaskSummary> list) {
-        return write(list);
-    }
-
     /** @param showPayload whether the payload may be seen, or only how large it is */
     static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload, boolean showPayload) {
         TaskPayloadDto payloadDto = payload == null
@@ -191,40 +107,8 @@ final class UiJson {
         return write(new TaskDetailDto(summary, payloadDto));
     }
 
-    static String capabilities(UiQueries.Capabilities c) {
-        return write(c);
-    }
-
-    static String deletedTopic(DeletedTopicDto deleted) {
-        return write(deleted);
-    }
-
-    static String snapshots(List<VardeAdmin.TopicQueueSnapshot> list) {
-        return write(list);
-    }
-
-    static String indexStats(List<VardeAdmin.IndexStats> list) {
-        return write(list);
-    }
-
-    static String rateLimits(List<UiQueries.RateLimitRow> list) {
-        return write(list.stream().map(UiJson::toRateLimit).toList());
-    }
-
-    static String rateLimit(UiQueries.RateLimitRow r) {
-        return write(toRateLimit(r));
-    }
-
     static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
         return write(new PreviewDto(count, samples));
-    }
-
-    static String schedules(List<UiQueries.ScheduleRow> list) {
-        return write(list);
-    }
-
-    private static RateLimitDto toRateLimit(UiQueries.RateLimitRow r) {
-        return new RateLimitDto(r.topic(), r.permits(), r.perMs(), r.burst(), r.updatedAt());
     }
 
     private static JsonNode parseRawJson(String rawJson) {

@@ -34,10 +34,10 @@ final class TasksUiHandler {
     private final Varde varde;
     private final DataSource dataSource;
     private final AtomicReference<@Nullable CompletableFuture<List<UiJson.TopicRow>>> topicsInFlight = new AtomicReference<>();
-    private volatile @Nullable FoundSchedules foundSchedules;
-    private volatile @Nullable FoundSchedules foundRateLimits;
+    private final AtomicReference<@Nullable CachedTable> foundSchedules = new AtomicReference<>();
+    private final AtomicReference<@Nullable CachedTable> foundRateLimits = new AtomicReference<>();
 
-    private record FoundSchedules(boolean found, long readAtNanos) {}
+    private record CachedTable(boolean found, long readAtNanos) {}
 
     TasksUiHandler(Varde varde, DataSource dataSource) {
         this.varde = varde;
@@ -50,23 +50,21 @@ final class TasksUiHandler {
 
     /** Whether {@code varde-recurring} has its table. If not, it is looked for again after a while. */
     private boolean hasSchedules() {
-        FoundSchedules last = foundSchedules;
-        if (last != null && (last.found() || System.nanoTime() - last.readAtNanos() < CAPABILITIES_TTL.toNanos())) {
-            return last.found();
-        }
-        boolean found = UiQueries.hasSchedules(dataSource, varde.schema());
-        foundSchedules = new FoundSchedules(found, System.nanoTime());
-        return found;
+        return hasOptionalTable(foundSchedules, "schedule");
     }
 
     /** Whether {@code varde-ratelimit} has its table. If not, it is looked for again after a while. */
     private boolean hasRateLimits() {
-        FoundSchedules last = foundRateLimits;
+        return hasOptionalTable(foundRateLimits, "rate_limit_override");
+    }
+
+    private boolean hasOptionalTable(AtomicReference<@Nullable CachedTable> cache, String table) {
+        CachedTable last = cache.get();
         if (last != null && (last.found() || System.nanoTime() - last.readAtNanos() < CAPABILITIES_TTL.toNanos())) {
             return last.found();
         }
-        boolean found = UiQueries.hasRateLimits(dataSource, varde.schema());
-        foundRateLimits = new FoundSchedules(found, System.nanoTime());
+        boolean found = UiQueries.hasTable(dataSource, varde.schema(), table);
+        cache.set(new CachedTable(found, System.nanoTime()));
         return found;
     }
 
@@ -74,29 +72,29 @@ final class TasksUiHandler {
     @Nullable UiAnswer get(UiCall call) {
         VardeAdmin admin = admin();
         return switch (call.route()) {
-            case "capabilities" -> UiAnswer.ok(UiJson.capabilities(new UiQueries.Capabilities(hasSchedules(),
-                call.user().mayChange(), call.user().seesPayloads(), call.user().name())));
-            case "health" -> UiAnswer.ok(UiJson.health(varde.health()));
-            case "diagnose" -> UiAnswer.ok(UiJson.diagnosis(admin.diagnose()));
+            case "capabilities" -> UiAnswer.json(new UiQueries.Capabilities(hasSchedules(),
+                call.user().mayChange(), call.user().seesPayloads(), call.user().name()));
+            case "health" -> UiAnswer.json(varde.health());
+            case "diagnose" -> UiAnswer.json(admin.diagnose());
             case "history" -> history(admin.history(), call);
-            case "topics" -> UiAnswer.ok(UiJson.topics(topicSummaries()));
-            case "snapshots" -> UiAnswer.ok(UiJson.snapshots(admin.cluster().queueSnapshots()));
-            case "index-stats" -> UiAnswer.ok(UiJson.indexStats(admin.cluster().indexStats()));
-            case "concurrencies" -> UiAnswer.ok(UiJson.write(admin.cluster().concurrencies()));
-            case "rate-limits" -> UiAnswer.ok(hasRateLimits() ? UiJson.rateLimits(UiQueries.listRateLimits(dataSource)) : "[]");
-            case "nodes" -> UiAnswer.ok(UiJson.nodes(admin.cluster().nodes()));
-            case "schedules" -> UiAnswer.ok(hasSchedules() ? UiJson.schedules(UiQueries.listSchedules(dataSource)) : "[]");
+            case "topics" -> UiAnswer.json(topicSummaries());
+            case "snapshots" -> UiAnswer.json(admin.cluster().queueSnapshots());
+            case "index-stats" -> UiAnswer.json(admin.cluster().indexStats());
+            case "concurrencies" -> UiAnswer.json(admin.cluster().concurrencies());
+            case "rate-limits" -> UiAnswer.json(hasRateLimits() ? UiQueries.listRateLimits(dataSource) : List.of());
+            case "nodes" -> UiAnswer.json(admin.cluster().nodes());
+            case "schedules" -> UiAnswer.json(hasSchedules() ? UiQueries.listSchedules(dataSource) : List.of());
             case "batches" -> {
                 String before = call.param("before");
-                yield UiAnswer.ok(UiJson.batches(admin.batches().list("true".equals(call.param("running")),
-                    before == null ? null : Long.valueOf(before), call.limit(100))));
+                yield UiAnswer.json(admin.batches().list("true".equals(call.param("running")),
+                    before == null ? null : Long.valueOf(before), call.limit(100)));
             }
-            case "batches/*" -> found(admin.batches().get(call.id()).map(UiJson::batch));
+            case "batches/*" -> found(admin.batches().get(call.id()).map(UiJson::write));
             case "tasks/*" -> call.name().equals("search") ? search(call) : found(admin.find(call.id())
                 .map(task -> UiJson.taskDetail(task, UiQueries.loadTaskPayload(dataSource, call.id()), call.user().seesPayloads())));
-            case "tasks/*/lineage" -> UiAnswer.ok(UiJson.taskSummaries(admin.lineage(call.id(), call.limit(500))));
-            case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::explanation));
-            case "tasks/*/attempts" -> UiAnswer.ok(UiJson.attempts(admin.attemptErrors(call.id())));
+            case "tasks/*/lineage" -> UiAnswer.json(admin.lineage(call.id(), call.limit(500)));
+            case "tasks/*/explain" -> found(admin.explain(call.id()).map(UiJson::write));
+            case "tasks/*/attempts" -> UiAnswer.json(admin.attemptErrors(call.id()));
             case "topics/*/preview" -> {
                 VardeAdmin.SelectorScope scope =
                     VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
@@ -105,8 +103,8 @@ final class TasksUiHandler {
                 yield UiAnswer.ok(UiJson.preview(count, count > 0 ? admin.preview(scope, tasks) : List.of()));
             }
             case "topics/*/dead-letters/decode-check" -> decodeCheck(admin, call);
-            case "topics/*/dead-letters/groups" -> UiAnswer.ok(UiJson.write(
-                admin.topic(call.name()).deadLetterGroups(call.limit(100))));
+            case "topics/*/dead-letters/groups" -> UiAnswer.json(
+                admin.topic(call.name()).deadLetterGroups(call.limit(100)));
             case "topics/*/dead-letters" -> {
                 if (call.param("errorSignature") != null) {
                     List<UiJson.DeadLetterRow> rows = admin.query(VardeAdmin.SelectorScope.DEAD_LETTER, selector(call, 50), true)
@@ -114,10 +112,9 @@ final class TasksUiHandler {
                         .map(t -> new UiJson.DeadLetterRow(t.taskId(), t.identifier(), t.failures(),
                             Objects.requireNonNullElse(t.completedAt(), t.createdAt()), t.lastError()))
                         .toList();
-                    yield UiAnswer.ok(UiJson.deadLetterRows(rows));
+                    yield UiAnswer.json(rows);
                 }
-                yield UiAnswer.ok(UiJson.deadLetterRows(
-                    UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50))));
+                yield UiAnswer.json(UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50)));
             }
             case "topics/*/outcomes" -> outcomes(call);
             case "topics/*/tasks" -> {
@@ -141,14 +138,14 @@ final class TasksUiHandler {
         String page = call.param("before");
         Long before = page == null ? null : Long.valueOf(page);
         int limit = call.limit(50);
-        return UiAnswer.ok(UiJson.actions(task != null ? history.ofTask(Long.parseLong(task), before, limit)
-            : topic != null ? history.ofTopic(topic, before, limit) : history.latest(before, limit)));
+        return UiAnswer.json(task != null ? history.ofTask(Long.parseLong(task), before, limit)
+            : topic != null ? history.ofTopic(topic, before, limit) : history.latest(before, limit));
     }
 
     private UiAnswer search(UiCall call) {
         String identifier = call.param("identifier");
         return identifier == null ? UiAnswer.error(400, "missing identifier")
-            : UiAnswer.ok(UiJson.taskSummaries(admin().searchByIdentifier(identifier, call.limit(50))));
+            : UiAnswer.json(admin().searchByIdentifier(identifier, call.limit(50)));
     }
 
     private UiAnswer outcomes(UiCall call) {
@@ -164,9 +161,9 @@ final class TasksUiHandler {
         if (beforeAt != null && beforeAt.isBefore(anchor)) {
             anchor = beforeAt;
         }
-        return UiAnswer.ok(UiJson.outcomes(admin().topic(call.name()).outcomes(
+        return UiAnswer.json(admin().topic(call.name()).outcomes(
             outcomesFrom(call.instant("from"), anchor, DEFAULT_OUTCOMES_WINDOW), Objects.requireNonNullElse(to, OPEN_END),
-            outcome == null ? null : VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50))));
+            outcome == null ? null : VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50)));
     }
 
     /** Where a scan of outcomes that reads back from {@code anchor} ends. */
@@ -203,8 +200,8 @@ final class TasksUiHandler {
             case "topics/*/pause" -> UiAnswer.done("paused", admin.topic(call.name()).pause(call.reason(), by));
             case "topics/*/resume" -> UiAnswer.done("resumed", admin.topic(call.name()).resume());
             case "topics/*/delete" -> deleteTopic(admin, call.name());
-            case "topics/*/concurrency" -> UiAnswer.ok(UiJson.write(
-                admin.topic(call.name()).setConcurrency(Integer.parseInt(call.param("perNode", "")))));
+            case "topics/*/concurrency" -> UiAnswer.json(
+                admin.topic(call.name()).setConcurrency(Integer.parseInt(call.param("perNode", ""))));
             case "topics/*/concurrency/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearConcurrency());
             case "topics/*/rate-limit" -> setRateLimit(call);
             case "topics/*/rate-limit/clear" -> hasRateLimits()
@@ -268,7 +265,7 @@ final class TasksUiHandler {
     private static UiAnswer deleteTopic(VardeAdmin admin, String topic) {
         try {
             return found(admin.topic(topic).delete().map(deleted ->
-                UiJson.deletedTopic(new UiJson.DeletedTopicDto(true, deleted.deadLetters(), deleted.outcomes()))));
+                UiJson.write(new UiJson.DeletedTopicDto(true, deleted.deadLetters(), deleted.outcomes()))));
         } catch (VardeAdmin.TopicInUseException e) {
             return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "topic_in_use"));
         }
@@ -283,8 +280,8 @@ final class TasksUiHandler {
         if (permits == null || perMs == null) {
             return UiAnswer.error(400, "missing permits or perMs");
         }
-        return UiAnswer.ok(UiJson.rateLimit(UiQueries.setRateLimit(dataSource, varde, call.name(),
-            Integer.parseInt(permits), Long.parseLong(perMs), Integer.parseInt(call.param("burst", permits)), call.user().name())));
+        return UiAnswer.json(UiQueries.setRateLimit(dataSource, varde, call.name(),
+            Integer.parseInt(permits), Long.parseLong(perMs), Integer.parseInt(call.param("burst", permits)), call.user().name()));
     }
 
     private static VardeAdmin.Selector selector(UiCall call, int defaultLimit) {

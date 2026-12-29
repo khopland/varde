@@ -537,7 +537,7 @@ class EngineLifecycleSafetyTest {
     }
 
     private static Void startNode(List<String> topics, CyclicBarrier together) throws Exception {
-        Varde.Builder node = builder("node-of-" + topics.size()).processingEnabled(false);
+        Varde.Builder node = builder("node-of-" + topics.size()).producerOnly();
         topics.forEach(topic -> node.internalTopic(InternalTopic.producerOnly(topic, TypeRef.of(String.class), options(Ordering.FIFO, 1))));
         try (Varde varde = node.build()) {
             together.await();

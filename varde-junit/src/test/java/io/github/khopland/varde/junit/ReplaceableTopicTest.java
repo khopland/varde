@@ -179,7 +179,7 @@ class ReplaceableTopicTest {
         assertThat(flagged(before)).isFalse();
 
         try (Varde upgraded = Varde.builder(ext.dataSource()).nodeName("rt-upgrade").migrateSchema(false)
-            .listenNotifications(false).processingEnabled(false)
+            .listenNotifications(false).producerOnly()
             .producerTopic(UPGRADED_TOPIC, o -> o.replaceable(true).settingsVersion(1))
             .build()) {
             upgraded.start();

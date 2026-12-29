@@ -259,7 +259,7 @@ class AdminHistoryTest {
 
     @Test
     void withoutARetentionNothingIsWritten() {
-        try (Varde off = Varde.builder(ext.dataSource()).processingEnabled(false).adminHistoryRetention(Duration.ZERO).build()) {
+        try (Varde off = Varde.builder(ext.dataSource()).producerOnly().adminHistoryRetention(Duration.ZERO).build()) {
             off.start();
             assertThat(off.admin().topic("hist-orders").pause()).isTrue();
         }

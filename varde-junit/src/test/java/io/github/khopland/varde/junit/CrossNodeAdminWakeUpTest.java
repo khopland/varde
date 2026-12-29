@@ -95,7 +95,11 @@ class CrossNodeAdminWakeUpTest {
                 .batchSize(1)
                 .pollInterval(SLOW_POLL)
                 .ordering(Ordering.SINGULAR)
-                .retryPolicy(new RetryPolicy(Duration.ofHours(1), 1.0, Duration.ofHours(1), 0.0, 5, null));
+                .retryPolicy(RetryPolicy.standard()
+                    .withBackoff(Duration.ofHours(1), Duration.ofHours(1))
+                    .withMultiplier(1.0)
+                    .withJitter(0.0)
+                    .attempts(5));
         }
     }
 
@@ -177,7 +181,7 @@ class CrossNodeAdminWakeUpTest {
         adminNode = Varde.builder(db.dataSource())
             .migrateSchema(false)
             .nodeName("admin")
-            .processingEnabled(false)
+            .producerOnly()
             .build();
         adminNode.start();
     }
@@ -313,7 +317,7 @@ class CrossNodeAdminWakeUpTest {
             Varde localAdmin = Varde.builder(localDb.dataSource())
                 .migrateSchema(false)
                 .nodeName("ttl-admin")
-                .processingEnabled(false)
+                .producerOnly()
                 .build();
             localAdmin.start();
             try {
@@ -358,7 +362,7 @@ class CrossNodeAdminWakeUpTest {
         }
         Varde scheduler = Varde.builder(db.dataSource())
             .migrateSchema(false)
-            .processingEnabled(false)
+            .producerOnly()
             .build();
         scheduler.start();
         try {

@@ -25,23 +25,8 @@ import org.jspecify.annotations.Nullable;
  * <p>Retention is whole days. Zero means the outcome is not recorded; dead letters are kept at least one day.
  * Housekeeping deletes older rows in batches. Recording an outcome costs an insert and later a delete per
  * task, so the high-volume one, {@code succeeded}, is off by default.
- *
- * @param succeeded how long {@link Decision#success()} outcomes are kept (default {@link Duration#ZERO}: not recorded)
- * @param filtered how long {@link Decision#filtered} outcomes are kept (default 7 days)
- * @param cancelled how long cancelled tasks are kept (default 7 days)
- * @param expired how long tasks whose TTL ran out before they ran are kept (default 7 days)
- * @param discarded how long dead letters discarded by an operator are kept as outcomes (default 7 days)
- * @param deadLetters how long dead letters are kept before housekeeping deletes them, or null (the
- *        default) to keep them until revived or discarded
  */
-public record Retention(
-    Duration succeeded,
-    Duration filtered,
-    Duration cancelled,
-    Duration expired,
-    Duration discarded,
-    @Nullable Duration deadLetters
-) {
+public final class Retention {
 
     private static final Duration DEFAULT_OUTCOME = Duration.ofDays(7);
 
@@ -50,7 +35,21 @@ public record Retention(
 
     private static final Retention NONE = allOutcomes(Duration.ZERO);
 
-    public Retention {
+    private final Duration succeeded;
+    private final Duration filtered;
+    private final Duration cancelled;
+    private final Duration expired;
+    private final Duration discarded;
+    private final @Nullable Duration deadLetters;
+
+    Retention(
+        Duration succeeded,
+        Duration filtered,
+        Duration cancelled,
+        Duration expired,
+        Duration discarded,
+        @Nullable Duration deadLetters
+    ) {
         requireDays(succeeded, 0, "succeeded");
         requireDays(filtered, 0, "filtered");
         requireDays(cancelled, 0, "cancelled");
@@ -59,6 +58,45 @@ public record Retention(
         if (deadLetters != null) {
             requireDays(deadLetters, 1, "deadLetters");
         }
+        this.succeeded = succeeded;
+        this.filtered = filtered;
+        this.cancelled = cancelled;
+        this.expired = expired;
+        this.discarded = discarded;
+        this.deadLetters = deadLetters;
+    }
+
+    /** How long {@link Decision#success()} outcomes are kept (default {@link Duration#ZERO}: not recorded). */
+    public Duration succeeded() {
+        return succeeded;
+    }
+
+    /** How long {@link Decision#filtered} outcomes are kept (default 7 days). */
+    public Duration filtered() {
+        return filtered;
+    }
+
+    /** How long cancelled tasks are kept (default 7 days). */
+    public Duration cancelled() {
+        return cancelled;
+    }
+
+    /** How long tasks whose TTL ran out before they ran are kept (default 7 days). */
+    public Duration expired() {
+        return expired;
+    }
+
+    /** How long dead letters discarded by an operator are kept as outcomes (default 7 days). */
+    public Duration discarded() {
+        return discarded;
+    }
+
+    /**
+     * How long dead letters are kept before housekeeping deletes them, or {@code null} (the default) to keep
+     * them until revived or discarded.
+     */
+    public @Nullable Duration deadLetters() {
+        return deadLetters;
     }
 
     /**
@@ -125,5 +163,36 @@ public record Retention(
         if (!retention.equals(Duration.ofDays(retention.toDays()))) {
             throw new IllegalArgumentException(name + " retention must be whole days, was " + retention);
         }
+    }
+
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof Retention other
+            && succeeded.equals(other.succeeded)
+            && filtered.equals(other.filtered)
+            && cancelled.equals(other.cancelled)
+            && expired.equals(other.expired)
+            && discarded.equals(other.discarded)
+            && Objects.equals(deadLetters, other.deadLetters);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(succeeded, filtered, cancelled, expired, discarded, deadLetters);
+    }
+
+    @Override
+    public String toString() {
+        return "Retention["
+            + "succeeded=" + succeeded
+            + ", filtered=" + filtered
+            + ", cancelled=" + cancelled
+            + ", expired=" + expired
+            + ", discarded=" + discarded
+            + ", deadLetters=" + deadLetters
+            + ']';
     }
 }

@@ -41,7 +41,7 @@ class EngineHealthTest {
 
     /** A node that has the topic "mail", but runs nothing. */
     private VardeEngine producer(long maxTotal) {
-        VardeEngine varde = (VardeEngine) node().processingEnabled(false).maxTotalQueueSize(maxTotal)
+        VardeEngine varde = (VardeEngine) node().producerOnly().maxTotalQueueSize(maxTotal)
             .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, TopicOptions.defaults()))
             .internalTopic(InternalTopic.producerOnly("sms", TestDb.STRING, null)).build();
         varde.start();
@@ -88,7 +88,7 @@ class EngineHealthTest {
     @ParameterizedTest
     @CsvSource({ "4, false", "5, true" })
     void aNodeSaysThatItsPoolIsTooSmall(int slots, boolean tooMany) {
-        try (VardeEngine varde = (VardeEngine) node().processingEnabled(false).maxDbInFlight(slots).build()) {
+        try (VardeEngine varde = (VardeEngine) node().producerOnly().maxDbInFlight(slots).build()) {
             varde.start();
             VardeHealth health = varde.health();
             assertThat(health.status()).as("only advice").isEqualTo(Status.UP);
@@ -98,7 +98,7 @@ class EngineHealthTest {
 
     @Test
     void aNodeSaysThatItIsBusyAndLetsItsSlotGo() {
-        try (VardeEngine varde = (VardeEngine) node().processingEnabled(false).maxDbInFlight(2).build()) {
+        try (VardeEngine varde = (VardeEngine) node().producerOnly().maxDbInFlight(2).build()) {
             varde.start();
             for (int i = 0; i < 3; i++) {
                 assertThat(varde.health().status()).isEqualTo(Status.UP);

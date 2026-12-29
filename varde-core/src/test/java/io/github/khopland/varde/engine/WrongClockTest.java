@@ -172,7 +172,8 @@ class WrongClockTest {
     private Varde node(String topic, boolean processes, UnaryOperator<Varde.Builder> more) {
         TopicOptions options = TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
             .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(300), Duration.ofMillis(300)).attempts(2)).build();
-        Varde varde = more.apply(Varde.builder(ds).nodeName(topic).migrateSchema(false).listenNotifications(false).processingEnabled(processes)
+        Varde varde = more.apply(Varde.builder(ds).nodeName(topic).migrateSchema(false).listenNotifications(false)
+            .configure(b -> { if (!processes) b.producerOnly(); })
             .heartbeatInterval(HEARTBEAT).nodeLease(Duration.ofMinutes(1))
             .codecs(_ -> CODEC)
             .extension(new TopicExtension() {

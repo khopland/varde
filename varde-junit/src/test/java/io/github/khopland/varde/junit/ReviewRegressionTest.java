@@ -110,7 +110,7 @@ class ReviewRegressionTest {
             public void configure(TopicOptions.Builder o) {
                 o.concurrency(1)
                     .batchSize(1)
-                    .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
+                    .retryPolicy(RetryPolicy.standard().withBackoff(Duration.ofMillis(10), Duration.ofMillis(10)).withMultiplier(1.0).withJitter(0.0).attempts(3))
                     .pollInterval(Duration.ofMillis(20));
             }
 
@@ -153,7 +153,7 @@ class ReviewRegressionTest {
             public void configure(TopicOptions.Builder o) {
                 o.concurrency(1)
                     .batchSize(1)
-                    .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
+                    .retryPolicy(RetryPolicy.standard().withBackoff(Duration.ofMillis(10), Duration.ofMillis(10)).withMultiplier(1.0).withJitter(0.0).attempts(3))
                     .pollInterval(Duration.ofMillis(20));
             }
 
@@ -172,7 +172,7 @@ class ReviewRegressionTest {
                 // Two claim loops of 3 (concurrency counts running handlers), so one survives the fatal error
                 o.concurrency(6)
                     .batchSize(3)
-                    .retryPolicy(new RetryPolicy(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 0.0, 3, null))
+                    .retryPolicy(RetryPolicy.standard().withBackoff(Duration.ofMillis(10), Duration.ofMillis(10)).withMultiplier(1.0).withJitter(0.0).attempts(3))
                     .pollInterval(Duration.ofMillis(20));
             }
 

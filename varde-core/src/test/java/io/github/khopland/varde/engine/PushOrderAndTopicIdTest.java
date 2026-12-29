@@ -155,7 +155,7 @@ class PushOrderAndTopicIdTest {
             }
         };
         try (Varde pusher = Varde.builder(probe.wrap(ds)).nodeName("rolled-back-pusher")
-                .migrateSchema(false).listenNotifications(false).processingEnabled(false)
+                .migrateSchema(false).listenNotifications(false).producerOnly()
                 .internalTopic(InternalTopic.producerOnly(topic, STRING, null)).build();
              Varde admin = producer("rolled-back-admin", "stale-other")) {
             pusher.start();
@@ -279,7 +279,7 @@ class PushOrderAndTopicIdTest {
         String name = "order-random-" + ordering.name().toLowerCase(java.util.Locale.ROOT);
         TopicOptions options = TopicOptions.builder().ordering(ordering).replaceable(true).build();
         try (Varde varde = Varde.builder(ds).nodeName(name).migrateSchema(false).listenNotifications(false)
-            .processingEnabled(false)
+            .producerOnly()
             .internalTopic(InternalTopic.producerOnly(name + "-batch", STRING, options))
             .internalTopic(InternalTopic.producerOnly(name + "-single", STRING, options))
             .build()) {
@@ -365,7 +365,7 @@ class PushOrderAndTopicIdTest {
     // -----------------------------------------------------------------------
 
     private static Varde producer(String node, String topic) {
-        return Varde.builder(ds).nodeName(node).migrateSchema(false).listenNotifications(false).processingEnabled(false)
+        return Varde.builder(ds).nodeName(node).migrateSchema(false).listenNotifications(false).producerOnly()
             .internalTopic(InternalTopic.producerOnly(
                 topic, STRING, TopicOptions.builder().ordering(Ordering.FIFO).replaceable(true).build()))
             .build();

@@ -81,7 +81,7 @@ class PublicApiPolishTest {
         assertThatIllegalArgumentException().isThrownBy(() ->
             VardeAdmin.Selector.builder("   "));
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.Selector("  ", null, null, null, null, null, null, null, null, null, null, 0, 0, Map.of(), 10));
+            new VardeAdmin.Selector("  ", null, null, null, null, null, null, null, null, null, null, null, 0, 0, Map.of(), 10));
         assertThatIllegalArgumentException().isThrownBy(() ->
             VardeAdmin.Selector.builder("demo").afterTaskId(-1).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
@@ -89,7 +89,7 @@ class PublicApiPolishTest {
         assertThatIllegalArgumentException().isThrownBy(() ->
             VardeAdmin.Selector.builder("demo").headers(nullValue).limit(10).build());
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.Selector("demo", null, null, null, null, null, null, null, null, null, null, 0, 0, nullValue, 10));
+            new VardeAdmin.Selector("demo", null, null, null, null, null, null, null, null, null, null, null, 0, 0, nullValue, 10));
     }
 
     @Test
@@ -236,6 +236,110 @@ class PublicApiPolishTest {
         assertThat(java.util.Arrays.stream(Task.class.getMethods())
             .filter(m -> m.getName().equals("push") || m.getName().equals("replace") || m.getName().equals("coalesce"))
             .filter(m -> m.getParameterCount() > 0 && m.getParameterTypes()[0].equals(Topic.class)))
+            .isEmpty();
+    }
+
+    @Test
+    void retryPolicyRetentionAndSelectorAreFinalClassesWithoutPublicConstructors() {
+        assertThat(RetryPolicy.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(RetryPolicy.class.getModifiers())).isTrue();
+        assertThat(RetryPolicy.class.getConstructors()).isEmpty();
+
+        RetryPolicy retry = RetryPolicy.builder()
+            .initialDelay(Duration.ofMillis(250))
+            .multiplier(3.0)
+            .maxDelay(Duration.ofSeconds(30))
+            .jitter(0.1)
+            .maxAttempts(6)
+            .budget(Duration.ofMinutes(5))
+            .deadLetterAt(IllegalArgumentException.class)
+            .notCounting(IllegalStateException.class)
+            .build();
+        RetryPolicy retryCopy = retry.toBuilder().build();
+        assertThat(retryCopy).isEqualTo(retry).hasSameHashCodeAs(retry);
+        assertThat(retry.toString()).startsWith("RetryPolicy[").contains("maxAttempts=6");
+        assertThat(retry.toBuilder().maxAttempts(7).build()).isNotEqualTo(retry);
+
+        assertThat(Retention.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(Retention.class.getModifiers())).isTrue();
+        assertThat(Retention.class.getConstructors()).isEmpty();
+
+        Retention retention = Retention.defaults()
+            .withSucceeded(Duration.ofDays(3))
+            .withDeadLetters(Duration.ofDays(90));
+        Retention retentionCopy = Retention.defaults()
+            .withSucceeded(Duration.ofDays(3))
+            .withDeadLetters(Duration.ofDays(90));
+        assertThat(retentionCopy).isEqualTo(retention).hasSameHashCodeAs(retention);
+        assertThat(retention.toString()).startsWith("Retention[").contains("succeeded=PT72H");
+        assertThat(retention.withDiscarded(Duration.ofDays(30))).isNotEqualTo(retention);
+
+        assertThat(VardeAdmin.Selector.class.isRecord()).isFalse();
+        assertThat(java.lang.reflect.Modifier.isFinal(VardeAdmin.Selector.class.getModifiers())).isTrue();
+        assertThat(VardeAdmin.Selector.class.getConstructors()).isEmpty();
+
+        VardeAdmin.Selector selector = VardeAdmin.Selector.builder(DEMO_TOPIC)
+            .identifier("order-1")
+            .header("k", "v")
+            .limit(100)
+            .build();
+        VardeAdmin.Selector selectorCopy = selector.toBuilder().build();
+        assertThat(selectorCopy).isEqualTo(selector).hasSameHashCodeAs(selector);
+        assertThat(selector.toString()).startsWith("Selector[").contains("topic=demo");
+        assertThat(selector.withAfterTaskId(42)).isNotEqualTo(selector);
+    }
+
+    @Test
+    void topicHandlerAndBatchTopicHandlerStaticFactoriesBindTopicOptionsAndHandler() throws Exception {
+        @SuppressWarnings("unchecked")
+        Task<String> dummyTask = (Task<String>) Proxy.newProxyInstance(
+            Task.class.getClassLoader(), new Class<?>[]{Task.class}, (_, _, _) -> null);
+
+        TopicHandler<String> simple = TopicHandler.of(DEMO_TOPIC, _ -> Decision.success("ok"));
+        assertThat(simple.topic()).isEqualTo(DEMO_TOPIC);
+        TopicOptions.Builder simpleOpts = TopicOptions.builder();
+        simple.configure(simpleOpts);
+        assertThat(simpleOpts.build()).isEqualTo(TopicOptions.defaults());
+        assertThat(simple.handle(dummyTask)).isEqualTo(Decision.success("ok"));
+
+        TopicHandler<String> configured = TopicHandler.of(
+            DEMO_TOPIC,
+            opts -> opts.concurrency(4).batchSize(20),
+            _ -> Decision.filtered("skip")
+        );
+        assertThat(configured.topic()).isEqualTo(DEMO_TOPIC);
+        TopicOptions.Builder configuredOpts = TopicOptions.builder();
+        configured.configure(configuredOpts);
+        assertThat(configuredOpts.build().concurrency()).isEqualTo(4);
+        assertThat(configuredOpts.build().batchSize()).isEqualTo(20);
+        assertThat(configured.handle(dummyTask)).isEqualTo(Decision.filtered("skip"));
+
+        BatchHandler<String> rawBatch = _ -> Map.of(1L, Decision.success());
+        BatchTopicHandler<String> simpleBatch = BatchTopicHandler.of(DEMO_TOPIC, rawBatch);
+        assertThat(simpleBatch.topic()).isEqualTo(DEMO_TOPIC);
+        TopicOptions.Builder simpleBatchOpts = TopicOptions.builder();
+        simpleBatch.configure(simpleBatchOpts);
+        assertThat(simpleBatchOpts.build()).isEqualTo(TopicOptions.defaults());
+        assertThat(simpleBatch.handle(java.util.List.of(dummyTask))).containsEntry(1L, Decision.success());
+        assertThat(simpleBatch.asBatchHandler()).isSameAs(rawBatch);
+
+        BatchTopicHandler<String> configuredBatch = BatchTopicHandler.of(
+            DEMO_TOPIC,
+            opts -> opts.ordering(Ordering.SINGULAR).batchSize(50),
+            _ -> Map.of(2L, Decision.cancelled())
+        );
+        assertThat(configuredBatch.topic()).isEqualTo(DEMO_TOPIC);
+        TopicOptions.Builder configuredBatchOpts = TopicOptions.builder();
+        configuredBatch.configure(configuredBatchOpts);
+        assertThat(configuredBatchOpts.build().ordering()).isEqualTo(Ordering.SINGULAR);
+        assertThat(configuredBatchOpts.build().batchSize()).isEqualTo(50);
+        assertThat(configuredBatch.handle(java.util.List.of(dummyTask))).containsEntry(2L, Decision.cancelled());
+    }
+
+    @Test
+    void vardeBuilderDoesNotExposeProcessingEnabled() {
+        assertThat(java.util.Arrays.stream(Varde.Builder.class.getMethods())
+            .filter(m -> m.getName().equals("processingEnabled")))
             .isEmpty();
     }
 }

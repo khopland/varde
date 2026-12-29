@@ -306,7 +306,7 @@ class WakeUpTest {
         };
         UnaryOperator<TopicOptions.Builder> slow = o -> o.listeningPollInterval(HOUR);
         try (VardeEngine worker = start(node("worker").listenNotifications(true).internalTopic(topic("mail", slow)));
-             VardeEngine _ = start(node("other").listenNotifications(true).processingEnabled(false).extension(extension))) {
+             VardeEngine _ = start(node("other").listenNotifications(true).producerOnly().extension(extension))) {
             TestDb.await(worker::isListening);
             runs(worker, "sql", () -> {
                 pushWithSql("mail", "sql", "UPDATE varde.run_queue SET stage = 0");

@@ -36,8 +36,13 @@ final class AdminCluster implements ClusterAdmin {
         return admin.list(admin.db.sql(TOPICS), rs -> {
             Integer[] days = (Integer[]) rs.getArray("retention").getArray();
             return new TopicInfo(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
-                new Retention(Duration.ofDays(days[0]), Duration.ofDays(days[4]), Duration.ofDays(days[1]), Duration.ofDays(days[2]),
-                    Duration.ofDays(days[3]), days[5] != null ? Duration.ofDays(days[5]) : null),
+                Retention.defaults()
+                    .withSucceeded(Duration.ofDays(days[0]))
+                    .withFiltered(Duration.ofDays(days[4]))
+                    .withCancelled(Duration.ofDays(days[1]))
+                    .withExpired(Duration.ofDays(days[2]))
+                    .withDiscarded(Duration.ofDays(days[3]))
+                    .withDeadLetters(days[5] != null ? Duration.ofDays(days[5]) : null),
                 Db.instant(rs, "paused_at"), local.contains(rs.getString("name")), rs.getString("paused_reason"),
                 rs.getString("paused_by"), LaneBlocking.fromCode(rs.getShort("lane_blocking")));
         });

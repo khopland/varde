@@ -47,7 +47,8 @@ class NodeLeaseTest {
     private VardeEngine node(boolean processes) {
         TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
         VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
-            .processingEnabled(processes).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+            .configure(b -> { if (!processes) b.producerOnly(); })
+            .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
             .shutdownDrainTimeout(Duration.ofMillis(10))
             .observer(new VardeObserver() {
                 @Override

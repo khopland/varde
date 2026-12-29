@@ -83,7 +83,7 @@ class SpringTransactionBindingRegressionTest {
 
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(ds))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -198,7 +198,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate lazyTx = new TransactionTemplate(lazyTxManager);
             try (Varde varde = Varde.builder(rawDs)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(rawDs))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -221,7 +221,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate rawTx = new TransactionTemplate(rawTxManager);
             try (Varde varde = Varde.builder(delegatingDs)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(delegatingDs))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -241,7 +241,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate txAwareTx = new TransactionTemplate(new DataSourceTransactionManager(txAwareDs));
             try (Varde varde = Varde.builder(rawDs)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(rawDs))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -255,7 +255,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate unrelatedTx = new TransactionTemplate(new DataSourceTransactionManager(otherDb.dataSource()));
             try (Varde varde = Varde.builder(rawDs)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(rawDs))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -307,7 +307,7 @@ class SpringTransactionBindingRegressionTest {
             DataSource vardes = vardeHasTheWrapper ? wrapper : db.dataSource();
             TransactionTemplate tx = new TransactionTemplate(
                 new DataSourceTransactionManager(vardeHasTheWrapper ? db.dataSource() : wrapper));
-            try (Varde varde = Varde.builder(vardes).migrateSchema(false).processingEnabled(false)
+            try (Varde varde = Varde.builder(vardes).migrateSchema(false).producerOnly()
                 .transactionBinding(new SpringTransactionBinding(vardes)).handler(new TxDemoTopic()).build()) {
                 varde.start();
                 tx.executeWithoutResult(status -> {
@@ -382,7 +382,7 @@ class SpringTransactionBindingRegressionTest {
 
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(binding)
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -439,7 +439,7 @@ class SpringTransactionBindingRegressionTest {
             SpringTransactionBinding binding = new SpringTransactionBinding(ds);
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(binding)
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -504,7 +504,7 @@ class SpringTransactionBindingRegressionTest {
             TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds)); // not watched
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .transactionBinding(new SpringTransactionBinding(ds))
                 .handler(new TxDemoTopic())
                 .build()) {
@@ -539,7 +539,7 @@ class SpringTransactionBindingRegressionTest {
 
             try (Varde varde = Varde.builder(ds)
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .heartbeatInterval(Duration.ofMillis(200))
                 .nodeLease(Duration.ofSeconds(2))
                 .observer(new ObservationVardeObserver(obsRegistry))

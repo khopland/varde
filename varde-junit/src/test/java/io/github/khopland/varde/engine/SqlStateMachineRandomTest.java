@@ -96,14 +96,14 @@ class SqlStateMachineRandomTest {
         }
 
         TopicOptions toOptions() {
-            RetryPolicy rp = new RetryPolicy(
-                Duration.ofMillis(initialMs),
-                multiplier,
-                Duration.ofMillis(maxMs),
-                0.0,
-                attempts,
-                budgetMs != null ? Duration.ofMillis(budgetMs) : null
-            );
+            RetryPolicy rp = RetryPolicy.builder()
+                .initialDelay(Duration.ofMillis(initialMs))
+                .multiplier(multiplier)
+                .maxDelay(Duration.ofMillis(maxMs))
+                .jitter(0.0)
+                .maxAttempts(attempts)
+                .budget(budgetMs != null ? Duration.ofMillis(budgetMs) : null)
+                .build();
             return TopicOptions.builder()
                 .ordering(ordering)
                 .laneBlocking(laneBlocking)
@@ -314,7 +314,7 @@ class SqlStateMachineRandomTest {
             this.rnd = new Random(seed);
             this.conn = conn;
             this.engine = (VardeEngine) Varde.builder(new SharedConnection(conn).dataSource()).migrateSchema(false)
-                .processingEnabled(false).listenNotifications(false).clockOffsetSupplier(() -> currentOffset).build();
+                .producerOnly().listenNotifications(false).clockOffsetSupplier(() -> currentOffset).build();
             this.admin = engine.admin();
         }
 

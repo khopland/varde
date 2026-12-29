@@ -116,7 +116,6 @@ public class VardeAutoConfiguration {
             .synchronousCommit(properties.isSynchronousCommit())
             .listenNotifications(properties.isListenNotifications())
             .listenUrl(properties.getListenUrl())
-            .processingEnabled(!properties.producerOnly())
             .startNewTopicsPaused(properties.isStartNewTopicsPaused())
             .heartbeatInterval(timings.heartbeatInterval())
             .debugging(debugging)
@@ -126,6 +125,10 @@ public class VardeAutoConfiguration {
             .shutdownDrainTimeout(timings.shutdownDrainTimeout())
             .maxPayloadBytes(properties.getMaxPayloadBytes())
             .transactionBinding(new SpringTransactionBinding(dataSource));
+
+        if (properties.producerOnly()) {
+            builder.producerOnly();
+        }
 
         if (timings.nodeLease() != null) {
             builder.nodeLease(timings.nodeLease());

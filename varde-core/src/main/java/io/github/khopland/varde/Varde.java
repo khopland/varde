@@ -394,17 +394,10 @@ public interface Varde extends AutoCloseable {
          * manages batches and serves {@link VardeAdmin}, but starts no workers, opens no {@code LISTEN} connection, writes no
          * row in {@code varde.node} and leaves housekeeping to the nodes that run tasks. Its {@link Varde#health()} says
          * {@link VardeHealth#producerOnly()}, and topics that no node handles don't make it {@code DEGRADED}. It can't be
-         * combined with {@link #includeTopics} or {@link #excludeTopics}. The same as {@code processingEnabled(false)}.
+         * combined with {@link #includeTopics} or {@link #excludeTopics}.
          */
         public Builder producerOnly() {
-            return processingEnabled(false);
-        }
-
-        /**
-         * Whether this node runs tasks (default true). {@code false} makes it {@link #producerOnly() producer-only}.
-         */
-        public Builder processingEnabled(boolean processingEnabled) {
-            this.processingEnabled = processingEnabled;
+            this.processingEnabled = false;
             return this;
         }
 

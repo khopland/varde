@@ -151,7 +151,7 @@ class IdlePollingTest {
             worker.start();
             Varde producer = Varde.builder(db.dataSource())
                 .migrateSchema(false)
-                .processingEnabled(false)
+                .producerOnly()
                 .build();
             producer.start();
             try {

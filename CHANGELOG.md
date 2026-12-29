@@ -7,6 +7,11 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
+  Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
+  `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the
+  existing partial unique index `run_queue_coalesce_uq` with no schema changes or extra cost on other push modes.
+  See [pushing](docs/tasks.md#pushing).
 - `varde-core`: a task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
   `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells the handler
   whether the signal has come, has not, or never will because the timeout has passed. A signal that comes first is kept. The topic

@@ -87,8 +87,24 @@ with `.insertion(Insertion.REPLACE_WAITING)`, which cancels only the `READY` and
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
 
 A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same key is dropped while the first is queued
-or running), `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)).
+or running), `debounce(quietPeriod, maxWait)`, `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)).
 `pushAll` sends many in one transaction.
+
+**Debouncing rapid updates.** `coalesce` is leading-edge: later pushes keep the earlier `runAt`. To collapse a burst of
+updates for a key until it goes quiet, use `debounce(quietPeriod, maxWait)`:
+
+```java
+varde.draft(Topics.REINDEX, documentId, payload)
+    .debounce(Duration.ofSeconds(5), Duration.ofSeconds(30))
+    .push();
+```
+
+Each push for the same identifier merges into the waiting, never-claimed task (taking the latest payload and headers,
+the highest priority, and keeping any signals already delivered) and slides `runAt` forward by `quietPeriod`, capped at
+`maxWait` from the first push so a constantly updated key still runs on time. Once a worker claims the task, later
+pushes enqueue a fresh debounced task behind it. Debouncing reuses `coalesce`'s partial unique index and needs no
+`replaceable` option. It cannot be combined with `delay`, `runAt`, `dedupKey`, `suspended`, `batch`, or another
+insertion mode.
 
 **Deduplicating for a time window.** `dedupKey(key, window)` drops every windowed push of the key for `window` after the
 one that went through, even once its task has finished, so at most one task per key and window is enqueued:

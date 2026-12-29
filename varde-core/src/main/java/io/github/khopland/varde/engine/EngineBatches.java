@@ -188,7 +188,8 @@ final class EngineBatches implements Batches {
     private static TaskDraft<?> validateOnComplete(TaskDraft<?> draft) {
         Objects.requireNonNull(draft, "onComplete");
         if (draft.insertion() != Insertion.APPEND || draft.dedupKey() != null || draft.delay() != null
-                || draft.runAt() != null || draft.ttl() != null || draft.priority() != 0 || draft.suspended()
+                || draft.runAt() != null || draft.debounceQuietPeriod() != null || draft.debounceMaxWait() != null
+                || draft.ttl() != null || draft.priority() != 0 || draft.suspended()
                 || draft.batchId() != null || draft.fairnessKey() != null) {
             throw new IllegalArgumentException("An onComplete task takes an identifier, payload and headers only "
                 + "(topic '" + draft.topicName() + "', identifier '" + draft.identifier() + "')");

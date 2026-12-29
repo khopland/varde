@@ -26,6 +26,8 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
     @Nullable Duration dedupWindow;
     @Nullable Duration delay;
     @Nullable Instant runAt;
+    @Nullable Duration debounceQuietPeriod;
+    @Nullable Duration debounceMaxWait;
     @Nullable Duration ttl;
     final Map<String, String> headers = new LinkedHashMap<>();
     boolean suspended;
@@ -101,6 +103,36 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
     public SELF runAt(Instant runAt) {
         this.runAt = Objects.requireNonNull(runAt, "runAt");
         this.delay = null;
+        return self();
+    }
+
+    /**
+     * Trailing-edge debounce: merges into an existing never-claimed coalescable task for the same identifier if present,
+     * sliding its {@code runAt} forward by {@code quietPeriod} from each push, capped at {@code maxWait} from the first
+     * push that created the task. When no such task is waiting, enqueues one scheduled {@code quietPeriod} from now.
+     *
+     * <p>Once a worker claims the task, it stops absorbing new pushes: a push arriving while it runs enqueues a new
+     * debounced task behind it.
+     *
+     * <p>Sets {@link #insertion(Insertion)} to {@link Insertion#COALESCE}. Cannot be combined with {@code delay},
+     * {@code runAt}, {@code dedupKey}, {@code suspended}, {@code batch}, or another insertion mode.
+     *
+     * @param quietPeriod how long the key must stay quiet before running (must be positive)
+     * @param maxWait maximum wait from the first push before running even under continuous pushes (must be
+     *     {@code >= quietPeriod})
+     * @throws NullPointerException if {@code quietPeriod} or {@code maxWait} is null
+     * @throws IllegalArgumentException if {@code quietPeriod <= 0} or {@code maxWait < quietPeriod}
+     */
+    public SELF debounce(Duration quietPeriod, Duration maxWait) {
+        Duration quiet = Checks.positive(quietPeriod, "quietPeriod");
+        Duration max = Checks.positive(maxWait, "maxWait");
+        if (max.compareTo(quiet) < 0) {
+            throw new IllegalArgumentException(
+                "maxWait must be >= quietPeriod, got maxWait=" + max + ", quietPeriod=" + quiet);
+        }
+        this.insertion = Insertion.COALESCE;
+        this.debounceQuietPeriod = quiet;
+        this.debounceMaxWait = max;
         return self();
     }
 
@@ -180,6 +212,6 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
      */
     public TaskDraft<T> build() {
         return new TaskDraft<>(topicName, payloadType, identifier, payload, insertion, priority, dedupKey, dedupWindow,
-            delay, runAt, ttl, headers, suspended, suspendReason, batchId, fairnessKey);
+            delay, runAt, debounceQuietPeriod, debounceMaxWait, ttl, headers, suspended, suspendReason, batchId, fairnessKey);
     }
 }

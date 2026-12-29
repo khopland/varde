@@ -14,8 +14,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Some options contradict each other: {@code dedupKey} with {@code COALESCE}, {@code REPLACE}, or
  * {@code REPLACE_WAITING} (each is its own answer to "what if such a task is already waiting?"), {@code suspended} with
- * {@code COALESCE} (later pushes could not merge into a suspended task), and a {@code batch} with {@code dedupKey} or
- * any insertion other than {@code APPEND}.
+ * {@code COALESCE} (later pushes could not merge into a suspended task), {@code debounce} with {@code delay},
+ * {@code runAt}, {@code dedupKey}, {@code suspended}, {@code batch}, or any insertion other than {@code COALESCE}, and a
+ * {@code batch} with {@code dedupKey} or any insertion other than {@code APPEND}.
  *
  * @param <T> payload type
  */
@@ -31,6 +32,8 @@ public final class TaskDraft<T> {
     private final @Nullable Duration dedupWindow;
     private final @Nullable Duration delay;
     private final @Nullable Instant runAt;
+    private final @Nullable Duration debounceQuietPeriod;
+    private final @Nullable Duration debounceMaxWait;
     private final @Nullable Duration ttl;
     private final Map<String, String> headers;
     private final boolean suspended;
@@ -49,6 +52,8 @@ public final class TaskDraft<T> {
         @Nullable Duration dedupWindow,
         @Nullable Duration delay,
         @Nullable Instant runAt,
+        @Nullable Duration debounceQuietPeriod,
+        @Nullable Duration debounceMaxWait,
         @Nullable Duration ttl,
         Map<String, String> headers,
         boolean suspended,
@@ -66,13 +71,40 @@ public final class TaskDraft<T> {
         this.dedupWindow = dedupWindow;
         this.delay = delay;
         this.runAt = runAt;
+        if ((debounceQuietPeriod == null) != (debounceMaxWait == null)) {
+            throw new IllegalArgumentException("debounceQuietPeriod and debounceMaxWait must both be set or both be null");
+        }
+        if (debounceQuietPeriod != null && debounceMaxWait != null) {
+            Checks.positive(debounceQuietPeriod, "quietPeriod");
+            Checks.positive(debounceMaxWait, "maxWait");
+            if (debounceMaxWait.compareTo(debounceQuietPeriod) < 0) {
+                throw new IllegalArgumentException(
+                    "maxWait must be >= quietPeriod, got maxWait=" + debounceMaxWait + ", quietPeriod=" + debounceQuietPeriod);
+            }
+        }
+        this.debounceQuietPeriod = debounceQuietPeriod;
+        this.debounceMaxWait = debounceMaxWait;
         this.ttl = ttl;
         this.suspended = suspended;
         this.suspendReason = suspendReason;
         this.batchId = batchId;
         this.fairnessKey = fairnessKey;
         String conflict = null;
-        if (dedupKey != null && insertion != Insertion.APPEND) {
+        if (debounceQuietPeriod != null) {
+            if (dedupKey != null) {
+                conflict = "dedupKey cannot be combined with debounce";
+            } else if (suspended) {
+                conflict = "A suspended task cannot be pushed with debounce";
+            } else if (batchId != null) {
+                conflict = "A batch member cannot be pushed with debounce";
+            } else if (insertion != Insertion.COALESCE) {
+                conflict = "debounce cannot be combined with " + insertion;
+            } else if (delay != null) {
+                conflict = "delay cannot be combined with debounce";
+            } else if (runAt != null) {
+                conflict = "runAt cannot be combined with debounce";
+            }
+        } else if (dedupKey != null && insertion != Insertion.APPEND) {
             conflict = "dedupKey cannot be combined with " + insertion;
         } else if (suspended && insertion == Insertion.COALESCE) {
             conflict = "A suspended task cannot be pushed with COALESCE";
@@ -128,6 +160,16 @@ public final class TaskDraft<T> {
 
     public @Nullable Instant runAt() {
         return runAt;
+    }
+
+    /** Quiet period of a debounced push ({@link Builder#debounce(Duration, Duration)}), or {@code null}. */
+    public @Nullable Duration debounceQuietPeriod() {
+        return debounceQuietPeriod;
+    }
+
+    /** Maximum wait of a debounced push ({@link Builder#debounce(Duration, Duration)}), or {@code null}. */
+    public @Nullable Duration debounceMaxWait() {
+        return debounceMaxWait;
     }
 
     public @Nullable Duration ttl() {
@@ -206,6 +248,8 @@ public final class TaskDraft<T> {
         b.dedupWindow = dedupWindow;
         b.delay = delay;
         b.runAt = runAt;
+        b.debounceQuietPeriod = debounceQuietPeriod;
+        b.debounceMaxWait = debounceMaxWait;
         b.ttl = ttl;
         b.headers.putAll(headers);
         b.suspended = suspended;
@@ -232,6 +276,8 @@ public final class TaskDraft<T> {
             && Objects.equals(dedupWindow, other.dedupWindow)
             && Objects.equals(delay, other.delay)
             && Objects.equals(runAt, other.runAt)
+            && Objects.equals(debounceQuietPeriod, other.debounceQuietPeriod)
+            && Objects.equals(debounceMaxWait, other.debounceMaxWait)
             && Objects.equals(ttl, other.ttl)
             && headers.equals(other.headers)
             && Objects.equals(suspendReason, other.suspendReason)
@@ -243,13 +289,17 @@ public final class TaskDraft<T> {
     public int hashCode() {
         return Objects.hash(
             topicName, payloadType, identifier, payload, insertion, priority, dedupKey, dedupWindow,
-            delay, runAt, ttl, headers, suspended, suspendReason, batchId, fairnessKey
+            delay, runAt, debounceQuietPeriod, debounceMaxWait, ttl, headers, suspended, suspendReason, batchId, fairnessKey
         );
     }
 
     /** Leaves out the payload and the headers, which may hold secrets. */
     @Override
     public String toString() {
+        if (debounceQuietPeriod != null) {
+            return "TaskDraft[topic=" + topicName + ", identifier=" + identifier + ", insertion=" + insertion
+                + ", debounce=" + debounceQuietPeriod + "/" + debounceMaxWait + "]";
+        }
         return "TaskDraft[topic=" + topicName + ", identifier=" + identifier + ", insertion=" + insertion + "]";
     }
 

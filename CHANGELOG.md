@@ -11,6 +11,11 @@ schema; the release's section says what changed and what to do about it.
   (`varde.headers.propagate`, `varde.headers.mdc.keys`, `varde.ui.path`, `varde.admin.path`, `varde.schema`),
   entries for `management.info.varde.enabled` and `varde.test.observe-data-source`, and error-level deprecation hints
   for removed 0.3 properties pointing to their 0.4 replacements.
+- `varde-junit`: added `TestTask.run(TaskHandler)` and `TestTask.run(TopicHandler)` to execute handlers with `TopicScope`
+  automatically bound so `Decision.next(...)` and `TopicScope.current()` work in DB-free unit tests. `TestTask.runCommitHooks(Connection)`
+  now also binds `TopicScope` and invokes `TopicScope.afterCompletion(...)` callbacks (`true` on success, `false` on failure).
+- `varde-core`: added `Task.requirePayload()`, returning the non-null payload or throwing `IllegalStateException` if absent
+  (symmetric with `Task.requireHeader(...)`).
 - **Breaking:** `Retention`, `VardeAdmin.ReviveOptions`, `VardeAdmin.ManualTask`, `VardeAdmin.QueuedTask`,
   `VardeAdmin.AttemptError`, `VardeAdmin.TopicInfo`, `VardeAdmin.TopicQueueSnapshot`, `VardeAdmin.TaskSummary`,
   `VardeAdmin.NodeInfo`, `VardeHealth`, `Diagnosis.Finding`, and `RecurringSchedule` are now `final` classes with

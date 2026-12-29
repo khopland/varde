@@ -53,6 +53,9 @@ public class OrdersHandler implements TopicHandler<OrderPlaced> {
 }
 ```
 
+**Payloads.** `task.payload()` is `@Nullable`. For topics that always carry a payload, `task.requirePayload()` returns
+the non-null payload or throws `IllegalStateException`, avoiding null checks in `@NullMarked`/NullAway or Kotlin handlers.
+
 **Names.** Postgres stores the topic name from `TopicRef`. Because the name lives in `TopicRef`, renaming or moving
 handler classes never orphans queued tasks.
 

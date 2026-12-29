@@ -1,6 +1,7 @@
 package io.github.khopland.varde;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -9,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 /** {@link ForwardingTask} decorators must not hide anything of the task they wrap. */
@@ -41,10 +43,49 @@ class ForwardingTaskTest {
         assertThat(decorated.findContext(Integer.class)).isEmpty();
     }
 
+    @Test
+    void requirePayloadUsesDecoratedPayloadAndReportsIdAndTopicWhenNull() {
+        Task<?> inner = (Task<?>) Proxy.newProxyInstance(
+            Task.class.getClassLoader(), new Class<?>[] { Task.class }, (_, method, _) -> switch (method.getName()) {
+                case "id" -> 42L;
+                case "topic" -> "orders";
+                case "payload" -> "raw";
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+
+        Task<String> withPayload = new ForwardingTask<>() {
+            @Override
+            protected Task<?> delegate() {
+                return inner;
+            }
+
+            @Override
+            public String payload() {
+                return "decoded";
+            }
+        };
+        assertThat(withPayload.requirePayload()).isEqualTo("decoded");
+
+        Task<String> withoutPayload = new ForwardingTask<>() {
+            @Override
+            protected Task<?> delegate() {
+                return inner;
+            }
+
+            @Override
+            public @Nullable String payload() {
+                return null;
+            }
+        };
+        assertThatThrownBy(withoutPayload::requirePayload)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("Task 42 on topic 'orders' has no payload");
+    }
+
     /** Conveniences that only call other methods of {@link Task} may be inherited; the rest must be forwarded. */
     @Test
     void everyMethodOfTaskWithStateBehindItIsForwarded() throws Exception {
-        List<String> conveniences = List.of("push", "replace", "coalesce", "sameKey", "context", "header", "requireHeader");
+        List<String> conveniences = List.of("push", "replace", "coalesce", "sameKey", "context", "header", "requireHeader", "requirePayload");
         for (Method method : Task.class.getMethods()) {
             if (Modifier.isStatic(method.getModifiers())
                 || (method.isDefault() && conveniences.contains(method.getName()))

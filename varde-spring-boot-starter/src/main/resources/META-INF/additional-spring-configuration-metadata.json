@@ -1,0 +1,260 @@
+{
+  "properties": [
+    {
+      "name": "management.info.varde.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Contribute zero-query Varde metadata (version, schema, mode, running, healthy, topics, modules) to /actuator/info.",
+      "defaultValue": true
+    },
+    {
+      "name": "varde.test.observe-data-source",
+      "type": "java.lang.Boolean",
+      "description": "With @VardeTest, proxy the application's DataSource beans so crash tests and chaos can observe JDBC statements.",
+      "defaultValue": true
+    },
+    {
+      "name": "varde.processing.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "replacement": "varde.mode",
+        "reason": "Removed in 0.4.0. Set 'varde.mode=producer-only' instead of 'varde.processing.enabled=false'."
+      }
+    },
+    {
+      "name": "varde.processing.include",
+      "type": "java.util.List<java.lang.String>",
+      "deprecation": {
+        "level": "error",
+        "replacement": "varde.worker.include-topics",
+        "reason": "Removed in 0.4.0. Use 'varde.worker.include-topics' instead."
+      }
+    },
+    {
+      "name": "varde.processing.exclude",
+      "type": "java.util.List<java.lang.String>",
+      "deprecation": {
+        "level": "error",
+        "replacement": "varde.worker.exclude-topics",
+        "reason": "Removed in 0.4.0. Use 'varde.worker.exclude-topics' instead."
+      }
+    },
+    {
+      "name": "varde.mdc-headers",
+      "type": "java.util.List<java.lang.String>",
+      "deprecation": {
+        "level": "error",
+        "replacement": "varde.headers.mdc",
+        "reason": "Removed in 0.4.0. Configure propagated headers with 'varde.headers.propagate' and MDC key mappings with 'varde.headers.mdc'."
+      }
+    },
+    {
+      "name": "varde.ui.bearer-token",
+      "type": "java.lang.String",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0. Wire authentication via a VardeUiUserResolver bean (embedded MVC) or VardeUiConfigurer (standalone)."
+      }
+    },
+    {
+      "name": "varde.ui.viewer-token",
+      "type": "java.lang.String",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0. Wire authentication and roles via a VardeUiUserResolver bean (embedded MVC) or VardeUiConfigurer (standalone)."
+      }
+    },
+    {
+      "name": "varde.opentelemetry.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with varde-opentelemetry. Use varde-micrometer (ObservationVardeObserver) with Micrometer Tracing instead."
+      }
+    },
+    {
+      "name": "varde.defaults.dead-letter-auto-revive.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with DeadLetterAutoRevive. Configure a RetryPolicy with more attempts or a longer delay, or revive dead letters with VardeAdmin."
+      }
+    },
+    {
+      "name": "varde.defaults.dead-letter-auto-revive.after",
+      "type": "java.time.Duration",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with DeadLetterAutoRevive. Configure a RetryPolicy with more attempts or a longer delay, or revive dead letters with VardeAdmin."
+      }
+    },
+    {
+      "name": "varde.defaults.dead-letter-auto-revive.max-revives",
+      "type": "java.lang.Integer",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with DeadLetterAutoRevive. Configure a RetryPolicy with more attempts or a longer delay, or revive dead letters with VardeAdmin."
+      }
+    },
+    {
+      "name": "varde.defaults.dead-letter-auto-revive.forever",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with DeadLetterAutoRevive. Configure a RetryPolicy with more attempts or a longer delay, or revive dead letters with VardeAdmin."
+      }
+    },
+    {
+      "name": "varde.defaults.health.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.defaults.health.max-failure-rate",
+      "type": "java.lang.Double",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.defaults.health.max-idle-time",
+      "type": "java.time.Duration",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.defaults.health.failure-window",
+      "type": "java.time.Duration",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.defaults.health.min-samples",
+      "type": "java.lang.Long",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.defaults.health.max-queue-size",
+      "type": "java.lang.Long",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with TopicHealthPolicy. Use alerts on Varde's metrics instead; 'varde.health.max-total-queue-size' remains for global queue size."
+      }
+    },
+    {
+      "name": "varde.feed.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0. Feeds moved to the standalone Tidemark library."
+      }
+    },
+    {
+      "name": "varde.workflow.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in 0.4.0 along with varde-workflow. Model multi-step flows as follow-up tasks or use a dedicated workflow engine."
+      }
+    }
+  ],
+  "hints": [
+    {
+      "name": "varde.headers.propagate",
+      "values": [
+        {
+          "value": "correlation-id",
+          "description": "Built-in correlation ID header (HeaderKey.CORRELATION_ID; MDC key 'correlationId')."
+        },
+        {
+          "value": "tenant-id",
+          "description": "Built-in tenant ID header (HeaderKey.TENANT_ID; MDC key 'tenantId')."
+        },
+        {
+          "value": "actor-id",
+          "description": "Built-in actor ID header (HeaderKey.ACTOR_ID; MDC key 'actorId')."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    },
+    {
+      "name": "varde.headers.mdc.keys",
+      "values": [
+        {
+          "value": "correlation-id",
+          "description": "Built-in correlation ID header (default MDC key 'correlationId')."
+        },
+        {
+          "value": "tenant-id",
+          "description": "Built-in tenant ID header (default MDC key 'tenantId')."
+        },
+        {
+          "value": "actor-id",
+          "description": "Built-in actor ID header (default MDC key 'actorId')."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    },
+    {
+      "name": "varde.ui.path",
+      "values": [
+        {
+          "value": "/varde",
+          "description": "Default mount path for the embedded Spring MVC dashboard."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    },
+    {
+      "name": "varde.admin.path",
+      "values": [
+        {
+          "value": "/varde/admin",
+          "description": "Default base path for the Spring MVC admin endpoints."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    },
+    {
+      "name": "varde.schema",
+      "values": [
+        {
+          "value": "varde",
+          "description": "Default Postgres schema for Varde's tables."
+        }
+      ],
+      "providers": [
+        {
+          "name": "any"
+        }
+      ]
+    }
+  ]
+}

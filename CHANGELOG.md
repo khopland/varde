@@ -7,6 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints
+  (`varde.headers.propagate`, `varde.headers.mdc.keys`, `varde.ui.path`, `varde.admin.path`, `varde.schema`),
+  entries for `management.info.varde.enabled` and `varde.test.observe-data-source`, and error-level deprecation hints
+  for removed 0.3 properties pointing to their 0.4 replacements.
 - `varde-junit`: added `TestTask.run(TaskHandler)` and `TestTask.run(TopicHandler)` to execute handlers with `TopicScope`
   automatically bound so `Decision.next(...)` and `TopicScope.current()` work in DB-free unit tests. `TestTask.runCommitHooks(Connection)`
   now also binds `TopicScope` and invokes `TopicScope.afterCompletion(...)` callbacks (`true` on success, `false` on failure).

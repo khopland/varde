@@ -2,7 +2,9 @@ package io.github.khopland.varde.spring;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import javax.sql.DataSource;
 
@@ -10,6 +12,7 @@ import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicScope;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.SimpleConnectionHandle;
@@ -26,8 +29,16 @@ import org.springframework.transaction.support.TransactionSynchronizationUtils;
  * {@code JdbcTemplate}, and Spring Data JDBC repositories backed by Varde's {@link DataSource} will
  * execute on Varde's completion connection — acquiring zero extra pool connections — and commit or
  * roll back atomically with task completion.
+ *
+ * <p>JPA/Hibernate repositories cannot join this JDBC-only connection because they operate through an
+ * {@code EntityManagerHolder} and would commit or roll back in a separate transaction. If a JPA
+ * {@code EntityManagerHolder} is bound when {@link #bind(Runnable)} owns the transaction, this class
+ * fails fast with an {@link IllegalStateException} so Varde rolls back the completion transaction
+ * instead of committing a split-brain write.
  */
 public final class VardeCommitTransaction {
+
+    private static final String JPA_ENTITY_MANAGER_HOLDER = "org.springframework.orm.jpa.EntityManagerHolder";
 
     private final DataSource dataSource;
 
@@ -58,6 +69,10 @@ public final class VardeCommitTransaction {
             action.run();
             return;
         }
+        Map<Object, Object> resourcesBefore = new HashMap<>(TransactionSynchronizationManager.getResourceMap());
+        if (hasEntityManagerHolder(resourcesBefore)) {
+            throw jpaEntityManagerInCommitHook();
+        }
         Connection nonClosing = CommitConnectionDataSource.nonClosing(conn);
         ConnectionHolder holder = new ActiveConnectionHolder(nonClosing);
         holder.requested();
@@ -77,6 +92,9 @@ public final class VardeCommitTransaction {
                 initializedSync = true;
             }
             action.run();
+            if (hasEntityManagerHolder(TransactionSynchronizationManager.getResourceMap())) {
+                throw jpaEntityManagerInCommitHook();
+            }
             if (initializedSync && !holder.isRollbackOnly()) {
                 TransactionSynchronizationUtils.triggerBeforeCommit(false);
             }
@@ -98,6 +116,39 @@ public final class VardeCommitTransaction {
                 TransactionSynchronizationManager.unbindResourceIfPossible(key);
             }
         }
+    }
+
+    private static boolean hasEntityManagerHolder(Map<Object, Object> resources) {
+        for (Object value : resources.values()) {
+            if (isEntityManagerHolder(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isEntityManagerHolder(@Nullable Object resource) {
+        if (resource == null) {
+            return false;
+        }
+        @Nullable Class<?> type = resource.getClass();
+        while (type != null) {
+            if (JPA_ENTITY_MANAGER_HOLDER.equals(type.getName())) {
+                return true;
+            }
+            type = type.getSuperclass();
+        }
+        return false;
+    }
+
+    private static IllegalStateException jpaEntityManagerInCommitHook() {
+        return new IllegalStateException(
+            "A JPA/Hibernate EntityManager (EntityManagerHolder) was bound inside VardeCommitTransaction.bind(...). "
+                + "JPA/Hibernate cannot join Varde's JDBC completion connection and would commit or roll back in a "
+                + "separate transaction, breaking atomic task completion. Use JdbcClient, JdbcTemplate, or Spring Data "
+                + "JDBC inside task.onCommit(...), or call an idempotent @Transactional JPA service method directly in "
+                + "the handler (optionally wrapped in task.once(...)). "
+                + "See docs/tasks.md#spring-data-jpa-and-hibernate.");
     }
 
     private static void completed(List<TransactionSynchronization> callbacks, boolean committed) {

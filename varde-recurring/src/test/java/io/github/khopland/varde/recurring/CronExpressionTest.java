@@ -3,6 +3,7 @@ package io.github.khopland.varde.recurring;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
@@ -160,5 +161,34 @@ class CronExpressionTest {
         Instant second = Instant.parse("2026-10-25T00:30:00Z");
         assertThat(cron.nextAfter(second, oslo)).isEqualTo(Instant.parse("2026-10-25T01:00:00Z"));
         assertThat(cron.nextAfter(Instant.parse("2026-10-25T01:30:00Z"), oslo)).isEqualTo(Instant.parse("2027-10-25T00:00:00Z"));
+    }
+
+    @Test
+    void nextAfterZonedDateTimePreservesZoneAndDstSemantics() {
+        ZoneId oslo = ZoneId.of("Europe/Oslo");
+
+        // Regular weekday rollover
+        CronExpression weekday = CronExpression.parse("30 6 * * MON-FRI");
+        ZonedDateTime friday = ZonedDateTime.of(2026, 12, 11, 6, 30, 0, 0, oslo);
+        assertThat(weekday.nextAfter(friday)).isEqualTo(ZonedDateTime.of(2026, 12, 14, 6, 30, 0, 0, oslo));
+
+        // DST fall-back overlap: fixed time fires once (earlier offset), then jumps to next day
+        CronExpression fixed = CronExpression.parse("30 2 * * *");
+        ZonedDateTime beforeOverlap = ZonedDateTime.of(2026, 10, 25, 1, 59, 0, 0, oslo);
+        ZonedDateTime first = fixed.nextAfter(beforeOverlap);
+        assertThat(first).isEqualTo(ZonedDateTime.of(2026, 10, 25, 2, 30, 0, 0, oslo).withEarlierOffsetAtOverlap());
+        assertThat(fixed.nextAfter(first)).isEqualTo(ZonedDateTime.of(2026, 10, 26, 2, 30, 0, 0, oslo));
+
+        // DST fall-back overlap: wildcard minute/hour continues through both hours
+        CronExpression everyThirty = CronExpression.parse("*/30 * * * *");
+        ZonedDateTime earlierTwoThirty = ZonedDateTime.of(2026, 10, 25, 2, 30, 0, 0, oslo).withEarlierOffsetAtOverlap();
+        assertThat(everyThirty.nextAfter(earlierTwoThirty))
+            .isEqualTo(ZonedDateTime.of(2026, 10, 25, 2, 0, 0, 0, oslo).withLaterOffsetAtOverlap());
+
+        // DST spring-forward gap: fires once at post-transition instant
+        ZonedDateTime beforeGap = ZonedDateTime.of(2026, 3, 29, 1, 59, 0, 0, oslo);
+        assertThat(fixed.nextAfter(beforeGap)).isEqualTo(ZonedDateTime.of(2026, 3, 29, 3, 0, 0, 0, oslo));
+
+        assertThatThrownBy(() -> fixed.nextAfter(null)).isInstanceOf(NullPointerException.class);
     }
 }

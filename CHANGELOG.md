@@ -14,12 +14,12 @@ schema; the release's section says what changed and what to do about it.
   already-completed `task.once(...)` steps) or into embedded Postgres via `VardeTester.seedExport(...)`, and download them from the
   dashboard via `GET /api/tasks/{id}/export` (requiring `UiUser.seesPayloads()`).
 - `varde-concurrency`: new companion module with `AdaptiveConcurrency` (utilization-gated AIMD backoff with
-  start-timestamp wave protection, `Decision.Retry#retryAfter` claim pauses, batch-aware permit units, opt-in
-  short/long EWMA latency control, optional `.shared()` budgets, background-refreshed cluster fair-share
+  start-timestamp wave protection, `Decision.Retry#retryAfter` claim pauses, batch-unit permit accounting,
+  optional `.shared()` budgets with bounded fair handoff, background-refreshed cluster fair-share
   `globalMaxConcurrency(N)`, and exact `ClaimGate` permit accounting) and `PoolBackpressure` (automatic JDBC pool
   headroom shedding with hysteresis, full-pool wait-spike detection, per-topic floors, sustained-shedding trickle
-  safety valve, transition logging, and immediate wake on recovery). Zero SQL changes and zero overhead on topics
-  that do not opt in. See [adaptive concurrency](docs/concurrency.md).
+  safety valve, rate-limited transition logging, and immediate wake on recovery). Zero SQL changes and zero
+  overhead on topics that do not opt in. See [adaptive concurrency](docs/concurrency.md).
 - `varde-core`, `varde-junit`: added read-only `PoolUsage`, `ExtensionContext.poolUsage()`, and
   `ExtensionContext.isBatchTopic(String)` (backed by cached `PoolInfo` for HikariCP/Agroal and short-window
   `ConnectionWaits` spikes), plus `ExtensionHarness.poolUsage(...)` and `ExtensionHarness.batchTopic(...)`.

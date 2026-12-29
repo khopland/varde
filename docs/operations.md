@@ -466,7 +466,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.index.bloat.ratio`, `varde.index.size.bytes` | Index health |
 | `varde.recurring.fires`, `varde.recurring.fire.duration`, `varde.recurring.fire.failures` | Recurring schedule fires, latency, and failures |
 | `varde.rate_limit.*` | Claims that a rate limit put off, and its permits |
-| `varde.concurrency.*` | Per-topic adaptive concurrency limit, in-flight permits, smoothed RTT, state, and backpressure/defer counters (`varde-concurrency`) |
+| `varde.concurrency.*` | Per-topic adaptive concurrency limit, in-flight permits, state, and backpressure/defer counters (`varde-concurrency`) |
 | `varde.pool.backpressure.*` | DB pool shedding state, sampled utilization, shedding transitions, and deferred/throttled claims (`varde-concurrency`) |
 
 [monitoring/grafana-dashboard.json](../monitoring/grafana-dashboard.json) is a Grafana dashboard of these meters, and

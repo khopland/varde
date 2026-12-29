@@ -68,13 +68,6 @@ public class VardeConcurrencyAutoConfiguration {
             .maxBackoffPause(properties.getMaxBackoffPause())
             .honorRetryAfter(properties.isHonorRetryAfter())
             .deferDelay(properties.getDeferDelay())
-            .latencyControl(properties.isLatencyControlEnabled())
-            .latencyTolerance(properties.getLatencyTolerance())
-            .latencyHoldThreshold(properties.getLatencyHoldThreshold())
-            .latencySmoothing(properties.getLatencySmoothing())
-            .longLatencySmoothing(properties.getLongLatencySmoothing())
-            .minLatencySamples(properties.getMinLatencySamples())
-            .minLatencyFloor(properties.getMinLatencyFloor())
             .batchBackpressureThreshold(properties.getBatchBackpressureThreshold());
         if (!properties.getTopics().isEmpty()) {
             builder.topicNames(properties.getTopics().toArray(String[]::new));

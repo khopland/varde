@@ -1,6 +1,15 @@
 package io.github.khopland.varde.concurrency;
 
-import java.io.IOException;
+import java.io.EOFException;
+import java.io.InterruptedIOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
 import java.sql.SQLTransientException;
 import java.time.Duration;
 import java.time.Instant;
@@ -41,9 +50,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Adaptive per-node (or cluster-fair-share) concurrency limiter for Varde topics, combining AIMD
- * backoff with opt-in short/long EWMA latency control and optional database connection-pool
- * headroom protection.
+ * Adaptive per-node (or cluster-fair-share) AIMD concurrency limiter for Varde topics with
+ * optional database connection-pool headroom protection.
  *
  * <pre>{@code
  * AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
@@ -62,10 +70,11 @@ import org.slf4j.LoggerFactory;
  * <p>Note that a {@link ClaimGate} can only narrow a topic's configured
  * {@link TopicOptions#concurrency()}; set {@code TopicOptions.Builder.concurrency(int)} at least
  * as high as {@link Builder#maxConcurrency(int)} so workers have enough slots to ramp up. For
- * {@link io.github.khopland.varde.BatchHandler} topics, concurrency is measured in batches (matching
- * {@link TopicOptions#concurrency()}), allowing full batches up to {@code batchSize}. Runtime
- * increases via {@link io.github.khopland.varde.TopicAdmin#setConcurrency(int)} do not raise
- * {@code maxConcurrency} above what was resolved at startup.
+ * {@link io.github.khopland.varde.BatchHandler} topics, concurrency is measured in batches (1
+ * permit per non-empty batch claim, matching {@link TopicOptions#concurrency()}), allowing full
+ * batches up to {@code batchSize} while strictly capping concurrent batch executions even on
+ * partial batches. Runtime increases via {@link io.github.khopland.varde.TopicAdmin#setConcurrency(int)}
+ * do not raise {@code maxConcurrency} above what was resolved at startup.
  */
 public final class AdaptiveConcurrency implements TopicExtension {
 
@@ -87,19 +96,12 @@ public final class AdaptiveConcurrency implements TopicExtension {
     private final Duration maxBackoffPause;
     private final boolean honorRetryAfter;
     private final Duration deferDelay;
-    private final boolean latencyControlEnabled;
-    private final double latencyTolerance;
-    private final double latencyHoldThreshold;
-    private final double latencySmoothing;
-    private final double longLatencySmoothing;
-    private final int minLatencySamples;
-    private final Duration minLatencyFloor;
     private final double batchBackpressureThreshold;
     private final Predicate<Throwable> backpressurePredicate;
     private final @Nullable PoolHeadroomGuard poolGuard;
 
     private final AtomicBoolean started = new AtomicBoolean();
-    private final Map<String, AimdVegasLimiter> limiters = new ConcurrentHashMap<>();
+    private final Map<String, AimdLimiter> limiters = new ConcurrentHashMap<>();
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private final List<Consumer<String>> limiterListeners = new CopyOnWriteArrayList<>();
 
@@ -125,13 +127,6 @@ public final class AdaptiveConcurrency implements TopicExtension {
         this.maxBackoffPause = builder.maxBackoffPause;
         this.honorRetryAfter = builder.honorRetryAfter;
         this.deferDelay = builder.deferDelay;
-        this.latencyControlEnabled = builder.latencyControlEnabled;
-        this.latencyTolerance = builder.latencyTolerance;
-        this.latencyHoldThreshold = builder.latencyHoldThreshold;
-        this.latencySmoothing = builder.latencySmoothing;
-        this.longLatencySmoothing = builder.longLatencySmoothing;
-        this.minLatencySamples = builder.minLatencySamples;
-        this.minLatencyFloor = builder.minLatencyFloor;
         this.batchBackpressureThreshold = builder.batchBackpressureThreshold;
         this.backpressurePredicate = builder.backpressurePredicate;
         this.poolGuard = builder.poolHeadroom != null ? new PoolHeadroomGuard(this.name, builder.poolHeadroom) : null;
@@ -143,9 +138,18 @@ public final class AdaptiveConcurrency implements TopicExtension {
 
     /**
      * Default transient/overload cause classifier used when {@link Builder#backpressureOn} is not
-     * customized: matches {@link TaskTimeoutException}, {@link TimeoutException}, {@link IOException},
-     * {@link SQLTransientException}, and {@link RejectedExecutionException} anywhere in the cause
-     * chain, ignoring ordinary application bugs such as {@link NullPointerException}.
+     * customized: matches timeout, network/transport I/O, transient SQL, and executor-rejection
+     * exceptions ({@link TaskTimeoutException}, {@link TimeoutException},
+     * {@link SocketTimeoutException}, {@link ConnectException}, {@link SocketException},
+     * {@link UnknownHostException}, {@link NoRouteToHostException}, {@link HttpTimeoutException},
+     * {@link EOFException}, {@link InterruptedIOException}, {@link ClosedChannelException},
+     * {@link SQLTransientException}, and {@link RejectedExecutionException}) anywhere in the cause
+     * chain, while ignoring ordinary bugs and local I/O errors such as {@link NullPointerException},
+     * {@link java.io.FileNotFoundException}, or JSON parse errors.
+     *
+     * <p>For runtime HTTP 429/503 exceptions from your HTTP client, either return
+     * {@link Decision#retryAfter(Duration, Throwable)} or supply a custom
+     * {@link Builder#backpressureOn(Predicate)}.
      */
     public static boolean isDefaultBackpressureCause(Throwable cause) {
         Throwable current = cause;
@@ -153,7 +157,15 @@ public final class AdaptiveConcurrency implements TopicExtension {
         while (current != null && depth++ < 16) {
             if (current instanceof TaskTimeoutException
                     || current instanceof TimeoutException
-                    || current instanceof IOException
+                    || current instanceof SocketTimeoutException
+                    || current instanceof ConnectException
+                    || current instanceof SocketException
+                    || current instanceof UnknownHostException
+                    || current instanceof NoRouteToHostException
+                    || current instanceof HttpTimeoutException
+                    || current instanceof EOFException
+                    || current instanceof InterruptedIOException
+                    || current instanceof ClosedChannelException
                     || current instanceof SQLTransientException
                     || current instanceof RejectedExecutionException) {
                 return true;
@@ -193,7 +205,9 @@ public final class AdaptiveConcurrency implements TopicExtension {
         if (poolGuard != null) {
             poolGuard.evaluate(context);
         }
-        if (globalMaxConcurrency != null) {
+        boolean hasMatchingTopics = context.workerTopics().entrySet().stream()
+            .anyMatch(e -> appliesTo.test(e.getKey(), e.getValue()));
+        if (globalMaxConcurrency != null && hasMatchingTopics) {
             refreshClusterInternal(context);
             ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().daemon(true).name("varde-" + name + "-cluster").factory());
@@ -235,7 +249,9 @@ public final class AdaptiveConcurrency implements TopicExtension {
 
     @Override
     public ClaimGate claimGate(String topic, TopicOptions options) {
-        AimdVegasLimiter limiter = limiterFor(topic, options);
+        ExtensionContext initialContext = context;
+        boolean batchTopic = initialContext != null && initialContext.isBatchTopic(topic);
+        AimdLimiter limiter = limiterFor(topic, options, batchTopic);
         return new ClaimGate() {
             @Override
             public ClaimPermit beforeClaim(int maxTasks) {
@@ -249,42 +265,44 @@ public final class AdaptiveConcurrency implements TopicExtension {
                     refreshClusterInternal(active);
                 }
                 PoolHeadroomGuard.Assessment poolAssessment = evaluatePool(active);
-                return limiter.beforeClaim(topic, maxTasks, active.clock().instant(), poolAssessment);
+                return limiter.beforeClaim(topic, maxTasks, batchTopic, active.clock().instant(), poolAssessment);
             }
 
             @Override
             public void afterClaim(int allowed, int claimed) {
-                limiter.afterClaim(allowed, claimed);
+                limiter.afterClaim(allowed, claimed, batchTopic);
             }
 
             @Override
             public void onBatchFinished(int claimed) {
-                limiter.onBatchFinished(claimed, context);
+                limiter.onBatchFinished(claimed, batchTopic, context);
             }
         };
     }
 
     @Override
     public TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
-        AimdVegasLimiter limiter = limiterFor(topic, options);
+        ExtensionContext initialContext = context;
+        boolean batchTopic = initialContext != null && initialContext.isBatchTopic(topic);
+        AimdLimiter limiter = limiterFor(topic, options, batchTopic);
         return (task, next) -> {
             ExtensionContext active = context;
             Instant startedAt = active != null ? active.clock().instant() : null;
-            Duration startOffset = active != null ? active.clockOffset() : Duration.ZERO;
-            long startNanos = System.nanoTime();
 
             Decision decision;
             try {
                 decision = next.proceed();
             } catch (Throwable t) {
+                boolean interrupted = Thread.currentThread().isInterrupted();
                 if (active != null && startedAt != null) {
-                    safelyObserve(() -> observeFailure(limiter, options.retryPolicy(), task, t, startedAt, active));
+                    safelyObserve(() -> observeFailure(
+                        limiter, options.retryPolicy(), task, t, interrupted, startedAt, active));
                 }
                 throw t;
             }
+            boolean interrupted = Thread.currentThread().isInterrupted();
             if (decision != null && active != null && startedAt != null) {
-                Duration elapsed = measureElapsed(startNanos, startedAt, startOffset, active);
-                safelyObserve(() -> observeDecision(limiter, decision, elapsed, startedAt, active));
+                safelyObserve(() -> observeDecision(limiter, task, decision, interrupted, startedAt, active));
             }
             return decision;
         };
@@ -292,27 +310,28 @@ public final class AdaptiveConcurrency implements TopicExtension {
 
     @Override
     public BatchInterceptor batchInterceptor(String topic, TopicOptions options) {
-        AimdVegasLimiter limiter = limiterFor(topic, options);
+        ExtensionContext initialContext = context;
+        boolean batchTopic = initialContext != null && initialContext.isBatchTopic(topic);
+        AimdLimiter limiter = limiterFor(topic, options, batchTopic);
         return (batch, next) -> {
             ExtensionContext active = context;
             Instant startedAt = active != null ? active.clock().instant() : null;
-            Duration startOffset = active != null ? active.clockOffset() : Duration.ZERO;
-            long startNanos = System.nanoTime();
 
             Map<Long, Decision> decisions;
             try {
                 decisions = next.proceed();
             } catch (Throwable t) {
+                boolean interrupted = Thread.currentThread().isInterrupted();
                 if (active != null && startedAt != null) {
                     boolean cancelOrShutdown = batch.stream().anyMatch(AdaptiveConcurrency::isCancelOrShutdown);
                     safelyObserve(() -> observeBatchFailure(
-                        limiter, options.retryPolicy(), cancelOrShutdown, t, startedAt, active));
+                        limiter, options.retryPolicy(), cancelOrShutdown, t, interrupted, startedAt, active));
                 }
                 throw t;
             }
-            if (active != null && startedAt != null && !batch.isEmpty()) {
-                Duration elapsed = measureElapsed(startNanos, startedAt, startOffset, active);
-                safelyObserve(() -> observeBatch(limiter, batch, decisions, elapsed, startedAt, active));
+            boolean interrupted = Thread.currentThread().isInterrupted();
+            if (decisions != null && active != null && startedAt != null && !batch.isEmpty()) {
+                safelyObserve(() -> observeBatch(limiter, batch, decisions, interrupted, startedAt, active));
             }
             return decisions;
         };
@@ -365,7 +384,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
      */
     public @Nullable ConcurrencySnapshot snapshot(String topic) {
         Objects.requireNonNull(topic, "topic");
-        AimdVegasLimiter limiter = limiters.get(shared ? SHARED_KEY : topic);
+        AimdLimiter limiter = limiters.get(shared ? SHARED_KEY : topic);
         return limiter != null ? limiter.snapshot(context) : null;
     }
 
@@ -380,7 +399,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
      */
     public @Nullable ConcurrencySnapshot snapshotByLabel(String label) {
         Objects.requireNonNull(label, "label");
-        AimdVegasLimiter limiter = limiters.get(shared && "shared".equals(label) ? SHARED_KEY : label);
+        AimdLimiter limiter = limiters.get(shared && "shared".equals(label) ? SHARED_KEY : label);
         return limiter != null ? limiter.snapshot(context) : null;
     }
 
@@ -399,13 +418,13 @@ public final class AdaptiveConcurrency implements TopicExtension {
         return limit(Objects.requireNonNull(topic, "topic").name());
     }
 
-    /** Current in-flight claimed tasks tracked for {@code topic}. */
+    /** Current in-flight permits tracked for {@code topic} (tasks, or batches for {@code BatchHandler} topics). */
     public int inFlight(String topic) {
         ConcurrencySnapshot snap = snapshot(topic);
         return snap != null ? snap.inFlight() : 0;
     }
 
-    /** Current in-flight claimed tasks tracked for {@code topic}. */
+    /** Current in-flight permits tracked for {@code topic}. */
     public int inFlight(TopicRef<?> topic) {
         return inFlight(Objects.requireNonNull(topic, "topic").name());
     }
@@ -423,16 +442,16 @@ public final class AdaptiveConcurrency implements TopicExtension {
     /** Sum of current adaptive limits across all active limiters managed by this extension. */
     public int totalLimit() {
         int sum = 0;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             sum += limiter.currentLimit();
         }
         return sum;
     }
 
-    /** Sum of current in-flight claimed tasks across all active limiters managed by this extension. */
+    /** Sum of current in-flight permits across all active limiters managed by this extension. */
     public int totalInFlight() {
         int sum = 0;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             sum += limiter.inFlight();
         }
         return sum;
@@ -441,26 +460,17 @@ public final class AdaptiveConcurrency implements TopicExtension {
     /** Total claims deferred across all active limiters managed by this extension. */
     public long deferredCount() {
         long sum = 0L;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             sum += limiter.deferredClaims();
         }
         return sum;
     }
 
-    /** Total backpressure events (explicit retries/timeouts/failures and latency trims) observed. */
+    /** Total backpressure events observed across all active limiters managed by this extension. */
     public long backpressureCount() {
         long sum = 0L;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             sum += limiter.backpressureEvents();
-        }
-        return sum;
-    }
-
-    /** Total concurrency trims triggered by rising handler latency relative to long-window RTT. */
-    public long latencyTrimCount() {
-        long sum = 0L;
-        for (AimdVegasLimiter limiter : limiters.values()) {
-            sum += limiter.latencyTrimEvents();
         }
         return sum;
     }
@@ -468,7 +478,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
     /** Total claims deferred or floored due to integrated database pool headroom pressure. */
     public long poolShedCount() {
         long sum = 0L;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             sum += limiter.poolShedEvents();
         }
         return sum;
@@ -484,7 +494,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
             out.put("pool", PoolHeadroomGuard.formatUsage(assessment.usage())
                 + (assessment.shedding() ? " [SHEDDING: " + assessment.reason() + "]" : ""));
         }
-        for (Map.Entry<String, AimdVegasLimiter> entry : limiters.entrySet()) {
+        for (Map.Entry<String, AimdLimiter> entry : limiters.entrySet()) {
             out.put(labelFor(entry.getKey()), entry.getValue().formatDiagnostic(active));
         }
         return out;
@@ -496,7 +506,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
         PoolHeadroomGuard.Assessment assessment = poolGuard.evaluate(active);
         if (assessment.recovered()) {
-            for (AimdVegasLimiter limiter : limiters.values()) {
+            for (AimdLimiter limiter : limiters.values()) {
                 limiter.wakeWaiting(active);
             }
         }
@@ -522,19 +532,16 @@ public final class AdaptiveConcurrency implements TopicExtension {
             return;
         }
         lastClusterNodes = nodes;
-        for (AimdVegasLimiter limiter : limiters.values()) {
+        for (AimdLimiter limiter : limiters.values()) {
             limiter.applyClusterNodes(nodes, active);
         }
     }
 
-    private AimdVegasLimiter limiterFor(String topic, TopicOptions options) {
+    private AimdLimiter limiterFor(String topic, TopicOptions options, boolean batchTopic) {
         String key = shared ? SHARED_KEY : topic;
         boolean[] created = new boolean[1];
-        AimdVegasLimiter limiter = limiters.computeIfAbsent(key, _ -> {
+        AimdLimiter limiter = limiters.computeIfAbsent(key, _ -> {
             created[0] = true;
-            ExtensionContext active = context;
-            boolean batchTopic = !shared && active != null && active.isBatchTopic(topic);
-            int unitSize = batchTopic ? options.batchSize() : 1;
             int topicMax = options.concurrency();
             int configuredMax = maxConcurrency != null ? maxConcurrency : topicMax;
             if (!shared && configuredMax > topicMax) {
@@ -547,11 +554,11 @@ public final class AdaptiveConcurrency implements TopicExtension {
             int initial = initialConcurrency != null
                 ? Math.clamp(initialConcurrency, minConcurrency, effectiveMax)
                 : Math.clamp(4, minConcurrency, effectiveMax);
-            AimdVegasLimiter.Config cfg = new AimdVegasLimiter.Config(
+            AimdLimiter.Config cfg = new AimdLimiter.Config(
+                shared,
                 minConcurrency,
                 effectiveMax,
                 initial,
-                unitSize,
                 globalMaxConcurrency,
                 backoffRatio,
                 additiveIncrease,
@@ -559,18 +566,11 @@ public final class AdaptiveConcurrency implements TopicExtension {
                 backoffCooldown,
                 maxBackoffPause,
                 honorRetryAfter,
-                deferDelay,
-                latencyControlEnabled,
-                latencyTolerance,
-                latencyHoldThreshold,
-                latencySmoothing,
-                longLatencySmoothing,
-                minLatencySamples,
-                minLatencyFloor
+                deferDelay
             );
-            return new AimdVegasLimiter(cfg, poolGuard);
+            return new AimdLimiter(cfg, poolGuard);
         });
-        limiter.bindTopic(topic);
+        limiter.bindTopic(topic, batchTopic);
         gatedTopics.add(topic);
         List<VardeAdmin.NodeInfo> knownNodes = lastClusterNodes;
         ExtensionContext active = context;
@@ -587,17 +587,23 @@ public final class AdaptiveConcurrency implements TopicExtension {
     }
 
     private void observeDecision(
-        AimdVegasLimiter limiter,
+        AimdLimiter limiter,
+        Task<?> task,
         Decision decision,
-        Duration elapsed,
+        boolean interrupted,
         Instant startedAt,
         ExtensionContext active
     ) {
         switch (decision) {
-            case Decision.Success _ -> limiter.recordSuccess(elapsed, startedAt, active);
+            case Decision.Success _ -> limiter.recordSuccess(active);
             case Decision.Retry r -> {
-                if (r.retryAfter() != null || isBackpressureCause(r.cause(), false)) {
+                if (isCancelOrShutdown(task)) {
+                    return;
+                }
+                if (r.retryAfter() != null) {
                     limiter.recordBackpressure(startedAt, r.retryAfter(), active);
+                } else if (interrupted || isInterruptOrTimeout(r.cause()) || backpressurePredicate.test(r.cause())) {
+                    limiter.recordBackpressure(startedAt, null, active);
                 }
             }
             case Decision.Filtered _, Decision.Cancelled _, Decision.DeadLetter _,
@@ -608,10 +614,10 @@ public final class AdaptiveConcurrency implements TopicExtension {
     }
 
     private void observeBatch(
-        AimdVegasLimiter limiter,
+        AimdLimiter limiter,
         List<? extends Task<?>> batch,
-        @Nullable Map<Long, Decision> decisions,
-        Duration elapsed,
+        Map<Long, Decision> decisions,
+        boolean interrupted,
         Instant startedAt,
         ExtensionContext active
     ) {
@@ -620,17 +626,20 @@ public final class AdaptiveConcurrency implements TopicExtension {
         Duration longestRetryAfter = null;
         int successes = 0;
         for (Task<?> task : batch) {
-            Decision d = decisions == null ? null : decisions.get(task.id());
+            Decision d = decisions.get(task.id());
             if (d == null || d instanceof Decision.Success) {
                 successes++;
             } else if (d instanceof Decision.Retry r) {
+                if (isCancelOrShutdown(task)) {
+                    continue;
+                }
                 if (r.retryAfter() != null) {
                     hasExplicitRetryAfter = true;
                     backpressureCount++;
                     if (longestRetryAfter == null || r.retryAfter().compareTo(longestRetryAfter) > 0) {
                         longestRetryAfter = r.retryAfter();
                     }
-                } else if (isBackpressureCause(r.cause(), isCancelOrShutdown(task))) {
+                } else if (interrupted || isInterruptOrTimeout(r.cause()) || backpressurePredicate.test(r.cause())) {
                     backpressureCount++;
                 }
             }
@@ -639,78 +648,74 @@ public final class AdaptiveConcurrency implements TopicExtension {
         if (hasExplicitRetryAfter || (backpressureCount > 0 && failureRatio >= batchBackpressureThreshold)) {
             limiter.recordBackpressure(startedAt, longestRetryAfter, active);
         } else if (successes > 0) {
-            // Normalize batch duration by batch size so small batches don't skew latency baselines
-            Duration perTask = Duration.ofNanos(elapsed.toNanos() / batch.size());
-            limiter.recordSuccess(perTask, startedAt, active);
+            limiter.recordSuccess(active);
         }
     }
 
     private void observeFailure(
-        AimdVegasLimiter limiter,
+        AimdLimiter limiter,
         RetryPolicy retryPolicy,
         Task<?> task,
         Throwable t,
+        boolean interrupted,
         Instant startedAt,
         ExtensionContext active
     ) {
         if (t instanceof VirtualMachineError || t instanceof LinkageError) {
             return;
         }
+        if (isCancelOrShutdown(task)) {
+            return;
+        }
         if (retryPolicy.classify(t) == RetryPolicy.FailureKind.DEAD_LETTER) {
             return;
         }
-        if (isBackpressureCause(t, isCancelOrShutdown(task))) {
+        if (interrupted || isInterruptOrTimeout(t) || backpressurePredicate.test(t)) {
             limiter.recordBackpressure(startedAt, null, active);
         }
     }
 
     private void observeBatchFailure(
-        AimdVegasLimiter limiter,
+        AimdLimiter limiter,
         RetryPolicy retryPolicy,
         boolean cancelOrShutdown,
         Throwable t,
+        boolean interrupted,
         Instant startedAt,
         ExtensionContext active
     ) {
         if (t instanceof VirtualMachineError || t instanceof LinkageError) {
             return;
         }
+        if (cancelOrShutdown) {
+            return;
+        }
         if (retryPolicy.classify(t) == RetryPolicy.FailureKind.DEAD_LETTER) {
             return;
         }
-        if (isBackpressureCause(t, cancelOrShutdown)) {
+        if (interrupted || isInterruptOrTimeout(t) || backpressurePredicate.test(t)) {
             limiter.recordBackpressure(startedAt, null, active);
         }
     }
 
-    private boolean isBackpressureCause(Throwable cause, boolean cancelOrShutdown) {
-        if (cause instanceof InterruptedException) {
-            return !cancelOrShutdown;
+    private static boolean isInterruptOrTimeout(Throwable cause) {
+        Throwable current = cause;
+        int depth = 0;
+        while (current != null && depth++ < 16) {
+            if (current instanceof TaskTimeoutException
+                    || current instanceof TimeoutException
+                    || current instanceof InterruptedException
+                    || current instanceof InterruptedIOException
+                    || current instanceof ClosedByInterruptException) {
+                return true;
+            }
+            current = current.getCause();
         }
-        if (cause instanceof TaskTimeoutException) {
-            return true;
-        }
-        return backpressurePredicate.test(cause);
+        return false;
     }
 
     private static boolean isCancelOrShutdown(Task<?> task) {
         return task.isCancelRequested() || task.isShuttingDown();
-    }
-
-    private static Duration measureElapsed(
-        long startNanos,
-        Instant startedAt,
-        Duration startOffset,
-        ExtensionContext active
-    ) {
-        // Use monotonic nanoTime in production (immune to DB clock adjustments); fall back to
-        // ExtensionContext.clock() when a virtual-clock test moved clockOffset during the handler.
-        if (!active.clockOffset().equals(startOffset)) {
-            Duration d = Duration.between(startedAt, active.clock().instant());
-            return d.isNegative() ? Duration.ZERO : d;
-        }
-        long nanos = System.nanoTime() - startNanos;
-        return nanos > 0L ? Duration.ofNanos(nanos) : Duration.ZERO;
     }
 
     private void safelyObserve(Runnable action) {
@@ -744,13 +749,6 @@ public final class AdaptiveConcurrency implements TopicExtension {
         private Duration maxBackoffPause = Duration.ofSeconds(5);
         private boolean honorRetryAfter = true;
         private Duration deferDelay = Duration.ofMillis(100);
-        private boolean latencyControlEnabled = false;
-        private double latencyTolerance = 2.0;
-        private double latencyHoldThreshold = 1.5;
-        private double latencySmoothing = 0.25;
-        private double longLatencySmoothing = 0.02;
-        private int minLatencySamples = 20;
-        private Duration minLatencyFloor = Duration.ofMillis(1);
         private double batchBackpressureThreshold = 0.5;
         private Predicate<Throwable> backpressurePredicate = AdaptiveConcurrency::isDefaultBackpressureCause;
         private @Nullable PoolHeadroom poolHeadroom;
@@ -935,83 +933,6 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
 
         /**
-         * Enables or disables opt-in short-EWMA vs long-EWMA latency throttling (default
-         * {@code false}: plain AIMD without latency trimming).
-         */
-        public Builder latencyControl(boolean enabled) {
-            this.latencyControlEnabled = enabled;
-            return this;
-        }
-
-        /**
-         * Ratio {@code shortRtt / longRtt} above which opt-in latency control trims concurrency
-         * (default {@code 2.0}).
-         */
-        public Builder latencyTolerance(double latencyTolerance) {
-            if (!Double.isFinite(latencyTolerance) || latencyTolerance <= 1.0) {
-                throw new IllegalArgumentException(
-                    "latencyTolerance must be > 1.0 (got " + latencyTolerance + ")");
-            }
-            this.latencyTolerance = latencyTolerance;
-            return this;
-        }
-
-        /**
-         * Ratio {@code shortRtt / longRtt} above which opt-in latency control pauses ramp-up and
-         * holds concurrency steady (default {@code 1.5}; must be in {@code [1.0, latencyTolerance]}).
-         */
-        public Builder latencyHoldThreshold(double latencyHoldThreshold) {
-            if (!Double.isFinite(latencyHoldThreshold) || latencyHoldThreshold < 1.0) {
-                throw new IllegalArgumentException(
-                    "latencyHoldThreshold must be >= 1.0 (got " + latencyHoldThreshold + ")");
-            }
-            this.latencyHoldThreshold = latencyHoldThreshold;
-            return this;
-        }
-
-        /** EWMA smoothing factor for short-window RTT, in {@code (0.0, 1.0]} (default {@code 0.25}). */
-        public Builder latencySmoothing(double latencySmoothing) {
-            if (!Double.isFinite(latencySmoothing) || latencySmoothing <= 0.0 || latencySmoothing > 1.0) {
-                throw new IllegalArgumentException(
-                    "latencySmoothing must be in (0.0, 1.0] (got " + latencySmoothing + ")");
-            }
-            this.latencySmoothing = latencySmoothing;
-            return this;
-        }
-
-        /**
-         * EWMA smoothing factor for the long-window baseline RTT, in {@code (0.0, latencySmoothing)}
-         * (default {@code 0.02}, roughly a 50-sample average).
-         */
-        public Builder longLatencySmoothing(double longLatencySmoothing) {
-            if (!Double.isFinite(longLatencySmoothing) || longLatencySmoothing <= 0.0 || longLatencySmoothing >= 1.0) {
-                throw new IllegalArgumentException(
-                    "longLatencySmoothing must be in (0.0, 1.0) (got " + longLatencySmoothing + ")");
-            }
-            this.longLatencySmoothing = longLatencySmoothing;
-            return this;
-        }
-
-        /** Minimum healthy latency samples before opt-in latency trimming engages (default {@code 20}). */
-        public Builder minLatencySamples(int minLatencySamples) {
-            if (minLatencySamples < 1) {
-                throw new IllegalArgumentException("minLatencySamples must be >= 1");
-            }
-            this.minLatencySamples = minLatencySamples;
-            return this;
-        }
-
-        /** Minimum long-window RTT below which latency ratios are ignored as timer noise (default {@code 1ms}). */
-        public Builder minLatencyFloor(Duration minLatencyFloor) {
-            Objects.requireNonNull(minLatencyFloor, "minLatencyFloor");
-            if (minLatencyFloor.isNegative()) {
-                throw new IllegalArgumentException("minLatencyFloor must be >= 0");
-            }
-            this.minLatencyFloor = minLatencyFloor;
-            return this;
-        }
-
-        /**
          * Minimum fraction of tasks in a {@link io.github.khopland.varde.BatchHandler} batch that
          * must fail with backpressure causes to drop concurrency, in {@code (0.0, 1.0]} (default
          * {@code 0.5}; explicit {@code retryAfter} still triggers backpressure immediately).
@@ -1028,8 +949,8 @@ public final class AdaptiveConcurrency implements TopicExtension {
         /**
          * Predicate selecting which retry/thrown causes count as downstream backpressure (default:
          * {@link AdaptiveConcurrency#isDefaultBackpressureCause(Throwable)}). {@link Decision.Retry}
-         * with non-null {@code retryAfter}, {@link TaskTimeoutException}, and non-cancel
-         * {@link InterruptedException} always count as backpressure.
+         * with non-null {@code retryAfter}, timeouts, and non-cancel interrupts always count as
+         * backpressure; admin cancels and shutdown interrupts never do.
          */
         public Builder backpressureOn(Predicate<Throwable> predicate) {
             this.backpressurePredicate = Objects.requireNonNull(predicate, "predicate");
@@ -1075,14 +996,6 @@ public final class AdaptiveConcurrency implements TopicExtension {
                     throw new IllegalArgumentException(
                         "initialConcurrency (" + initialConcurrency + ") must be <= maxConcurrency (" + maxConcurrency + ")");
                 }
-            }
-            if (latencyHoldThreshold > latencyTolerance) {
-                throw new IllegalArgumentException(
-                    "latencyHoldThreshold (" + latencyHoldThreshold + ") must be <= latencyTolerance (" + latencyTolerance + ")");
-            }
-            if (longLatencySmoothing >= latencySmoothing) {
-                throw new IllegalArgumentException(
-                    "longLatencySmoothing (" + longLatencySmoothing + ") must be < latencySmoothing (" + latencySmoothing + ")");
             }
             return new AdaptiveConcurrency(this);
         }

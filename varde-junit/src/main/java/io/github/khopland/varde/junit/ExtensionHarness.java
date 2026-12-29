@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -72,8 +73,8 @@ public final class ExtensionHarness implements AutoCloseable {
     private final AtomicReference<Duration> clockOffset = new AtomicReference<>(Duration.ZERO);
     private final InstantSource clock = now::get;
     private final List<String> woken = new CopyOnWriteArrayList<>();
-    private final Map<String, List<ClaimGate>> gates = new LinkedHashMap<>();
-    private final Map<String, List<PushInterceptor>> pushInterceptors = new LinkedHashMap<>();
+    private final Map<String, List<ClaimGate>> gates = new ConcurrentHashMap<>();
+    private final Map<String, List<PushInterceptor>> pushInterceptors = new ConcurrentHashMap<>();
     private final AtomicInteger liveNodes = new AtomicInteger(1);
     private final AtomicReference<Supplier<Optional<PoolUsage>>> poolUsageSupplier =
         new AtomicReference<>(Optional::empty);

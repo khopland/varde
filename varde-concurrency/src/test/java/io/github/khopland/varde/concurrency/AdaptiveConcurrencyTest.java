@@ -1,15 +1,19 @@
 package io.github.khopland.varde.concurrency;
 
-import java.io.IOException;
+import java.io.FileNotFoundException;
+import java.io.InterruptedIOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.nio.channels.ClosedByInterruptException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
@@ -18,7 +22,9 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskTimeoutException;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
+import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.PoolUsage;
 import io.github.khopland.varde.extension.TopicExtension;
 import io.github.khopland.varde.junit.ExtensionHarness;
@@ -50,11 +56,6 @@ class AdaptiveConcurrencyTest {
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().additiveIncrease(0.0));
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().minUtilizationToGrow(-0.1));
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().minUtilizationToGrow(1.1));
-        assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().latencyTolerance(1.0));
-        assertThatIllegalArgumentException().isThrownBy(() ->
-            AdaptiveConcurrency.builder().latencyTolerance(1.5).latencyHoldThreshold(1.6).build());
-        assertThatIllegalArgumentException().isThrownBy(() ->
-            AdaptiveConcurrency.builder().latencySmoothing(0.2).longLatencySmoothing(0.2).build());
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().deferDelay(Duration.ZERO));
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().backoffCooldown(Duration.ofMillis(-1)));
         assertThatIllegalArgumentException().isThrownBy(() -> AdaptiveConcurrency.builder().globalMaxConcurrency(0));
@@ -82,7 +83,7 @@ class AdaptiveConcurrencyTest {
             // Trickle load: 1 in flight at limit=4 (25% < 50% minUtilizationToGrow) must NOT grow the limit
             for (int i = 0; i < 20; i++) {
                 assertThat(h.claim("webhooks", 1, 1).claimed()).isEqualTo(1);
-                runHealthy(h, "webhooks", 1, Duration.ofMillis(10));
+                runHealthy(h, "webhooks", 1);
                 h.finishBatch("webhooks", 1);
             }
             assertThat(adaptive.limit(WEBHOOKS)).as("trickle load does not inflate limit blindly").isEqualTo(4);
@@ -91,7 +92,7 @@ class AdaptiveConcurrencyTest {
             assertThat(h.claim("webhooks", 10, 10).claimed()).isEqualTo(4);
             assertThat(h.claim("webhooks", 10, 10).deferred()).isTrue();
             h.clearWoken();
-            runHealthy(h, "webhooks", 4, Duration.ofMillis(10));
+            runHealthy(h, "webhooks", 4);
             h.finishBatch("webhooks", 4);
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(5);
             assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
@@ -99,13 +100,13 @@ class AdaptiveConcurrencyTest {
 
             // At limit=5, 5 healthy completions under load raise limit to 6 (max)
             assertThat(h.claim("webhooks", 10, 10).claimed()).isEqualTo(5);
-            runHealthy(h, "webhooks", 5, Duration.ofMillis(10));
+            runHealthy(h, "webhooks", 5);
             h.finishBatch("webhooks", 5);
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(6);
 
             // Clamped at maxConcurrency=6
             assertThat(h.claim("webhooks", 10, 10).claimed()).isEqualTo(6);
-            runHealthy(h, "webhooks", 10, Duration.ofMillis(10));
+            runHealthy(h, "webhooks", 10);
             h.finishBatch("webhooks", 6);
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(6);
             assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
@@ -130,12 +131,12 @@ class AdaptiveConcurrencyTest {
             assertThat(h.claim("webhooks", 10, 10).claimed()).isEqualTo(10);
 
             Task<String> task = TestTask.of(WEBHOOKS, "k-1", "p");
-            h.run("webhooks", task, _ -> Decision.retryAfter(Duration.ofSeconds(10), new IOException("429")));
+            h.run("webhooks", task, _ -> Decision.retryAfter(Duration.ofSeconds(10), new ConnectException("429")));
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(5);
 
             // Additional failures during cooldown do not collapse limit further
-            h.run("webhooks", task, _ -> Decision.retry(new IOException("429 wave 2")));
-            h.run("webhooks", task, _ -> Decision.retry(new IOException("429 wave 3")));
+            h.run("webhooks", task, _ -> Decision.retry(new ConnectException("429 wave 2")));
+            h.run("webhooks", task, _ -> Decision.retry(new ConnectException("429 wave 3")));
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(5);
             h.finishBatch("webhooks", 10);
 
@@ -153,7 +154,7 @@ class AdaptiveConcurrencyTest {
             // Advance past pause & cooldown -> claims resume at reduced limit 5 and ramp to 6
             h.advanceClock(Duration.ofSeconds(3));
             assertThat(h.claim("webhooks", 10, 10).claimed()).isEqualTo(5);
-            runHealthy(h, "webhooks", 5, Duration.ofMillis(10));
+            runHealthy(h, "webhooks", 5);
             h.finishBatch("webhooks", 5);
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(6);
         }
@@ -175,9 +176,6 @@ class AdaptiveConcurrencyTest {
                 .start()) {
             assertThat(h.claim("webhooks", 16, 16).claimed()).isEqualTo(16);
 
-            // Simulate 8 slow tasks that ALL started before the first failure, finishing 500ms apart over 4s (> 1s cooldown)
-            // We invoke them via a nested barrier/latch on virtual threads? Simpler: run via AimdVegasLimiter's exact contract
-            // by using 2 virtual threads? Even cleaner: spawn 8 virtual threads that all enter h.run() at T=0!
             CountDownLatch allEntered = new CountDownLatch(8);
             List<CountDownLatch> release = new ArrayList<>();
             for (int i = 0; i < 8; i++) {
@@ -192,14 +190,14 @@ class AdaptiveConcurrencyTest {
                         h.run("webhooks", task, _ -> {
                             allEntered.countDown();
                             release.get(idx).await();
-                            return Decision.retry(new IOException("downstream 503"));
+                            return Decision.retry(new SocketTimeoutException("downstream 503"));
                         });
                         return null;
                     }));
                 }
                 allEntered.await();
 
-                // Release failures one by one, advancing clock 1.5s (> 1s cooldown) between each!
+                // Release failures one by one, advancing clock 1.5s (> 1s cooldown) between each
                 for (int i = 0; i < 8; i++) {
                     h.advanceClock(Duration.ofMillis(1_500));
                     release.get(i).countDown();
@@ -217,66 +215,11 @@ class AdaptiveConcurrencyTest {
     }
 
     @Test
-    void optInLatencyControlStaysHealthyUnderVariableAndBimodalLatencyAndTrimsOnRealSurge() {
-        AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
-            .topics(WEBHOOKS)
-            .minConcurrency(2)
-            .initialConcurrency(4)
-            .maxConcurrency(16)
-            .backoffRatio(0.6)
-            .backoffCooldown(Duration.ofSeconds(1))
-            .latencyControl(true)
-            .latencyTolerance(2.0)
-            .latencyHoldThreshold(1.5)
-            .latencySmoothing(0.25)
-            .longLatencySmoothing(0.02)
-            .minLatencySamples(20)
-            .build();
-
-        try (ExtensionHarness h = ExtensionHarness.of(adaptive)
-                .topic("webhooks", TopicOptions.builder().concurrency(16).build())
-                .start()) {
-            // Bimodal distribution: 5% fast path (5ms), 95% normal path (100ms) -> must ramp up to 16 and stay healthy
-            Random rng = new Random(42L);
-            for (int round = 0; round < 30; round++) {
-                int claimed = h.claim("webhooks", 16, 16).claimed();
-                for (int i = 0; i < claimed; i++) {
-                    long ms = rng.nextDouble() < 0.05 ? 5L : 80L + rng.nextInt(41);
-                    runHealthy(h, "webhooks", 1, Duration.ofMillis(ms));
-                }
-                h.finishBatch("webhooks", claimed);
-            }
-            assertThat(adaptive.limit(WEBHOOKS)).as("bimodal/variable healthy load reaches maxConcurrency").isEqualTo(16);
-            assertThat(adaptive.latencyTrimCount()).isZero();
-
-            // Genuine load-induced latency surge: latency jumps 3.5x from ~100ms to 350ms
-            int claimedSurge = h.claim("webhooks", 16, 16).claimed();
-            for (int i = 0; i < claimedSurge; i++) {
-                runHealthy(h, "webhooks", 1, Duration.ofMillis(350));
-            }
-            h.finishBatch("webhooks", claimedSurge);
-
-            assertThat(adaptive.limit(WEBHOOKS)).as("trims on real latency surge").isLessThan(16);
-            assertThat(adaptive.latencyTrimCount()).isGreaterThanOrEqualTo(1L);
-            int trimmed = adaptive.limit(WEBHOOKS);
-
-            // Recovery: advance past cooldown and return to 100ms -> recovers cleanly without double-dropping
-            h.advanceClock(Duration.ofSeconds(2));
-            for (int round = 0; round < 10; round++) {
-                int c = h.claim("webhooks", 16, 16).claimed();
-                runHealthy(h, "webhooks", c, Duration.ofMillis(100));
-                h.finishBatch("webhooks", c);
-            }
-            assertThat(adaptive.limit(WEBHOOKS)).as("recovers after latency normalizes").isGreaterThan(trimmed);
-        }
-    }
-
-    @Test
-    void defaultPredicateIgnoresOrdinaryBugsAndObserverErrorsNeverAlterHandlerOutcome() {
+    void defaultPredicateCancelsTimeoutsAndObserverErrorsAreClassifiedAccurately() {
         AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
             .topics(WEBHOOKS)
             .minConcurrency(1)
-            .initialConcurrency(8)
+            .initialConcurrency(16)
             .maxConcurrency(16)
             .backoffRatio(0.5)
             .backoffCooldown(Duration.ZERO)
@@ -291,27 +234,56 @@ class AdaptiveConcurrencyTest {
             h.claim("webhooks", 1, 0);
             Task<String> task = TestTask.of(WEBHOOKS, "k-1", "p");
 
-            // Ordinary bugs & non-overload decisions do NOT drop concurrency by default
+            // Ordinary bugs, local I/O errors (FileNotFoundException), & non-overload decisions do NOT drop concurrency
             h.run("webhooks", task, _ -> Decision.deadLetter(new IllegalStateException("bad data")));
             h.run("webhooks", task, _ -> Decision.filtered("irrelevant"));
             h.run("webhooks", task, _ -> Decision.cancelled());
             h.run("webhooks", task, _ -> Decision.later(Duration.ofSeconds(5)));
             h.run("webhooks", task, _ -> Decision.retry(new NullPointerException("bug")));
+            h.run("webhooks", task, _ -> Decision.retry(new FileNotFoundException("missing config")));
             h.run("webhooks", task, _ -> {
                 throw new IllegalArgumentException("invalid payload");
             });
             h.run("webhooks", task, _ -> {
                 throw new NullPointerException("app bug");
             });
+            h.run("webhooks", task, _ -> {
+                throw new FileNotFoundException("missing local file");
+            });
+            assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(16);
+
+            // Admin cancel surfacing as InterruptedIOException, wrapped ClosedByInterruptException, or
+            // Decision.retry(InterruptedException) must NEVER drop concurrency
+            TestTask<String> cancelledTask = TestTask.of(WEBHOOKS, "k-cancel", "p");
+            cancelledTask.requestCancel();
+            h.run("webhooks", cancelledTask, _ -> {
+                throw new InterruptedIOException("cancelled socket");
+            });
+            h.run("webhooks", cancelledTask, _ -> {
+                throw new RuntimeException("wrapped cancel", new ClosedByInterruptException());
+            });
+            h.run("webhooks", cancelledTask, _ -> Decision.retry(new InterruptedException("cancelled")));
+            assertThat(adaptive.limit(WEBHOOKS)).as("wrapped admin cancels do not drop limit").isEqualTo(16);
+
+            // ConnectException triggers default backpressure (16 -> 8)
+            h.run("webhooks", task, _ -> {
+                throw new ConnectException("connection refused");
+            });
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(8);
 
-            // IOException triggers default backpressure
-            h.run("webhooks", task, _ -> {
-                throw new IOException("connection reset");
-            });
-            assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(4);
+            // Handler that restores interrupt flag on timeout and throws plain RuntimeException drops limit (8 -> 4)
+            h.advanceClock(Duration.ofMillis(1));
+            try {
+                h.run("webhooks", task, _ -> {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("wrapped execution timeout");
+                });
+            } finally {
+                var _ = Thread.interrupted();
+            }
+            assertThat(adaptive.limit(WEBHOOKS)).as("restored interrupt flag triggers backpressure").isEqualTo(4);
 
-            // TaskTimeoutException always triggers backpressure in a subsequent wave
+            // TaskTimeoutException triggers backpressure (4 -> 2)
             h.advanceClock(Duration.ofMillis(1));
             h.run("webhooks", task, _ -> Decision.retry(
                 new TaskTimeoutException("timed out", Duration.ofSeconds(5), true, null)));
@@ -328,63 +300,75 @@ class AdaptiveConcurrencyTest {
             })
             .build();
         try (ExtensionHarness h = ExtensionHarness.of(brokenPred).topic("webhooks").start()) {
-            Decision expected = Decision.retry(new IOException("downstream"));
+            Decision expected = Decision.retry(new ConnectException("downstream"));
             Decision actual = h.run("webhooks", TestTask.of(WEBHOOKS, "k-pred", "p"), _ -> expected);
             assertThat(actual).isSameAs(expected);
         }
     }
 
     @Test
-    void batchTopicUsesBatchUnitsAndBatchFailureThreshold() {
+    void batchTopicCountsOnePermitPerNonEmptyBatchEvenOnPartialBatchesAndIgnoresNullBatchResult() {
         AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
             .topics(WEBHOOKS)
             .minConcurrency(1)
-            .initialConcurrency(4)
+            .initialConcurrency(2)
             .maxConcurrency(4)
             .backoffRatio(0.5)
             .backoffCooldown(Duration.ZERO)
             .batchBackpressureThreshold(0.5)
             .build();
 
-        TopicOptions batchOpts = TopicOptions.builder().concurrency(4).batchSize(100).build();
+        TopicOptions batchOpts = TopicOptions.builder().concurrency(16).batchSize(50).build();
         try (ExtensionHarness h = ExtensionHarness.of(adaptive).batchTopic("webhooks", batchOpts).start()) {
-            // 4 batches * 100 batchSize = 400 task capacity -> full 100-task batches are allowed!
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).deferred()).isTrue();
-            assertThat(adaptive.inFlight(WEBHOOKS)).isEqualTo(400);
+            // Partial batch of 1 task still takes 1 full batch permit (allowing full batchSize=50)
+            ExtensionHarness.Claim c1 = h.claim("webhooks", 50, 1);
+            assertThat(c1.allowed()).isEqualTo(50);
+            assertThat(c1.claimed()).isEqualTo(1);
+            assertThat(adaptive.inFlight(WEBHOOKS)).isEqualTo(1);
 
-            // 1 failure in a batch of 4 (25% < 50% threshold, no retryAfter) does NOT drop concurrency
+            ExtensionHarness.Claim c2 = h.claim("webhooks", 50, 3);
+            assertThat(c2.allowed()).isEqualTo(50);
+            assertThat(c2.claimed()).isEqualTo(3);
+            assertThat(adaptive.inFlight(WEBHOOKS)).isEqualTo(2);
+
+            // 3rd partial batch MUST defer even though only 4 tasks are running across the 2 batches
+            assertThat(h.claim("webhooks", 50, 50).deferred()).isTrue();
+
+            // Null batch result must NOT be counted as healthy
             List<Task<String>> batch = List.of(
                 TestTask.of(WEBHOOKS, "b1", "p"),
                 TestTask.of(WEBHOOKS, "b2", "p"),
                 TestTask.of(WEBHOOKS, "b3", "p"),
                 TestTask.of(WEBHOOKS, "b4", "p")
             );
+            h.runBatch("webhooks", batch, _ -> null);
+            assertThat(adaptive.snapshot(WEBHOOKS).healthyCompletions()).isZero();
+
+            // 1 failure in a batch of 4 (25% < 50% threshold, no retryAfter) does NOT drop concurrency
             h.runBatch("webhooks", batch, _ -> Map.of(
-                batch.get(0).id(), Decision.retry(new IOException("single bad host")),
+                batch.get(0).id(), Decision.retry(new ConnectException("single bad host")),
                 batch.get(1).id(), Decision.success(),
                 batch.get(2).id(), Decision.success(),
                 batch.get(3).id(), Decision.success()
             ));
-            assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(4);
-
-            // >= 50% failures in a batch drops batch limit 4 -> 2
-            h.runBatch("webhooks", batch, _ -> Map.of(
-                batch.get(0).id(), Decision.retry(new IOException("503")),
-                batch.get(1).id(), Decision.retry(new IOException("503"))
-            ));
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(2);
 
-            h.finishBatch("webhooks", 400);
+            // >= 50% failures in a batch drops batch limit 2 -> 1
+            h.runBatch("webhooks", batch, _ -> Map.of(
+                batch.get(0).id(), Decision.retry(new ConnectException("503")),
+                batch.get(1).id(), Decision.retry(new ConnectException("503"))
+            ));
+            assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(1);
+
+            // Finish both partial batches -> inFlight returns cleanly to 0
+            h.finishBatch("webhooks", 1);
+            assertThat(adaptive.inFlight(WEBHOOKS)).isEqualTo(1);
+            h.finishBatch("webhooks", 3);
             assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
-            // At limit=2 batches, capacity is 200 tasks (2 full batches of 100)
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).claimed()).isEqualTo(100);
-            assertThat(h.claim("webhooks", 100, 100).deferred()).isTrue();
-            h.finishBatch("webhooks", 200);
+
+            // Empty claim refunds its 1 batch permit immediately
+            assertThat(h.claim("webhooks", 50, 0).claimed()).isZero();
+            assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
         }
     }
 
@@ -447,7 +431,7 @@ class AdaptiveConcurrencyTest {
             h.finishBatch("webhooks", 1); // decode failure
             assertThat(adaptive.inFlight(WEBHOOKS)).isEqualTo(1);
             h.run("webhooks", TestTask.of(WEBHOOKS, "k-err", "p"), _ -> {
-                throw new IOException("boom");
+                throw new ConnectException("boom");
             });
             h.finishBatch("webhooks", 1);
             assertThat(adaptive.inFlight(WEBHOOKS)).isZero();
@@ -455,38 +439,80 @@ class AdaptiveConcurrencyTest {
     }
 
     @Test
-    void sharedModeEnforcesSingleBudgetAndWakesOnlyDeferredTopics() {
+    void sharedModeEnforcesSingleBudgetYieldsFairlyToWaitersAndSupportsBatchTopics() {
         AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
             .name("partner-api")
             .topics(WEBHOOKS, EMAILS)
             .shared()
             .minConcurrency(1)
-            .initialConcurrency(4)
+            .initialConcurrency(2)
             .maxConcurrency(8)
             .build();
 
         try (ExtensionHarness h = ExtensionHarness.of(shared)
-                .topic("webhooks", TopicOptions.builder().concurrency(8).build())
+                .batchTopic("webhooks", TopicOptions.builder().concurrency(8).batchSize(50).build())
                 .topic("emails", TopicOptions.builder().concurrency(8).build())
                 .start()) {
-            assertThat(h.claim("webhooks", 10, 3).claimed()).isEqualTo(3);
+            // Batch topic in shared mode gets full 50-task batch for 1 permit!
+            ExtensionHarness.Claim batchClaim = h.claim("webhooks", 50, 50);
+            assertThat(batchClaim.allowed()).isEqualTo(50);
+            assertThat(batchClaim.claimed()).isEqualTo(50);
+            assertThat(shared.inFlight(WEBHOOKS)).isEqualTo(1);
+
+            // Single-task topic takes the remaining 1 permit
             assertThat(h.claim("emails", 10, 10).claimed()).isEqualTo(1);
             assertThat(h.claim("emails", 10, 10).deferred()).isTrue();
-            assertThat(shared.inFlight(WEBHOOKS)).isEqualTo(4);
-            assertThat(shared.inFlight(EMAILS)).isEqualTo(4);
+            assertThat(shared.inFlight(EMAILS)).isEqualTo(2);
 
+            // When webhooks finishes its batch, only emails (which deferred) is woken, and webhooks yields briefly
+            // so emails gets its turn instead of being starved
             h.clearWoken();
-            h.finishBatch("webhooks", 3);
+            h.finishBatch("webhooks", 50);
             assertThat(shared.inFlight(EMAILS)).isEqualTo(1);
-            // Only emails actually deferred -> webhooks is not woken unnecessarily
             assertThat(h.woken()).containsExactly("emails");
-            h.finishBatch("emails", 1);
+
+            // Webhooks immediately trying again yields the 1 free permit to preferred waiter emails
+            assertThat(h.claim("webhooks", 50, 50).deferred()).isTrue();
+            // Emails claims its reserved permit immediately
+            assertThat(h.claim("emails", 10, 1).claimed()).isEqualTo(1);
+
+            // Clean up
+            h.finishBatch("emails", 2);
             assertThat(shared.inFlight(WEBHOOKS)).isZero();
+
+            // After yield expires (via virtual clock), webhooks claims freely even if emails never showed up
+            assertThat(h.claim("webhooks", 50, 50).claimed()).isEqualTo(50);
+            assertThat(h.claim("webhooks", 50, 50).claimed()).isEqualTo(50);
+            assertThat(h.claim("emails", 10, 1).deferred()).isTrue();
+            h.finishBatch("webhooks", 50); // wakes emails, sets preferred={emails}
+            h.advanceClock(Duration.ofMillis(20)); // yield window (10ms) expires
+            assertThat(h.claim("webhooks", 50, 50).claimed()).isEqualTo(50);
+            h.finishBatch("webhooks", 50);
+            h.finishBatch("webhooks", 50);
+            assertThat(shared.totalInFlight()).isZero();
         }
     }
 
     @Test
-    void globalMaxConcurrencyPartitionsAcrossNodesIncludingMoreNodesThanCap() {
+    void globalMaxConcurrencyHandlesMinAboveGlobalFailedFirstRefreshAndProducerOnlyNodes() {
+        // Medium 4: minConcurrency(4) with globalMaxConcurrency(3) must NOT fail at startup
+        AdaptiveConcurrency minAboveGlobal = AdaptiveConcurrency.builder()
+            .topics(WEBHOOKS)
+            .minConcurrency(4)
+            .initialConcurrency(4)
+            .maxConcurrency(8)
+            .globalMaxConcurrency(3)
+            .build();
+        try (ExtensionHarness h = ExtensionHarness.of(minAboveGlobal)
+                .topic("webhooks", TopicOptions.builder().concurrency(8).build())
+                .liveNodes(1)
+                .start()) {
+            assertThat(h.claim("webhooks", 8, 8).claimed()).isEqualTo(3);
+            assertThat(minAboveGlobal.limit(WEBHOOKS)).isEqualTo(3);
+            h.finishBatch("webhooks", 3);
+        }
+
+        // Scale across 1 -> 3 -> 2 nodes
         AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
             .topics(WEBHOOKS)
             .minConcurrency(1)
@@ -495,7 +521,6 @@ class AdaptiveConcurrencyTest {
             .globalMaxConcurrency(10)
             .nodeRefreshInterval(Duration.ofSeconds(5))
             .build();
-
         try (ExtensionHarness h = ExtensionHarness.of(adaptive)
                 .topic("webhooks", TopicOptions.builder().concurrency(12).build())
                 .liveNodes(1)
@@ -503,9 +528,7 @@ class AdaptiveConcurrencyTest {
             assertThat(h.claim("webhooks", 12, 12).claimed()).isEqualTo(10);
             h.finishBatch("webhooks", 10);
             assertThat(adaptive.snapshot(WEBHOOKS).effectiveCeiling()).isEqualTo(10);
-            assertThat(adaptive.snapshot(WEBHOOKS).liveNodes()).isEqualTo(1);
 
-            // Scale to 3 nodes -> node 1 (rank 0) gets ceil(10/3) = 4
             h.liveNodes(3);
             h.advanceClock(Duration.ofSeconds(5));
             assertThat(h.claim("webhooks", 12, 12).claimed()).isEqualTo(4);
@@ -513,37 +536,42 @@ class AdaptiveConcurrencyTest {
             assertThat(adaptive.snapshot(WEBHOOKS).effectiveCeiling()).isEqualTo(4);
             assertThat(adaptive.snapshot(WEBHOOKS).liveNodes()).isEqualTo(3);
 
-            // Scale back to 2 nodes -> share rises to 5
             h.liveNodes(2);
             h.advanceClock(Duration.ofSeconds(5));
             assertThat(h.claim("webhooks", 12, 4).claimed()).isEqualTo(4);
             assertThat(adaptive.snapshot(WEBHOOKS).effectiveCeiling()).isEqualTo(5);
-            runHealthy(h, "webhooks", 4, Duration.ofMillis(10));
+            runHealthy(h, "webhooks", 4);
             h.finishBatch("webhooks", 4);
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(5);
         }
 
-        // Verify exact cap when globalMaxConcurrency < liveNodes (nodes with share 0 defer!)
-        AimdVegasLimiter.Config cfg = new AimdVegasLimiter.Config(
-            1, 10, 4, 1, 2, 0.7, 1.0, 0.5, Duration.ofSeconds(1), Duration.ofSeconds(5),
-            true, Duration.ofMillis(100), false, 2.0, 1.5, 0.25, 0.02, 20, Duration.ofMillis(1));
-        AimdVegasLimiter highRankLimiter = new AimdVegasLimiter(cfg, null);
-        highRankLimiter.bindTopic("webhooks");
+        // Low 3: If first cluster refresh fails, limiter starts conservatively at minConcurrency (1), NOT globalMax (10)
+        AimdLimiter.Config conservativeCfg = new AimdLimiter.Config(
+            false, 1, 12, 8, 10, 0.7, 1.0, 0.5, Duration.ofSeconds(1), Duration.ofSeconds(5),
+            true, Duration.ofMillis(100));
+        AimdLimiter unsynced = new AimdLimiter(conservativeCfg, null);
+        assertThat(unsynced.currentLimit()).as("conservative limit before first cluster sync").isEqualTo(1);
+
+        // Excess nodes past globalMaxConcurrency receive ceiling 0 and defer
+        AimdLimiter.Config cap2Cfg = new AimdLimiter.Config(
+            false, 1, 10, 4, 2, 0.7, 1.0, 0.5, Duration.ofSeconds(1), Duration.ofSeconds(5),
+            true, Duration.ofMillis(100));
+        AimdLimiter highRankLimiter = new AimdLimiter(cap2Cfg, null);
+        highRankLimiter.bindTopic("webhooks", false);
         try (ExtensionHarness h = ExtensionHarness.of(AdaptiveConcurrency.builder().build())
                 .topic("webhooks").liveNodes(5).start()) {
-            // Simulate node with id=5 (rank 4 among nodes 1..5) under globalMaxConcurrency=2 -> share=0
-            List<io.github.khopland.varde.VardeAdmin.NodeInfo> nodes = new ArrayList<>();
+            List<VardeAdmin.NodeInfo> nodes = new ArrayList<>();
             for (long id = 1; id <= 5; id++) {
-                nodes.add(io.github.khopland.varde.VardeAdmin.NodeInfo
+                nodes.add(VardeAdmin.NodeInfo
                     .builder(id, "n-" + id, h.now(), h.now(), h.now().plusSeconds(30))
                     .alive(true).topics(List.of("webhooks")).build());
             }
-            io.github.khopland.varde.extension.ExtensionContext node5Ctx = new io.github.khopland.varde.extension.ExtensionContext() {
+            ExtensionContext node5Ctx = new ExtensionContext() {
                 @Override public javax.sql.DataSource dataSource() { throw new UnsupportedOperationException(); }
                 @Override public long nodeId() { return 5L; }
                 @Override public java.time.InstantSource clock() { return h::now; }
                 @Override public Duration clockOffset() { return Duration.ZERO; }
-                @Override public io.github.khopland.varde.VardeAdmin admin() { throw new UnsupportedOperationException(); }
+                @Override public VardeAdmin admin() { throw new UnsupportedOperationException(); }
                 @Override public Map<String, TopicOptions> workerTopics() { return Map.of(); }
                 @Override public void wakeTopic(String topic) {}
                 @Override public void announceReady(String topic) {}
@@ -551,9 +579,33 @@ class AdaptiveConcurrencyTest {
             highRankLimiter.applyClusterNodes(nodes, node5Ctx);
             assertThat(highRankLimiter.snapshot(node5Ctx).effectiveCeiling()).isZero();
             assertThat(highRankLimiter.currentLimit()).isZero();
-            assertThat(highRankLimiter.beforeClaim("webhooks", 5, h.now(), null))
+            assertThat(highRankLimiter.beforeClaim("webhooks", 5, false, h.now(), null))
                 .isInstanceOf(ClaimGate.ClaimPermit.Defer.class);
         }
+
+        // Low 2: Producer-only node (no matching worker topics) never calls admin().cluster().nodes()
+        AtomicInteger adminCalls = new AtomicInteger();
+        AdaptiveConcurrency producerOnly = AdaptiveConcurrency.builder()
+            .topics(WEBHOOKS)
+            .globalMaxConcurrency(10)
+            .nodeRefreshInterval(Duration.ofMillis(50))
+            .build();
+        ExtensionContext producerCtx = new ExtensionContext() {
+            @Override public javax.sql.DataSource dataSource() { throw new UnsupportedOperationException(); }
+            @Override public long nodeId() { return 1L; }
+            @Override public java.time.InstantSource clock() { return java.time.InstantSource.system(); }
+            @Override public Duration clockOffset() { return Duration.ZERO; }
+            @Override public VardeAdmin admin() {
+                adminCalls.incrementAndGet();
+                throw new AssertionError("producer-only node must not query cluster nodes");
+            }
+            @Override public Map<String, TopicOptions> workerTopics() { return Map.of(); }
+            @Override public void wakeTopic(String topic) {}
+            @Override public void announceReady(String topic) {}
+        };
+        producerOnly.onStart(producerCtx);
+        producerOnly.onClose();
+        assertThat(adminCalls).hasValue(0);
     }
 
     @Test
@@ -587,7 +639,7 @@ class AdaptiveConcurrencyTest {
             assertThat(adaptive.diagnostics().get("pool")).contains("SHEDDING");
             assertThat(h.woken()).isEmpty();
 
-            // Recovery via beforeClaim on webhooks wakes BOTH webhooks and emails!
+            // Recovery via beforeClaim on webhooks wakes BOTH webhooks and emails
             assertThat(h.claim("webhooks", 10, 6).claimed()).isEqualTo(6);
             assertThat(h.woken()).containsExactlyInAnyOrder("webhooks", "emails");
             h.finishBatch("webhooks", 6);
@@ -608,16 +660,14 @@ class AdaptiveConcurrencyTest {
         try (ExtensionHarness h1 = ExtensionHarness.of(adaptive)
                 .topic("webhooks", TopicOptions.builder().concurrency(8).build())
                 .start()) {
-            // Attempting to attach the same instance to a second running engine fails fast
             assertThatIllegalStateException().isThrownBy(() ->
                 ExtensionHarness.of(adaptive).topic("webhooks").start());
 
             assertThat(h1.claim("webhooks", 4, 4).claimed()).isEqualTo(4);
-            h1.run("webhooks", TestTask.of(WEBHOOKS, "k1", "p"), _ -> Decision.retry(new IOException("429")));
+            h1.run("webhooks", TestTask.of(WEBHOOKS, "k1", "p"), _ -> Decision.retry(new ConnectException("429")));
             assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(2);
         }
 
-        // Second lifecycle after close() starts fresh
         try (ExtensionHarness h2 = ExtensionHarness.of(adaptive)
                 .topic("webhooks", TopicOptions.builder().concurrency(8).build())
                 .start()) {
@@ -660,7 +710,7 @@ class AdaptiveConcurrencyTest {
                             try {
                                 Task<String> task = TestTask.of(WEBHOOKS, "w" + workerId + "-" + i, "p");
                                 if ((workerId + i) % 17 == 0) {
-                                    h.run("webhooks", task, _ -> Decision.retry(new IOException("transient")));
+                                    h.run("webhooks", task, _ -> Decision.retry(new ConnectException("transient")));
                                 } else {
                                     h.run("webhooks", task, _ -> Decision.success());
                                 }
@@ -685,14 +735,11 @@ class AdaptiveConcurrencyTest {
         }
     }
 
-    private static void runHealthy(ExtensionHarness h, String topic, int count, Duration simulatedLatency) {
+    private static void runHealthy(ExtensionHarness h, String topic, int count) {
         TopicRef<String> ref = TopicRef.of(topic, String.class);
         for (int i = 0; i < count; i++) {
             Task<String> task = TestTask.of(ref, "k-" + i, "payload");
-            Decision result = h.run(topic, task, _ -> {
-                h.advanceClock(simulatedLatency);
-                return Decision.success();
-            });
+            Decision result = h.run(topic, task, _ -> Decision.success());
             assertThat(result).isEqualTo(Decision.success());
         }
     }

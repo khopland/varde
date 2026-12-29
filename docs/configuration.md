@@ -92,13 +92,6 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.concurrency.max-backoff-pause` | `5s` | Maximum claim pause applied when honoring `Decision.Retry#retryAfter()` |
 | `varde.concurrency.honor-retry-after` | `true` | Pause new claims when a retry carries a positive `retryAfter` delay |
 | `varde.concurrency.defer-delay` | `100ms` | Defer delay when all adaptive permits are currently in flight |
-| `varde.concurrency.latency-control-enabled` | `false` | Enable opt-in short-EWMA vs long-EWMA latency throttling (`false`: plain AIMD) |
-| `varde.concurrency.latency-tolerance` | `2.0` | `shortRtt / longRtt` ratio above which opt-in latency trimming engages |
-| `varde.concurrency.latency-hold-threshold` | `1.5` | `shortRtt / longRtt` ratio above which opt-in latency control holds steady |
-| `varde.concurrency.latency-smoothing` | `0.25` | EWMA smoothing factor for short-window RTT |
-| `varde.concurrency.long-latency-smoothing` | `0.02` | EWMA smoothing factor for long-window baseline RTT |
-| `varde.concurrency.min-latency-samples` | `20` | Healthy samples needed before opt-in latency trimming activates |
-| `varde.concurrency.min-latency-floor` | `1ms` | Minimum long-window RTT below which latency ratios are ignored |
 | `varde.concurrency.batch-backpressure-threshold` | `0.5` | Minimum fraction of a batch that must fail with backpressure causes to drop concurrency |
 | `varde.pool-backpressure.enabled` | `false` | Auto-configure [`PoolBackpressure`](concurrency.md#database-pool-headroom-protection) (`varde-concurrency`) |
 | `varde.pool-backpressure.name` | `pool-backpressure` | Name shown in logs, metrics, and health diagnostics |

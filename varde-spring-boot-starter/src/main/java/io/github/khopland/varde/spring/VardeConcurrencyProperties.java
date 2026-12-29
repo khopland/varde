@@ -63,27 +63,6 @@ public class VardeConcurrencyProperties {
     /** Defer delay when all adaptive permits are currently in flight. */
     private Duration deferDelay = Duration.ofMillis(100);
 
-    /** Enable opt-in short-EWMA vs long-EWMA latency throttling (default {@code false}: plain AIMD). */
-    private boolean latencyControlEnabled = false;
-
-    /** Ratio {@code shortRtt / longRtt} above which opt-in latency control trims concurrency. */
-    private double latencyTolerance = 2.0;
-
-    /** Ratio {@code shortRtt / longRtt} above which opt-in latency control holds steady. */
-    private double latencyHoldThreshold = 1.5;
-
-    /** EWMA smoothing factor for short-window RTT, in {@code (0.0, 1.0]}. */
-    private double latencySmoothing = 0.25;
-
-    /** EWMA smoothing factor for long-window baseline RTT, in {@code (0.0, latencySmoothing)}. */
-    private double longLatencySmoothing = 0.02;
-
-    /** Minimum healthy latency samples before opt-in latency trimming activates. */
-    private int minLatencySamples = 20;
-
-    /** Minimum long-window RTT below which latency ratios are ignored as timer noise. */
-    private Duration minLatencyFloor = Duration.ofMillis(1);
-
     /** Minimum fraction of tasks in a batch that must fail with backpressure causes to drop concurrency. */
     private double batchBackpressureThreshold = 0.5;
 
@@ -213,62 +192,6 @@ public class VardeConcurrencyProperties {
 
     public void setDeferDelay(Duration deferDelay) {
         this.deferDelay = deferDelay;
-    }
-
-    public boolean isLatencyControlEnabled() {
-        return latencyControlEnabled;
-    }
-
-    public void setLatencyControlEnabled(boolean latencyControlEnabled) {
-        this.latencyControlEnabled = latencyControlEnabled;
-    }
-
-    public double getLatencyTolerance() {
-        return latencyTolerance;
-    }
-
-    public void setLatencyTolerance(double latencyTolerance) {
-        this.latencyTolerance = latencyTolerance;
-    }
-
-    public double getLatencyHoldThreshold() {
-        return latencyHoldThreshold;
-    }
-
-    public void setLatencyHoldThreshold(double latencyHoldThreshold) {
-        this.latencyHoldThreshold = latencyHoldThreshold;
-    }
-
-    public double getLatencySmoothing() {
-        return latencySmoothing;
-    }
-
-    public void setLatencySmoothing(double latencySmoothing) {
-        this.latencySmoothing = latencySmoothing;
-    }
-
-    public double getLongLatencySmoothing() {
-        return longLatencySmoothing;
-    }
-
-    public void setLongLatencySmoothing(double longLatencySmoothing) {
-        this.longLatencySmoothing = longLatencySmoothing;
-    }
-
-    public int getMinLatencySamples() {
-        return minLatencySamples;
-    }
-
-    public void setMinLatencySamples(int minLatencySamples) {
-        this.minLatencySamples = minLatencySamples;
-    }
-
-    public Duration getMinLatencyFloor() {
-        return minLatencyFloor;
-    }
-
-    public void setMinLatencyFloor(Duration minLatencyFloor) {
-        this.minLatencyFloor = minLatencyFloor;
     }
 
     public double getBatchBackpressureThreshold() {

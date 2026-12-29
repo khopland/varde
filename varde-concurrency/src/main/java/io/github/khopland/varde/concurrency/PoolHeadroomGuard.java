@@ -15,13 +15,14 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Evaluates {@link ExtensionContext#poolUsage()} against a {@link PoolHeadroom} policy with
- * hysteresis, full-pool wait-spike sensitivity, transition logging, and a sustained-shedding
- * trickle safety valve.
+ * hysteresis, full-pool wait-spike sensitivity, rate-limited transition logging, and a
+ * sustained-shedding trickle safety valve.
  */
 final class PoolHeadroomGuard {
 
     private static final Logger log = LoggerFactory.getLogger(PoolHeadroomGuard.class);
     private static final Duration SUSTAINED_WARN_INTERVAL = Duration.ofSeconds(30);
+    private static final Duration TRANSITION_WARN_INTERVAL = Duration.ofSeconds(30);
 
     record Assessment(
         boolean shedding,
@@ -40,6 +41,9 @@ final class PoolHeadroomGuard {
     private boolean warnedUnavailable;
     private @Nullable Instant sheddingSince;
     private @Nullable Instant lastSustainedWarnAt;
+    private @Nullable Instant lastTransitionWarnAt;
+    private boolean currentEpisodeLogged;
+    private long suppressedTransitionWarns;
     private @Nullable PoolUsage lastUsage;
     private String lastReason = "not yet sampled";
     private long shedTransitions;
@@ -60,6 +64,9 @@ final class PoolHeadroomGuard {
             warnedUnavailable = false;
             sheddingSince = null;
             lastSustainedWarnAt = null;
+            lastTransitionWarnAt = null;
+            currentEpisodeLogged = false;
+            suppressedTransitionWarns = 0L;
             lastUsage = null;
             lastReason = "not yet sampled";
             shedTransitions = 0L;
@@ -90,8 +97,10 @@ final class PoolHeadroomGuard {
     Assessment evaluate(ExtensionContext context) {
         Optional<PoolUsage> sample = context.poolUsage();
         Instant now = context.clock().instant();
-        String enterLog = null;
-        String exitLog = null;
+        String enterWarn = null;
+        String enterDebug = null;
+        String exitInfo = null;
+        String exitDebug = null;
         String sustainedLog = null;
         boolean logUnavailable = false;
 
@@ -101,7 +110,11 @@ final class PoolHeadroomGuard {
             if (sample.isEmpty()) {
                 boolean wasShedding = shedding;
                 if (wasShedding) {
-                    exitLog = "pool metrics became unavailable";
+                    if (currentEpisodeLogged) {
+                        exitInfo = "pool metrics became unavailable";
+                    } else {
+                        exitDebug = "pool metrics became unavailable";
+                    }
                 }
                 if (!warnedUnavailable) {
                     warnedUnavailable = true;
@@ -110,6 +123,7 @@ final class PoolHeadroomGuard {
                 shedding = false;
                 sheddingSince = null;
                 lastSustainedWarnAt = null;
+                currentEpisodeLogged = false;
                 lastUsage = null;
                 lastReason = "unavailable";
                 result = new Assessment(false, wasShedding, false, null, lastReason, shedTransitions);
@@ -142,12 +156,31 @@ final class PoolHeadroomGuard {
 
                 boolean trickleAllowed = false;
                 if (!wasShedding && shedding) {
-                    enterLog = lastReason + " (" + formatUsage(usage) + ")";
+                    boolean allowedToWarn = lastTransitionWarnAt == null
+                        || nonNegative(lastTransitionWarnAt, now).compareTo(TRANSITION_WARN_INTERVAL) >= 0;
+                    if (allowedToWarn) {
+                        long suppressed = suppressedTransitionWarns;
+                        suppressedTransitionWarns = 0L;
+                        lastTransitionWarnAt = now;
+                        currentEpisodeLogged = true;
+                        enterWarn = lastReason + " (" + formatUsage(usage) + ")"
+                            + (suppressed > 0 ? " [" + suppressed + " earlier transitions suppressed]" : "");
+                    } else {
+                        suppressedTransitionWarns++;
+                        currentEpisodeLogged = false;
+                        enterDebug = lastReason + " (" + formatUsage(usage) + ")";
+                    }
                 } else if (recovered) {
                     Duration shedFor = sheddingSince != null ? nonNegative(sheddingSince, now) : Duration.ZERO;
-                    exitLog = "cleared after " + shedFor.toMillis() + "ms (" + formatUsage(usage) + ")";
+                    String msg = "cleared after " + shedFor.toMillis() + "ms (" + formatUsage(usage) + ")";
+                    if (currentEpisodeLogged) {
+                        exitInfo = msg;
+                    } else {
+                        exitDebug = msg;
+                    }
                     sheddingSince = null;
                     lastSustainedWarnAt = null;
+                    currentEpisodeLogged = false;
                 } else if (shedding && sheddingSince != null) {
                     Duration shedFor = nonNegative(sheddingSince, now);
                     if (policy.maxShedDuration().isPositive()
@@ -158,6 +191,7 @@ final class PoolHeadroomGuard {
                     if (lastSustainedWarnAt != null
                             && nonNegative(lastSustainedWarnAt, now).compareTo(SUSTAINED_WARN_INTERVAL) >= 0) {
                         lastSustainedWarnAt = now;
+                        currentEpisodeLogged = true;
                         sustainedLog = "shedding for " + shedFor.toSeconds() + "s: " + lastReason
                             + (trickleAllowed ? " (trickle floor=1 active)" : "");
                     }
@@ -173,11 +207,15 @@ final class PoolHeadroomGuard {
             log.warn("Pool headroom protection '{}' cannot inspect pool metrics (DataSource is unpooled or not "
                 + "HikariCP/Agroal with metrics enabled); pool shedding is inactive", ownerName);
         }
-        if (enterLog != null) {
-            log.warn("Pool headroom protection '{}' engaged shedding: {}", ownerName, enterLog);
+        if (enterWarn != null) {
+            log.warn("Pool headroom protection '{}' engaged shedding: {}", ownerName, enterWarn);
+        } else if (enterDebug != null) {
+            log.debug("Pool headroom protection '{}' engaged shedding: {}", ownerName, enterDebug);
         }
-        if (exitLog != null) {
-            log.info("Pool headroom protection '{}' {}: {}", ownerName, exitLog, result.reason());
+        if (exitInfo != null) {
+            log.info("Pool headroom protection '{}' {}: {}", ownerName, exitInfo, result.reason());
+        } else if (exitDebug != null) {
+            log.debug("Pool headroom protection '{}' {}: {}", ownerName, exitDebug, result.reason());
         }
         if (sustainedLog != null) {
             log.warn("Pool headroom protection '{}' {}", ownerName, sustainedLog);

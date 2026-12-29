@@ -147,8 +147,7 @@ public final class PoolBackpressure implements TopicExtension {
                 "floorFor returned negative floor " + floor + " for topic '" + topic + "'");
         }
         boolean batchTopic = context != null && context.isBatchTopic(topic);
-        int unitSize = batchTopic ? options.batchSize() : 1;
-        return topicGates.computeIfAbsent(topic, t -> new TopicGate(t, floor, unitSize));
+        return topicGates.computeIfAbsent(topic, t -> new TopicGate(t, floor, batchTopic));
     }
 
     /**
@@ -248,15 +247,15 @@ public final class PoolBackpressure implements TopicExtension {
     private final class TopicGate implements ClaimGate {
         private final String topic;
         private final int floor;
-        private final int unitSize;
+        private final boolean batchTopic;
         private final ReentrantLock lock = new ReentrantLock();
         private int inFlight;
         private boolean deferred;
 
-        private TopicGate(String topic, int floor, int unitSize) {
+        private TopicGate(String topic, int floor, boolean batchTopic) {
             this.topic = topic;
             this.floor = floor;
-            this.unitSize = unitSize;
+            this.batchTopic = batchTopic;
         }
 
         int inFlight() {
@@ -293,7 +292,7 @@ public final class PoolBackpressure implements TopicExtension {
             try {
                 if (!assessment.shedding()) {
                     deferred = false;
-                    inFlight += maxTasks;
+                    inFlight += batchTopic ? 1 : maxTasks;
                     return ClaimPermit.allow(maxTasks);
                 }
                 int effectiveFloor = assessment.trickleAllowed() ? Math.max(floor, 1) : floor;
@@ -302,12 +301,15 @@ public final class PoolBackpressure implements TopicExtension {
                     deferredClaims.increment();
                     return ClaimPermit.defer(policy.deferDelay());
                 }
-                int taskCap = (int) Math.min(Integer.MAX_VALUE, (long) effectiveFloor * unitSize);
-                int available = taskCap - inFlight;
+                int available = effectiveFloor - inFlight;
                 if (available <= 0) {
                     deferred = true;
                     deferredClaims.increment();
                     return ClaimPermit.defer(policy.deferDelay());
+                }
+                if (batchTopic) {
+                    inFlight += 1;
+                    return ClaimPermit.allow(maxTasks);
                 }
                 int grant = Math.min(maxTasks, available);
                 inFlight += grant;
@@ -322,6 +324,18 @@ public final class PoolBackpressure implements TopicExtension {
 
         @Override
         public void afterClaim(int allowed, int claimed) {
+            if (batchTopic) {
+                if (claimed > 0) {
+                    return;
+                }
+                lock.lock();
+                try {
+                    inFlight = Math.max(0, inFlight - 1);
+                } finally {
+                    lock.unlock();
+                }
+                return;
+            }
             int unused = allowed - claimed;
             if (unused <= 0) {
                 return;
@@ -336,11 +350,15 @@ public final class PoolBackpressure implements TopicExtension {
 
         @Override
         public void onBatchFinished(int claimed) {
+            int release = batchTopic ? (claimed > 0 ? 1 : 0) : claimed;
+            if (release <= 0) {
+                return;
+            }
             boolean shouldWake = false;
             lock.lock();
             try {
-                inFlight = Math.max(0, inFlight - claimed);
-                if (deferred && (!guard.isShedding() || (floor > 0 && inFlight < (long) floor * unitSize))) {
+                inFlight = Math.max(0, inFlight - release);
+                if (deferred && (!guard.isShedding() || (floor > 0 && inFlight < floor))) {
                     deferred = false;
                     shouldWake = true;
                 }

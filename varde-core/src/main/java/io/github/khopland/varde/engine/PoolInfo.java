@@ -71,6 +71,8 @@ final class PoolInfo {
 
     private enum PoolKind { HIKARI, AGROAL, UNSUPPORTED }
 
+    private enum ProbeResult { FOUND, NOT_MATCHED, FAILED }
+
     private static final WeakHashMap<DataSource, PoolKind> KIND_CACHE = new WeakHashMap<>();
 
     private static PoolKind detectKind(DataSource dataSource) {
@@ -80,14 +82,43 @@ final class PoolInfo {
                 return cached;
             }
         }
-        PoolKind detected = unpooled(dataSource) ? PoolKind.UNSUPPORTED
-            : hikari(dataSource).isPresent() ? PoolKind.HIKARI
-            : agroal(dataSource).isPresent() ? PoolKind.AGROAL
-            : PoolKind.UNSUPPORTED;
-        synchronized (KIND_CACHE) {
-            KIND_CACHE.put(dataSource, detected);
+        if (unpooled(dataSource)) {
+            cacheKind(dataSource, PoolKind.UNSUPPORTED);
+            return PoolKind.UNSUPPORTED;
         }
-        return detected;
+        ProbeResult hikariProbe = probePool(dataSource, HIKARI);
+        if (hikariProbe == ProbeResult.FOUND) {
+            cacheKind(dataSource, PoolKind.HIKARI);
+            return PoolKind.HIKARI;
+        }
+        ProbeResult agroalProbe = probePool(dataSource, AGROAL);
+        if (agroalProbe == ProbeResult.FOUND) {
+            cacheKind(dataSource, PoolKind.AGROAL);
+            return PoolKind.AGROAL;
+        }
+        // Only cache UNSUPPORTED when both probes definitively did not match; transient unwrap failures retry next call
+        if (hikariProbe == ProbeResult.NOT_MATCHED && agroalProbe == ProbeResult.NOT_MATCHED) {
+            cacheKind(dataSource, PoolKind.UNSUPPORTED);
+        }
+        return PoolKind.UNSUPPORTED;
+    }
+
+    private static void cacheKind(DataSource dataSource, PoolKind kind) {
+        synchronized (KIND_CACHE) {
+            KIND_CACHE.put(dataSource, kind);
+        }
+    }
+
+    private static ProbeResult probePool(DataSource dataSource, String name) {
+        try {
+            ClassLoader cl = dataSource.getClass().getClassLoader();
+            Class<?> type = Class.forName(name, false, cl);
+            return dataSource.isWrapperFor(type) ? ProbeResult.FOUND : ProbeResult.NOT_MATCHED;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return ProbeResult.NOT_MATCHED;
+        } catch (SQLException | RuntimeException e) {
+            return ProbeResult.FAILED;
+        }
     }
 
     /**

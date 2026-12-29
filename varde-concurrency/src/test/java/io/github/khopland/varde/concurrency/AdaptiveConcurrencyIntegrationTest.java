@@ -1,6 +1,7 @@
 package io.github.khopland.varde.concurrency;
 
-import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.ConnectException;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -63,7 +64,7 @@ class AdaptiveConcurrencyIntegrationTest {
                     _ -> {
                         if (throttleRemaining.getAndDecrement() > 0) {
                             return Decision.retryAfter(
-                                Duration.ofSeconds(2), new IOException("HTTP 429 Too Many Requests"));
+                                Duration.ofSeconds(2), new ConnectException("HTTP 429 Too Many Requests"));
                         }
                         succeeded.incrementAndGet();
                         return Decision.success();
@@ -145,8 +146,6 @@ class AdaptiveConcurrencyIntegrationTest {
                 try (VardeTester tester = VardeTester.of(varde)) {
                     tester.awaitIdle();
                     long deferredAtIdle = shared.deferredCount();
-                    // Re-check idleness — if shared topics were ping-ponging on empty queues, awaitIdle would
-                    // never settle and deferredCount would explode into the tens of thousands.
                     tester.awaitIdle();
                     assertThat(shared.deferredCount() - deferredAtIdle)
                         .as("no idle shared spin loop")
@@ -158,44 +157,195 @@ class AdaptiveConcurrencyIntegrationTest {
     }
 
     @Test
-    void batchHandlerClaimsFullBatchesWithoutThrottlingToTaskCount() throws Exception {
+    void batchHandlerClaimsFullBatchesAndCapsConcurrentPartialBatchesStrictly() throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
                 .topics(BULK)
+                .minConcurrency(1)
+                .initialConcurrency(2)
+                .maxConcurrency(2)
+                .deferDelay(Duration.ofMillis(20))
+                .build();
+
+            AtomicInteger inHandler = new AtomicInteger();
+            AtomicInteger maxConcurrentHandlers = new AtomicInteger();
+            AtomicInteger maxObservedBatch = new AtomicInteger();
+            AtomicInteger processed = new AtomicInteger();
+            CountDownLatch firstEntered = new CountDownLatch(1);
+            CountDownLatch secondEntered = new CountDownLatch(2);
+            CountDownLatch releaseFirstTwo = new CountDownLatch(1);
+
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(adaptive)
+                    // Topic concurrency is 16 with batchSize 50, while adaptive maxConcurrency is 2 batches
+                    .batchTopic(BULK, opts -> opts.concurrency(16).batchSize(50).pollInterval(Duration.ofMillis(20)),
+                        batch -> {
+                            int now = inHandler.incrementAndGet();
+                            maxConcurrentHandlers.accumulateAndGet(now, Math::max);
+                            maxObservedBatch.accumulateAndGet(batch.size(), Math::max);
+                            try {
+                                if (secondEntered.getCount() > 0) {
+                                    firstEntered.countDown();
+                                    secondEntered.countDown();
+                                    releaseFirstTwo.await(5, TimeUnit.SECONDS);
+                                }
+                                processed.addAndGet(batch.size());
+                                return Map.of();
+                            } finally {
+                                inHandler.decrementAndGet();
+                            }
+                        })
+                    .build()) {
+                varde.start();
+                // Push 1 task -> slot 0 claims partial batch #1 and blocks
+                varde.push(BULK, "trickle-0", "v");
+                assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                // Push 1 task -> slot 1 claims partial batch #2 and blocks
+                varde.push(BULK, "trickle-1", "v");
+                assertThat(secondEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                // Push 6 more tasks -> remaining 14 slots MUST defer while the 2 partial batches hold permits
+                for (int i = 2; i < 8; i++) {
+                    varde.push(BULK, "trickle-" + i, "v");
+                }
+                awaitCondition("extra slots deferred while 2 partial batches hold permits",
+                    () -> adaptive.deferredCount() >= 1L);
+                assertThat(maxConcurrentHandlers.get())
+                    .as("partial batches must never exceed batch concurrency limit=2")
+                    .isEqualTo(2);
+                releaseFirstTwo.countDown();
+
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    tester.awaitIdle();
+                    // Now push 200 rows in manual mode and verify full 50-task batches are claimed
+                    tester.setManualProcessing(true);
+                    for (int i = 0; i < 200; i++) {
+                        varde.push(BULK, "full-" + i, "v");
+                    }
+                    tester.drain(BULK);
+                    tester.assertNoDeadLetters();
+                }
+
+                assertThat(processed).hasValue(208);
+                assertThat(maxConcurrentHandlers.get()).isLessThanOrEqualTo(2);
+                assertThat(maxObservedBatch).hasValue(50);
+                assertThat(adaptive.inFlight(BULK)).isZero();
+                assertThat(varde.health().extensionDiagnostics().get("adaptive-concurrency").get("bulk"))
+                    .contains("batches");
+            }
+        }
+    }
+
+    @Test
+    void sharedBatchTopicClaimsFullBatchesWithoutThrottlingToTaskCount() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
+                .name("shared-bulk")
+                .topics(BULK, EMAILS)
+                .shared()
                 .minConcurrency(1)
                 .initialConcurrency(4)
                 .maxConcurrency(4)
                 .build();
 
             AtomicInteger maxObservedBatch = new AtomicInteger();
+            AtomicInteger handlerCalls = new AtomicInteger();
             AtomicInteger processed = new AtomicInteger();
             try (Varde varde = Varde.builder(db.dataSource())
                     .migrateSchema(false)
                     .heartbeatInterval(Duration.ofMillis(200))
                     .nodeLease(Duration.ofSeconds(5))
-                    .extension(adaptive)
+                    .extension(shared)
                     .batchTopic(BULK, opts -> opts.concurrency(4).batchSize(50).pollInterval(Duration.ofMillis(20)),
                         batch -> {
+                            handlerCalls.incrementAndGet();
                             maxObservedBatch.accumulateAndGet(batch.size(), Math::max);
                             processed.addAndGet(batch.size());
                             return Map.of();
                         })
+                    .topic(EMAILS, opts -> opts.concurrency(4).pollInterval(Duration.ofMillis(20)),
+                        _ -> Decision.success())
                     .build()) {
                 try (VardeTester tester = VardeTester.of(varde)) {
                     tester.setManualProcessing(true);
                     varde.start();
                     for (int i = 0; i < 200; i++) {
-                        varde.push(BULK, "row-" + i, "v");
+                        varde.push(BULK, "shared-row-" + i, "v");
                     }
                     tester.drain(BULK);
                     tester.assertNoDeadLetters();
                 }
                 assertThat(processed).hasValue(200);
-                // Previously capped at maxConcurrency=4 tasks per batch; now allows full 50-task batches
                 assertThat(maxObservedBatch).hasValue(50);
-                assertThat(adaptive.inFlight(BULK)).isZero();
-                assertThat(varde.health().extensionDiagnostics().get("adaptive-concurrency").get("bulk"))
-                    .contains("batches");
+                assertThat(handlerCalls.get()).isEqualTo(4);
+                assertThat(shared.totalInFlight()).isZero();
+            }
+        }
+    }
+
+    @Test
+    void sharedModeDoesNotStarveQuietTopicBehindBusyTopic() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
+                .name("shared-fair")
+                .topics(WEBHOOKS, EMAILS)
+                .shared()
+                .minConcurrency(1)
+                .initialConcurrency(1)
+                .maxConcurrency(1)
+                .deferDelay(Duration.ofMillis(20))
+                .build();
+
+            AtomicInteger webhooksRan = new AtomicInteger();
+            CountDownLatch firstWebhookEntered = new CountDownLatch(1);
+            CountDownLatch releaseFirstWebhook = new CountDownLatch(1);
+            CountDownLatch emailDone = new CountDownLatch(1);
+            AtomicInteger webhooksRanBeforeEmail = new AtomicInteger();
+
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(shared)
+                    .topic(WEBHOOKS, opts -> opts.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(20)),
+                        _ -> {
+                            int n = webhooksRan.incrementAndGet();
+                            if (n == 1) {
+                                firstWebhookEntered.countDown();
+                                releaseFirstWebhook.await(5, TimeUnit.SECONDS);
+                            }
+                            return Decision.success();
+                        })
+                    .topic(EMAILS, opts -> opts.concurrency(2).batchSize(1).pollInterval(Duration.ofMillis(20)),
+                        _ -> {
+                            webhooksRanBeforeEmail.set(webhooksRan.get());
+                            emailDone.countDown();
+                            return Decision.success();
+                        })
+                    .build()) {
+                varde.start();
+                for (int i = 0; i < 40; i++) {
+                    varde.push(WEBHOOKS, "busy-" + i, "v");
+                }
+                assertThat(firstWebhookEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                // Push 1 quiet email task while webhooks holds the only shared permit
+                varde.push(EMAILS, "quiet-1", "v");
+                awaitCondition("emails deferred behind busy webhooks", () -> shared.deferredCount() >= 1L);
+                releaseFirstWebhook.countDown();
+
+                assertThat(emailDone.await(5, TimeUnit.SECONDS)).isTrue();
+                // Quiet topic must run promptly rather than waiting for all 40 busy tasks to finish
+                assertThat(webhooksRanBeforeEmail.get())
+                    .as("quiet topic should not be starved behind entire busy backlog")
+                    .isLessThan(20);
+
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    tester.awaitIdle();
+                    tester.assertNoDeadLetters();
+                }
+                assertThat(shared.totalInFlight()).isZero();
             }
         }
     }
@@ -213,6 +363,7 @@ class AdaptiveConcurrencyIntegrationTest {
                 .build();
 
             CountDownLatch cancelStarted = new CountDownLatch(1);
+            CountDownLatch wrappedCancelStarted = new CountDownLatch(1);
             CountDownLatch timeoutStarted = new CountDownLatch(1);
 
             try (Varde varde = Varde.builder(db.dataSource())
@@ -228,26 +379,49 @@ class AdaptiveConcurrencyIntegrationTest {
                         task -> {
                             if ("cancel-me".equals(task.payload())) {
                                 cancelStarted.countDown();
-                                new CountDownLatch(1).await(); // blocks until admin cancel interrupts
-                            } else if ("timeout-me".equals(task.payload())) {
+                                new CountDownLatch(1).await();
+                            } else if ("cancel-io".equals(task.payload())) {
+                                wrappedCancelStarted.countDown();
+                                try {
+                                    new CountDownLatch(1).await();
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    InterruptedIOException io = new InterruptedIOException("cancelled socket");
+                                    io.initCause(e);
+                                    throw io;
+                                }
+                            } else if ("timeout-wrapped".equals(task.payload())) {
                                 timeoutStarted.countDown();
-                                new CountDownLatch(1).await(); // blocks until executionTimeout interrupts
+                                try {
+                                    new CountDownLatch(1).await();
+                                } catch (InterruptedException e) {
+                                    // Handler restores interrupt flag and throws a plain RuntimeException
+                                    Thread.currentThread().interrupt();
+                                    throw new RuntimeException("downstream call aborted");
+                                }
                             }
                             return Decision.success();
                         })
                     .build()) {
                 varde.start();
 
-                // 1. Admin cancel interrupts the running task -> must NOT drop adaptive limit
+                // 1. Plain admin cancel -> must NOT drop limit
                 long cancelTaskId = varde.push(WEBHOOKS, "k-cancel", "cancel-me").taskId();
                 assertThat(cancelStarted.await(5, TimeUnit.SECONDS)).isTrue();
                 varde.admin().tasks(cancelTaskId).cancel();
                 awaitCondition("cancelled task settled", () -> varde.admin().topic(WEBHOOKS).stats().active() == 0);
                 assertThat(adaptive.limit(WEBHOOKS)).as("admin cancel is not downstream overload").isEqualTo(6);
+
+                // 2. Admin cancel surfacing as InterruptedIOException -> must NOT drop limit
+                long cancelIoId = varde.push(WEBHOOKS, "k-cancel-io", "cancel-io").taskId();
+                assertThat(wrappedCancelStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                varde.admin().tasks(cancelIoId).cancel();
+                awaitCondition("wrapped cancelled task settled", () -> varde.admin().topic(WEBHOOKS).stats().active() == 0);
+                assertThat(adaptive.limit(WEBHOOKS)).as("wrapped admin cancel is not downstream overload").isEqualTo(6);
                 assertThat(adaptive.backpressureCount()).isZero();
 
-                // 2. Execution timeout interrupts the running task -> MUST drop adaptive limit (6 -> 3)
-                varde.push(WEBHOOKS, "k-timeout", "timeout-me");
+                // 3. Execution timeout restoring interrupt flag and throwing RuntimeException -> MUST drop limit (6 -> 3)
+                varde.push(WEBHOOKS, "k-timeout", "timeout-wrapped");
                 assertThat(timeoutStarted.await(5, TimeUnit.SECONDS)).isTrue();
                 awaitCondition("timeout triggers backpressure drop", () -> adaptive.limit(WEBHOOKS) < 6);
                 assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(3);

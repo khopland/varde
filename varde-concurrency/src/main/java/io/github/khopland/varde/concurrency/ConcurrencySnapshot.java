@@ -12,7 +12,7 @@ public final class ConcurrencySnapshot {
 
     /** Operating mode of the adaptive concurrency controller at the time of the snapshot. */
     public enum State {
-        /** Normal AIMD / Vegas operation. */
+        /** Normal AIMD operation. */
         NORMAL,
         /** Ramp-up cooldown after a multiplicative backpressure drop; claims still proceed at the reduced limit. */
         COOLDOWN,
@@ -27,13 +27,10 @@ public final class ConcurrencySnapshot {
     private final int minConcurrency;
     private final int maxConcurrency;
     private final int inFlight;
-    private final @Nullable Duration baselineRtt;
-    private final @Nullable Duration smoothedRtt;
     private final State state;
     private final Duration stateRemaining;
     private final long healthyCompletions;
     private final long backpressureEvents;
-    private final long latencyTrimEvents;
     private final long deferredClaims;
     private final long poolShedEvents;
     private final int liveNodes;
@@ -44,13 +41,10 @@ public final class ConcurrencySnapshot {
         int minConcurrency,
         int maxConcurrency,
         int inFlight,
-        @Nullable Duration baselineRtt,
-        @Nullable Duration smoothedRtt,
         State state,
         Duration stateRemaining,
         long healthyCompletions,
         long backpressureEvents,
-        long latencyTrimEvents,
         long deferredClaims,
         long poolShedEvents,
         int liveNodes
@@ -60,19 +54,16 @@ public final class ConcurrencySnapshot {
         this.minConcurrency = minConcurrency;
         this.maxConcurrency = maxConcurrency;
         this.inFlight = inFlight;
-        this.baselineRtt = baselineRtt;
-        this.smoothedRtt = smoothedRtt;
         this.state = Objects.requireNonNull(state, "state");
         this.stateRemaining = Objects.requireNonNull(stateRemaining, "stateRemaining");
         this.healthyCompletions = healthyCompletions;
         this.backpressureEvents = backpressureEvents;
-        this.latencyTrimEvents = latencyTrimEvents;
         this.deferredClaims = deferredClaims;
         this.poolShedEvents = poolShedEvents;
         this.liveNodes = liveNodes;
     }
 
-    /** Current adaptive concurrency limit (integer permits available to run concurrently). */
+    /** Current adaptive concurrency limit (integer permits available concurrently: tasks, or batches for {@code BatchHandler} topics). */
     public int currentLimit() {
         return currentLimit;
     }
@@ -95,19 +86,9 @@ public final class ConcurrencySnapshot {
         return maxConcurrency;
     }
 
-    /** Currently reserved/running claimed tasks tracked by the limiter. */
+    /** Currently reserved/running permits tracked by the limiter (tasks, or active batches for {@code BatchHandler} topics). */
     public int inFlight() {
         return inFlight;
-    }
-
-    /** Observed minimum/baseline handler RTT, or {@code null} if no positive latency has been measured yet. */
-    public @Nullable Duration baselineRtt() {
-        return baselineRtt;
-    }
-
-    /** Smoothed (EWMA) handler RTT, or {@code null} if no positive latency has been measured yet. */
-    public @Nullable Duration smoothedRtt() {
-        return smoothedRtt;
     }
 
     /** Current limiter state. */
@@ -125,14 +106,9 @@ public final class ConcurrencySnapshot {
         return healthyCompletions;
     }
 
-    /** Total backpressure events (explicit retries/timeouts/failures and latency trims) observed. */
+    /** Total backpressure events observed. */
     public long backpressureEvents() {
         return backpressureEvents;
-    }
-
-    /** Subset of {@link #backpressureEvents()} caused by rising latency relative to baseline RTT. */
-    public long latencyTrimEvents() {
-        return latencyTrimEvents;
     }
 
     /** Total claims deferred because permits were exhausted, paused, or pool-shed. */
@@ -163,12 +139,9 @@ public final class ConcurrencySnapshot {
             && inFlight == other.inFlight
             && healthyCompletions == other.healthyCompletions
             && backpressureEvents == other.backpressureEvents
-            && latencyTrimEvents == other.latencyTrimEvents
             && deferredClaims == other.deferredClaims
             && poolShedEvents == other.poolShedEvents
             && liveNodes == other.liveNodes
-            && Objects.equals(baselineRtt, other.baselineRtt)
-            && Objects.equals(smoothedRtt, other.smoothedRtt)
             && state == other.state
             && stateRemaining.equals(other.stateRemaining);
     }
@@ -177,8 +150,7 @@ public final class ConcurrencySnapshot {
     public int hashCode() {
         return Objects.hash(
             currentLimit, effectiveCeiling, minConcurrency, maxConcurrency, inFlight,
-            baselineRtt, smoothedRtt, state, stateRemaining,
-            healthyCompletions, backpressureEvents, latencyTrimEvents,
+            state, stateRemaining, healthyCompletions, backpressureEvents,
             deferredClaims, poolShedEvents, liveNodes
         );
     }
@@ -191,13 +163,10 @@ public final class ConcurrencySnapshot {
             + ", minConcurrency=" + minConcurrency
             + ", maxConcurrency=" + maxConcurrency
             + ", inFlight=" + inFlight
-            + ", baselineRtt=" + baselineRtt
-            + ", smoothedRtt=" + smoothedRtt
             + ", state=" + state
             + ", stateRemaining=" + stateRemaining
             + ", healthyCompletions=" + healthyCompletions
             + ", backpressureEvents=" + backpressureEvents
-            + ", latencyTrimEvents=" + latencyTrimEvents
             + ", deferredClaims=" + deferredClaims
             + ", poolShedEvents=" + poolShedEvents
             + ", liveNodes=" + liveNodes

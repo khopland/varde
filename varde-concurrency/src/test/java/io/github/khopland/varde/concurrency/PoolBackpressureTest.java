@@ -221,6 +221,45 @@ class PoolBackpressureTest {
     }
 
     @Test
+    void batchTopicFloorCountsBatchesNotTasksEvenOnPartialBatches() {
+        PoolBackpressure guard = PoolBackpressure.builder()
+            .topics(REPORTS)
+            .maxUtilization(0.75)
+            .resumeUtilization(0.60)
+            .floorConcurrency(2)
+            .build();
+
+        TopicOptions batchOpts = TopicOptions.builder().concurrency(8).batchSize(50).build();
+        try (ExtensionHarness h = ExtensionHarness.of(guard)
+                .batchTopic("reports", batchOpts)
+                .poolUsage(PoolUsage.of(20, 20, 16, 0, Duration.ZERO)) // 80% -> shedding to floor=2 batches
+                .start()) {
+            // Partial batch of 3 tasks still consumes 1 full batch permit (allowing up to 50)
+            ExtensionHarness.Claim b1 = h.claim("reports", 50, 3);
+            assertThat(b1.allowed()).isEqualTo(50);
+            assertThat(b1.claimed()).isEqualTo(3);
+            assertThat(guard.inFlight(REPORTS)).isEqualTo(1);
+
+            ExtensionHarness.Claim b2 = h.claim("reports", 50, 1);
+            assertThat(b2.allowed()).isEqualTo(50);
+            assertThat(b2.claimed()).isEqualTo(1);
+            assertThat(guard.inFlight(REPORTS)).isEqualTo(2);
+
+            // Third partial batch MUST defer even though only 4 tasks are running
+            assertThat(h.claim("reports", 50, 1).deferred()).isTrue();
+
+            h.finishBatch("reports", 3);
+            assertThat(guard.inFlight(REPORTS)).isEqualTo(1);
+            // Empty claim refunds its 1 batch permit immediately
+            assertThat(h.claim("reports", 50, 0).claimed()).isZero();
+            assertThat(guard.inFlight(REPORTS)).isEqualTo(1);
+
+            h.finishBatch("reports", 1);
+            assertThat(guard.inFlight(REPORTS)).isZero();
+        }
+    }
+
+    @Test
     void allowsClaimsGracefullyWhenPoolMetricsAreUnavailable() {
         PoolBackpressure guard = PoolBackpressure.builder().topics(REPORTS).build();
 

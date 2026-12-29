@@ -1,6 +1,6 @@
 package io.github.khopland.varde.micrometer;
 
-import java.io.IOException;
+import java.net.ConnectException;
 import java.time.Duration;
 import java.util.List;
 
@@ -54,7 +54,7 @@ class VardeConcurrencyMetricsTest {
 
             // Trigger a deferred claim + a backpressure retry
             assertThat(h.claim("webhooks", 10, 4).deferred()).isTrue();
-            h.run("webhooks", TestTask.of(WEBHOOKS, "k-1", "p"), _ -> Decision.retry(new IOException("429")));
+            h.run("webhooks", TestTask.of(WEBHOOKS, "k-1", "p"), _ -> Decision.retry(new ConnectException("429")));
             h.finishBatch("webhooks", 4);
 
             assertThat(registry.get(VardeConcurrencyMetrics.CONCURRENCY_LIMIT)

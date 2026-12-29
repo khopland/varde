@@ -8,9 +8,9 @@ connection pool shared with live web requests.
 topics they do not match**:
 
 - **`AdaptiveConcurrency`**: adjusts effective concurrency dynamically between
-  `[minConcurrency, maxConcurrency]` using AIMD backoff with start-timestamp wave protection,
-  utilization-gated growth, opt-in short/long EWMA latency control, optional soft cluster
-  fair-share (`globalMaxConcurrency`), and optional integrated pool protection.
+  `[minConcurrency, maxConcurrency]` using utilization-gated AIMD backoff with start-timestamp wave
+  protection, batch-unit permit accounting, optional `.shared()` budgets with bounded fair handoff,
+  optional soft cluster fair-share (`globalMaxConcurrency`), and optional integrated pool protection.
 - **`PoolBackpressure`**: watches Varde's read-only JDBC connection-pool metrics
   (`ExtensionContext.poolUsage()`, supporting HikariCP and Agroal) and automatically defers or
   throttles non-urgent worker claims before background work starves web traffic.
@@ -34,6 +34,8 @@ AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
     .maxConcurrency(16)
     .globalMaxConcurrency(32) // optional: divides ceiling evenly across live nodes
     .backoffRatio(0.7)
+    .backpressureOn(cause -> AdaptiveConcurrency.isDefaultBackpressureCause(cause)
+        || (cause instanceof HttpStatusException e && (e.status() == 429 || e.status() == 503)))
     .protectPool(p -> p.maxUtilization(0.75).resumeUtilization(0.65))
     .build();
 
@@ -47,9 +49,10 @@ Set `TopicOptions.Builder.concurrency(int)` at least as high as `maxConcurrency`
 only narrow a topic's configured concurrency. Runtime increases via `TopicAdmin.setConcurrency(int)`
 do not raise `maxConcurrency` above what was resolved at startup (lowering still caps the worker).
 
-For `BatchHandler` topics, concurrency is measured in **batches** (matching
-`TopicOptions.concurrency()`), so full batches up to `batchSize` are claimed without throttling to
-individual task counts.
+For `BatchHandler` topics, concurrency is measured strictly in **batches** (1 permit per non-empty
+batch claim, matching `TopicOptions.concurrency()`), in both per-topic and `.shared()` modes. Full
+batches up to `batchSize` are claimed without throttling to individual task counts, and partial
+batches still occupy 1 full batch permit so concurrent batch executions never exceed the limit.
 
 ### How it adapts
 
@@ -58,15 +61,18 @@ individual task counts.
   `50%`) of the current limit is actively in flight—so trickle traffic never inflates the limit to
   an untested ceiling, while real load raises the limit by `+1` per full concurrency window up to
   `maxConcurrency` (or the node's cluster fair share).
-- **Default backpressure signals:** Explicit `Decision.Retry` with `retryAfter`,
-  `TaskTimeoutException`, non-cancel `InterruptedException` (from `executionTimeout` or
-  `batchDeadline`), and transient/overload causes (`TimeoutException`, `IOException`,
-  `SQLTransientException`, `RejectedExecutionException` anywhere in the cause chain). Ordinary
-  application bugs (such as `NullPointerException`), `DeadLetter`, `Filtered`, `Cancelled`, and
-  admin cancellations do **not** drop concurrency unless explicitly matched via `backpressureOn`.
-  Note that Varde creates `TaskTimeoutException` after interceptors unwind; handlers that catch and
-  swallow `InterruptedException` without rethrowing or returning a retryable cause are not detected
-  as timeouts.
+- **Default backpressure signals:** Explicit `Decision.Retry` with `retryAfter`, timeouts and
+  non-cancel interrupts (including `executionTimeout` / `batchDeadline` interrupts, even if the
+  handler restores the thread interrupt flag and throws a plain `RuntimeException`), and network,
+  transient SQL, or rejection causes (`TaskTimeoutException`, `TimeoutException`,
+  `SocketTimeoutException`, `ConnectException`, `SocketException`, `UnknownHostException`,
+  `NoRouteToHostException`, `HttpTimeoutException`, `EOFException`, `InterruptedIOException`,
+  `ClosedChannelException`, `SQLTransientException`, `RejectedExecutionException` anywhere in the
+  cause chain). Ordinary bugs and local I/O errors (`NullPointerException`, `FileNotFoundException`,
+  JSON parse errors), `DeadLetter`, `Filtered`, `Cancelled`, admin cancellations (even when
+  surfaced as `InterruptedIOException` or `ClosedByInterruptException`), and node shutdowns do
+  **not** drop concurrency. For runtime HTTP 429/503 exceptions from your HTTP client, either return
+  `Decision.retryAfter(...)` or pass a custom `backpressureOn(...)` predicate as shown above.
 - **True wave-safe backoff & `retryAfter` pause:** Backpressure multiplies the limit by
   `backoffRatio` (always dropping at least `1` above `minConcurrency`) and records the drop
   timestamp (`lastDropAt`) plus `backoffCooldown` (default `1 s`). Tasks that started *before*
@@ -77,18 +83,14 @@ individual task counts.
   returns an explicit `retryAfter` or at least `batchBackpressureThreshold` (default `50%`) of the
   batch fails with backpressure causes—so a single bad item in a 100-task batch does not throttle
   healthy throughput.
-- **Opt-in latency control (`latencyControl(true)`):** Off by default so stationary variable or
-  bimodal latencies never cause false throttling. When enabled, compares a short-window EWMA
-  (`latencySmoothing`, default `0.25`) against a like-for-like long-window EWMA
-  (`longLatencySmoothing`, default `0.02`) using monotonic `System.nanoTime()` durations. Between
-  `latencyHoldThreshold` (default `1.5x`) and `latencyTolerance` (default `2.0x`) ramp-up holds;
-  above `latencyTolerance` (when the current sample is also elevated) concurrency trims
-  multiplicatively.
 - **Exact permit accounting:** Permits are reserved in `ClaimGate.beforeClaim`, refunded in
-  `afterClaim` on partial claims, zero claims, downstream gate deferrals, or DB errors, and
-  released in `onBatchFinished` (including payload decode failures and handler exceptions).
-- **Shared budget:** Call `.shared()` alongside an explicit `.name(...)` and `.maxConcurrency(...)`
-  to enforce one adaptive concurrency budget across several topics hitting the same downstream.
+  `afterClaim` on partial/zero claims, downstream gate deferrals, or DB errors, and released in
+  `onBatchFinished` (including payload decode failures and handler exceptions).
+- **Shared budget & fairness:** Call `.shared()` alongside an explicit `.name(...)` and
+  `.maxConcurrency(...)` to enforce one adaptive concurrency budget across several topics hitting
+  the same downstream. When permits are released while peer topics are waiting, the limiter briefly
+  reserves permits for the woken topics (bounded 10 ms handoff window) so a busy topic cannot
+  monopolize the budget and starve quieter peers.
 
 ## Database pool headroom protection
 
@@ -114,14 +116,16 @@ plus Varde's 5-second `ConnectionWaits` spike window):
   *full* pool (`openConnections >= maximumSize && threadsAwaitingConnection > 0`, so a cold pool
   opening new connections does not shed falsely), or Varde observed a pool-full wait `>= maxWait`
   (default `100 ms`, minimum `50 ms`, retained for `5 s`).
-- **Hysteresis & transition logging:** Shedding stays active until utilization drops to or below
+- **Hysteresis & rate-limited logging:** Shedding stays active until utilization drops to or below
   `resumeUtilization` (default `maxUtilization - 0.10`) and wait pressure clears. Engaging, clearing,
-  and sustained shedding (> 30 s) are logged at `WARN`/`INFO`.
+  and sustained shedding (> 30 s) are logged at `WARN`/`INFO` (rate-limited to at most once per
+  30 s so a flapping pool does not spam logs).
 - **Floor & starvation safety valve:** `floorConcurrency(0)` (default) defers all claims on
   matching topics while shedding; `floorConcurrency(n)` or `floorFor(...)` throttles to `n`
-  in-flight tasks (or batches). After `maxShedDuration` (default `30 s`; `Duration.ZERO` disables)
-  with zero threads actively awaiting a connection, 1 trickle task/batch per topic is permitted so
-  background work cannot starve indefinitely under sustained moderate-high baseline load.
+  in-flight tasks (or batches, counted 1 per non-empty batch). After `maxShedDuration` (default
+  `30 s`; `Duration.ZERO` disables) with zero threads actively awaiting a connection, 1 trickle
+  task/batch per topic is permitted so background work cannot starve indefinitely under sustained
+  moderate-high baseline load.
 - **Immediate recovery:** Deferred topics wake automatically when pressure drops (on the next
   `deferDelay` check, via an optional `probeInterval`, or immediately via `refresh()`).
 - **Unsupported pools:** If `poolUsage()` is empty (unpooled `DataSource`, DBCP2, Tomcat JDBC, or
@@ -132,10 +136,13 @@ plus Varde's 5-second `ConnectionWaits` spike window):
 
 `AdaptiveConcurrency.Builder.globalMaxConcurrency(int)` refreshes live cluster membership once per
 extension on a single background timer (`nodeRefreshInterval`, default `5 s`—zero SQL on the claim
-hot path) and divides `N` across live nodes handling any bound topic (`N / nodes + (rank < N % nodes ? 1 : 0)`).
-When more than `N` nodes are live, nodes with rank `>= N` receive a share of `0` and defer so total
-cluster shares sum to `N`. Note that `ClusterAdmin.nodes()` returns up to the 200 newest node rows,
-so this soft cap is designed for clusters well below 200 active nodes.
+hot path, skipped altogether on producer-only nodes with no matching worker topics) and divides `N`
+across live nodes handling any bound topic (`N / nodes + (rank < N % nodes ? 1 : 0)`). If the
+initial startup refresh fails, the node starts conservatively at
+`min(minConcurrency, globalMaxConcurrency, maxConcurrency)` until membership is read. When more
+than `N` nodes are live, nodes with rank `>= N` receive a share of `0` and defer so total cluster
+shares sum to `N`. Note that `ClusterAdmin.nodes()` returns up to the 200 newest node rows, so this
+soft cap is designed for clusters well below 200 active nodes.
 
 | Approach | Consistency | Extra hot-path round trips | Extra WAL / indexes | Core SQL / TLA+ impact |
 |---|---|---|---|---|
@@ -174,13 +181,12 @@ varde:
 
 - **`Varde.health()`**: both extensions report pure read-only state under
   `VardeHealth.extensionDiagnostics()`, including current limit vs ceiling, in-flight permits,
-  short/long RTT, active state (`NORMAL`, `COOLDOWN`, `BACKOFF_PAUSE`, `POOL_SHED`), shedding
-  transitions, and pool utilization.
+  active state (`NORMAL`, `COOLDOWN`, `BACKOFF_PAUSE`, `POOL_SHED`), shedding transitions, and
+  pool utilization.
 - **Micrometer (`varde-micrometer`)**: `VardeConcurrencyMetrics` (auto-registered in Spring Boot)
   publishes per-topic gauges (`varde.concurrency.limit`, `varde.concurrency.in_flight`,
-  `varde.concurrency.rtt.seconds`, `varde.concurrency.state` tagged with `limiter` and `topic`),
-  limiter counters (`varde.concurrency.deferred`, `varde.concurrency.backpressure`,
-  `varde.concurrency.latency_trims`, `varde.concurrency.pool_shed`), and pool backpressure meters
-  (`varde.pool.backpressure.shedding`, `varde.pool.backpressure.utilization`,
-  `varde.pool.backpressure.shed_transitions`, `varde.pool.backpressure.deferred`,
-  `varde.pool.backpressure.throttled`).
+  `varde.concurrency.state` tagged with `limiter` and `topic`), limiter counters
+  (`varde.concurrency.deferred`, `varde.concurrency.backpressure`, `varde.concurrency.pool_shed`),
+  and pool backpressure meters (`varde.pool.backpressure.shedding`,
+  `varde.pool.backpressure.utilization`, `varde.pool.backpressure.shed_transitions`,
+  `varde.pool.backpressure.deferred`, `varde.pool.backpressure.throttled`).

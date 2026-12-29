@@ -15,18 +15,18 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
     /** By name, since the controllers need jars that are optional. */
     private static final String[] JSON_TYPES = {
         "io.github.khopland.varde.spring.VardeActuatorEndpoint$QueueTotals",
-        "io.github.khopland.varde.spring.VardeAdminController$PauseRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$DiscardDeadLettersRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$RevivePayloadRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$ManualTaskRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$SuspendRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$BulkActionRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$RescheduleRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$PauseRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$DiscardDeadLettersRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$RevivePayloadRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$ManualTaskRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$SuspendRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$BulkActionRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$RescheduleRequest",
         "io.github.khopland.varde.spring.VardeRateLimitController$RateLimitRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$ConcurrencyRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$QueryRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$DryRunRequest",
-        "io.github.khopland.varde.spring.VardeAdminController$DryRunResponse",
+        "io.github.khopland.varde.spring.VardeAdminRequests$ConcurrencyRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$QueryRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$DryRunRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$DryRunResponse",
     };
 
     @Override

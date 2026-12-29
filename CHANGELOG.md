@@ -7,6 +7,9 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-spring-boot-starter`: `VardeCommitTransaction.bind(...)` now fails fast with an `IllegalStateException` if a
+  JPA/Hibernate `EntityManagerHolder` is bound while Varde owns the completion transaction, preventing silent split-brain
+  writes. Added a [Spring Data JPA and Hibernate](docs/tasks.md#spring-data-jpa-and-hibernate) guide.
 - **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
   now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
   (`io.github.khopland.varde.TaskSelector`).

@@ -26,6 +26,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -43,6 +44,7 @@ class VardeCommitHooksTest {
     static final TopicRef<String> JDBC_TEMPLATE = TopicRef.of("hook-jdbc-template", String.class);
     static final TopicRef<String> BOUND_TX = TopicRef.of("hook-bound-tx", String.class);
     static final TopicRef<String> BOUND_ACTION = TopicRef.of("hook-bound-action", String.class);
+    static final TopicRef<String> BOUND_ACTION_NO_RETRY = TopicRef.of("hook-bound-action-no-retry", String.class);
     static final TopicRef<String> FOLLOW_UP = TopicRef.of("hook-follow-up", String.class);
     static final TopicRef<String> ROLLBACK = TopicRef.of("hook-rollback", String.class);
 
@@ -102,6 +104,7 @@ class VardeCommitHooksTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired DataSource dataSource;
     @Autowired PlatformTransactionManager transactionManager;
+    @Autowired VardeCommitTransaction commitTx;
 
     @BeforeEach
     void setupTable() {
@@ -240,6 +243,97 @@ class VardeCommitHooksTest {
         }
     }
 
+    @Test
+    void failsFastAndRollsBackWhenJpaEntityManagerHolderIsBoundInsideOnCommit() {
+        Object fakeEmf = new Object();
+        action = () -> {
+            jdbc.update("INSERT INTO commit_hook_log (kind, val) VALUES ('beforeJpa', 'shouldRollback')");
+            TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void beforeCompletion() {
+                    TransactionSynchronizationManager.unbindResourceIfPossible(fakeEmf);
+                }
+            });
+        };
+
+        varde.push(BOUND_ACTION_NO_RETRY, "jpa-1", "x");
+        tester.drain(BOUND_ACTION_NO_RETRY);
+
+        VardeAssertions.assertThat(tester)
+            .task(BOUND_ACTION_NO_RETRY, "jpa-1")
+            .deadLettered()
+            .withError(IllegalStateException.class, "docs/tasks.md#spring-data-jpa-and-hibernate");
+
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM commit_hook_log", Integer.class);
+        assertThat(count).as("completion transaction must roll back when JPA EntityManagerHolder is detected").isZero();
+        assertThat(TransactionSynchronizationManager.getResource(fakeEmf)).isNull();
+    }
+
+    @Test
+    void failsFastForEntityManagerHolderSubclassBoundInsideOnCommit() {
+        class CustomEntityManagerHolder extends EntityManagerHolder {}
+
+        Object fakeEmf = new Object();
+        action = () -> {
+            TransactionSynchronizationManager.bindResource(fakeEmf, new CustomEntityManagerHolder());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void beforeCompletion() {
+                    TransactionSynchronizationManager.unbindResourceIfPossible(fakeEmf);
+                }
+            });
+        };
+
+        varde.push(BOUND_ACTION_NO_RETRY, "jpa-2", "x");
+        tester.drain(BOUND_ACTION_NO_RETRY);
+
+        VardeAssertions.assertThat(tester)
+            .task(BOUND_ACTION_NO_RETRY, "jpa-2")
+            .deadLettered()
+            .withError(IllegalStateException.class, "EntityManagerHolder");
+        assertThat(TransactionSynchronizationManager.getResource(fakeEmf)).isNull();
+    }
+
+    @Test
+    void failsFastWhenEntityManagerHolderWasAlreadyBoundWithoutActiveTransaction() throws Exception {
+        Object fakeEmf = new Object();
+        AtomicInteger actionRuns = new AtomicInteger();
+        TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+        try (Connection real = dataSource.getConnection()) {
+            assertThatThrownBy(() -> commitTx.bind(actionRuns::incrementAndGet).onCommit(real))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("EntityManagerHolder")
+                .hasMessageContaining("JdbcClient")
+                .hasMessageContaining("task.once(...)")
+                .hasMessageContaining("docs/tasks.md#spring-data-jpa-and-hibernate");
+            assertThat(actionRuns).as("action should not run when EntityManagerHolder is already bound without an active transaction").hasValue(0);
+        } finally {
+            TransactionSynchronizationManager.unbindResourceIfPossible(fakeEmf);
+        }
+    }
+
+    @Test
+    void allowsEntityManagerHolderWhenSpringTransactionIsAlreadyActive() throws Exception {
+        Object fakeEmf = new Object();
+        AtomicInteger actionRuns = new AtomicInteger();
+        try (Connection real = dataSource.getConnection()) {
+            new TransactionTemplate(transactionManager).executeWithoutResult(_ -> {
+                TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+                try {
+                    try {
+                        commitTx.bind(actionRuns::incrementAndGet).onCommit(real);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                } finally {
+                    TransactionSynchronizationManager.unbindResourceIfPossible(fakeEmf);
+                }
+            });
+        }
+        assertThat(actionRuns).hasValue(1);
+    }
+
     @SpringBootApplication
     static class App {
         @Bean
@@ -250,6 +344,11 @@ class VardeCommitHooksTest {
                 .topic(JDBC_TEMPLATE, opts -> opts.retryPolicy(RetryPolicy.none()), h::withJdbcTemplate)
                 .topic(BOUND_TX, opts -> opts.retryPolicy(RetryPolicy.none()), h::withBoundTx)
                 .topic(BOUND_ACTION, opts -> opts.retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1))),
+                    task -> {
+                        task.onCommit(commitTx.bind(() -> action.run()));
+                        return Decision.success();
+                    })
+                .topic(BOUND_ACTION_NO_RETRY, opts -> opts.retryPolicy(RetryPolicy.none()),
                     task -> {
                         task.onCommit(commitTx.bind(() -> action.run()));
                         return Decision.success();

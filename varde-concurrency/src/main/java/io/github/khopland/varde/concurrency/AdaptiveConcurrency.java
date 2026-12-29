@@ -270,7 +270,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
 
             @Override
             public void afterClaim(int allowed, int claimed) {
-                limiter.afterClaim(allowed, claimed, batchTopic);
+                limiter.afterClaim(topic, allowed, claimed, batchTopic, context);
             }
 
             @Override

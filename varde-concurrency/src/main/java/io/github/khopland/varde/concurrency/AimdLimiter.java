@@ -54,6 +54,7 @@ final class AimdLimiter {
     private int inFlight;
     private final Set<String> waitingTopics = new LinkedHashSet<>();
     private final Set<String> preferredTopics = new LinkedHashSet<>();
+    private final Set<String> foundWork = new LinkedHashSet<>();
     private long yieldUntilNanos;
     private @Nullable Instant yieldUntilClock;
     private @Nullable Instant lastDropAt;
@@ -212,6 +213,7 @@ final class AimdLimiter {
                 int effectiveAvailable = available - reserved;
                 if (effectiveAvailable <= 0) {
                     waitingTopics.add(topic);
+                    deferredClaims++;
                     Duration yield = config.deferDelay().compareTo(SHARED_YIELD_DEFER) < 0
                         ? config.deferDelay()
                         : SHARED_YIELD_DEFER;
@@ -237,32 +239,42 @@ final class AimdLimiter {
     }
 
     /**
-     * Refunds unused permits without waking any topic. Waking peer topics when a claim returns zero
-     * rows would cause idle topics in {@code shared()} mode to ping-pong claim queries endlessly.
+     * Refunds unused permits after a claim.
+     *
+     * <p>In {@code shared()} mode, topics that found work ({@code claimed > 0}) are tracked in
+     * {@code foundWork}; an empty claim ({@code claimed == 0}) removes the topic from
+     * {@code foundWork}, {@code waitingTopics}, and {@code preferredTopics} and wakes only waiting
+     * peers known to have work. Because every empty claim removes itself from {@code foundWork},
+     * idle topics can never ping-pong claim queries against Postgres, while a busy peer resumes
+     * immediately after yielding to a quiet topic whose queue turned out empty.
      */
-    void afterClaim(int allowed, int claimed, boolean batchTopic) {
-        if (batchTopic) {
-            if (claimed > 0) {
-                return;
-            }
-            lock.lock();
-            try {
-                inFlight = Math.max(0, inFlight - 1);
-            } finally {
-                lock.unlock();
-            }
+    void afterClaim(String topic, int allowed, int claimed, boolean batchTopic, @Nullable ExtensionContext context) {
+        int refund = batchTopic ? (claimed == 0 ? 1 : 0) : Math.max(0, allowed - claimed);
+        if (refund == 0 && !config.shared()) {
             return;
         }
-        int unused = allowed - claimed;
-        if (unused <= 0) {
-            return;
-        }
+        List<String> toWake = List.of();
         lock.lock();
         try {
-            inFlight = Math.max(0, inFlight - unused);
+            if (refund > 0) {
+                inFlight = Math.max(0, inFlight - refund);
+            }
+            if (config.shared()) {
+                if (claimed > 0) {
+                    foundWork.add(topic);
+                } else {
+                    foundWork.remove(topic);
+                    waitingTopics.remove(topic);
+                    preferredTopics.remove(topic);
+                }
+                if (refund > 0 && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
+                    toWake = drainWaitingWithWorkLocked(topic);
+                }
+            }
         } finally {
             lock.unlock();
         }
+        wakeTopics(context, toWake);
     }
 
     void onBatchFinished(int claimed, boolean batchTopic, @Nullable ExtensionContext context) {
@@ -525,6 +537,22 @@ final class AimdLimiter {
         }
         int limit = effectiveLimitLocked();
         return limit > 0 && inFlight < limit;
+    }
+
+    private List<String> drainWaitingWithWorkLocked(String excludeTopic) {
+        if (waitingTopics.isEmpty() || foundWork.isEmpty()) {
+            return List.of();
+        }
+        List<String> woken = new ArrayList<>();
+        var it = waitingTopics.iterator();
+        while (it.hasNext()) {
+            String t = it.next();
+            if (!t.equals(excludeTopic) && foundWork.contains(t)) {
+                woken.add(t);
+                it.remove();
+            }
+        }
+        return woken;
     }
 
     private List<String> drainWaitingLocked(@Nullable ExtensionContext context) {

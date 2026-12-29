@@ -494,6 +494,49 @@ class AdaptiveConcurrencyTest {
     }
 
     @Test
+    void sharedModeEmptyPeerClaimClearsWaitingAndWakesBusyPeerWithoutIdleSpin() {
+        AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
+            .name("shared-empty-peer")
+            .topics(WEBHOOKS, EMAILS)
+            .shared()
+            .minConcurrency(1)
+            .initialConcurrency(1)
+            .maxConcurrency(1)
+            .build();
+
+        try (ExtensionHarness h = ExtensionHarness.of(shared)
+                .topic("webhooks", TopicOptions.builder().concurrency(4).build())
+                .topic("emails", TopicOptions.builder().concurrency(4).build())
+                .start()) {
+            // Busy topic webhooks claims work (recorded in foundWork)
+            assertThat(h.claim("webhooks", 1, 1).claimed()).isEqualTo(1);
+            // Quiet peer emails defers while webhooks holds the only permit
+            assertThat(h.claim("emails", 1, 0).deferred()).isTrue();
+
+            // Webhooks finishes -> wakes emails and yields briefly
+            h.clearWoken();
+            h.finishBatch("webhooks", 1);
+            assertThat(h.woken()).containsExactly("emails");
+
+            // Webhooks immediately loops and yields (deferred, added to waitingTopics)
+            assertThat(h.claim("webhooks", 1, 1).deferred()).isTrue();
+
+            // Quiet peer emails has an empty queue: slot 0 claims 0 -> refunds permit, removes emails from
+            // waiting/preferred/foundWork, and wakes busy webhooks immediately!
+            h.clearWoken();
+            assertThat(h.claim("emails", 1, 0).claimed()).isZero();
+            assertThat(h.woken()).containsExactly("webhooks");
+
+            // Subsequent completions on webhooks do NOT wake idle emails again
+            h.clearWoken();
+            assertThat(h.claim("webhooks", 1, 1).claimed()).isEqualTo(1);
+            h.finishBatch("webhooks", 1);
+            assertThat(h.woken()).isEmpty();
+            assertThat(shared.totalInFlight()).isZero();
+        }
+    }
+
+    @Test
     void globalMaxConcurrencyHandlesMinAboveGlobalFailedFirstRefreshAndProducerOnlyNodes() {
         // Medium 4: minConcurrency(4) with globalMaxConcurrency(3) must NOT fail at startup
         AdaptiveConcurrency minAboveGlobal = AdaptiveConcurrency.builder()

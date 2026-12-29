@@ -351,6 +351,97 @@ class AdaptiveConcurrencyIntegrationTest {
     }
 
     @Test
+    void sharedModeLimitOneWithMultiSlotIdlePeerDoesNotRepeatedlyWakeIdlePeer() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency shared = AdaptiveConcurrency.builder()
+                .name("shared-busy-vs-idle")
+                .topics(WEBHOOKS, EMAILS)
+                .shared()
+                .minConcurrency(1)
+                .initialConcurrency(1)
+                .maxConcurrency(1)
+                .deferDelay(Duration.ofMillis(50))
+                .build();
+
+            AtomicInteger emptyPeerClaims = new AtomicInteger();
+            io.github.khopland.varde.extension.TopicExtension peerCounter = new io.github.khopland.varde.extension.TopicExtension() {
+                @Override
+                public String name() {
+                    return "peer-counter";
+                }
+
+                @Override
+                public boolean appliesTo(String topic, io.github.khopland.varde.TopicOptions options) {
+                    return topic.equals(EMAILS.name());
+                }
+
+                @Override
+                public io.github.khopland.varde.extension.ClaimGate claimGate(
+                    String topic, io.github.khopland.varde.TopicOptions options
+                ) {
+                    return new io.github.khopland.varde.extension.ClaimGate() {
+                        @Override
+                        public ClaimPermit beforeClaim(int maxTasks) {
+                            return ClaimPermit.allow(maxTasks);
+                        }
+
+                        @Override
+                        public void afterClaim(int allowed, int claimed) {
+                            if (claimed == 0) {
+                                emptyPeerClaims.incrementAndGet();
+                            }
+                        }
+                    };
+                }
+            };
+
+            AtomicInteger busyDone = new AtomicInteger();
+            AtomicInteger peerDone = new AtomicInteger();
+            try (Varde varde = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .heartbeatInterval(Duration.ofMillis(200))
+                    .nodeLease(Duration.ofSeconds(5))
+                    .extension(shared)
+                    .extension(peerCounter)
+                    .topic(WEBHOOKS, opts -> opts.concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(50)),
+                        _ -> {
+                            busyDone.incrementAndGet();
+                            return Decision.success();
+                        })
+                    .topic(EMAILS, opts -> opts.concurrency(6).batchSize(1).pollInterval(Duration.ofSeconds(5)),
+                        _ -> {
+                            peerDone.incrementAndGet();
+                            return Decision.success();
+                        })
+                    .build()) {
+                varde.start();
+                // Push 150 busy tasks interspersed with 2 trickle tasks on the 6-slot quiet peer so all 6 peer
+                // slots wake and contend at shared limit=1, then drain to empty while busy keeps running.
+                for (int i = 0; i < 150; i++) {
+                    varde.push(WEBHOOKS, "busy-" + i, "v");
+                    if (i == 20 || i == 60) {
+                        varde.push(EMAILS, "trickle-" + i, "v");
+                    }
+                }
+                try (VardeTester tester = VardeTester.of(varde)) {
+                    tester.awaitIdle();
+                    tester.assertNoDeadLetters();
+
+                    assertThat(busyDone).hasValue(150);
+                    assertThat(peerDone).hasValue(2);
+                    // Without the foundWork fix, the 6-slot peer re-enters waitingTopics and gets woken on
+                    // nearly every busy completion (~100+ empty peer claims). With the fix, each trickle burst
+                    // causes only a few empty claims before the peer parks cleanly.
+                    assertThat(emptyPeerClaims.get())
+                        .as("multi-slot idle peer must not be woken repeatedly by busy topic completions")
+                        .isLessThan(25);
+                    assertThat(shared.totalInFlight()).isZero();
+                }
+            }
+        }
+    }
+
+    @Test
     void adminCancelDoesNotTriggerBackpressureWhileExecutionTimeoutDoes() throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()

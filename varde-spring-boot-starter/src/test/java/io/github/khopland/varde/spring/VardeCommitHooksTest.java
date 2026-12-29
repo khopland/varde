@@ -17,9 +17,11 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
+import jakarta.persistence.EntityManager;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -243,12 +245,16 @@ class VardeCommitHooksTest {
         }
     }
 
+    private static EntityManager entityManager() {
+        return Mockito.mock(EntityManager.class);
+    }
+
     @Test
     void failsFastAndRollsBackWhenJpaEntityManagerHolderIsBoundInsideOnCommit() {
         Object fakeEmf = new Object();
         action = () -> {
             jdbc.update("INSERT INTO commit_hook_log (kind, val) VALUES ('beforeJpa', 'shouldRollback')");
-            TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+            TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder(entityManager()));
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void beforeCompletion() {
@@ -272,11 +278,15 @@ class VardeCommitHooksTest {
 
     @Test
     void failsFastForEntityManagerHolderSubclassBoundInsideOnCommit() {
-        class CustomEntityManagerHolder extends EntityManagerHolder {}
+        class CustomEntityManagerHolder extends EntityManagerHolder {
+            CustomEntityManagerHolder(EntityManager entityManager) {
+                super(entityManager);
+            }
+        }
 
         Object fakeEmf = new Object();
         action = () -> {
-            TransactionSynchronizationManager.bindResource(fakeEmf, new CustomEntityManagerHolder());
+            TransactionSynchronizationManager.bindResource(fakeEmf, new CustomEntityManagerHolder(entityManager()));
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void beforeCompletion() {
@@ -299,13 +309,13 @@ class VardeCommitHooksTest {
     void failsFastWhenEntityManagerHolderWasAlreadyBoundWithoutActiveTransaction() throws Exception {
         Object fakeEmf = new Object();
         AtomicInteger actionRuns = new AtomicInteger();
-        TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+        TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder(entityManager()));
         try (Connection real = dataSource.getConnection()) {
             assertThatThrownBy(() -> commitTx.bind(actionRuns::incrementAndGet).onCommit(real))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("EntityManagerHolder")
                 .hasMessageContaining("JdbcClient")
-                .hasMessageContaining("task.once(...)")
+                .hasMessageContaining("task.complete()")
                 .hasMessageContaining("docs/tasks.md#spring-data-jpa-and-hibernate");
             assertThat(actionRuns).as("action should not run when EntityManagerHolder is already bound without an active transaction").hasValue(0);
         } finally {
@@ -319,7 +329,7 @@ class VardeCommitHooksTest {
         AtomicInteger actionRuns = new AtomicInteger();
         try (Connection real = dataSource.getConnection()) {
             new TransactionTemplate(transactionManager).executeWithoutResult(_ -> {
-                TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder());
+                TransactionSynchronizationManager.bindResource(fakeEmf, new EntityManagerHolder(entityManager()));
                 try {
                     try {
                         commitTx.bind(actionRuns::incrementAndGet).onCommit(real);

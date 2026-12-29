@@ -2,6 +2,7 @@ package io.github.khopland.varde.junit;
 
 
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicScope;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -375,6 +376,13 @@ class LongTaskTest {
         task.requestShutdown();
         assertThat(task.cursor()).isEqualTo("3");
         VardeAssertions.assertThat(task).savedCursor("4");
+        assertThatThrownBy(() -> VardeAssertions.assertThat(task).isCompleted()).isInstanceOf(AssertionError.class);
+        task.complete();
+        VardeAssertions.assertThat(task).isCompleted();
+        List<TopicScope.ScopedAction<RuntimeException>> late = List.of(task::complete, () -> task.saveCursor("5"),
+            () -> task.onCommit(_ -> {}), () -> task.push(FOLLOW_UP_TOPIC, "late", "x"), () -> task.once("late", String.class, () -> "x"));
+        assertThat(late).allSatisfy(call -> assertThatThrownBy(call::run).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("after task.complete()"));
         assertThat(task.isShuttingDown()).isTrue();
     }
 }

@@ -99,7 +99,8 @@ id, interrupts what it was still running, and works on as a new node.
 for a topic. A higher limit adds slots, and a slot that a lower one leaves without room claims nothing.
 
 **Complete.** Commit hooks, follow-up pushes and the task's completion share one transaction. If a hook or a push fails, the
-task is committed as failed in another. Everything else that
+task is committed as failed in another. With `task.complete()`, that transaction is the handler's own, and the `Committer` has
+nothing left to do for the task. Everything else that
 finishes on a topic is collected by its `Committer`: while up to four round trips are on their way, finished tasks and
 free slots gather, and the next round trip commits all of them and claims the next tasks. The busier the topic, the more
 tasks share a round trip.

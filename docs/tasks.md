@@ -169,6 +169,8 @@ public Decision handle(Task<OrderPlaced> task) {
 `task.push(...)` does the same explicitly, and `Decision.next(Topics.SHIPMENTS, payload)` pushes with the same
 identifier and succeeds. Children carry `parentId` and `rootId`, which `VardeAdmin.lineage` follows.
 
+To write with JPA, or with services that have a transaction of their own, [finish the task there](#finish-in-your-own-transaction).
+
 If a commit hook throws, or a follow-up can't be inserted, nothing of the transaction is kept and the attempt has failed,
 just as if the handler had thrown: the topic's `retryPolicy` decides whether and when it runs again.
 
@@ -214,42 +216,56 @@ To prevent silent split-brain writes, `VardeCommitTransaction.bind(...)` fails f
 `@Transactional` transaction is already active — for example when calling [`saveCursor`](#long-tasks) inside a
 `@Transactional` method — the active JPA transaction owns the connection and `bind(...)` passes through.)
 
-When a handler needs to update JPA-managed tables, use one of two patterns:
+When a handler needs to update JPA-managed tables, [finish the task in the JPA transaction](#finish-in-your-own-transaction)
+instead. Or write with plain SQL in `onCommit`:
 
-1. **Atomic update in `onCommit` with `JdbcClient` / `JdbcTemplate`** — use plain SQL for the status transition so it
-   commits atomically with task completion and any follow-up tasks:
+```java
+@Override
+public Decision handle(Task<OrderPlaced> task) {
+    String chargeId = payments.charge(task.payload(), task.idempotencyKey());
+    task.onCommit(commitTx.bind(() -> jdbcClient
+        .sql("UPDATE orders SET status = 'PAID', charge_id = :chargeId WHERE id = :id")
+        .param("chargeId", chargeId)
+        .param("id", task.payload().orderId())
+        .update()));
+    return Decision.success();
+}
+```
 
-   ```java
-   @Override
-   public Decision handle(Task<OrderPlaced> task) {
-       String chargeId = payments.charge(task.payload(), task.idempotencyKey());
-       task.onCommit(commitTx.bind(() -> jdbcClient
-           .sql("UPDATE orders SET status = 'PAID', charge_id = :chargeId WHERE id = :id")
-           .param("chargeId", chargeId)
-           .param("id", task.payload().orderId())
-           .update()));
-       varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
-       return Decision.success();
-   }
-   ```
+### Finish in your own transaction
 
-2. **Idempotent `@Transactional` JPA service call in the handler** — run your Spring Data JPA repository logic in a
-   normal `@Transactional` service method before returning `Decision.success()` (optionally wrapped in
-   [`task.once(...)`](#steps-that-run-once) when the handler has multiple steps):
+`task.complete()` finishes the task in the transaction that is open, such as that of a `@Transactional` method. So the task is
+done exactly if that transaction commits, and what your repositories write there happens once, with JPA too:
 
-   ```java
-   @Override
-   public Decision handle(Task<OrderPlaced> task) {
-       String chargeId = task.once("charge", String.class,
-           () -> payments.charge(task.payload(), task.idempotencyKey() + ":charge"));
-       orderService.markPaidIdempotently(task.payload().orderId(), chargeId); // @Transactional JPA method
-       varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
-       return Decision.success();
-   }
-   ```
+```java
+@Override
+public Decision handle(Task<OrderPlaced> task) {
+    String chargeId = payments.charge(task.payload(), task.idempotencyKey()); // no connection is held here
+    orderService.markPaid(task, chargeId);
+    return Decision.success();
+}
 
-   Because Varde delivers at least once, keep the `@Transactional` JPA method idempotent (for example, guard on the current
-   status or a unique key) in case the worker crashes between the JPA commit and task completion.
+@Transactional // in OrderService
+public void markPaid(Task<OrderPlaced> task, String chargeId) {
+    orderRepository.findById(task.payload().orderId()).orElseThrow().markPaid(chargeId);
+    varde.push(Topics.SHIPMENTS, task.identifier(), new Ship(task.payload().orderId()));
+    task.complete(); // last
+}
+```
+
+- **Call it last.** It runs the `task.onCommit` hooks and pushes the follow-up tasks in the same transaction. After it, the task
+  can stage and save nothing more. It locks the task's row, so end the transaction soon.
+- **Once the transaction has committed, the task is done**, whatever the handler does then. If it throws, Varde only logs that.
+- **If the transaction rolls back, the task is not done.** The handler can try again, or return another decision. If it returns
+  `success()` all the same, the attempt has failed, since its writes are gone.
+- **An attempt that has lost its task gets an exception**, which rolls your transaction back. Don't catch it.
+- **Without a transaction to join, it throws.** Spring's is found by itself. Elsewhere, set a `TransactionBinding` on the builder,
+  or use `task.onCommit`.
+- Each task is one more round trip, while tasks that return `success()` share theirs. So prefer `task.onCommit` where plain SQL
+  will do and many small tasks finish at once.
+- A batch handler can call it for each of its tasks. A topic with a [`ClaimContext`](pipelines.md#batch-contexts) refuses it.
+
+In a unit test, `TestTask` needs no transaction, and `isCompleted()` tells whether the handler called it.
 
 ## Batches
 

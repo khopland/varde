@@ -93,6 +93,7 @@ public final class TestTask<T> implements Task<T> {
     private volatile boolean cancelRequested;
     private volatile boolean shuttingDown;
     private volatile boolean committing;
+    private volatile boolean completed;
     private volatile @Nullable String savedCursor;
     private volatile @Nullable String outcomeStep;
 
@@ -310,6 +311,11 @@ public final class TestTask<T> implements Task<T> {
         return savedCursor;
     }
 
+    /** Whether the handler called {@link #complete}. */
+    public boolean isCompleted() {
+        return completed;
+    }
+
     /**
      * Runs {@code handler} with this task bound in {@link TopicScope}, so {@link Decision#next},
      * {@link TopicScope#current()}, and {@link TopicScope#requireCurrent()} work as they do in the engine.
@@ -505,7 +511,25 @@ public final class TestTask<T> implements Task<T> {
     /** Keeps the cursor for {@link #savedCursor()}. Hooks and staged pushes stay, for the test to look at. */
     @Override
     public void saveCursor(String cursor) {
-        savedCursor = Objects.requireNonNull(cursor, "cursor");
+        Objects.requireNonNull(cursor, "cursor");
+        checkNotCompleted("saveCursor");
+        savedCursor = cursor;
+    }
+
+    /**
+     * Only remembers it for {@link #isCompleted()}, and needs no transaction. Hooks and staged pushes stay, for the test to look at.
+     * As in the engine, nothing can be staged or saved after it.
+     */
+    @Override
+    public void complete() {
+        checkNotCompleted("complete");
+        completed = true;
+    }
+
+    private void checkNotCompleted(String method) {
+        if (completed) {
+            throw new IllegalStateException("task." + method + " can't be called after task.complete(), which has to come last");
+        }
     }
 
     /**
@@ -517,6 +541,7 @@ public final class TestTask<T> implements Task<T> {
     public <R extends @Nullable Object, X extends Throwable> R once(
         String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
     ) throws X {
+        checkNotCompleted("once");
         Optional<Object> earlier = onceResults.get(Objects.requireNonNull(step, "step"));
         if (earlier != null) {
             return (R) earlier.orElse(null);
@@ -569,12 +594,15 @@ public final class TestTask<T> implements Task<T> {
         if (committing) {
             throw new IllegalStateException("task.onCommit can't be called while a commit hook runs");
         }
+        checkNotCompleted("onCommit");
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
     }
 
     @Override
     public <C> void push(TaskDraft<C> draft) {
-        stagedPushes.add(Objects.requireNonNull(draft, "draft"));
+        Objects.requireNonNull(draft, "draft");
+        checkMayPush();
+        stagedPushes.add(draft);
     }
 
     @Override
@@ -590,7 +618,14 @@ public final class TestTask<T> implements Task<T> {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
         }
+        checkMayPush();
         stagedPushes.addAll(copy);
+    }
+
+    private void checkMayPush() {
+        if (!committing) { // the test may run the hooks at any time
+            checkNotCompleted("push");
+        }
     }
 
     @Override

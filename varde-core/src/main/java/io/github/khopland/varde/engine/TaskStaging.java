@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.CommitHook;
+import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicScope;
@@ -8,6 +9,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -23,6 +25,21 @@ final class TaskStaging<T> {
     /** What a handler staged, which a saved cursor has written. */
     record Written(List<CommitHook> hooks, List<Staged> staged) {}
 
+    /** What {@code task.complete()} did, in a transaction that has committed. */
+    record Completion(TaskStore.Settled settled, long nanos) {}
+
+    private enum Completing {
+        NO,
+        /** The handler's transaction has it, and has not ended. */
+        WRITTEN,
+        COMMITTED,
+        ROLLED_BACK,
+        /** The test kit simulates that the node died before the commit. */
+        LOST
+    }
+
+    private static final String COMPLETED = "after task.complete(), which has to come last";
+
     private final VardeEngine engine;
     private final ActiveTaskHandle<T> task;
     /** Held while a cursor or the result of a step is saved. What other threads stage meanwhile has to wait. */
@@ -33,6 +50,8 @@ final class TaskStaging<T> {
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
     private @Nullable OnceResults once;
+    private Completing completing = Completing.NO;
+    private @Nullable Completion completion;
 
     TaskStaging(VardeEngine engine, ActiveTaskHandle<T> task) {
         this.engine = engine;
@@ -151,6 +170,58 @@ final class TaskStaging<T> {
         }
     }
 
+    void complete() {
+        checkMaySave("complete");
+        saving.lock();
+        try {
+            checkMaySave("complete");
+            EngineTestHooks.reached("before %s", "task.complete()");
+            Objects.requireNonNull(task.committer, "committer").complete(task);
+            EngineTestHooks.reached("after %s", "task.complete()");
+        } catch (EngineTestHooks.LostCommit e) {
+            synchronized (this) {
+                completing = Completing.LOST;
+            }
+            throw e;
+        } finally {
+            saving.unlock();
+        }
+    }
+
+    /** The handler's transaction now finishes the task if it commits. */
+    synchronized void completing(Completion done) {
+        completing = Completing.WRITTEN;
+        completion = done;
+    }
+
+    synchronized void completed(boolean committed) {
+        completing = committed ? Completing.COMMITTED : Completing.ROLLED_BACK;
+    }
+
+    /** Null unless the handler has finished the task itself. */
+    synchronized @Nullable Completion completion() {
+        return completing == Completing.COMMITTED ? completion : null;
+    }
+
+    /** What the attempt came to, whose handler gave {@code decision}. */
+    synchronized Decision ended(Decision decision) {
+        return switch (completing) {
+            case NO -> decision;
+            case COMMITTED -> {
+                if (!(decision instanceof Decision.Success)) {
+                    VardeEngine.log.warn("The handler of task {} on topic {} had finished it with task.complete(), so what came "
+                        + "afterwards does not count: {}", task.id(), task.topic(), decision,
+                        decision instanceof Decision.Retry r ? r.cause() : decision instanceof Decision.DeadLetter d ? d.cause() : null);
+                }
+                yield Decision.success();
+            }
+            // Success would lose what the handler wrote
+            case WRITTEN, ROLLED_BACK -> decision instanceof Decision.Success ? Decision.retry(new VardeException(
+                "The transaction in which the handler called task.complete() did not commit, so the task is not done")) : decision;
+            case LOST -> Decision.retryUncounted(Duration.ZERO, new VardeException("The test kit simulated a crash before the commit"));
+        };
+    }
+
     void onCommit(CommitHook hook) {
         Objects.requireNonNull(hook, "hook");
         String refusal = TopicScope.stagingRefusal();
@@ -181,10 +252,16 @@ final class TaskStaging<T> {
     private void checkMaySave(String method) {
         // The transaction that runs the hook has locked the task, and would wait for this one
         String refusal = TopicScope.stagingRefusal();
-        if (refusal != null || task.decision != null) {
-            throw new IllegalStateException(
-                "task." + method + " can't be called " + (refusal != null ? refusal : "after the attempt has ended"));
+        if (refusal == null) {
+            refusal = task.decision != null ? "after the attempt has ended" : isCompleting() ? COMPLETED : null;
         }
+        if (refusal != null) {
+            throw new IllegalStateException("task." + method + " can't be called " + refusal);
+        }
+    }
+
+    private synchronized boolean isCompleting() {
+        return completing == Completing.WRITTEN || completing == Completing.COMMITTED;
     }
 
     private synchronized OnceResults onceResults() {
@@ -209,6 +286,9 @@ final class TaskStaging<T> {
                 if (task.decision != null && !Committer.isCommitting()) {
                     throw new IllegalStateException("task." + method + " can't be called after the attempt has ended: wait for"
                         + " the threads of a handler before it returns");
+                }
+                if (waits && isCompleting()) {
+                    throw new IllegalStateException("task." + method + " can't be called " + COMPLETED);
                 }
                 add.run();
             }

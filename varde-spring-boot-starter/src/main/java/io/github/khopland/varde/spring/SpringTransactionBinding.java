@@ -164,6 +164,14 @@ public final class SpringTransactionBinding implements TransactionBinding {
 
     private final class SpringActiveTransaction implements ActiveTransaction {
         private @Nullable DataSource acquiredDataSource;
+        private @Nullable AfterCommitActions actions;
+
+        private AfterCommitActions actions() {
+            if (actions == null) {
+                actions = getOrRegisterAfterCommitActions();
+            }
+            return actions;
+        }
 
         @Override
         public Optional<Connection> connection() {
@@ -215,13 +223,18 @@ public final class SpringTransactionBinding implements TransactionBinding {
         @Override
         public void afterCommit(Runnable action) {
             Objects.requireNonNull(action, "action");
-            getOrRegisterAfterCommitActions().addAfterCommit(action);
+            actions().addAfterCommit(action);
         }
 
         @Override
         public void afterCompletion(Consumer<Boolean> action) {
             Objects.requireNonNull(action, "action");
-            getOrRegisterAfterCommitActions().addAfterCompletion(action);
+            actions().addAfterCompletion(action);
+        }
+
+        @Override
+        public boolean rolledBackPartly() {
+            return actions != null && actions.rolledBackPartly;
         }
     }
 
@@ -232,6 +245,7 @@ public final class SpringTransactionBinding implements TransactionBinding {
         private boolean commitFinished;
         private boolean completionFinished;
         private boolean committedOutcome;
+        private boolean rolledBackPartly;
 
         AfterCommitActions(SpringTransactionBinding owner) {
             this.owner = owner;
@@ -251,6 +265,11 @@ public final class SpringTransactionBinding implements TransactionBinding {
             } else {
                 completionActions.add(action);
             }
+        }
+
+        @Override
+        public void savepointRollback(Object savepoint) {
+            rolledBackPartly = true;
         }
 
         @Override

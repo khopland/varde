@@ -150,6 +150,15 @@ final class ActiveTaskHandle<T> implements Task<T> {
         staging.closeStaged(error);
     }
 
+    /** What the attempt came to, whose handler gave {@code decision}. It may have finished the task itself. */
+    Decision ended(Decision decision) {
+        return staging.ended(decision);
+    }
+
+    TaskStaging.@Nullable Completion completion() {
+        return staging.completion();
+    }
+
     @Nullable String step() {
         return step;
     }
@@ -301,6 +310,11 @@ final class ActiveTaskHandle<T> implements Task<T> {
         String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
     ) throws X {
         return staging.once(step, type, action);
+    }
+
+    @Override
+    public void complete() {
+        staging.complete();
     }
 
     @Override

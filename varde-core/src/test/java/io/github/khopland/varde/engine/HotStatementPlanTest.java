@@ -198,6 +198,9 @@ class HotStatementPlanTest {
                     .list(c, rs -> 1)).isEmpty()));
             hot.put("complete", new Hot(Settings.BOTH, 90, c -> settle(engine, c, node, running, 1, true)));
             hot.put("complete and keep", new Hot(Settings.BOTH, 300, c -> settle(engine, c, node, runningKept, 1, false)));
+            hot.put("complete in the handler's transaction", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.commit(c,
+                List.of(new TaskStore.Decided(new TaskStore.Held(running.getFirst(), node, 1, CREATED), (short) 1, null, null, null, true)),
+                null, true).settled()).hasSize(1)));
             hot.put("save a cursor", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveCursor(
                 c, new TaskStore.Held(running.getFirst(), node, 1, CREATED), "42", true)).isTrue()));
             hot.put("save the result of a step", new Hot(Settings.DEFAULT, 20, c -> assertThat(engine.tasks.saveOnce(

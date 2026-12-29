@@ -192,6 +192,37 @@ public interface Task<T> {
         throw new UnsupportedOperationException("This task can't save the results of steps: " + getClass().getName());
     }
 
+    /**
+     * Finishes the task as succeeded in the transaction that is open on this thread, such as that of a {@code @Transactional}
+     * method. So the task is done exactly if what the handler wrote there commits, with JPA too:
+     *
+     * {@snippet :
+     * @Transactional
+     * void markPaid(Task<OrderPlaced> task, String chargeId) {
+     *     orders.getReferenceById(task.payload().orderId()).markPaid(chargeId);
+     *     task.complete();
+     * }
+     * }
+     *
+     * <p>In the same transaction, it runs the hooks given to {@link #onCommit} and pushes the tasks staged with {@link #push}. Call it
+     * last: nothing can be staged or saved after it, and the task's row stays locked until the transaction ends. Then return
+     * {@link Decision#success()}.
+     *
+     * <p>Once the transaction has committed, the task is done, whatever the handler returns or throws. If it rolls back, the task
+     * goes on as if this had not been called, and the handler may try again. If it returns {@code success} without that, the
+     * attempt has failed, since what it wrote is gone.
+     *
+     * <p>Without a transaction to join, return {@link Decision#success()} instead, and write with {@link #onCommit}.
+     *
+     * @throws VardeException if this attempt no longer has the task. The handler should let it through, so that the transaction
+     *     rolls back. What a hook throws comes through as it is
+     * @throws IllegalStateException if no transaction is open that {@link TransactionBinding} knows of, inside a commit hook, after
+     *     the attempt has ended, or on a topic with a {@code ClaimContext}, whose tasks commit together
+     */
+    default void complete() {
+        throw new UnsupportedOperationException("This task can't be completed by its handler: " + getClass().getName());
+    }
+
     /** {@link #once(String, TypeRef, ScopedValue.CallableOp)} for a result without type parameters. */
     default <R extends @Nullable Object, X extends Throwable> R once(
         String step, Class<R> type, ScopedValue.CallableOp<? extends R, X> action

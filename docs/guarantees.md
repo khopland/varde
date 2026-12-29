@@ -8,7 +8,7 @@ What you can rely on, what you can't, and how each promise is checked.
 |---|---|---|
 | A push whose transaction committed | Is never lost, and a push that rolled back never runs | [`aPushRunsIfItsTransactionCommitsAndOnlyThen`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | A handler | Runs **at least once** for each task | [`whatADeadNodeLeftRunsOnAnother`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
-| What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome | Happens **once**, all of it or nothing | [`whatATaskCommitsHappensOnceAllOfItOrNothing`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`onlyTheNodeWithTheClaimFinishesATask`](../varde-core/src/test/java/io/github/khopland/varde/engine/FailoverTest.java) |
+| What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome, and the transaction that calls `task.complete()` | Happens **once**, all of it or nothing | [`whatATaskCommitsHappensOnceAllOfItOrNothing`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`onlyTheNodeWithTheClaimFinishesATask`](../varde-core/src/test/java/io/github/khopland/varde/engine/FailoverTest.java) |
 | `SINGULAR` | One task of a key at a time, in order | [`singularRunsOneTaskOfAKeyAtATimeInOrder`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together | [`theLimitHoldsAcrossNodes`](../varde-junit/src/test/java/io/github/khopland/varde/junit/FairOrderingTest.java) |
 | A delayed task or a retry | Never starts early | [`nothingStartsBeforeItIsDue`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`aRetryIsOnTimeAfterTheClocksHaveMovedApart`](../varde-core/src/test/java/io/github/khopland/varde/engine/WrongClockTest.java) |
@@ -30,7 +30,8 @@ if that is more, becomes a dead letter: it may be what brings the nodes down. Th
 [long task](tasks.md#long-tasks) saves a new cursor or the result of a [step](tasks.md#steps-that-run-once).
 
 **In your database**, use `task.onCommit(conn -> ...)`. It commits together with the task's outcome, and an attempt that has
-lost its task can't commit. So these writes happen once. A [long task](tasks.md#long-tasks) can commit them in parts, each together
+lost its task can't commit. So these writes happen once. The same goes for a transaction of your own, with JPA or anything else,
+that ends with [`task.complete()`](tasks.md#finish-in-your-own-transaction). A [long task](tasks.md#long-tasks) can commit them in parts, each together
 with how far it has come.
 
 **In other systems**, send `task.idempotencyKey()`, and have them ignore what they have already done. It stays the same however

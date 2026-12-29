@@ -44,5 +44,13 @@ public interface TransactionBinding {
         default void afterCompletion(Consumer<Boolean> action) {
             afterCommit(() -> action.accept(true));
         }
+
+        /**
+         * Whether the transaction has gone back to a savepoint since the first action was registered. Then some of what Varde
+         * wrote in it may be undone, although it commits.
+         */
+        default boolean rolledBackPartly() {
+            return false;
+        }
     }
 }

@@ -189,6 +189,10 @@ final class TopicWorker<T> {
         return runner.codec();
     }
 
+    boolean hasContexts() {
+        return !contexts.isEmpty();
+    }
+
     boolean takesBatches() {
         return runner.takesBatches();
     }
@@ -435,7 +439,7 @@ final class TopicWorker<T> {
 
             Committer.Turn turn = new Committer.Turn(List.of(), true, false);
             try {
-                List<ActiveTaskHandle<T>> ours = stillOurs(done, node);
+                List<ActiveTaskHandle<T>> ours = stillOurs(committer.withoutCompleted(done), node);
                 if (limit > 0 || !ours.isEmpty()) {
                     turn = committer.turn(ours, claimContexts, limit);
                 }
@@ -631,11 +635,12 @@ final class TopicWorker<T> {
 
         @Override
         public void finish(List<ActiveTaskHandle<T>> tasks, Decision decision) {
-            Decision classified = runner.classify(decision);
+            for (ActiveTaskHandle<T> task : tasks) {
+                task.decision = runner.classify(task.ended(decision));
+            }
             lock.lock();
             try {
                 for (ActiveTaskHandle<T> task : tasks) {
-                    task.decision = classified;
                     running.remove(task);
                     finished.add(task);
                 }

@@ -355,7 +355,8 @@ With the Spring starter:
   `ApplicationReadyEvent` with the actual bound port.
 - `varde.admin.enabled=true` mounts `/varde/admin` in your own Spring MVC application. It has no security of its own, so
   cover the path with yours. `varde.admin.path` moves it, and `varde.admin.query-timeout` (default `10s`) bounds each of its
-  queries.
+  queries. See [Admin HTTP API](admin-api.md) for the full endpoint reference and
+  [admin-openapi.yaml](admin-openapi.yaml) for the OpenAPI 3.1 specification.
   - It answers an unknown task with `404 Not Found`, bad input with `400 Bad Request`, and an action that does not apply now
     with `409 Conflict`.
   - The actions under `/varde/admin/topics/{topic}` that change tasks take either `taskIds` or filters (`identifier`,

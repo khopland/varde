@@ -1,6 +1,9 @@
 # Varde
 
 [![build](https://github.com/khopland/varde/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/khopland/varde/actions/workflows/build.yml)
+[![javadoc](https://javadoc.io/badge2/io.github.khopland.varde/varde-core/javadoc.svg)](https://javadoc.io/doc/io.github.khopland.varde/varde-core)
+
+[Documentation](https://khopland.github.io/varde/) · [Javadoc](https://javadoc.io/doc/io.github.khopland.varde/varde-core) · [Admin HTTP API](docs/admin-api.md)
 
 A durable task queue for Java that lives in your Postgres database. Push a task in the same transaction as your
 domain write, and a handler runs it on a virtual thread, with retries, ordering, dead letters and an admin UI.
@@ -122,6 +125,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
+| [Admin HTTP API](docs/admin-api.md) | REST endpoints under `/varde/admin`, examples and OpenAPI 3.1 spec |
 | [Architecture](docs/architecture.md) | How it works, and deliberate limits |
 | [Development](docs/development.md) | Building, testing and CI |
 | [Benchmarks](docs/benchmarks.md) | The benchmark harness and its scenarios |

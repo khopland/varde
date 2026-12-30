@@ -283,7 +283,7 @@ final class PushPath {
         if (!prepared.drafts.isEmpty()) { // an admin's raw tasks have none
             engine.testHooks.pushed(prepared.topic, prepared.drafts, pushed.results);
         }
-        boolean ready = pushed.wake.ready;
+        int ready = pushed.wake.ready ? 1 : 0;
         Instant runAt = pushed.wake.dueAt;
         Long delay = null;
         for (EncodedPush item : prepared.items) {
@@ -291,7 +291,7 @@ final class PushPath {
                 continue;
             }
             if (item.runAt() == null && item.delayMicros() == null) {
-                ready = true;
+                ready++;
             }
             if (item.runAt() != null && (runAt == null || item.runAt().isBefore(runAt))) {
                 runAt = item.runAt();
@@ -302,13 +302,13 @@ final class PushPath {
         }
         if (runAt != null) {
             engine.dueAt(runAt);
-            ready |= !runAt.isAfter(engine.now());
+            ready = runAt.isAfter(engine.now()) ? ready : Math.max(ready, prepared.items.size()); // at most
         }
         if (delay != null) {
             engine.dueAt(engine.now().plusNanos(delay * 1_000L));
         }
-        if (ready) {
-            engine.announce(pushed.topicId, false);
+        if (ready > 0) {
+            engine.wakeUps.announce(pushed.topicId, ready, true);
         }
         engine.announce(pushed.woken);
     }

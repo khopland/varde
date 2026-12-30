@@ -60,7 +60,7 @@ class WakeUpsTest {
         JdbcProbe probe = new JdbcProbe();
         probe.before = sql -> {
             boolean claims = sql.contains("max_concurrency_per_key AS cap");
-            boolean completes = sql.contains("DELETE FROM varde.run_queue");
+            boolean completes = sql.contains("width_bucket"); // only in complete.sql: housekeeping deletes from the queue too
             this.claims.addAndGet(claims ? 1 : 0);
             completions.addAndGet(completes ? 1 : 0);
             completionsAlone.addAndGet(completes && !claims ? 1 : 0);

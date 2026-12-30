@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 final class EngineBatches implements Batches {
 
     private static final int CANCEL_CHUNK = 1_000;
+    private static final int OPEN_OR_GET_ATTEMPTS = 8;
     private static final Sql CANCEL_WAITING = TaskStore.finish("2", "q.batch_id = :batch::bigint", "q.task_id", "");
     private static final Sql REQUEST_CANCEL = Sql.load("task/request_cancel", "target",
         "SELECT q.task_id FROM varde.run_queue q WHERE q.batch_id = :batch::bigint AND q.cancel_requested_at IS NULL "
@@ -39,7 +40,14 @@ final class EngineBatches implements Batches {
     public Builder create(String name) {
         validateName(name);
         return new Builder() {
+            private @Nullable String key;
             private @Nullable TaskDraft<?> onComplete;
+
+            @Override
+            public Builder key(String key) {
+                this.key = validateKey(key);
+                return this;
+            }
 
             @Override
             public Builder onComplete(TaskDraft<?> draft) {
@@ -49,7 +57,20 @@ final class EngineBatches implements Batches {
 
             @Override
             public long open() {
-                return caller.run(false, (conn, _) -> createBatch(conn, name, onComplete));
+                String k = this.key;
+                if (k == null) {
+                    return caller.run(false, (conn, _) -> createBatch(conn, name, onComplete));
+                }
+                return caller.run(false, (conn, _) -> createKeyedBatch(conn, name, k, onComplete, false));
+            }
+
+            @Override
+            public long openOrGet() {
+                String k = this.key;
+                if (k == null) {
+                    throw new IllegalStateException("openOrGet() requires key(...) to be set");
+                }
+                return caller.run(false, (conn, _) -> createKeyedBatch(conn, name, k, onComplete, true));
             }
         };
     }
@@ -76,8 +97,19 @@ final class EngineBatches implements Batches {
     }
 
     @Override
+    public Optional<BatchInfo> findByKey(String key) {
+        validateKey(key);
+        return caller.run(true, (conn, _) -> engine.batchStore.findActiveByKey(conn, key));
+    }
+
+    @Override
     public boolean cancel(long batchId) {
         return cancel(batchId, null);
+    }
+
+    @Override
+    public boolean cancelByKey(String key) {
+        return cancelByKey(key, null);
     }
 
     /** {@code log} is for someone who does it by hand. */
@@ -94,6 +126,38 @@ final class EngineBatches implements Batches {
         if (!stopped) {
             return false;
         }
+        finishCancel(batchId);
+        return true;
+    }
+
+    /** {@code log} is for someone who does it by hand. */
+    boolean cancelByKey(String key, @Nullable ActionLog log) {
+        validateKey(key);
+        // Reads batch id without locking task_batch, then locks tasks before task_batch, like a commit does
+        Long batchId = caller.run(false, (conn, _) -> {
+            Optional<BatchInfo> active = engine.batchStore.findActiveByKey(conn, key);
+            if (active.isEmpty()) {
+                return null;
+            }
+            long id = active.get().batchId();
+            requestCancel(conn, id);
+            boolean running = engine.batchStore.cancel(conn, id);
+            if (!running) {
+                return null;
+            }
+            if (log != null) {
+                log.batch(conn, engine.batchStore.list(conn, id, false, null, 1).getFirst());
+            }
+            return id;
+        });
+        if (batchId == null) {
+            return false;
+        }
+        finishCancel(batchId);
+        return true;
+    }
+
+    private void finishCancel(long batchId) {
         int cancelled;
         do { // in chunks that commit on their own, unless the caller has a transaction open
             cancelled = caller.run(true, (conn, afterCommit) -> {
@@ -107,7 +171,6 @@ final class EngineBatches implements Batches {
             requestCancel(conn, batchId);
             return null;
         });
-        return true;
     }
 
     private void requestCancel(Connection conn, long batchId) throws SQLException {
@@ -172,6 +235,38 @@ final class EngineBatches implements Batches {
             conn, name, engine.topicStore.idOf(conn, callback.topic(), null), callback.items().getFirst());
     }
 
+    private long createKeyedBatch(
+        Connection conn,
+        String name,
+        String key,
+        @Nullable TaskDraft<?> onComplete,
+        boolean orGet
+    ) throws SQLException {
+        @Nullable Integer topicId = null;
+        @Nullable EncodedPush callbackItem = null;
+        if (onComplete != null) {
+            PushPath.Prepared callback = encode(onComplete);
+            topicId = engine.topicStore.idOf(conn, callback.topic(), null);
+            callbackItem = callback.items().getFirst();
+        }
+        int attempts = orGet ? OPEN_OR_GET_ATTEMPTS : 1;
+        for (int i = 0; i < attempts; i++) {
+            Optional<Long> created = engine.batchStore.createIfAbsent(conn, name, key, topicId, callbackItem);
+            if (created.isPresent()) {
+                return created.get();
+            }
+            if (!orGet) {
+                throw new IllegalStateException("An active batch with key '" + key + "' already exists");
+            }
+            Optional<BatchInfo> existing = engine.batchStore.findActiveByKey(conn, key);
+            if (existing.isPresent()) {
+                return existing.get().batchId();
+            }
+        }
+        throw new IllegalStateException(
+            "An active batch with key '" + key + "' exists but could not be read in the current transaction");
+    }
+
     private <C> PushPath.Prepared encode(TaskDraft<C> draft) {
         List<TaskDraft<C>> intercepted = engine.pushes.intercept(List.of(draft), PushContext.producer());
         validateOnComplete(intercepted.getFirst());
@@ -183,6 +278,14 @@ final class EngineBatches implements Batches {
             throw new IllegalArgumentException("batch name must not be blank");
         }
         EngineSupport.validateNoNul(name, "batch name");
+    }
+
+    static String validateKey(String key) {
+        if (Objects.requireNonNull(key, "key").isBlank()) {
+            throw new IllegalArgumentException("batch key must not be blank");
+        }
+        EngineSupport.validateNoNul(key, "batch key");
+        return key;
     }
 
     private static TaskDraft<?> validateOnComplete(TaskDraft<?> draft) {

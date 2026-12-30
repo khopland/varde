@@ -586,6 +586,54 @@ class VardeAdminEndpointsTest {
             });
     }
 
+    @Test
+    void keyedBatchEndpointsLookupCancelAndAudit() throws Exception {
+        new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+            .withUserConfiguration(BaseConfig.class)
+            .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false", "varde.mode=producer-only")
+            .run(ctx -> {
+                Varde varde = ctx.getBean(Varde.class);
+                Principal kari = () -> "kari";
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build();
+
+                mvc.perform(get("/varde/admin/batches/by-key/missing-key")).andExpect(status().isNotFound());
+                mvc.perform(get("/varde/admin/batches/by-key/   ")).andExpect(status().isBadRequest());
+
+                long batchId = varde.batches().create("rest-keyed").key("order-batch-99").open();
+                varde.push(TaskDraft.builder(BaseConfig.ADMIN_DEMO_HANDLER_TOPIC, "b-1").payload("x").batch(batchId).build());
+
+                mvc.perform(get("/varde/admin/batches/by-key/order-batch-99"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.batchId").value(batchId))
+                    .andExpect(jsonPath("$.name").value("rest-keyed"))
+                    .andExpect(jsonPath("$.key").value("order-batch-99"))
+                    .andExpect(jsonPath("$.state").value("OPEN"))
+                    .andExpect(jsonPath("$.pending").value(1));
+
+                mvc.perform(post("/varde/admin/batches/by-key/order-batch-99/cancel").principal(kari))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cancelled").value(true));
+                mvc.perform(post("/varde/admin/batches/by-key/order-batch-99/cancel").principal(kari))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cancelled").value(false));
+                mvc.perform(get("/varde/admin/batches/by-key/order-batch-99"))
+                    .andExpect(status().isNotFound());
+
+                // Batch is still inspectable by id with its key preserved
+                mvc.perform(get("/varde/admin/batches/" + batchId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.key").value("order-batch-99"))
+                    .andExpect(jsonPath("$.state").value("CANCELLED"));
+
+                mvc.perform(get("/varde/admin/history"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].kind").value("CANCEL_BATCH"))
+                    .andExpect(jsonPath("$[0].batchId").value(batchId))
+                    .andExpect(jsonPath("$[0].who").value("kari"));
+            });
+    }
+
     /** Calls the endpoint as Actuator does, over HTTP and JMX. */
     private static void act(VardeActuatorEndpoint endpoint, @Nullable Principal user, String topic, String action) {
         Method method = Arrays.stream(VardeActuatorEndpoint.class.getMethods())

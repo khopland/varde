@@ -66,12 +66,12 @@ final class UiOperationsTest {
     @Test
     void showsBatchesAndCancelsOne() throws Exception {
         long first = ext.varde().batches().create("import-1").open();
-        long second = ext.varde().batches().create("import-2").open();
+        long second = ext.varde().batches().create("import-2").key("imp-2").open();
         ext.varde().push(TaskDraft.builder(MAIL, "a").payload("ok").batch(second).build());
 
-        assertThat(get("batches")).contains("import-1", "import-2");
+        assertThat(get("batches")).contains("import-1", "import-2", "\"key\":\"imp-2\"");
         assertThat(get("batches?before=" + second)).contains("import-1").doesNotContain("import-2");
-        assertThat(get("batches/" + second)).contains("\"name\":\"import-2\"", "\"pending\":1");
+        assertThat(get("batches/" + second)).contains("\"name\":\"import-2\"", "\"key\":\"imp-2\"", "\"pending\":1");
         assertThat(client.get("/api/batches/123456").statusCode()).isEqualTo(404);
 
         assertThat(post("batches/" + second + "/cancel")).isEqualTo("{\"cancelled\":true}");

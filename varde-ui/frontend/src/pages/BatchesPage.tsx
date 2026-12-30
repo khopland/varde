@@ -104,7 +104,10 @@ export function BatchesPage() {
                   <TableRow key={b.batchId}>
                     <TableCell>
                       <div className="font-mono font-medium">{b.name}</div>
-                      <div className="font-mono text-[11px] text-muted-foreground">#{b.batchId}</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">
+                        #{b.batchId}
+                        {b.key ? ` · ${b.key}` : ''}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <StatusBadge state={b.state} />

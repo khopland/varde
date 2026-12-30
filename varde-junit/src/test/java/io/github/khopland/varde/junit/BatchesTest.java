@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Batches;
 import io.github.khopland.varde.Decision;
@@ -392,6 +393,172 @@ class BatchesTest {
 
         VardeAssertions.assertThat(ext).batch(batchId).isCompleted();
         VardeAssertions.assertThat(ext).task(EPHEMERAL_TOPIC, "recreated-done").isReady();
+    }
+
+    @Test
+    void keyedBatchOpenLookupRejectsDuplicatesAndAllowsReuseAfterCompletion() {
+        long first = batches().create("import-run-1")
+            .key("import:customer-42")
+            .onComplete(DONE_TOPIC, "import-42-done", "p1")
+            .open();
+
+        BatchInfo openInfo = batches().findByKey("import:customer-42").orElseThrow();
+        assertThat(openInfo.batchId()).isEqualTo(first);
+        assertThat(openInfo.key()).isEqualTo("import:customer-42");
+        assertThat(openInfo.state()).isEqualTo(BatchInfo.State.OPEN);
+        VardeAssertions.assertThat(ext).batchByKey("import:customer-42").isOpen().hasKey("import:customer-42");
+
+        // Duplicate active key rejected while OPEN
+        assertThatThrownBy(() -> batches().create("dup").key("import:customer-42").open())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("import:customer-42");
+
+        ext.varde().push(member(first, "m1", "ok"));
+        assertThat(batches().seal(first)).isTrue();
+        assertThat(batches().findByKey("import:customer-42")).isPresent()
+            .get().extracting(BatchInfo::state).isEqualTo(BatchInfo.State.SEALED);
+
+        // Duplicate active key still rejected while SEALED
+        assertThatThrownBy(() -> batches().create("dup-sealed").key("import:customer-42").open())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("import:customer-42");
+
+        // Complete the batch: findByKey becomes empty, get(id) retains key, and the key can be reused
+        ext.tester().drain(MEMBER_TOPIC);
+        VardeAssertions.assertThat(ext).batch(first).isCompleted().hasKey("import:customer-42");
+        assertThat(batches().findByKey("import:customer-42")).isEmpty();
+
+        long second = batches().create("import-run-2")
+            .key("import:customer-42")
+            .onComplete(DONE_TOPIC, "import-42-done-2", "p2")
+            .open();
+        assertThat(second).isNotEqualTo(first);
+        assertThat(batches().findByKey("import:customer-42")).isPresent()
+            .get().extracting(BatchInfo::batchId).isEqualTo(second);
+        assertThat(batches().get(first).orElseThrow().key()).isEqualTo("import:customer-42");
+    }
+
+    @Test
+    void openOrGetIsIdempotentWhileActiveAndCreatesFreshAfterCancelOrComplete() {
+        // Requires key(...) to be set
+        assertThatThrownBy(() -> batches().create("no-key").openOrGet())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("key");
+
+        long first = batches().create("first-name")
+            .key("job:alpha")
+            .onComplete(DONE_TOPIC, "done-first", "p1")
+            .openOrGet();
+        long sameOpen = batches().create("second-name")
+            .key("job:alpha")
+            .onComplete(DONE_TOPIC, "done-second", "p2")
+            .openOrGet();
+        assertThat(sameOpen).isEqualTo(first);
+        BatchInfo info = batches().get(first).orElseThrow();
+        assertThat(info.name()).isEqualTo("first-name");
+        assertThat(info.onCompleteIdentifier()).isEqualTo("done-first");
+
+        ext.varde().push(member(first, "a", "ok"));
+        assertThat(batches().seal(first)).isTrue();
+        long sameSealed = batches().create("third-name").key("job:alpha").openOrGet();
+        assertThat(sameSealed).isEqualTo(first);
+
+        // Cancel by key releases the key for reuse
+        assertThat(batches().cancelByKey("job:alpha")).isTrue();
+        assertThat(batches().cancelByKey("job:alpha")).isFalse();
+        assertThat(batches().findByKey("job:alpha")).isEmpty();
+        VardeAssertions.assertThat(ext).batch(first).isCancelled().hasCancelled(1).hasPending(0);
+
+        long afterCancel = batches().create("restarted").key("job:alpha").openOrGet();
+        assertThat(afterCancel).isNotEqualTo(first);
+        assertThat(batches().findByKey("job:alpha")).isPresent()
+            .get().extracting(BatchInfo::batchId).isEqualTo(afterCancel);
+    }
+
+    @Test
+    void cancelByKeyWorksOnOpenWithoutOnCompleteAndOnSealedBatches() {
+        // Open batch without onComplete
+        long openBatch = batches().create("open-no-callback").key("k-open").open();
+        ext.varde().pushAll(List.of(member(openBatch, "o1", "ok"), member(openBatch, "o2", "ok")));
+        assertThat(batches().cancelByKey("k-open")).isTrue();
+        assertThat(batches().cancelByKey("k-open")).isFalse();
+        VardeAssertions.assertThat(ext).batch(openBatch).isCancelled().hasCancelled(2).hasPending(0);
+
+        // Sealed batch with onComplete never fires onComplete
+        long sealedBatch = batches().create("sealed-with-callback")
+            .key("k-sealed")
+            .onComplete(DONE_TOPIC, "never-runs", "p")
+            .open();
+        ext.varde().pushAll(List.of(member(sealedBatch, "s1", "ok"), member(sealedBatch, "s2", "ok")));
+        assertThat(batches().seal(sealedBatch)).isTrue();
+        assertThat(batches().cancelByKey("k-sealed")).isTrue();
+        VardeAssertions.assertThat(ext).batch(sealedBatch).isCancelled().hasCancelled(2).hasPending(0);
+
+        ext.tester().drain(MEMBER_TOPIC);
+        ext.tester().drain(DONE_TOPIC);
+        assertThat(memberRuns).isEmpty();
+        assertThat(completions).isEmpty();
+        assertThat(batches().cancelByKey("does-not-exist")).isFalse();
+    }
+
+    @Test
+    void keyedBatchesWorkOnExplicitConnectionAndRejectInvalidKeys() throws SQLException {
+        Varde varde = ext.varde();
+
+        // Rollback releases key
+        try (Connection conn = ext.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            long id = varde.on(conn).batches().create("tx-keyed").key("conn-key").openOrGet();
+            assertThat(varde.on(conn).batches().findByKey("conn-key")).isPresent()
+                .get().extracting(BatchInfo::batchId).isEqualTo(id);
+            conn.rollback();
+        }
+        assertThat(batches().findByKey("conn-key")).isEmpty();
+
+        // Commit, duplicate open does not abort the caller's tx, cancelByKey on same connection
+        try (Connection conn = ext.dataSource().getConnection()) {
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = varde.on(conn);
+            long id = pusher.batches().create("tx-keyed").key("conn-key").open();
+            assertThat(pusher.batches().create("tx-keyed-2").key("conn-key").openOrGet()).isEqualTo(id);
+            assertThatThrownBy(() -> pusher.batches().create("tx-dup").key("conn-key").open())
+                .isInstanceOf(IllegalStateException.class);
+            // Connection transaction is still healthy after duplicate open() rejection
+            pusher.push(member(id, "m1", "ok"));
+            assertThat(pusher.batches().cancelByKey("conn-key")).isTrue();
+            conn.commit();
+            pusher.afterCommit();
+        }
+        assertThat(batches().findByKey("conn-key")).isEmpty();
+
+        // Blank and NUL key validation
+        assertThatThrownBy(() -> batches().create("x").key("   ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> batches().create("x").key("a\0b")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> batches().findByKey("")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> batches().cancelByKey(" \t ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> varde.admin().batches().findByKey("a\0b")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> varde.admin().batches().cancelByKey("")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void adminFindByKeyAndCancelByKeyRecordAuditHistory() {
+        long batchId = batches().create("audited-batch").key("audit-key").open();
+        ext.varde().push(member(batchId, "m1", "ok"));
+
+        assertThat(ext.varde().admin().batches().findByKey("audit-key")).isPresent()
+            .get().extracting(BatchInfo::batchId).isEqualTo(batchId);
+        assertThat(ext.varde().admin().by("ops-kari").batches().cancelByKey("audit-key")).isTrue();
+        assertThat(ext.varde().admin().by("ops-kari").batches().cancelByKey("audit-key")).isFalse();
+        assertThat(ext.varde().admin().batches().findByKey("audit-key")).isEmpty();
+
+        assertThat(ext.varde().admin().history().latest(null, 10))
+            .anySatisfy(action -> {
+                assertThat(action.kind()).isEqualTo(AdminAction.Kind.CANCEL_BATCH);
+                assertThat(action.batchId()).isEqualTo(batchId);
+                assertThat(action.who()).isEqualTo("ops-kari");
+                assertThat(action.detail()).isEqualTo("audited-batch");
+                assertThat(action.tasks()).isEqualTo(1);
+            });
     }
 
     private List<String> identifiersOf(List<PushResult> results) {

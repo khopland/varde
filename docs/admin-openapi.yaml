@@ -736,6 +736,44 @@ paths:
                 properties:
                   cancelled:
                     type: boolean
+  /batches/by-key/{key}:
+    get:
+      tags: [Batches]
+      operationId: getBatchByKey
+      summary: Get an active batch by external key
+      parameters:
+        - $ref: '#/components/parameters/BatchKeyPath'
+      responses:
+        '200':
+          description: Active (open or sealed) batch state and member counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchInfo'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No active batch found for this key
+  /batches/by-key/{key}/cancel:
+    post:
+      tags: [Batches]
+      operationId: cancelBatchByKey
+      summary: Cancel an active batch by external key
+      parameters:
+        - $ref: '#/components/parameters/BatchKeyPath'
+      responses:
+        '200':
+          description: Whether an active batch with this key was cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled]
+                properties:
+                  cancelled:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /concurrency:
     get:
       tags: [Concurrency]
@@ -977,6 +1015,13 @@ components:
       schema:
         type: integer
         format: int64
+    BatchKeyPath:
+      name: key
+      in: path
+      required: true
+      description: Caller-supplied external batch key
+      schema:
+        type: string
     AfterTaskIdQuery:
       name: afterTaskId
       in: query
@@ -1494,6 +1539,8 @@ components:
         completedAt:
           type: [string, 'null']
           format: date-time
+        key:
+          type: [string, 'null']
     TopicQueueSnapshot:
       type: object
       required: [topic, ready, active, scheduled, deadLetter, failing, takenAt, suspended]
@@ -1558,6 +1605,8 @@ components:
         completedAt:
           type: [string, 'null']
           format: date-time
+        key:
+          type: [string, 'null']
         lastError:
           type: [string, 'null']
         headers:

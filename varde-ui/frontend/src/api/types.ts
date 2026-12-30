@@ -44,6 +44,7 @@ export type BatchState = 'OPEN' | 'SEALED' | 'COMPLETED' | 'CANCELLED';
 export interface BatchSummary {
   batchId: number;
   name: string;
+  key?: string | null;
   state: BatchState;
   total: number;
   pending: number;

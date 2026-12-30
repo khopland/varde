@@ -22,6 +22,7 @@ import java.util.Objects;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -67,7 +68,7 @@ class HotStatementPlanTest {
     /** @param pages the most pages, of tables and indexes, that the statement may read */
     private record Hot(Settings settings, int pages, Work work) {}
 
-    private record Cost(long scans, long pages, long updated, long updatedInPlace) {}
+    private record Cost(long scans, long batchScans, long pages, long updated, long updatedInPlace) {}
 
     @ParameterizedTest
     @EnumSource
@@ -76,6 +77,7 @@ class HotStatementPlanTest {
             VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
             TestDb.update(ds, "ALTER TABLE varde.run_queue SET (autovacuum_enabled = false)");
             TestDb.update(ds, "ALTER TABLE varde.task_outcome SET (autovacuum_enabled = false)");
+            TestDb.update(ds, "ALTER TABLE varde.task_batch SET (autovacuum_enabled = false)");
             TestDb.update(ds, "ANALYZE");
             Map<String, Hot> statements;
             try (Connection conn = ds.getConnection()) {
@@ -100,6 +102,7 @@ class HotStatementPlanTest {
                             costs.put(name, cost);
                             String when = found < 0 ? "" : " when a vacuum found " + found + " tasks";
                             soft.assertThat(cost.scans).as("%s scans the queue%s", name, when).isZero();
+                            soft.assertThat(cost.batchScans).as("%s scans task_batch%s", name, when).isZero();
                             soft.assertThat(cost.pages).as("pages that %s reads%s", name, when).isLessThanOrEqualTo(hot.pages);
                         }
                     }
@@ -160,6 +163,10 @@ class HotStatementPlanTest {
                 + " FROM generate_series(1, 20000) i");
             st.execute("INSERT INTO varde.task_outcome (task_id, created_at, completed_at, topic_id, claims, failures, outcome, identifier)"
                 + " SELECT -400000 - i, now(), now() - interval '9 days', " + kept + ", 1, 0, 1, 'k' || i FROM generate_series(1, 5000) i");
+            st.execute("INSERT INTO varde.task_batch (created_at, completed_at, state, name, batch_key)"
+                + " SELECT now(), now(), 2, 'done-' || i, 'done-' || i FROM generate_series(1, 10000) i");
+            st.execute("INSERT INTO varde.task_batch (created_at, state, pending_count, name, batch_key)"
+                + " SELECT now(), 0, 1, 'active-' || i, 'active-' || i FROM generate_series(1, 1000) i");
             // As behind a transaction that stays open: 100 finished tasks for each key, and only a few that wait
             fill(st, piledSingular, 40_000, "'k' || i % 400", "'k' || i % 400", 0);
             fill(st, piledFair, 40_000, "'k' || i % 400", "'k' || i % 400", 0);
@@ -227,6 +234,10 @@ class HotStatementPlanTest {
             hot.put("take over from dead nodes", new Hot(Settings.PLAN, 35, c -> engine.tasks.settleDeadNodes().list(c, rs -> 1)));
             hot.put("find the next wake-up", new Hot(Settings.PLAN, 35, c -> engine.db.sql(Sql.load("housekeeping/next_wake")).list(c, rs -> 1)));
             hot.put("purge", new Hot(Settings.DEFAULT, 200, c -> engine.db.sql(Sql.load("housekeeping/purge")).set("limit", BATCH).list(c, rs -> 1)));
+            hot.put("find active batch by key", new Hot(Settings.DEFAULT, 20,
+                c -> assertThat(engine.batchStore.findActiveByKey(c, "active-500")).isPresent()));
+            hot.put("create keyed batch conflict", new Hot(Settings.DEFAULT, 20,
+                c -> assertThat(engine.batchStore.createIfAbsent(c, "dup", "active-500", null, null)).isEmpty()));
             return hot;
         }
     }
@@ -308,8 +319,8 @@ class HotStatementPlanTest {
             Cost before = counts(st);
             work.run(conn);
             Cost after = counts(st);
-            return new Cost(after.scans - before.scans, after.pages - before.pages, after.updated - before.updated,
-                after.updatedInPlace - before.updatedInPlace);
+            return new Cost(after.scans - before.scans, after.batchScans - before.batchScans,
+                after.pages - before.pages, after.updated - before.updated, after.updatedInPlace - before.updatedInPlace);
         } finally {
             conn.rollback();
             conn.setAutoCommit(true);
@@ -320,13 +331,34 @@ class HotStatementPlanTest {
     private static Cost counts(Statement st) throws SQLException {
         try (ResultSet rs = st.executeQuery("""
                 SELECT sum(t.seq_scan) FILTER (WHERE t.relname IN ('run_queue', 'task_outcome')),
+                       sum(t.seq_scan) FILTER (WHERE t.relname = 'task_batch'),
                        sum(pg_stat_get_xact_blocks_fetched(t.relid))
                            + (SELECT sum(pg_stat_get_xact_blocks_fetched(i.indexrelid)) FROM pg_index i WHERE i.indrelid = ANY (array_agg(t.relid))),
                        sum(t.n_tup_upd) FILTER (WHERE t.relname = 'run_queue'),
                        sum(t.n_tup_hot_upd) FILTER (WHERE t.relname = 'run_queue')
                 FROM pg_stat_xact_user_tables t WHERE t.schemaname = 'varde'""")) {
             rs.next();
-            return new Cost(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4));
+            return new Cost(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5));
+        }
+    }
+
+    @Test
+    void findActiveBatchByKeyUsesPartialUniqueIndex() throws Exception {
+        try (HikariDataSource ds = TestDb.create(2); Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("INSERT INTO varde.task_batch (created_at, completed_at, state, name, batch_key)"
+                + " SELECT now(), now(), 2, 'done-' || i, 'done-' || i FROM generate_series(1, 10000) i");
+            st.execute("INSERT INTO varde.task_batch (created_at, state, pending_count, name, batch_key)"
+                + " SELECT now(), 0, 1, 'active-' || i, 'active-' || i FROM generate_series(1, 1000) i");
+            st.execute("ANALYZE varde.task_batch");
+            Sql find = Sql.load("batch/find_by_key");
+            String explainSql = "EXPLAIN (FORMAT TEXT) " + find.text(0L).replace("?", "'active-500'");
+            List<String> plan = new ArrayList<>();
+            try (ResultSet rs = st.executeQuery(explainSql)) {
+                while (rs.next()) {
+                    plan.add(rs.getString(1));
+                }
+            }
+            assertThat(String.join("\n", plan)).contains("task_batch_active_key_uq");
         }
     }
 

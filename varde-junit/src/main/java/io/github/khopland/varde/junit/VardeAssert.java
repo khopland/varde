@@ -85,6 +85,18 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
         return new BatchAssert(found.orElseThrow(), this);
     }
 
+    /** Fetches the active batch holding {@code key} and returns a {@link BatchAssert} for it. */
+    public BatchAssert batchByKey(String key) {
+        Objects.requireNonNull(key, "key");
+        VardeAdmin a = admin();
+        Optional<BatchInfo> found = a.batches().findByKey(key);
+        if (found.isEmpty()) {
+            failWithMessage("Expected an active batch with key '%s', but none was found.%s",
+                key, VardeDiagnostics.format(a, tester, null, null));
+        }
+        return new BatchAssert(found.orElseThrow(), this);
+    }
+
     /** Asserts that no topic has any dead-lettered tasks. */
     public VardeAssert hasNoDeadLetters() {
         VardeAdmin a = admin();

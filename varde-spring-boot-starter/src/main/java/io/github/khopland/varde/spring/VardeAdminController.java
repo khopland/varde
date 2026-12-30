@@ -301,6 +301,18 @@ public class VardeAdminController {
         return Map.of("cancelled", caller().batches().cancel(batchId));
     }
 
+    @GetMapping("/batches/by-key/{key}")
+    public ResponseEntity<BatchInfo> batchByKey(@PathVariable String key) {
+        return admin.batches().findByKey(key)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/batches/by-key/{key}/cancel")
+    public Map<String, Boolean> cancelBatchByKey(@PathVariable String key) {
+        return Map.of("cancelled", caller().batches().cancelByKey(key));
+    }
+
     @GetMapping("/snapshots")
     public List<VardeAdmin.TopicQueueSnapshot> snapshots() {
         return admin.cluster().queueSnapshots();

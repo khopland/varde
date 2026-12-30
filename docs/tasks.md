@@ -343,8 +343,17 @@ public Decision handle(Task<ImportDone> task) {
   The `onComplete` draft cannot be delayed, prioritised, suspended or deduplicated.
 - `varde.batches().cancel(id)` stops a batch that has not completed: waiting members are cancelled, running ones are asked
   to stop, and `onComplete` never runs.
-- `get(id)` returns a `BatchInfo` with its state (`OPEN`, `SEALED`, `COMPLETED`, `CANCELLED`) and counts. Maintenance
-  deletes finished batches after `Varde.Builder.batchRetention(...)` (30 days by default, `varde.batch-retention`).
+- `get(id)` returns a `BatchInfo` with its state (`OPEN`, `SEALED`, `COMPLETED`, `CANCELLED`), counts and optional `key()`.
+  Maintenance deletes finished batches after `Varde.Builder.batchRetention(...)` (30 days by default, `varde.batch-retention`).
+- **External keys.** Call `.key("import:customer-42")` on `create(...)` to attach a caller-supplied key that is unique
+  among active (`OPEN` or `SEALED`) batches:
+  - `.open()` throws `IllegalStateException` if an active batch already holds that key.
+  - `.openOrGet()` idempotently creates the batch or returns the `batchId` of the existing active batch holding that key,
+    safe under concurrent callers (keeping the existing batch's `name` and `onComplete`).
+  - `findByKey(key)` returns the active batch for `key` (or empty), and `cancelByKey(key)` cancels it with the same
+    semantics as `cancel(id)` (also available on `BatchAdmin` and `/varde/admin/batches/by-key/{key}`).
+  - Once a keyed batch completes or is cancelled, the key is released and may be reused for a new batch while the finished
+    row keeps its `key()` for `get(id)` and `list(...)`.
 
 Tasks that are not in a batch never touch the batch table. [`examples/import`](../examples/import) imports a file this way.
 

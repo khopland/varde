@@ -335,8 +335,19 @@ final class EngineAdmin implements VardeAdmin {
         }
 
         @Override
+        public Optional<BatchInfo> findByKey(String key) {
+            EngineBatches.validateKey(key);
+            return tx.auto(conn -> engine.batchStore.findActiveByKey(conn, key));
+        }
+
+        @Override
         public boolean cancel(long batchId) {
             return new EngineBatches(engine, new CallerTx(engine, null)).cancel(batchId, log);
+        }
+
+        @Override
+        public boolean cancelByKey(String key) {
+            return new EngineBatches(engine, new CallerTx(engine, null)).cancelByKey(key, log);
         }
     }
 }

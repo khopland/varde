@@ -80,6 +80,8 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `GET` | `/batches` | List batches newest first (`running=false`, `before`, `limit=100`) |
 | `GET` | `/batches/{batchId}` | Batch state and member counts |
 | `POST` | `/batches/{batchId}/cancel` | Cancel a batch and its waiting members (`{"cancelled": bool}`) |
+| `GET` | `/batches/by-key/{key}` | Active (open or sealed) batch holding external `key` (`404` if none) |
+| `POST` | `/batches/by-key/{key}/cancel` | Cancel the active batch holding external `key` (`{"cancelled": bool}`) |
 
 ### Concurrency
 

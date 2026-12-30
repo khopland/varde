@@ -23,6 +23,8 @@ import org.jspecify.annotations.Nullable;
  * @param createdAt            when the batch was opened
  * @param sealedAt             when it was sealed, or {@code null}
  * @param completedAt          when it completed or was cancelled, or {@code null}
+ * @param key                  optional caller-supplied external key given to {@link Batches.Builder#key(String)}, or
+ *                             {@code null}
  */
 public record BatchInfo(
     long batchId,
@@ -39,8 +41,30 @@ public record BatchInfo(
     @Nullable String onCompleteIdentifier,
     Instant createdAt,
     @Nullable Instant sealedAt,
-    @Nullable Instant completedAt
+    @Nullable Instant completedAt,
+    @Nullable String key
 ) {
+    /** Backward-compatible constructor for unkeyed batches ({@code key == null}). */
+    public BatchInfo(
+        long batchId,
+        String name,
+        State state,
+        int total,
+        int pending,
+        int succeeded,
+        int deadLettered,
+        int cancelled,
+        int filtered,
+        int expired,
+        @Nullable String onCompleteTopic,
+        @Nullable String onCompleteIdentifier,
+        Instant createdAt,
+        @Nullable Instant sealedAt,
+        @Nullable Instant completedAt
+    ) {
+        this(batchId, name, state, total, pending, succeeded, deadLettered, cancelled, filtered, expired,
+            onCompleteTopic, onCompleteIdentifier, createdAt, sealedAt, completedAt, null);
+    }
     /** A batch's life: open, sealed, then completed; or cancelled before it completed. */
     public enum State {
         /** Takes new members. */

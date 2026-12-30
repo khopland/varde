@@ -59,6 +59,15 @@ public final class BatchAssert extends AbstractAssert<BatchAssert, BatchInfo> {
         return this;
     }
 
+    public BatchAssert hasKey(@Nullable String expectedKey) {
+        BatchInfo b = batch();
+        if (!Objects.equals(expectedKey, b.key())) {
+            failWithMessage("Expected batch #%d ('%s') to have key '%s', but was '%s'",
+                b.batchId(), b.name(), expectedKey, b.key());
+        }
+        return this;
+    }
+
     public BatchAssert hasTotal(int expected) {
         BatchInfo b = batch();
         if (b.total() != expected) {

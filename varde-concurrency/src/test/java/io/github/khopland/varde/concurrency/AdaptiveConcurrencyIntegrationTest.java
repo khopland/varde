@@ -684,6 +684,87 @@ class AdaptiveConcurrencyIntegrationTest {
         }
     }
 
+    @Test
+    void adaptiveConcurrencyHonorsRuntimeDatabaseOverridesAndRevertsOnClear() throws Exception {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            AdaptiveConcurrency node1Limit = AdaptiveConcurrency.builder()
+                .topics(WEBHOOKS)
+                .minConcurrency(1)
+                .initialConcurrency(3)
+                .maxConcurrency(4)
+                .minUtilizationToGrow(0.0)
+                .additiveIncrease(2.0)
+                .nodeRefreshInterval(Duration.ofSeconds(5))
+                .build();
+            AdaptiveConcurrency node2Limit = AdaptiveConcurrency.builder()
+                .topics(WEBHOOKS)
+                .minConcurrency(1)
+                .initialConcurrency(3)
+                .maxConcurrency(4)
+                .minUtilizationToGrow(0.0)
+                .additiveIncrease(2.0)
+                .nodeRefreshInterval(Duration.ofSeconds(5))
+                .build();
+
+            try (Varde node1 = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .nodeName("ov-node-1")
+                    .heartbeatInterval(Duration.ofMillis(50))
+                    .nodeLease(Duration.ofSeconds(10))
+                    .extension(node1Limit)
+                    .topic(WEBHOOKS, opts -> opts.concurrency(4).batchSize(2).pollInterval(Duration.ofMillis(20)),
+                        _ -> Decision.success())
+                    .build();
+                 Varde node2 = Varde.builder(db.dataSource())
+                    .migrateSchema(false)
+                    .nodeName("ov-node-2")
+                    .heartbeatInterval(Duration.ofMillis(50))
+                    .nodeLease(Duration.ofSeconds(10))
+                    .extension(node2Limit)
+                    .topic(WEBHOOKS, opts -> opts.concurrency(4).batchSize(2).pollInterval(Duration.ofMillis(20)),
+                        _ -> Decision.success())
+                    .build()) {
+                node1.start();
+                node2.start();
+
+                assertThat(node1Limit.snapshot(WEBHOOKS).effectiveCeiling()).isEqualTo(4);
+
+                // Raise perNode above startup maxConcurrency=4 and TopicOptions.concurrency=4
+                node1.admin().topic(WEBHOOKS).setConcurrency(10);
+                awaitCondition("both nodes raise adaptive ceiling to 10", () ->
+                    node1Limit.snapshot(WEBHOOKS).effectiveCeiling() == 10
+                        && node2Limit.snapshot(WEBHOOKS).effectiveCeiling() == 10);
+
+                // Push healthy work and verify adaptive limit ramps above startup max=4
+                for (int i = 0; i < 40; i++) {
+                    node1.push(WEBHOOKS, "raise-" + i, "v");
+                }
+                try (VardeTester tester = VardeTester.of(node1, node2)) {
+                    tester.awaitIdle();
+                }
+                assertThat(Math.max(node1Limit.limit(WEBHOOKS), node2Limit.limit(WEBHOOKS)))
+                    .as("ramped above startup maxConcurrency=4 after DB perNode override")
+                    .isGreaterThan(4);
+
+                // Set cluster-wide globalMax=6 with perNode=10 across 2 live nodes -> 3 per node
+                node1.admin().topic(WEBHOOKS).setConcurrency(s -> s.perNode(10).globalMax(6));
+                awaitCondition("both nodes converge to globalMax=6 fair share (3 each)", () ->
+                    node1Limit.snapshot(WEBHOOKS).effectiveCeiling() == 3
+                        && node2Limit.snapshot(WEBHOOKS).effectiveCeiling() == 3
+                        && node1Limit.limit(WEBHOOKS) <= 3
+                        && node2Limit.limit(WEBHOOKS) <= 3);
+
+                // Clear override -> both nodes revert to startup maxConcurrency=4
+                assertThat(node1.admin().topic(WEBHOOKS).clearConcurrency()).isTrue();
+                awaitCondition("both nodes revert to startup maxConcurrency=4", () ->
+                    node1Limit.snapshot(WEBHOOKS).effectiveCeiling() == 4
+                        && node2Limit.snapshot(WEBHOOKS).effectiveCeiling() == 4
+                        && node1Limit.snapshot(WEBHOOKS).liveNodes() == 1
+                        && node2Limit.snapshot(WEBHOOKS).liveNodes() == 1);
+            }
+        }
+    }
+
     private static void awaitCondition(String description, BooleanSupplier condition) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!condition.getAsBoolean()) {

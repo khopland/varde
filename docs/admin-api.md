@@ -85,9 +85,9 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/concurrency` | List active per-node concurrency overrides |
+| `GET` | `/concurrency` | List active concurrency and batch-size overrides |
 | `GET` | `/concurrency/{topic}` | Get concurrency override for a topic (`404` if none) |
-| `PUT` | `/concurrency/{topic}` | Set concurrency override (`{"perNode": 1..10000}`) |
+| `PUT` | `/concurrency/{topic}` | Set concurrency override (any non-empty combination of `perNode` `1..10000`, `globalMax` `1..1000000`, `batchSize` `1..10000`) |
 | `DELETE` | `/concurrency/{topic}` | Clear concurrency override (`{"cleared": bool}`) |
 
 ### Rate Limits (`varde-ratelimit`)

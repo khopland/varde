@@ -102,6 +102,8 @@ public class VardeActuatorEndpoint {
         @Nullable Integer limit,
         VardeAdmin.@Nullable SelectorScope scope,
         @Nullable Integer perNode,
+        @Nullable Integer globalMax,
+        @Nullable Integer batchSize,
         SecurityContext security
     ) {
         Objects.requireNonNull(action, "action");
@@ -122,10 +124,12 @@ public class VardeActuatorEndpoint {
                     "preview", admin.preview(effectiveScope, selector));
             }
             case "concurrency" -> {
-                if (perNode == null) {
-                    throw new IllegalArgumentException("perNode is required for concurrency");
-                }
-                yield Map.of("concurrency", admin.topic(topic).setConcurrency(perNode));
+                VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+                    .perNode(perNode)
+                    .globalMax(globalMax)
+                    .batchSize(batchSize)
+                    .build();
+                yield Map.of("concurrency", admin.topic(topic).setConcurrency(spec));
             }
             case "clear-concurrency" -> Map.of("cleared", admin.topic(topic).clearConcurrency());
             default -> throw new IllegalArgumentException(

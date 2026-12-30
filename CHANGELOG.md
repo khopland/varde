@@ -7,6 +7,20 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-concurrency`, `varde-spring-boot-starter`, `varde-ui`: extended persisted runtime concurrency
+  overrides (`varde.topic.concurrency` JSONB, no schema migration) to support any non-empty combination of per-node
+  concurrency (`perNode`), cluster-wide concurrency (`globalMax`), and claim batch size (`batchSize`) via
+  `TopicAdmin.setConcurrency(ConcurrencyOverride.Spec)` and `setConcurrency(s -> s.perNode(...).globalMax(...).batchSize(...))`.
+  Workers follow `perNode`, fair-share `globalMax` across live nodes handling the topic, and `batchSize` dynamically on
+  heartbeat; `ExtensionContext.concurrencyOverride(String)` and `onConcurrencyOverrideChanged(...)` expose live overrides so
+  `AdaptiveConcurrency` (in per-topic mode) dynamically raises or lowers its per-node and global ceilings and reverts to code
+  defaults on `clearConcurrency()`. Updated `PUT /varde/admin/concurrency/{topic}`, `/actuator/varde/{topic}`,
+  `docs/admin-openapi.yaml`, and the dashboard Topics concurrency dialog. See [change the concurrency](docs/operations.md#change-the-concurrency)
+  and [adaptive concurrency](docs/concurrency.md).
+- **Breaking:** `VardeAdmin.ConcurrencyOverride` is now a `final` class (with `builder(...)` and nested `Spec`) instead of a
+  `record`, `perNode()` is now `@Nullable Integer` (optional when only `globalMax` or `batchSize` is overridden), and
+  `VardeActuatorEndpoint.action(...)` adds optional `globalMax` and `batchSize` parameters. `TopicAdmin.setConcurrency(int)`
+  is preserved as a default method delegating to `setConcurrency(ConcurrencyOverride.Spec)`.
 - `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
   Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
   `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the

@@ -211,6 +211,11 @@ class RefusedCallsTest {
         TopicAdmin mail = admin.topic("mail");
         refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(0));
         refused("perNode must be from 1 to 10000", () -> mail.setConcurrency(10_001));
+        refused("globalMax must be from 1 to 1000000", () -> mail.setConcurrency(s -> s.globalMax(0)));
+        refused("globalMax must be from 1 to 1000000", () -> mail.setConcurrency(s -> s.globalMax(1_000_001)));
+        refused("batchSize must be from 1 to 10000", () -> mail.setConcurrency(s -> s.batchSize(0)));
+        refused("batchSize must be from 1 to 10000", () -> mail.setConcurrency(s -> s.batchSize(10_001)));
+        refused("At least one of perNode, globalMax, or batchSize must be set", () -> mail.setConcurrency(_ -> {}));
         refused("Unknown topic: nowhere", () -> admin.topic("nowhere").setConcurrency(1));
         assertThat(mail.concurrency()).isEmpty();
         assertThat(mail.clearConcurrency()).isFalse();

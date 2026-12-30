@@ -103,21 +103,36 @@ that outcome finished at that time.
 
 ```java
 admin.topic("orders").setConcurrency(40);  // up to 40 at once on each node
+admin.topic("orders").setConcurrency(s -> s.perNode(40).globalMax(120).batchSize(20));
+admin.topic("orders").setConcurrency(s -> s.globalMax(60));   // cluster-wide cap only
+admin.topic("orders").setConcurrency(s -> s.batchSize(25));   // claim batch size only
 admin.topic("orders").clearConcurrency();  // back to what the code says
 ```
 
-This changes a topic's [`concurrency`](tasks.md#options) without a deploy. Running nodes follow with
-their next heartbeat, within `heartbeatInterval` (5 seconds), and log it. Nodes that start later follow it too, until you clear
-it, so put a value that should last in the code as well.
+This changes a topic's [`concurrency`](tasks.md#options), cluster-wide `globalMax`, and/or claim `batchSize` without a
+deploy. Running nodes follow with their next heartbeat, within `heartbeatInterval` (5 seconds), and log it. Nodes that
+start later follow it too, until you clear it, so put values that should last in the code as well. Each call replaces the
+topic's previous override.
 
-- When you lower it, tasks that run are left to finish, and new ones start once fewer run than the new limit.
-- When you raise it, new ones start at once, also next to a handler that takes long.
-- For batch handlers and pipelines it counts batches.
+- When you lower concurrency, tasks that run are left to finish, and new ones start once fewer run than the new limit.
+- When you raise concurrency, new ones start at once, also next to a handler that takes long.
+- When `globalMax` is set, each live node handling the topic takes its fair share (`globalMax / liveNodes` with remainder
+  distributed across nodes), capped by `perNode` (or the topic's code `concurrency` when `perNode` is omitted) and floored at
+  `1` per node in `TopicWorker` so work does not stall unless paused (when `AdaptiveConcurrency` is attached, it enforces the
+  exact cluster share including `0` on surplus nodes).
+- When `batchSize` is set, workers adjust how many tasks they claim per round trip (or per batch for a `BatchHandler`) while
+  respecting the active concurrency limit.
+- For batch handlers and pipelines, `perNode` and `globalMax` count batches.
+- If [`AdaptiveConcurrency`](concurrency.md) manages the topic in per-topic mode, it automatically honors runtime `perNode`
+  and `globalMax` overrides (raising or lowering its effective ceiling dynamically) and reverts to its configured defaults on
+  `clearConcurrency()`.
 - To run nothing at all, `pause` the topic. The lowest value here is 1.
 - A higher value can run out of database connections if the handlers use them; see
   [choosing `concurrency`](tasks.md#options).
 
-The same is on the dashboard's Topics page, in `/varde/admin/concurrency/{topic}` (`GET`, `PUT` with `perNode`, `DELETE`), and in `/actuator/varde/{topic}` as the actions `concurrency` and `clear-concurrency`.
+The same is on the dashboard's Topics page, in `/varde/admin/concurrency/{topic}` (`GET`, `PUT` with any combination of
+`perNode`, `globalMax`, and `batchSize`, `DELETE`), and in `/actuator/varde/{topic}` as the actions `concurrency` and
+`clear-concurrency`.
 
 ### Why doesn't this task run?
 

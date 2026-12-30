@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.TaskProgress;
+import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.engine.TaskStore.Held;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -132,8 +133,11 @@ final class NodeLease {
         engine.wakeAll();
     }
 
+    private record OverrideChange(String topic, @Nullable ConcurrencyOverride override) {}
+
     void heartbeat() {
         long start = clock.nanoTime();
+        List<OverrideChange> overrideChanges = new ArrayList<>();
         lock.lock();
         try {
             if (engine.closed || id <= 0) {
@@ -159,7 +163,7 @@ final class NodeLease {
                             task.requestCancel();
                         }
                     }
-                    found.addAll(results.list(this::follow));
+                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
                     return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });
@@ -192,27 +196,57 @@ final class NodeLease {
         } finally {
             lock.unlock();
         }
+        notifyOverrideChanges(overrideChanges);
     }
 
     /** Reads what the workers follow, before they start. */
     void followTopics() {
-        engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, this::follow));
+        List<OverrideChange> changes = new ArrayList<>();
+        engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));
+        notifyOverrideChanges(changes);
     }
 
     /** What the database says about the topics that run here, which other nodes and operators may change. */
     private Db.Call followed(List<TopicWorker<?>> workers) {
-        return engine.db.sql(FOLLOWED).set("topics", workers.stream().map(worker -> worker.topicId).toList());
+        return engine.db.sql(FOLLOWED)
+            .set("topics", workers.stream().map(worker -> worker.topicId).toList())
+            .set("node", id);
     }
 
-    private int follow(ResultSet rs) throws SQLException {
+    private int follow(ResultSet rs, List<OverrideChange> changes) throws SQLException {
         int topic = rs.getInt("id");
         TopicWorker<?> worker = engine.workers.get(topic);
         if (worker != null) {
             worker.ordering = rs.getInt("ordering");
             worker.laneBlocking = rs.getBoolean("lane_blocking");
-            worker.limit(rs.getObject("per_node", Integer.class));
+            Integer perNode = rs.getObject("per_node", Integer.class);
+            Integer globalMax = rs.getObject("global_max", Integer.class);
+            Integer batchSize = rs.getObject("batch_size", Integer.class);
+            ConcurrencyOverride override = null;
+            if (perNode != null || globalMax != null || batchSize != null) {
+                Instant updatedAt = Db.instant(rs, "updated_at");
+                override = ConcurrencyOverride.builder(worker.topic, updatedAt != null ? updatedAt : engine.now())
+                    .perNode(perNode)
+                    .globalMax(globalMax)
+                    .batchSize(batchSize)
+                    .updatedBy(rs.getString("updated_by"))
+                    .build();
+            }
+            Integer liveNodesObj = rs.getObject("live_nodes", Integer.class);
+            Integer nodeRankObj = rs.getObject("node_rank", Integer.class);
+            int liveNodes = liveNodesObj != null ? Math.max(1, liveNodesObj) : 1;
+            int nodeRank = nodeRankObj != null ? Math.max(0, nodeRankObj) : 0;
+            if (worker.applyOverride(override, liveNodes, nodeRank)) {
+                changes.add(new OverrideChange(worker.topic, override));
+            }
         }
         return topic;
+    }
+
+    private void notifyOverrideChanges(List<OverrideChange> changes) {
+        for (OverrideChange change : changes) {
+            engine.lifecycle.notifyOverrideChanged(change.topic(), change.override());
+        }
     }
 
     /**

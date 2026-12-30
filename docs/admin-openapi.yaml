@@ -743,7 +743,7 @@ paths:
       summary: List active concurrency overrides
       responses:
         '200':
-          description: Persisted per-node concurrency overrides
+          description: Persisted concurrency and batch-size overrides
           content:
             application/json:
               schema:
@@ -769,7 +769,7 @@ paths:
     put:
       tags: [Concurrency]
       operationId: setConcurrency
-      summary: Set the per-node concurrency override for a topic
+      summary: Set runtime concurrency and/or batch-size overrides for a topic
       parameters:
         - $ref: '#/components/parameters/TopicPath'
       requestBody:
@@ -1617,15 +1617,28 @@ components:
           format: date-time
     ConcurrencyOverride:
       type: object
-      required: [topic, perNode, updatedAt]
+      required: [topic, updatedAt]
       properties:
         topic:
           type: string
         perNode:
-          type: integer
+          type: [integer, 'null']
           format: int32
           minimum: 1
           maximum: 10000
+          description: Per-node concurrency cap, or null to use code default
+        globalMax:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: Cluster-wide total concurrency cap across active nodes handling the topic, or null to use code default
+        batchSize:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 10000
+          description: Runtime claim batch size override, or null to use code default
         updatedAt:
           type: string
           format: date-time
@@ -1925,10 +1938,21 @@ components:
             $ref: '#/components/schemas/TaskSummary'
     ConcurrencyRequest:
       type: object
-      required: [perNode]
+      minProperties: 1
+      description: At least one of perNode, globalMax, or batchSize must be provided.
       properties:
         perNode:
-          type: integer
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 10000
+        globalMax:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 1000000
+        batchSize:
+          type: [integer, 'null']
           format: int32
           minimum: 1
           maximum: 10000

@@ -375,7 +375,15 @@ public class VardeAdminController {
 
     @PutMapping("/concurrency/{topic}")
     public VardeAdmin.ConcurrencyOverride setConcurrency(@PathVariable String topic, @RequestBody ConcurrencyRequest body) {
-        return caller().topic(topic).setConcurrency(body.perNode());
+        if (body == null) {
+            throw new IllegalArgumentException("At least one of perNode, globalMax, or batchSize must be set");
+        }
+        VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+            .perNode(body.perNode())
+            .globalMax(body.globalMax())
+            .batchSize(body.batchSize())
+            .build();
+        return caller().topic(topic).setConcurrency(spec);
     }
 
     @DeleteMapping("/concurrency/{topic}")

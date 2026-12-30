@@ -156,16 +156,47 @@ class VardeAdminEndpointsTest {
                 mvc.perform(put("/varde/admin/concurrency/admin-demo")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"perNode\": 6}"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.perNode").value(6));
+                    .andExpect(jsonPath("$.perNode").value(6))
+                    .andExpect(jsonPath("$.globalMax").value(nullValue()))
+                    .andExpect(jsonPath("$.batchSize").value(nullValue()));
                 mvc.perform(get("/varde/admin/concurrency/admin-demo")).andExpect(jsonPath("$.topic").value("admin-demo"));
+                mvc.perform(put("/varde/admin/concurrency/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"perNode\": 8, \"globalMax\": 24, \"batchSize\": 12}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.perNode").value(8))
+                    .andExpect(jsonPath("$.globalMax").value(24))
+                    .andExpect(jsonPath("$.batchSize").value(12));
+                mvc.perform(put("/varde/admin/concurrency/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"globalMax\": 15}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.perNode").value(nullValue()))
+                    .andExpect(jsonPath("$.globalMax").value(15))
+                    .andExpect(jsonPath("$.batchSize").value(nullValue()));
+                mvc.perform(put("/varde/admin/concurrency/admin-demo")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"batchSize\": 5}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.perNode").value(nullValue()))
+                    .andExpect(jsonPath("$.globalMax").value(nullValue()))
+                    .andExpect(jsonPath("$.batchSize").value(5));
                 mvc.perform(put("/varde/admin/concurrency/admin-demo")
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                     .andExpect(status().isBadRequest());
-                assertThat(actuator.action("admin-demo", "concurrency", null, null, 3, SecurityContext.NONE))
-                    .extractingByKey("concurrency").extracting("perNode").isEqualTo(3);
-                mvc.perform(get("/varde/admin/concurrency")).andExpect(jsonPath("$[0].perNode").value(3));
+                assertThat(actuator.action("admin-demo", "concurrency", null, null, 3, 12, 7, SecurityContext.NONE))
+                    .extractingByKey("concurrency")
+                    .satisfies(o -> {
+                        VardeAdmin.ConcurrencyOverride ov = (VardeAdmin.ConcurrencyOverride) o;
+                        assertThat(ov.perNode()).isEqualTo(3);
+                        assertThat(ov.globalMax()).isEqualTo(12);
+                        assertThat(ov.batchSize()).isEqualTo(7);
+                    });
+                mvc.perform(get("/varde/admin/concurrency"))
+                    .andExpect(jsonPath("$[0].perNode").value(3))
+                    .andExpect(jsonPath("$[0].globalMax").value(12))
+                    .andExpect(jsonPath("$[0].batchSize").value(7));
                 mvc.perform(delete("/varde/admin/concurrency/admin-demo")).andExpect(jsonPath("$.cleared").value(true));
-                assertThat(actuator.action("admin-demo", "clear-concurrency", null, null, null, SecurityContext.NONE)).containsEntry("cleared", false);
+                assertThat(actuator.action("admin-demo", "clear-concurrency", null, null, null, null, null, SecurityContext.NONE))
+                    .containsEntry("cleared", false);
 
                 mvc.perform(delete("/varde/admin/rate-limits/admin-demo"))
                     .andExpect(status().isOk())
@@ -312,7 +343,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.findings[?(@.problem == 'TOPIC_PAUSED' && @.topic == 'bean-backlog')].advice").isNotEmpty());
 
                 Map<String, Object> actDryRun = actuator.action(
-                    "bean-backlog", "dry-run", 2, VardeAdmin.SelectorScope.QUEUE, null, SecurityContext.NONE);
+                    "bean-backlog", "dry-run", 2, VardeAdmin.SelectorScope.QUEUE, null, null, null, SecurityContext.NONE);
                 assertThat(actDryRun.get("count")).isEqualTo(3L);
 
                 Health health = healthIndicator.health();

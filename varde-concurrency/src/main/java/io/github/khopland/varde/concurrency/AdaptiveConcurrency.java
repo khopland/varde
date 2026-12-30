@@ -73,8 +73,13 @@ import org.slf4j.LoggerFactory;
  * {@link io.github.khopland.varde.BatchHandler} topics, concurrency is measured in batches (1
  * permit per non-empty batch claim, matching {@link TopicOptions#concurrency()}), allowing full
  * batches up to {@code batchSize} while strictly capping concurrent batch executions even on
- * partial batches. Runtime increases via {@link io.github.khopland.varde.TopicAdmin#setConcurrency(int)}
- * do not raise {@code maxConcurrency} above what was resolved at startup.
+ * partial batches. In per-topic mode, runtime database overrides via
+ * {@link io.github.khopland.varde.TopicAdmin#setConcurrency} dynamically update this limiter's
+ * effective per-node ceiling and/or cluster-wide {@code globalMax} (both lowering and raising
+ * above startup {@code maxConcurrency}, synchronized with {@code TopicWorker}'s slots) and revert
+ * to the configured defaults when {@link io.github.khopland.varde.TopicAdmin#clearConcurrency()}
+ * is called. In {@link Builder#shared()} mode, the shared pool ceiling stays governed by the
+ * extension configuration while each topic's worker enforces its own runtime override.
  */
 public final class AdaptiveConcurrency implements TopicExtension {
 
@@ -105,6 +110,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
     private final Set<String> gatedTopics = ConcurrentHashMap.newKeySet();
     private final List<Consumer<String>> limiterListeners = new CopyOnWriteArrayList<>();
 
+    private final Object clusterRefreshLock = new Object();
     private volatile @Nullable ExtensionContext context;
     private volatile @Nullable ScheduledExecutorService clusterRefreshExecutor;
     private volatile @Nullable List<VardeAdmin.NodeInfo> lastClusterNodes;
@@ -202,6 +208,9 @@ public final class AdaptiveConcurrency implements TopicExtension {
             poolGuard.reset();
         }
         this.context = context;
+        if (!shared) {
+            context.onConcurrencyOverrideChanged(this::onConcurrencyOverrideChanged);
+        }
         if (poolGuard != null) {
             poolGuard.evaluate(context);
         }
@@ -209,6 +218,24 @@ public final class AdaptiveConcurrency implements TopicExtension {
             .anyMatch(e -> appliesTo.test(e.getKey(), e.getValue()));
         if (globalMaxConcurrency != null && hasMatchingTopics) {
             refreshClusterInternal(context);
+            ensureClusterRefreshStarted();
+        }
+    }
+
+    @Override
+    public void onClose() {
+        synchronized (clusterRefreshLock) {
+            context = null;
+            stopClusterRefresh();
+        }
+        started.set(false);
+    }
+
+    private void ensureClusterRefreshStarted() {
+        synchronized (clusterRefreshLock) {
+            if (context == null || clusterRefreshExecutor != null) {
+                return;
+            }
             ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().daemon(true).name("varde-" + name + "-cluster").factory());
             clusterRefreshExecutor = exec;
@@ -217,18 +244,32 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
     }
 
-    @Override
-    public void onClose() {
-        stopClusterRefresh();
-        context = null;
-        started.set(false);
-    }
-
     private void stopClusterRefresh() {
         ScheduledExecutorService exec = clusterRefreshExecutor;
         clusterRefreshExecutor = null;
         if (exec != null) {
             exec.shutdownNow();
+        }
+    }
+
+    private void onConcurrencyOverrideChanged(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
+        ExtensionContext active = context;
+        if (active == null || shared) {
+            return;
+        }
+        AimdLimiter limiter = limiters.get(topic);
+        if (limiter == null) {
+            return;
+        }
+        Integer perNode = override != null ? override.perNode() : null;
+        Integer globalMax = override != null ? override.globalMax() : null;
+        boolean needsGlobal = globalMax != null;
+        if (needsGlobal) {
+            ensureClusterRefreshStarted();
+        }
+        limiter.applyRuntimeOverride(perNode, globalMax, lastClusterNodes, active);
+        if (needsGlobal) {
+            refreshClusterInternal(active);
         }
     }
 
@@ -261,7 +302,8 @@ public final class AdaptiveConcurrency implements TopicExtension {
                 }
                 // In virtual-clock tests, advancing clockOffset triggers a deterministic cluster refresh
                 // without ever running SQL on the claim path in production (where clockOffset is always ZERO).
-                if (globalMaxConcurrency != null && !active.clockOffset().equals(lastRefreshClockOffset)) {
+                if ((globalMaxConcurrency != null || limiter.hasGlobalMax())
+                        && !active.clockOffset().equals(lastRefreshClockOffset)) {
                     refreshClusterInternal(active);
                 }
                 PoolHeadroomGuard.Assessment poolAssessment = evaluatePool(active);
@@ -359,10 +401,22 @@ public final class AdaptiveConcurrency implements TopicExtension {
      */
     public void refreshCluster() {
         ExtensionContext active = context;
-        if (active == null || globalMaxConcurrency == null) {
+        if (active == null || !hasActiveGlobalMax()) {
             return;
         }
         refreshClusterInternal(active);
+    }
+
+    private boolean hasActiveGlobalMax() {
+        if (globalMaxConcurrency != null) {
+            return true;
+        }
+        for (AimdLimiter limiter : limiters.values()) {
+            if (limiter.hasGlobalMax()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -574,8 +628,21 @@ public final class AdaptiveConcurrency implements TopicExtension {
         gatedTopics.add(topic);
         List<VardeAdmin.NodeInfo> knownNodes = lastClusterNodes;
         ExtensionContext active = context;
-        if (knownNodes != null && active != null) {
-            limiter.applyClusterNodes(knownNodes, active);
+        if (active != null) {
+            VardeAdmin.ConcurrencyOverride runtimeOverride = shared
+                ? null
+                : active.concurrencyOverride(topic).orElse(null);
+            if (runtimeOverride != null && (runtimeOverride.perNode() != null || runtimeOverride.globalMax() != null)) {
+                if (runtimeOverride.globalMax() != null) {
+                    ensureClusterRefreshStarted();
+                }
+                limiter.applyRuntimeOverride(runtimeOverride.perNode(), runtimeOverride.globalMax(), knownNodes, active);
+                if (runtimeOverride.globalMax() != null && knownNodes == null) {
+                    refreshClusterInternal(active);
+                }
+            } else if (knownNodes != null) {
+                limiter.applyClusterNodes(knownNodes, active);
+            }
         }
         if (created[0]) {
             String label = labelFor(key);

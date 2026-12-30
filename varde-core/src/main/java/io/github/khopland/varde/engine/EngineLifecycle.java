@@ -42,6 +42,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -62,6 +63,7 @@ final class EngineLifecycle {
     /** Who registered each topic, for the message when someone else does too. */
     private final Map<String, String> registeredBy = new HashMap<>();
     private final List<TopicExtension> extensions = new CopyOnWriteArrayList<>();
+    private final List<BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride>> overrideListeners = new CopyOnWriteArrayList<>();
     volatile Map<String, TopicOptions> workerTopics = Map.of();
     /** From the first start on; {@link #draining} tells whether the node has stopped since. */
     volatile boolean started;
@@ -285,6 +287,7 @@ final class EngineLifecycle {
             }
         }
         extensions.clear();
+        overrideListeners.clear();
         WakeUpBus open = bus;
         if (open != null) {
             open.close();
@@ -449,6 +452,19 @@ final class EngineLifecycle {
         return all;
     }
 
+    void notifyOverrideChanged(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
+        for (BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener : overrideListeners) {
+            try {
+                listener.accept(topic, override);
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                    throw t;
+                }
+                VardeEngine.log.warn("Concurrency override listener failed for topic {}: {}", topic, t.toString());
+            }
+        }
+    }
+
     private final class Context implements ExtensionContext {
         @Override
         public DataSource dataSource() {
@@ -523,6 +539,18 @@ final class EngineLifecycle {
         public boolean isBatchTopic(String topic) {
             InternalTopic<?> reg = engine.topics.get(Objects.requireNonNull(topic, "topic"));
             return reg != null && reg.batchHandler() != null;
+        }
+
+        @Override
+        public Optional<VardeAdmin.ConcurrencyOverride> concurrencyOverride(String topic) {
+            Integer id = engine.topicIds.get(Objects.requireNonNull(topic, "topic"));
+            TopicWorker<?> worker = id != null ? engine.workers.get(id) : null;
+            return Optional.ofNullable(worker != null ? worker.runtimeOverride() : null);
+        }
+
+        @Override
+        public void onConcurrencyOverrideChanged(BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener) {
+            overrideListeners.add(Objects.requireNonNull(listener, "listener"));
         }
     }
 

@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.InstantSource;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.PayloadCodecs;
@@ -11,6 +12,8 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * Runtime context passed to {@link TopicExtension#onStart(ExtensionContext)}.
@@ -97,5 +100,22 @@ public interface ExtensionContext {
      */
     default boolean isBatchTopic(String topic) {
         return false;
+    }
+
+    /**
+     * Current persisted runtime concurrency override followed for {@code topic} on this node,
+     * or empty when no override is active in the database (or the topic is not processed locally).
+     * Updated on startup before workers start and on every heartbeat.
+     */
+    default Optional<VardeAdmin.ConcurrencyOverride> concurrencyOverride(String topic) {
+        return Optional.empty();
+    }
+
+    /**
+     * Registers a listener invoked whenever the persisted runtime {@link VardeAdmin.ConcurrencyOverride}
+     * followed for a locally processed topic is set, changed, or cleared (passed {@code null} when cleared).
+     * Invoked outside heartbeat database transactions and locks.
+     */
+    default void onConcurrencyOverrideChanged(BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener) {
     }
 }

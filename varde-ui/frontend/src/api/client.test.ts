@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './client';
+import { concurrencyText } from '@/components/varde/ConcurrencyDialog';
 import { countProblems } from '@/lib/use-diagnosis';
 
 describe('resolveBulkTarget', () => {
@@ -327,6 +328,42 @@ describe('embedded base path and XSRF forwarding', () => {
         },
         credentials: 'same-origin',
       },
+    ]);
+  });
+});
+
+describe('concurrency overrides', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('formats perNode, globalMax, and batchSize combinations cleanly', () => {
+    const base = { topic: 'orders', updatedAt: '2026-01-01T00:00:00Z', updatedBy: null };
+    expect(concurrencyText(undefined)).toBeNull();
+    expect(concurrencyText({ ...base, perNode: 4, globalMax: null, batchSize: null })).toBe('4 per node');
+    expect(concurrencyText({ ...base, perNode: null, globalMax: 120, batchSize: null })).toBe('120 global');
+    expect(concurrencyText({ ...base, perNode: null, globalMax: null, batchSize: 20 })).toBe('batch 20');
+    expect(concurrencyText({ ...base, perNode: 40, globalMax: 120, batchSize: 20 })).toBe('40 per node, 120 global, batch 20');
+  });
+
+  it('posts only populated override parameters to the server', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        return new Response(JSON.stringify({ topic: 'orders' }), { status: 200 });
+      }),
+    );
+
+    await api.setConcurrency('orders', { perNode: 40, globalMax: 120, batchSize: 20 });
+    await api.setConcurrency('orders', { globalMax: 60 });
+    await api.setConcurrency('orders', { batchSize: 15 });
+
+    expect(urls).toEqual([
+      '/api/topics/orders/concurrency?perNode=40&globalMax=120&batchSize=20',
+      '/api/topics/orders/concurrency?globalMax=60',
+      '/api/topics/orders/concurrency?batchSize=15',
     ]);
   });
 });

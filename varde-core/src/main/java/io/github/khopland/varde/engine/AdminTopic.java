@@ -64,8 +64,12 @@ final class AdminTopic implements TopicAdmin {
     }
 
     static ConcurrencyOverride concurrency(ResultSet rs) throws SQLException {
-        return new ConcurrencyOverride(rs.getString("name"), rs.getInt("per_node"),
-            Db.time(rs, "updated_at"), rs.getString("updated_by"));
+        return ConcurrencyOverride.builder(rs.getString("name"), Db.time(rs, "updated_at"))
+            .perNode(rs.getObject("per_node", Integer.class))
+            .globalMax(rs.getObject("global_max", Integer.class))
+            .batchSize(rs.getObject("batch_size", Integer.class))
+            .updatedBy(rs.getString("updated_by"))
+            .build();
     }
 
     @Override
@@ -202,21 +206,36 @@ final class AdminTopic implements TopicAdmin {
     }
 
     @Override
-    public ConcurrencyOverride setConcurrency(int perNode) {
-        if (perNode < 1 || perNode > ConcurrencyOverride.MAX_PER_NODE) {
-            throw new IllegalArgumentException("perNode must be from 1 to " + ConcurrencyOverride.MAX_PER_NODE
-                + ". To run no tasks at all, pause the topic");
-        }
-        Db.Call set = admin.db.sql(SET_CONCURRENCY).set("topic", topic).set("per_node", perNode)
+    public ConcurrencyOverride setConcurrency(ConcurrencyOverride.Spec spec) {
+        Objects.requireNonNull(spec, "spec");
+        Db.Call set = admin.db.sql(SET_CONCURRENCY)
+            .set("topic", topic)
+            .set("per_node", spec.perNode())
+            .set("global_max", spec.globalMax())
+            .set("batch_size", spec.batchSize())
             .set("updated_by", admin.named(null));
         List<ConcurrencyOverride> saved = admin.tx.tx(conn -> {
             List<ConcurrencyOverride> rows = set.list(conn, AdminTopic::concurrency);
             if (!rows.isEmpty()) {
-                admin.log.topic(conn, Kind.SET_CONCURRENCY, topic, perNode + " per node", null);
+                admin.log.topic(conn, Kind.SET_CONCURRENCY, topic, concurrencyDetail(spec), null);
             }
             return rows;
         });
         return EngineAdmin.first(saved).orElseThrow(() -> new IllegalArgumentException("Unknown topic: " + topic));
+    }
+
+    static String concurrencyDetail(ConcurrencyOverride.Spec spec) {
+        List<String> parts = new ArrayList<>(3);
+        if (spec.perNode() != null) {
+            parts.add(spec.perNode() + " per node");
+        }
+        if (spec.globalMax() != null) {
+            parts.add(spec.globalMax() + " global");
+        }
+        if (spec.batchSize() != null) {
+            parts.add("batch " + spec.batchSize());
+        }
+        return String.join(", ", parts);
     }
 
     @Override

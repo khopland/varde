@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS varde.topic (
     paused_at                timestamptz,
     paused_reason            text,
     paused_by                text,
-    -- How many tasks run at once, as set while nodes run: {"per_node", "updated_at", "updated_by"}. Null leaves it to the code
+    -- Runtime overrides set while nodes run: {"per_node", "global_max", "batch_size", "updated_at", "updated_by"}. Null leaves it to the code
     concurrency              jsonb,
     created_at               timestamptz NOT NULL DEFAULT now(),
     ordering                 smallint NOT NULL GENERATED ALWAYS AS (

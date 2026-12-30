@@ -12,6 +12,7 @@ import type {
   NodeSummary,
   Overview,
   ConcurrencyEntry,
+  ConcurrencyUpdate,
   RateLimitEntry,
   QueueSample,
   ScheduleSummary,
@@ -571,8 +572,15 @@ export const httpClient = {
 
   concurrencies: (): Promise<ConcurrencyEntry[]> => request<ConcurrencyEntry[]>('/api/concurrencies'),
 
-  setConcurrency: async (topic: string, perNode: number): Promise<{ ok: boolean }> => {
-    await request(`/api/topics/${encodeURIComponent(topic)}/concurrency${qs({ perNode })}`, 'POST');
+  setConcurrency: async (topic: string, update: ConcurrencyUpdate): Promise<{ ok: boolean }> => {
+    await request(
+      `/api/topics/${encodeURIComponent(topic)}/concurrency${qs({
+        perNode: update.perNode ?? undefined,
+        globalMax: update.globalMax ?? undefined,
+        batchSize: update.batchSize ?? undefined,
+      })}`,
+      'POST',
+    );
     return { ok: true };
   },
 

@@ -46,8 +46,12 @@ Varde varde = Varde.builder(dataSource)
 ```
 
 Set `TopicOptions.Builder.concurrency(int)` at least as high as `maxConcurrency`: a `ClaimGate` can
-only narrow a topic's configured concurrency. Runtime increases via `TopicAdmin.setConcurrency(int)`
-do not raise `maxConcurrency` above what was resolved at startup (lowering still caps the worker).
+only narrow a topic's configured concurrency. In per-topic mode, runtime database overrides via
+`TopicAdmin.setConcurrency(...)` dynamically update `AdaptiveConcurrency`'s effective `maxConcurrency`
+(`perNode`) and/or cluster-wide `globalMaxConcurrency` (`globalMax`)—both lowering and raising above
+startup values (since `TopicWorker` also applies the override)—and revert cleanly to startup defaults
+when `TopicAdmin.clearConcurrency()` is called. In `.shared()` mode, the shared pool ceiling stays
+governed by the extension configuration while each topic's worker enforces its own runtime override.
 
 For `BatchHandler` topics, concurrency is measured strictly in **batches** (1 permit per non-empty
 batch claim, matching `TopicOptions.concurrency()`), in both per-topic and `.shared()` modes. Full

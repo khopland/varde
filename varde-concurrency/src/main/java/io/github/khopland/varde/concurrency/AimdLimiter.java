@@ -71,12 +71,17 @@ final class AimdLimiter {
 
     private int effectiveCeiling;
     private int liveNodes = 1;
-    private boolean clusterSynced;
+    private boolean needsInitialClusterSync;
     private boolean anyBatchTopic;
+    private @Nullable Integer runtimePerNode;
+    private @Nullable Integer runtimeGlobalMax;
+    private volatile boolean hasGlobalMax;
 
     AimdLimiter(Config config, @Nullable PoolHeadroomGuard poolGuard) {
         this.config = config;
         this.poolGuard = poolGuard;
+        this.hasGlobalMax = config.globalMaxConcurrency() != null;
+        this.needsInitialClusterSync = config.globalMaxConcurrency() != null;
         int maxBound = config.globalMaxConcurrency() != null
             ? Math.min(config.globalMaxConcurrency(), config.maxConcurrency())
             : config.maxConcurrency();
@@ -88,6 +93,10 @@ final class AimdLimiter {
         this.fractionalLimit = this.effectiveCeiling == 0
             ? 0.0
             : Math.clamp(config.initialConcurrency(), floor, this.effectiveCeiling);
+    }
+
+    boolean hasGlobalMax() {
+        return hasGlobalMax;
     }
 
     void bindTopic(String topic, boolean batchTopic) {
@@ -348,12 +357,9 @@ final class AimdLimiter {
         }
     }
 
-    void applyClusterNodes(List<VardeAdmin.NodeInfo> nodes, ExtensionContext context) {
-        Integer globalMax = config.globalMaxConcurrency();
-        if (globalMax == null) {
-            return;
-        }
-        long myNodeId = context.nodeId();
+    private record ShareResult(int liveNodes, int share) {}
+
+    private ShareResult computeShare(int globalMax, List<VardeAdmin.NodeInfo> nodes, long myNodeId) {
         List<VardeAdmin.NodeInfo> alive = nodes.stream().filter(VardeAdmin.NodeInfo::alive).toList();
         boolean hasTopicLists = alive.stream().anyMatch(n -> !n.topics().isEmpty());
         Set<String> topics = boundTopics;
@@ -372,31 +378,40 @@ final class AimdLimiter {
         int count = Math.max(1, matchingIds.size());
         int rank = myNodeId > 0L ? Math.max(0, matchingIds.indexOf(myNodeId)) : 0;
         int share = globalMax / count + (rank < globalMax % count ? 1 : 0);
-        // Never lift share above globalMax/count distribution so cluster sum never exceeds globalMax
-        int newCeiling = Math.min(share, config.maxConcurrency());
+        return new ShareResult(count, share);
+    }
 
+    void applyRuntimeOverride(
+        @Nullable Integer perNode,
+        @Nullable Integer globalMax,
+        @Nullable List<VardeAdmin.NodeInfo> nodes,
+        ExtensionContext context
+    ) {
         List<String> toWake = List.of();
         lock.lock();
         try {
+            runtimePerNode = perNode;
+            runtimeGlobalMax = globalMax;
+            Integer activeGlobal = effectiveGlobalMaxLocked();
+            hasGlobalMax = activeGlobal != null;
+            int activeMax = effectiveMaxLocked();
             int previousCeiling = effectiveCeiling;
-            liveNodes = count;
-            effectiveCeiling = newCeiling;
-            if (!clusterSynced) {
-                clusterSynced = true;
-                if (effectiveCeiling == 0) {
-                    fractionalLimit = 0.0;
-                } else {
-                    int floor = Math.min(config.minConcurrency(), effectiveCeiling);
-                    fractionalLimit = Math.clamp(config.initialConcurrency(), floor, effectiveCeiling);
-                }
-            } else if (effectiveCeiling == 0) {
-                fractionalLimit = 0.0;
+            if (activeGlobal == null) {
+                liveNodes = 1;
+                needsInitialClusterSync = false;
+                effectiveCeiling = activeMax;
+                clampFractionalLocked();
+            } else if (nodes != null) {
+                ShareResult result = computeShare(activeGlobal, nodes, context.nodeId());
+                liveNodes = result.liveNodes();
+                effectiveCeiling = Math.min(result.share(), activeMax);
+                needsInitialClusterSync = false;
+                clampFractionalLocked();
             } else {
-                int floor = Math.min(config.minConcurrency(), effectiveCeiling);
-                if (fractionalLimit > effectiveCeiling) {
-                    fractionalLimit = effectiveCeiling;
-                } else if (fractionalLimit < floor) {
-                    fractionalLimit = floor;
+                int maxBound = Math.min(activeGlobal, activeMax);
+                if (effectiveCeiling > maxBound) {
+                    effectiveCeiling = maxBound;
+                    clampFractionalLocked();
                 }
             }
             if (effectiveCeiling > previousCeiling && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
@@ -406,6 +421,62 @@ final class AimdLimiter {
             lock.unlock();
         }
         wakeTopics(context, toWake);
+    }
+
+    void applyClusterNodes(List<VardeAdmin.NodeInfo> nodes, ExtensionContext context) {
+        List<String> toWake = List.of();
+        lock.lock();
+        try {
+            Integer globalMax = effectiveGlobalMaxLocked();
+            if (globalMax == null) {
+                return;
+            }
+            int activeMax = effectiveMaxLocked();
+            ShareResult result = computeShare(globalMax, nodes, context.nodeId());
+            // Never lift share above globalMax/count distribution so cluster sum never exceeds globalMax
+            int newCeiling = Math.min(result.share(), activeMax);
+            int previousCeiling = effectiveCeiling;
+            liveNodes = result.liveNodes();
+            effectiveCeiling = newCeiling;
+            if (needsInitialClusterSync) {
+                needsInitialClusterSync = false;
+                if (effectiveCeiling == 0) {
+                    fractionalLimit = 0.0;
+                } else {
+                    int floor = Math.min(config.minConcurrency(), effectiveCeiling);
+                    fractionalLimit = Math.clamp(config.initialConcurrency(), floor, effectiveCeiling);
+                }
+            } else {
+                clampFractionalLocked();
+            }
+            if (effectiveCeiling > previousCeiling && !waitingTopics.isEmpty() && hasRoomLocked(context)) {
+                toWake = drainWaitingLocked(context);
+            }
+        } finally {
+            lock.unlock();
+        }
+        wakeTopics(context, toWake);
+    }
+
+    private int effectiveMaxLocked() {
+        return runtimePerNode != null ? runtimePerNode : config.maxConcurrency();
+    }
+
+    private @Nullable Integer effectiveGlobalMaxLocked() {
+        return runtimeGlobalMax != null ? runtimeGlobalMax : config.globalMaxConcurrency();
+    }
+
+    private void clampFractionalLocked() {
+        if (effectiveCeiling <= 0) {
+            fractionalLimit = 0.0;
+            return;
+        }
+        int floor = Math.min(config.minConcurrency(), effectiveCeiling);
+        if (fractionalLimit > effectiveCeiling) {
+            fractionalLimit = effectiveCeiling;
+        } else if (fractionalLimit < floor) {
+            fractionalLimit = floor;
+        }
     }
 
     void wakeWaiting(ExtensionContext context) {
@@ -441,7 +512,7 @@ final class AimdLimiter {
                 limit,
                 effectiveCeiling,
                 config.minConcurrency(),
-                config.maxConcurrency(),
+                effectiveMaxLocked(),
                 inFlight,
                 state,
                 remaining,
@@ -460,9 +531,11 @@ final class AimdLimiter {
     String formatDiagnostic(@Nullable ExtensionContext context) {
         ConcurrencySnapshot snap = snapshot(context);
         boolean batchesOnly;
+        @Nullable Integer activeGlobalMax;
         lock.lock();
         try {
             batchesOnly = !config.shared() && anyBatchTopic;
+            activeGlobalMax = effectiveGlobalMaxLocked();
         } finally {
             lock.unlock();
         }
@@ -471,8 +544,8 @@ final class AimdLimiter {
         if (batchesOnly) {
             sb.append(" batches");
         }
-        if (config.globalMaxConcurrency() != null) {
-            sb.append(" (global=").append(config.globalMaxConcurrency()).append(", nodes=").append(snap.liveNodes()).append(')');
+        if (activeGlobalMax != null) {
+            sb.append(" (global=").append(activeGlobalMax).append(", nodes=").append(snap.liveNodes()).append(')');
         }
         sb.append(", inFlight=").append(snap.inFlight());
         sb.append(", state=").append(snap.state());

@@ -413,7 +413,7 @@ public final class VardeEngine implements Varde {
         for (int id : Set.copyOf(topicIds)) {
             if (id > 0) {
                 startOver(id);
-                wakeUps.announce(id, tasks, false);
+                wakeUps.announce(id, tasks);
             }
         }
     }

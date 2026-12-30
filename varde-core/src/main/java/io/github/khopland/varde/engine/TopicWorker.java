@@ -87,6 +87,8 @@ final class TopicWorker<T> {
     /** The last of the wake-ups that only this node got, and the last that a claim has answered, as {@link #wakeUps} counts. */
     private long alone;
     private long answered;
+    /** A claim that started after so many wake-ups left nothing, so the next one is for the next wake-up. */
+    private long gotAllAt = -1;
     private @Nullable Executor executor;
     /** The limit was lowered, and slots may still run more than it gives them. Until they don't, the others have less room. */
     private boolean lowered;
@@ -423,7 +425,7 @@ final class TopicWorker<T> {
         private final Condition changed = lock.newCondition();
         private final Set<ActiveTaskHandle<T>> running = new LinkedHashSet<>();
         private final List<ActiveTaskHandle<T>> finished = new ArrayList<>();
-        private long graceUntil;
+        private long startedAt;
         private boolean signalled;
         private boolean parked;
         /** It waits for something else than a wake-up, or for nothing any more. */
@@ -488,6 +490,7 @@ final class TopicWorker<T> {
             int allowed;
             int free;
             boolean empty;
+            boolean nothingNew;
             long wakeUpsSeen;
             long gateWakeUpsSeen;
             lock.lock();
@@ -502,6 +505,7 @@ final class TopicWorker<T> {
                 claimingUpTo(free > 0 ? allowed : 0);
                 wakeUpsSeen = wakeUps;
                 gateWakeUpsSeen = gateWakeUps;
+                nothingNew = gotAllAt == wakeUps;
                 gatedUntil = null;
             } finally {
                 lock.unlock();
@@ -524,7 +528,11 @@ final class TopicWorker<T> {
             int limit = 0;
             long node = engine.lease.id;
             if (!isStopping() && free > 0 && (contexts.isEmpty() || empty)) {
-                if (!mayClaim() || engine.testHooks.holdsClaim(topic)) {
+                if (nothingNew && !done.isEmpty() && engine.isListening()
+                        && done.stream().noneMatch(task -> Committer.mayBeReadyAgain(task.decision))) {
+                    wait = Wait.WAKE_UP_OR_POLL; // a claim that comes with the commit would find nothing
+                    timeout = pollInterval();
+                } else if (!mayClaim() || engine.testHooks.holdsClaim(topic)) {
                     wait = Wait.GATE_OR_TIMEOUT;
                     timeout = options.pollInterval();
                 } else {
@@ -539,7 +547,7 @@ final class TopicWorker<T> {
                 }
             }
 
-            Committer.Turn turn = new Committer.Turn(List.of(), true, false);
+            Committer.Turn turn = Committer.Turn.NONE;
             try {
                 List<ActiveTaskHandle<T>> ours = stillOurs(committer.withoutCompleted(done), node);
                 if (limit > 0 || !ours.isEmpty()) {
@@ -554,6 +562,14 @@ final class TopicWorker<T> {
             if (isStopping() && !turn.claimed().isEmpty()) {
                 giveBack(turn.claimed());
                 return true;
+            }
+            if (turn.gotAll()) {
+                lock.lock();
+                try {
+                    gotAllAt = Math.max(gotAllAt, wakeUpsSeen);
+                } finally {
+                    lock.unlock();
+                }
             }
             boolean more = limit > 0 && !turn.drained();
             if (more && turn.claimed().size() == limit) {
@@ -636,6 +652,8 @@ final class TopicWorker<T> {
                 claimingUpTo(0);
                 long start = System.nanoTime();
                 long limit = EngineSupport.micros(timeout) * 1_000L;
+                // Only a slot that wants no more tasks waits for longer, since what has finished takes up room
+                long grace = wait == Wait.WAKE_UP_OR_POLL ? Math.max(GRACE_NANOS, EngineSupport.micros(options.batchWait()) * 1_000L) : GRACE_NANOS;
                 long patience = turn.passed() ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
                 if (wait == Wait.WAKE_UP_OR_POLL) {
                     if (wakeUps != wakeUpsSeen) {
@@ -659,7 +677,7 @@ final class TopicWorker<T> {
                     long now = System.nanoTime();
                     long left = Long.MAX_VALUE;
                     if (!finished.isEmpty()) {
-                        left = running.isEmpty() ? 0 : contexts.isEmpty() ? graceUntil - now : left;
+                        left = running.isEmpty() ? 0 : contexts.isEmpty() ? startedAt + (isStopping() ? 0 : grace) - now : left;
                     }
                     if (wait != Wait.FINISHED_TASKS) {
                         if (signalled || isStopping()) {
@@ -717,7 +735,7 @@ final class TopicWorker<T> {
             lock.lock();
             try {
                 running.addAll(tasks);
-                graceUntil = System.nanoTime() + GRACE_NANOS;
+                startedAt = System.nanoTime();
             } finally {
                 lock.unlock();
             }

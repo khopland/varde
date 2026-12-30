@@ -588,6 +588,7 @@ recognized.
 | `maxConcurrencyPerKey` | unset | For `FAIR` topics: the most tasks of one key that run at once, across all nodes |
 | `concurrency` | 16 | Handlers running at once on a node (batches, for batch handlers and pipelines) |
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
+| `batchWait` | 0 | How long a task may wait for others, so that one call to the database handles more; see below |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
 | `retryPolicy` | `standard()` | See above |
@@ -607,6 +608,24 @@ database is limited by the connection pool: past about 16 on a pool of 10, throu
 connection get longer, also for the rest of the application. Lower it for a service that can't take the calls, or for
 topics that share a small pool with web requests. A larger `batchSize` hardly helps a `TopicHandler`. For a batch handler
 or pipeline it is the setting to raise, but a batch handler that throws has its whole batch retried.
+
+**Tasks that can wait.** By default a node looks for a task as soon as it is pushed, so when they come one by one, each costs the
+database a wake-up, a claim and a commit of its own. If a topic's tasks can wait for a moment, let them gather:
+
+```java
+.topic(Topics.THUMBNAILS, opts -> opts.batchWait(Duration.ofSeconds(1)), thumbnails)
+```
+
+- A node that pushes a task tells the others once it has `batchSize` of them, or after this time. Whoever claims takes all that are
+  ready, so most wait for less. If the node is killed before it told anyone, they wait for the next poll, `listeningPollInterval`.
+- A task that has finished waits as long for the others of its claim, and they are committed together. If the node is killed
+  meanwhile it runs again, and on a `SINGULAR` topic the next task of its key waits too. A node with more to claim doesn't wait.
+- It needs no setting on a node that only pushes, as long as that node has the topic's handler too, as a
+  [producer-only](operations.md#producers-and-worker-pools) one does. A node without it tells the others at once.
+- Delayed tasks and retries start when they are due, and don't gather first.
+
+It can [halve what the tasks cost Postgres](operations.md#what-it-costs-on-kubernetes-and-azure). If you have several tasks to push at once,
+`pushAll` does so without a wait.
 
 **A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a

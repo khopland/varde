@@ -74,7 +74,7 @@ final class EngineLifecycle {
     /** The drain took too long, and the handlers that still run are interrupted. */
     volatile boolean forcedStop;
     volatile @Nullable WakeUpBus bus;
-    private @Nullable ScheduledExecutorService scheduler;
+    private volatile @Nullable ScheduledExecutorService scheduler;
     private @Nullable ExecutorService slots;
     private @Nullable Thread housekeeper;
     private @Nullable Thread idlePoll;
@@ -244,6 +244,11 @@ final class EngineLifecycle {
         idlePoll = Thread.ofVirtual().name("varde-idle-poll-" + id).start(engine.idlePoll::loop);
     }
 
+    /** Null before the start. */
+    @Nullable ScheduledExecutorService timers() {
+        return scheduler;
+    }
+
     void close() {
         try {
             if (!lock.tryLock()) {
@@ -292,6 +297,7 @@ final class EngineLifecycle {
         }
         extensions.clear();
         overrideListeners.clear();
+        engine.wakeUps.tellGathered();
         WakeUpBus open = bus;
         if (open != null) {
             open.close();

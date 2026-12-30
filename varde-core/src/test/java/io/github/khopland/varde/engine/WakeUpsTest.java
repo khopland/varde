@@ -36,6 +36,9 @@ class WakeUpsTest {
     private final List<VardeEngine> nodes = new ArrayList<>();
     private final AtomicInteger claims = new AtomicInteger();
     private final AtomicInteger notifies = new AtomicInteger();
+    private final AtomicInteger completions = new AtomicInteger();
+    /** A claim goes in the same call as the completion before it. */
+    private final AtomicInteger completionsAlone = new AtomicInteger();
     private final Set<String> ran = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
@@ -50,12 +53,20 @@ class WakeUpsTest {
     }
 
     private VardeEngine worker(int concurrency, TaskHandler<String> handler) {
+        return worker(concurrency, Duration.ZERO, handler);
+    }
+
+    private VardeEngine worker(int concurrency, Duration batchWait, TaskHandler<String> handler) {
         JdbcProbe probe = new JdbcProbe();
         probe.before = sql -> {
-            claims.addAndGet(sql.contains("max_concurrency_per_key AS cap") ? 1 : 0);
+            boolean claims = sql.contains("max_concurrency_per_key AS cap");
+            boolean completes = sql.contains("DELETE FROM varde.run_queue");
+            this.claims.addAndGet(claims ? 1 : 0);
+            completions.addAndGet(completes ? 1 : 0);
+            completionsAlone.addAndGet(completes && !claims ? 1 : 0);
             notifies.addAndGet(sql.contains("pg_notify") ? 1 : 0);
         };
-        TopicOptions options = TopicOptions.builder().concurrency(concurrency).pollInterval(Duration.ofHours(1)).build();
+        TopicOptions options = TopicOptions.builder().concurrency(concurrency).pollInterval(Duration.ofHours(1)).batchWait(batchWait).build();
         return start(Varde.builder(probe.wrap(ds)).nodeName("w" + nodes.size())
             .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, handler)));
     }
@@ -68,8 +79,12 @@ class WakeUpsTest {
     }
 
     private VardeEngine web() {
+        return web(TopicOptions.defaults());
+    }
+
+    private VardeEngine web(TopicOptions options) {
         return start(Varde.builder(ds).nodeName("web").producerOnly()
-            .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, TopicOptions.defaults())));
+            .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, options)));
     }
 
     private void awaitIdle(List<VardeEngine> workers) throws InterruptedException {
@@ -185,5 +200,111 @@ class WakeUpsTest {
             push(web, "t" + i);
         }
         TestDb.await(() -> ran.size() == 3);
+    }
+
+    @Test
+    void aTaskThatEndsBringsNoClaimIfNothingCameSinceTheLast() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        awaitIdle(List.of(worker));
+        // A claim that starts where the last one ended can't know that it found all, and only some start at the front
+        for (int i = 0; completionsAlone.get() == 0; i++) {
+            String name = "t" + i;
+            assertThat(i).isLessThan(10_000);
+            push(worker, name);
+            TestDb.await(() -> ran.contains(name));
+            awaitIdle(List.of(worker));
+        }
+    }
+
+    @Test
+    void aTaskThatCameWhileThereWasNoRoomRunsWhenThereIs() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        VardeEngine worker = worker(1, task -> {
+            ran.add(task.payload());
+            release.await(60, TimeUnit.SECONDS);
+            return Decision.success();
+        });
+        awaitIdle(List.of(worker));
+        push(worker, "first");
+        TestDb.await(() -> ran.contains("first"));
+        push(worker, "second");
+        release.countDown();
+        TestDb.await(() -> ran.contains("second"));
+    }
+
+    @Test
+    void aTaskThatRetriesAtOnceIsClaimedAgain() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        VardeEngine worker = worker(16, _ -> runs.incrementAndGet() < 3
+            ? Decision.retryAfter(Duration.ZERO, new IllegalStateException("again")) : Decision.success());
+        awaitIdle(List.of(worker));
+        push(worker, "t");
+        TestDb.await(() -> runs.get() == 3);
+    }
+
+    @Test
+    void tasksGatherUntilThereAreEnoughForABatch() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        VardeEngine web = web(gathering(Duration.ofSeconds(30)));
+        awaitIdle(List.of(worker));
+        claims.set(0);
+        for (int i = 0; i < 4; i++) {
+            push(web, "t" + i);
+        }
+        assertThat(ran).isEmpty();
+        assertThat(claims).hasValue(0);
+        push(web, "t4");
+        TestDb.await(() -> ran.size() == 5);
+    }
+
+    @Test
+    void aTaskThatStaysAloneRunsWhenItsTimeIsUp() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        VardeEngine web = web(gathering(Duration.ofMillis(20)));
+        awaitIdle(List.of(worker));
+        push(web, "t0");
+        TestDb.await(() -> ran.contains("t0"));
+        push(web, "t1");
+        TestDb.await(() -> ran.contains("t1"));
+    }
+
+    @Test
+    void aNodeThatStopsTellsOfTheTasksThatStillGather() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        VardeEngine web = web(gathering(Duration.ofSeconds(30)));
+        awaitIdle(List.of(worker));
+        push(web, "t");
+        web.close();
+        TestDb.await(() -> ran.contains("t"));
+    }
+
+    @Test
+    void tasksThatFinishGatherToo() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        VardeEngine worker = worker(10, Duration.ofSeconds(30), task -> {
+            if (task.payload().equals("slow")) {
+                release.await(60, TimeUnit.SECONDS);
+            }
+            return run(task.payload());
+        });
+        VardeEngine web = web();
+        awaitIdle(List.of(worker));
+        completions.set(0);
+        long start = System.nanoTime();
+        web.pushAll(IntStream.range(0, 9).mapToObj(i -> i == 0 ? "slow" : "t" + i)
+            .map(name -> TaskDraft.ofInternal("mail", TestDb.STRING, name, name)).toList());
+        try {
+            // For longer than those of a claim wait for each other anyway
+            TestDb.await(() -> ran.size() == 8 && System.nanoTime() - start > TimeUnit.MILLISECONDS.toNanos(50));
+            assertThat(completions).hasValue(0);
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(List.of(worker));
+        assertThat(completions).hasValue(1);
+    }
+
+    private static TopicOptions gathering(Duration wait) {
+        return TopicOptions.builder().batchSize(5).batchWait(wait).build();
     }
 }

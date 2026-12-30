@@ -308,7 +308,7 @@ final class PushPath {
             engine.dueAt(engine.now().plusNanos(delay * 1_000L));
         }
         if (ready > 0) {
-            engine.wakeUps.announce(pushed.topicId, ready, true);
+            engine.wakeUps.pushed(pushed.topicId, ready, engine.registeredTopicOptions(prepared.topic));
         }
         engine.announce(pushed.woken);
     }

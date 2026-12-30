@@ -70,7 +70,7 @@ class VardePropertiesTest {
     void everyPropertyOfATopicReachesIt() {
         List<String> settings = List.of(
             "ordering=FAIR", "synchronous-commit=false", "concurrency=3", "batch-size=4", "poll-interval=5s",
-            "listening-poll-interval=6s", "batch-deadline=7m", "execution-timeout=90s", "settings-version=8", "start-paused=true",
+            "listening-poll-interval=6s", "batch-deadline=7m", "execution-timeout=90s", "batch-wait=2s", "settings-version=8", "start-paused=true",
             "replaceable=false",
             "lane-blocking=NONE", "max-concurrency-per-key=2",
             "retry.initial-delay=9s", "retry.max-delay=10m", "retry.multiplier=1.5", "retry.jitter=0.25", "retry.max-attempts=11",
@@ -79,7 +79,7 @@ class VardePropertiesTest {
         TopicOptions expected = TopicOptions.builder()
             .ordering(Ordering.FAIR).synchronousCommit(false).concurrency(3).batchSize(4).pollInterval(Duration.ofSeconds(5))
             .listeningPollInterval(Duration.ofSeconds(6)).batchDeadline(Duration.ofMinutes(7))
-            .executionTimeout(Duration.ofSeconds(90)).settingsVersion(8).startPaused(true)
+            .executionTimeout(Duration.ofSeconds(90)).batchWait(Duration.ofSeconds(2)).settingsVersion(8).startPaused(true)
             .replaceable(false).laneBlocking(LaneBlocking.NONE).maxConcurrencyPerKey(2)
             .retryPolicy(TopicOptions.defaults().retryPolicy().withBackoff(Duration.ofSeconds(9), Duration.ofMinutes(10))
                 .withMultiplier(1.5).withJitter(0.25).attempts(11))

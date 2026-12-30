@@ -26,6 +26,7 @@ import org.jspecify.annotations.Nullable;
 final class TaskStore {
 
     static final int DEAD = 6;
+    private static final int COALESCE_MERGE_MAX_ATTEMPTS = 16;
 
     static final Sql SAVE_CURSOR = Sql.load("task/save_cursor");
     static final Sql SAVE_ONCE = Sql.load("task/save_once");
@@ -62,6 +63,11 @@ final class TaskStore {
                 ELSE COALESCE(EXCLUDED.system_meta, '{}') || jsonb_build_object('signals', q.system_meta ->> 'signals') END,
             parent_id = COALESCE(EXCLUDED.parent_id, q.parent_id), root_id = COALESCE(EXCLUDED.root_id, q.root_id)""");
     static final Sql PUSH_DEBOUNCE = Sql.load("task/push_debounce");
+    static final Sql PUSH_COALESCE_INSERT = Sql.load("task/push", "before", "", "coalescable", "true",
+        "conflict", "ON CONFLICT (topic_id, identifier) WHERE coalescable AND stage <> 3 DO NOTHING",
+        "after", "RETURNING q.task_id, q.stage = 0 AS ready, q.run_at");
+    static final Sql COALESCE_LOCK = Sql.load("task/coalesce_lock");
+    static final Sql COALESCE_UPDATE = Sql.load("task/coalesce_update");
     static final Sql PUSH_REPLACE = push("false", "AND t.replaceable");
     static final Sql PUSH_DEDUP = Sql.load("task/push", "before", "WITH pushed AS (", "coalescable", "false",
         "conflict", "ORDER BY v.dedup_key ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING RETURNING q.task_id",
@@ -136,9 +142,12 @@ final class TaskStore {
     }
 
     /** Pushes that one statement can write. */
-    private record Kind(Insertion insertion, boolean debounce, boolean dedup, @Nullable Long batchId, boolean batchMember) {
+    private record Kind(
+        Insertion insertion, boolean debounce, boolean customMerge, boolean dedup, @Nullable Long batchId, boolean batchMember
+    ) {
         static Kind of(EncodedPush push) {
-            return new Kind(push.insertion(), push.isDebounce(), push.dedupKey() != null, push.batchId(), push.batchMember());
+            return new Kind(push.insertion(), push.isDebounce(), push.hasMerger(),
+                push.dedupKey() != null, push.batchId(), push.batchMember());
         }
 
         boolean replaces() {
@@ -164,7 +173,8 @@ final class TaskStore {
 
     /** Whether {@link #push} writes {@code items} in one round trip, which is one transaction in auto-commit mode. */
     static boolean isSingleStatement(List<EncodedPush> items) {
-        return groups(items).size() == 1;
+        List<Map.Entry<Kind, List<Integer>>> groups = groups(items);
+        return groups.size() == 1 && !groups.getFirst().getKey().customMerge;
     }
 
     /** Splits a push into statements. A later push of the same identifier or dedup key stays behind an earlier one. */
@@ -206,6 +216,11 @@ final class TaskStore {
 
     private record Pushed(long taskId, String key, boolean inserted, boolean ready, @Nullable Instant runAt) {}
 
+    private record MergedRow(long taskId, boolean ready, @Nullable Instant runAt) {}
+
+    @SuppressWarnings("ArrayRecordComponent")
+    private record LockedRow(long taskId, String contentType, byte @Nullable [] payload) {}
+
     /**
      * Pushes tasks to one topic. Adds the batches that became ready, because a push replaced their last pending member,
      * to {@code readyBatches}.
@@ -237,6 +252,10 @@ final class TaskStore {
         Connection conn, int topicId, Kind kind, List<EncodedPush> items, List<Integer> indexes,
         boolean synchronousCommit, Collection<Long> readyBatches, @Nullable PushWake wake, PushResult[] results
     ) throws SQLException {
+        if (kind.customMerge) {
+            pushCoalesceMergeGroup(conn, topicId, kind, items, indexes, synchronousCommit, wake, results);
+            return;
+        }
         Map<Object, EncodedPush> merged = new LinkedHashMap<>();
         for (int i : indexes) {
             merged.merge(kind.key(items.get(i), i), items.get(i), kind::merge);
@@ -308,6 +327,128 @@ final class TaskStore {
             Object key = kind.key(items.get(i), i);
             Pushed p = Objects.requireNonNull(byKey.get(key));
             results[i] = new PushResult(p.taskId, kind.status(p.inserted, merged.remove(key) != null));
+        }
+    }
+
+    private void pushCoalesceMergeGroup(
+        Connection conn, int topicId, Kind kind, List<EncodedPush> items, List<Integer> indexes,
+        boolean synchronousCommit, @Nullable PushWake wake, PushResult[] results
+    ) throws SQLException {
+        boolean manageTx = conn.getAutoCommit();
+        if (manageTx) {
+            conn.setAutoCommit(false);
+        }
+        try {
+            boolean sentAsync = synchronousCommit;
+            boolean wroteAny = false;
+            for (int idx : indexes) {
+                EncodedPush row = items.get(idx);
+                EncodedPush.PayloadMerger merger = Objects.requireNonNull(row.payloadMerger(), "payloadMerger");
+                try {
+                    results[idx] = pushOneCoalesceMerge(conn, topicId, kind, row, merger, !sentAsync, wake);
+                } catch (MissingTopicException e) {
+                    throw wroteAny ? new SQLException("Topic " + topicId + " was deleted while pushing to it", e) : e;
+                }
+                sentAsync = true;
+                wroteAny = true;
+            }
+            if (manageTx) {
+                conn.commit();
+            }
+        } catch (Throwable t) {
+            if (manageTx) {
+                try {
+                    conn.rollback();
+                } catch (SQLException e) {
+                    t.addSuppressed(e);
+                }
+            }
+            throw t;
+        } finally {
+            if (manageTx && !conn.isClosed()) {
+                try {
+                    conn.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                    // caller's broken connection will be discarded
+                }
+            }
+        }
+    }
+
+    private PushResult pushOneCoalesceMerge(
+        Connection conn, int topicId, Kind kind, EncodedPush row, EncodedPush.PayloadMerger merger,
+        boolean sendAsync, @Nullable PushWake wake
+    ) throws SQLException {
+        boolean asyncPending = sendAsync;
+        for (int attempt = 1; attempt <= COALESCE_MERGE_MAX_ATTEMPTS; attempt++) {
+            List<Db.Call> insertCalls = new ArrayList<>(2);
+            if (asyncPending) {
+                insertCalls.add(db.asyncCommit());
+                asyncPending = false;
+            }
+            insertCalls.add(insert(PUSH_COALESCE_INSERT, topicId, kind, List.of(row)));
+            List<MergedRow> inserted;
+            try (Db.Results rs = db.run(conn, insertCalls)) {
+                if (insertCalls.size() == 2) {
+                    rs.skip();
+                }
+                inserted = rs.list(r -> new MergedRow(r.getLong("task_id"), r.getBoolean("ready"), Db.time(r, "run_at")));
+            }
+            if (!inserted.isEmpty()) {
+                MergedRow created = inserted.getFirst();
+                if (wake != null) {
+                    wake.record(created.ready, created.runAt);
+                }
+                return new PushResult(created.taskId, PushResult.Status.ENQUEUED);
+            }
+
+            LockedRow locked = db.sql(COALESCE_LOCK)
+                .set("topic", topicId)
+                .set("identifier", row.identifier())
+                .one(conn, r -> new LockedRow(r.getLong("task_id"), r.getString("content_type"), r.getBytes("payload")));
+            if (locked == null) {
+                if (!topicExists(conn, topicId)) {
+                    throw new MissingTopicException(topicId);
+                }
+                continue;
+            }
+
+            byte @Nullable [] mergedPayload = merger.merge(locked.payload, locked.contentType);
+            MergedRow updated = db.sql(COALESCE_UPDATE)
+                .set("topic", topicId)
+                .set("task_id", locked.taskId)
+                .set("priority", row.priority())
+                .set("run_at", row.runAt())
+                .set("delay_us", row.delayMicros())
+                .set("max_wait_us", row.debounceMaxWaitMicros())
+                .set("ttl_us", row.ttlMicros())
+                .set("content_type", row.contentType())
+                .set("payload", mergedPayload)
+                .set("headers", row.headersJson())
+                .set("system_meta", row.systemMetaJson())
+                .set("parent_id", row.parentId())
+                .set("root_id", row.rootId())
+                .one(conn, r -> new MergedRow(r.getLong("task_id"), r.getBoolean("ready"), Db.time(r, "run_at")));
+            if (updated != null) {
+                if (wake != null) {
+                    wake.record(updated.ready, updated.runAt);
+                }
+                return new PushResult(updated.taskId, PushResult.Status.COALESCED);
+            }
+            if (!topicExists(conn, topicId)) {
+                throw new MissingTopicException(topicId);
+            }
+        }
+        throw new SQLException("Coalesce merge for topic " + topicId + " identifier '" + row.identifier()
+            + "' could not complete after " + COALESCE_MERGE_MAX_ATTEMPTS + " attempts due to concurrent modifications");
+    }
+
+    private static boolean topicExists(Connection conn, int topicId) throws SQLException {
+        try (var ps = conn.prepareStatement("SELECT 1 FROM varde.topic WHERE id = ?")) {
+            ps.setInt(1, topicId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
         }
     }
 

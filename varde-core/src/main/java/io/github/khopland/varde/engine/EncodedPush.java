@@ -26,19 +26,56 @@ record EncodedPush(
     boolean suspended,
     @Nullable String suspendReason,
     @Nullable Long batchId,
-    boolean batchMember
+    boolean batchMember,
+    @Nullable PayloadMerger payloadMerger
 ) {
+    /** Decodes an existing queued payload, applies a user merge function, and re-encodes the result. */
+    @FunctionalInterface
+    interface PayloadMerger {
+        byte @Nullable [] merge(byte @Nullable [] existingPayload, String existingContentType);
+    }
+
+    EncodedPush(
+        String identifier,
+        String contentType,
+        byte @Nullable [] payload,
+        @Nullable String headersJson,
+        @Nullable String systemMetaJson,
+        Insertion insertion,
+        short priority,
+        @Nullable String dedupKey,
+        @Nullable Long dedupWindowMicros,
+        @Nullable Instant runAt,
+        @Nullable Long delayMicros,
+        @Nullable Long debounceMaxWaitMicros,
+        @Nullable Long ttlMicros,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        boolean suspended,
+        @Nullable String suspendReason,
+        @Nullable Long batchId,
+        boolean batchMember
+    ) {
+        this(identifier, contentType, payload, headersJson, systemMetaJson, insertion, priority, dedupKey,
+            dedupWindowMicros, runAt, delayMicros, debounceMaxWaitMicros, ttlMicros, parentId, rootId,
+            suspended, suspendReason, batchId, batchMember, null);
+    }
+
     /** A task that runs as soon as a worker is free. */
     static EncodedPush plain(
         String identifier, String contentType, byte @Nullable [] payload, @Nullable String headersJson,
         @Nullable String systemMetaJson
     ) {
         return new EncodedPush(identifier, contentType, payload, headersJson, systemMetaJson, Insertion.APPEND, (short) 0,
-            null, null, null, null, null, null, null, null, false, null, null, false);
+            null, null, null, null, null, null, null, null, false, null, null, false, null);
     }
 
     boolean isDebounce() {
         return debounceMaxWaitMicros != null;
+    }
+
+    boolean hasMerger() {
+        return payloadMerger != null;
     }
 
     /** What pushing this task and then {@code next}, both coalescing, comes down to. */

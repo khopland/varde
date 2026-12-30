@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -113,6 +114,21 @@ public interface Varde extends AutoCloseable {
     /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}. */
     default @Nullable PushResult coalesce(TopicRef<Void> topic, String identifier) {
         return topic(topic).coalesce(identifier);
+    }
+
+    /**
+     * Enqueues a task on {@code topic} with {@link Insertion#COALESCE}, invoking {@code merge} with
+     * {@code (existing, incoming)} to combine payloads when a never-claimed coalescable task for
+     * {@code identifier} is already waiting. Automatically stages onto the active {@link TopicScope} task
+     * when called inside a handler (returning {@code null}).
+     */
+    default <T> @Nullable PushResult coalesce(
+        TopicRef<T> topic,
+        String identifier,
+        @Nullable T incoming,
+        BinaryOperator<@Nullable T> merge
+    ) {
+        return topic(topic).coalesce(identifier, incoming, merge);
     }
 
     /**
@@ -322,6 +338,20 @@ public interface Varde extends AutoCloseable {
         /** Enqueues a key-only task on {@code topic} with {@link Insertion#COALESCE}, on this pusher's connection. */
         default PushResult coalesce(TopicRef<Void> topic, String identifier) {
             return push(TaskDraft.builder(topic, identifier).coalesce().build());
+        }
+
+        /**
+         * Enqueues a task on {@code topic} with {@link Insertion#COALESCE}, invoking {@code merge} with
+         * {@code (existing, incoming)} when a never-claimed coalescable task for {@code identifier} is already
+         * waiting, on this pusher's connection.
+         */
+        default <T> PushResult coalesce(
+            TopicRef<T> topic,
+            String identifier,
+            @Nullable T incoming,
+            BinaryOperator<@Nullable T> merge
+        ) {
+            return push(TaskDraft.builder(topic, identifier).payload(incoming).coalesce(merge).build());
         }
 
         /** Starts a task draft on {@code topic} bound to this pusher's connection, to push with more options. */

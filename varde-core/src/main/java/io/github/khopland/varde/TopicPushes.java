@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
@@ -80,6 +81,15 @@ abstract sealed class TopicPushes<T, R extends @Nullable Object, L extends @Null
      */
     public R coalesce(String identifier, @Nullable T payload) {
         return draft(identifier, payload).coalesce();
+    }
+
+    /**
+     * Enqueues a task with {@link Insertion#COALESCE}, invoking {@code merge} with {@code (existing, incoming)}
+     * when a never-claimed coalescable task for {@code identifier} is already waiting. When no such task is
+     * waiting, {@code incoming} is enqueued directly without invoking {@code merge}.
+     */
+    public R coalesce(String identifier, @Nullable T incoming, BinaryOperator<@Nullable T> merge) {
+        return draft(identifier, incoming).coalesce(merge);
     }
 
     /** Enqueues payload-less tasks for {@code identifiers} with {@link Insertion#APPEND}. */

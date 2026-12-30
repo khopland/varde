@@ -1,11 +1,18 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.TopicOptions;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Decides which nodes look for new tasks. A claim that finds nothing costs the database about as much as one that does, so for
@@ -22,13 +29,77 @@ final class WakeUps implements WakeUpBus.Node {
     private static final Sql TELL_SOME = Sql.load("node/tell_some");
 
     private final VardeEngine engine;
+    /** Tasks that this node pushed and has told nobody of yet, by topic; see {@link TopicOptions#batchWait()}. */
+    private final Map<Integer, Gathered> gathering = new HashMap<>();
+
+    /** Guarded by {@link #gathering}. */
+    private static final class Gathered {
+        private int tasks;
+    }
 
     WakeUps(VardeEngine engine) {
         this.engine = engine;
     }
 
+    /**
+     * This node pushed so many tasks that are ready. Tells of them now, or when there are enough for a batch, one is urgent or
+     * time is up.
+     */
+    void pushed(int topicId, int tasks, boolean urgent, @Nullable TopicOptions options) {
+        long wait = options != null ? EngineSupport.micros(options.batchWait()) : 0;
+        ScheduledExecutorService timers = engine.lifecycle.timers();
+        if (options == null || wait == 0 || timers == null || engine.isStopping()) {
+            announce(topicId, tasks, TASKS_PER_NODE, true);
+            return;
+        }
+        int all = 0;
+        synchronized (gathering) {
+            Gathered before = gathering.get(topicId);
+            Gathered mine = before != null ? before : new Gathered();
+            mine.tasks += tasks;
+            if (urgent || mine.tasks >= options.batchSize()) {
+                all = mine.tasks;
+                gathering.remove(topicId);
+            } else if (before == null) {
+                try {
+                    var _ = timers.schedule(() -> timeIsUp(topicId, mine, options.batchSize()), wait, TimeUnit.MICROSECONDS);
+                    gathering.put(topicId, mine);
+                } catch (RejectedExecutionException e) { // the node has just stopped
+                    all = mine.tasks;
+                }
+            }
+        }
+        if (all > 0) {
+            announce(topicId, all, Math.max(TASKS_PER_NODE, options.batchSize()), true);
+        }
+    }
+
+    private void timeIsUp(int topicId, Gathered mine, int batchSize) {
+        synchronized (gathering) {
+            if (!gathering.remove(topicId, mine)) {
+                return; // they were told of before
+            }
+        }
+        announce(topicId, mine.tasks, Math.max(TASKS_PER_NODE, batchSize), true);
+    }
+
+    /** Tells of what still waits, because this node stops. */
+    void tellGathered() {
+        Set<Integer> topics;
+        synchronized (gathering) {
+            topics = Set.copyOf(gathering.keySet());
+            gathering.clear();
+        }
+        topics.forEach(topic -> announce(topic, 1));
+    }
+
+    /** So many tasks of the topic were put back. */
+    void announce(int topicId, int tasks) {
+        announce(topicId, tasks, TASKS_PER_NODE, false);
+    }
+
     /** So many tasks of the topic are ready. {@code pushed} if this node pushed them, and is to run them if it has room. */
-    void announce(int topicId, int tasks, boolean pushed) {
+    private void announce(int topicId, int tasks, int perNode, boolean pushed) {
         WakeUpBus bus = engine.lifecycle.bus;
         if (bus == null) {
             return; // the node has not started, and has no worker to wake
@@ -41,9 +112,9 @@ final class WakeUps implements WakeUpBus.Node {
         if (worker != null) {
             worker.wakeAlone();
         }
-        int left = worker != null ? tasks - TASKS_PER_NODE : tasks;
+        int left = worker != null ? tasks - perNode : tasks;
         if (left > 0) {
-            bus.tellSome(new WakeUpBus.Some(topicId, worker != null), Math.ceilDiv(left, TASKS_PER_NODE));
+            bus.tellSome(new WakeUpBus.Some(topicId, worker != null), Math.ceilDiv(left, perNode));
         }
     }
 

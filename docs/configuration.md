@@ -40,7 +40,7 @@ run after the properties are applied, in `@Order`.
 | `varde.defaults.*` | unset | Defaults for every topic, applied before the handler's `configure(...)` |
 | `varde.topics.<name>.*` | unset | Overrides for one topic, applied after it |
 
-Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `batch-size`, `batch-deadline`, `execution-timeout`, `poll-interval`, `listening-poll-interval`,
+Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics only), `concurrency`, `batch-size`, `batch-wait`, `batch-deadline`, `execution-timeout`, `poll-interval`, `listening-poll-interval`,
 `synchronous-commit`, `start-paused`, `replaceable`, `settings-version`, `retry.*` (`initial-delay`, `max-delay`, `multiplier`,
 `jitter`, `max-attempts`, `budget`, `forever`) and `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`).

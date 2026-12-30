@@ -26,6 +26,8 @@ import org.jspecify.annotations.Nullable;
  *       interrupted and the attempt fails with a {@link TaskTimeoutException}, which the topic's {@link RetryPolicy}
  *       classifies like any other failure. {@code null} (the default) leaves only {@code batchDeadline}. Not stored
  *       in {@code varde.topic}.</li>
+ *   <li>{@code batchWait}: how long a task may wait for others, so that one call to the database handles more of them.
+ *       Zero by default. See {@link Builder#batchWait(Duration)}.</li>
  *   <li>{@code pollInterval} / {@code listeningPollInterval}: how long the topic is idle before its node looks for
  *       tasks again, with one statement for all idle topics that are due. While this node's {@code LISTEN} connection is up, pushes, completions, admin actions and
  *       housekeeping on any node wake workers directly, so an idle topic is only polled every
@@ -55,6 +57,7 @@ public final class TopicOptions {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
     public static final Duration DEFAULT_LISTENING_POLL_INTERVAL = Duration.ofSeconds(15);
+    private static final Duration MAX_BATCH_WAIT = Duration.ofSeconds(30);
 
     private final Ordering ordering;
     private final RetryPolicy retryPolicy;
@@ -71,6 +74,7 @@ public final class TopicOptions {
     private final LaneBlocking laneBlocking;
     private final @Nullable Integer maxConcurrencyPerKey;
     private final @Nullable Duration executionTimeout;
+    private final Duration batchWait;
 
     TopicOptions(
         Ordering ordering,
@@ -87,7 +91,8 @@ public final class TopicOptions {
         boolean replaceable,
         LaneBlocking laneBlocking,
         @Nullable Integer maxConcurrencyPerKey,
-        @Nullable Duration executionTimeout
+        @Nullable Duration executionTimeout,
+        Duration batchWait
     ) {
         this.ordering = Objects.requireNonNull(ordering, "ordering");
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
@@ -118,6 +123,14 @@ public final class TopicOptions {
         this.replaceable = replaceable;
         this.maxConcurrencyPerKey = maxConcurrencyPerKey;
         this.executionTimeout = executionTimeout == null ? null : Checks.positive(executionTimeout, "executionTimeout");
+        this.batchWait = Objects.requireNonNull(batchWait, "batchWait");
+        if (batchWait.isNegative() || batchWait.compareTo(MAX_BATCH_WAIT) > 0) {
+            throw new IllegalArgumentException("batchWait must be between 0 and " + MAX_BATCH_WAIT.toSeconds() + " seconds, got " + batchWait);
+        }
+    }
+
+    public Duration batchWait() {
+        return batchWait;
     }
 
     public Ordering ordering() {
@@ -210,7 +223,8 @@ public final class TopicOptions {
             .replaceable(replaceable)
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
-            .executionTimeout(executionTimeout);
+            .executionTimeout(executionTimeout)
+            .batchWait(batchWait);
     }
 
     @Override
@@ -233,7 +247,8 @@ public final class TopicOptions {
             && Objects.equals(startPaused, other.startPaused)
             && laneBlocking == other.laneBlocking
             && Objects.equals(maxConcurrencyPerKey, other.maxConcurrencyPerKey)
-            && Objects.equals(executionTimeout, other.executionTimeout);
+            && Objects.equals(executionTimeout, other.executionTimeout)
+            && batchWait.equals(other.batchWait);
     }
 
     @Override
@@ -241,7 +256,7 @@ public final class TopicOptions {
         return Objects.hash(
             ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
             batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable,
-            laneBlocking, maxConcurrencyPerKey, executionTimeout
+            laneBlocking, maxConcurrencyPerKey, executionTimeout, batchWait
         );
     }
 
@@ -263,6 +278,7 @@ public final class TopicOptions {
             + ", laneBlocking=" + laneBlocking
             + ", maxConcurrencyPerKey=" + maxConcurrencyPerKey
             + ", executionTimeout=" + executionTimeout
+            + ", batchWait=" + batchWait
             + ']';
     }
 
@@ -282,6 +298,7 @@ public final class TopicOptions {
         private LaneBlocking laneBlocking = LaneBlocking.NONE;
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
+        private Duration batchWait = Duration.ZERO;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -408,10 +425,23 @@ public final class TopicOptions {
             return this;
         }
 
+        /**
+         * How long a task may wait for others, so that one call to the database handles more of them and each costs it less
+         * (default zero, at most 30 seconds). A node that pushes a task tells of it once {@link #batchSize} of them have
+         * gathered, or after this time. A task that has finished waits as long for the others of its claim before it is
+         * committed. If the node dies meanwhile it runs again, and on a {@link Ordering#SINGULAR} topic the next task of its key
+         * waits too. A task with a {@link TaskDraft.Builder#priority} above 0 waits for neither. Nodes that only push need this
+         * option as well, since it is they who wait.
+         */
+        public Builder batchWait(Duration batchWait) {
+            this.batchWait = Objects.requireNonNull(batchWait, "batchWait");
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, laneBlocking,
-                maxConcurrencyPerKey, executionTimeout);
+                maxConcurrencyPerKey, executionTimeout, batchWait);
         }
     }
 }

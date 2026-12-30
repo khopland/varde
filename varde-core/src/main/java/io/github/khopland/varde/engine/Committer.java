@@ -59,8 +59,23 @@ final class Committer<T> {
         this.keyedCursor = keyedCursor;
     }
 
-    /** {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some. */
-    record Turn(List<ClaimedRow> claimed, boolean drained, boolean passed) {}
+    /**
+     * {@code drained} when no more tasks could start now, {@code passed} when a claim that starts over may still find some,
+     * {@code gotAll} when a claim looked at the whole topic and nothing is left until someone is told of a task.
+     */
+    record Turn(List<ClaimedRow> claimed, boolean drained, boolean passed, boolean gotAll) {
+        /** There was no claim. */
+        static final Turn NONE = new Turn(List.of(), true, false, false);
+
+        Turn(List<ClaimedRow> claimed, boolean drained, boolean passed) {
+            this(claimed, drained, passed, false);
+        }
+
+        /** The part of a shared turn that one slot gets. */
+        Turn part(int from, int to) {
+            return new Turn(claimed.subList(from, to), drained, passed, gotAll);
+        }
+    }
 
     /** Whether this runs as part of a commit, where code of the application may still stage something. */
     static boolean isCommitting() {
@@ -97,7 +112,7 @@ final class Committer<T> {
         Turn turn = done.isEmpty() ? null : commit(done, contexts, limit);
         while (turn == null || (!turn.drained && turn.claimed.isEmpty())) {
             if (limit == 0 || !worker.mayClaim()) {
-                return new Turn(List.of(), true, false);
+                return Turn.NONE;
             }
             Claim claim = claim(limit);
             try {
@@ -121,7 +136,7 @@ final class Committer<T> {
     }
 
     /** A task that waits for a signal may have got it already. */
-    private static boolean mayBeReadyAgain(@Nullable Decision decision) {
+    static boolean mayBeReadyAgain(@Nullable Decision decision) {
         return decision instanceof Decision.WaitFor || Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()
             : decision instanceof Decision.Later l ? l.delay() : null);
     }
@@ -169,8 +184,9 @@ final class Committer<T> {
         boolean full = claimed.size() == claim.limit();
         if (claim.ordering() == 0) {
             boolean passed = fifoCursor.claimed(Long.parseLong(claim.cursor()), claimed, claim.limit());
-            return new Turn(claimed, !full, passed);
+            return new Turn(claimed, !full, passed, !full && !passed);
         }
+        // Never all: when a task ends, the next one of its key becomes ready, and nobody is told
         boolean passed = keyedCursor.claimed(claim, committed);
         return new Turn(claimed, !full && committed.wrapped() && claim.cursor().isEmpty(), passed);
     }

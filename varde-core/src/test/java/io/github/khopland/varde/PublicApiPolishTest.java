@@ -209,6 +209,7 @@ class PublicApiPolishTest {
             .concurrency(4)
             .maxConcurrencyPerKey(2)
             .executionTimeout(Duration.ofSeconds(10))
+            .batchWait(Duration.ofSeconds(1))
             .build();
         TopicOptions copy = opts.toBuilder().build();
         assertThat(copy).isEqualTo(opts).hasSameHashCodeAs(opts);

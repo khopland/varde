@@ -104,7 +104,8 @@ task is committed as failed in another. With `task.complete()`, that transaction
 nothing left to do for the task. Everything else that
 finishes on a topic is collected by its `Committer`: while up to four round trips are on their way, finished tasks and
 free slots gather, and the next round trip commits all of them and claims the next tasks. The busier the topic, the more
-tasks share a round trip.
+tasks share a round trip. If the last claim on a `FIFO` topic found all there was and nobody has told of a task since, the commit
+goes without a claim. On the other topics it always has one, since a task that ends may make the next one of its key ready.
 
 When the connection breaks or there is none to be had, the commit is tried again for as long as the node has its lease, at most
 for the length of one. If an attempt had gone through without an answer, the next one finds the claim gone and changes nothing.

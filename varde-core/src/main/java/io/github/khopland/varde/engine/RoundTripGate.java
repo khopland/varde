@@ -78,10 +78,10 @@ final class RoundTripGate<T> {
             Turn all = executor.run(requests.stream().flatMap(r -> r.done.stream()).toList(),
                 requests.stream().mapToInt(Request::limit).sum());
             int from = Math.min(mine.limit, all.claimed().size());
-            Turn first = new Turn(all.claimed().subList(0, from), all.drained(), all.passed());
+            Turn first = all.part(0, from);
             for (Request<T> request : others) {
                 int to = Math.min(from + request.limit, all.claimed().size());
-                request.turn.complete(new Turn(all.claimed().subList(from, to), all.drained(), all.passed()));
+                request.turn.complete(all.part(from, to));
                 from = to;
             }
             return first;

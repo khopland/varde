@@ -23,6 +23,7 @@ public final class VardeTopicProperties {
     private @Nullable Duration listeningPollInterval;
     private @Nullable Duration batchDeadline;
     private @Nullable Duration executionTimeout;
+    private @Nullable Duration batchWait;
     private @Nullable Integer settingsVersion;
     private @Nullable Boolean startPaused;
     private @Nullable Boolean replaceable;
@@ -85,6 +86,15 @@ public final class VardeTopicProperties {
 
     public void setBatchDeadline(@Nullable Duration batchDeadline) {
         this.batchDeadline = batchDeadline;
+    }
+
+    /** How long a task may wait for others that go to the database with it; see {@code TopicOptions.batchWait}. */
+    public @Nullable Duration getBatchWait() {
+        return batchWait;
+    }
+
+    public void setBatchWait(@Nullable Duration batchWait) {
+        this.batchWait = batchWait;
     }
 
     /** A hard limit on one handler execution, which handlers cannot extend; see {@code TopicOptions.executionTimeout}. */
@@ -187,6 +197,9 @@ public final class VardeTopicProperties {
         }
         if (executionTimeout != null) {
             b.executionTimeout(executionTimeout);
+        }
+        if (batchWait != null) {
+            b.batchWait(batchWait);
         }
         if (listeningPollInterval != null) {
             b.listeningPollInterval(listeningPollInterval);

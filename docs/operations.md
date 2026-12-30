@@ -288,6 +288,20 @@ nodes, on a laptop. Each number is the mean of two or three runs. Compare the co
 
 With one worker it costs a little more than before, because Postgres now picks which node to wake.
 
+**Tasks one by one, or several at once**
+
+The calls that carry a task cost more than what they do for it. The CPU time of Postgres in ms per second, with 12 workers:
+
+| 10 topics together get | 200 tasks per second | 1,500 tasks per second | Half started within |
+|---|---|---|---|
+| Tasks pushed one by one | 370 | 570 | 5 ms, 4 ms |
+| The same with a [`batchWait`](tasks.md#options) of 100 ms | 340 | 290 | 15 ms, 23 ms |
+| With a `batchWait` of 1 second | 200 | 270 | 205 ms, 22 ms |
+| Pushed 10 at a time with `pushAll` | 180 | 380 | 10 ms, 4 ms |
+
+So push together what you have together, and set `batchWait` on topics whose tasks can wait. The more tasks a topic gets, the
+shorter it can be: it helps once a pushing node has a few tasks of the topic in that time.
+
 **Pods**
 
 - Run the web tier as [producer-only](#producers-and-worker-pools). Such a pod needs no connections besides those of your own pool.

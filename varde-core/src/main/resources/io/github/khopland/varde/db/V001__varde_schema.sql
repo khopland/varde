@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS varde.task_batch (
     expired_count             int NOT NULL DEFAULT 0,
     on_complete_topic_id      int,
     name                      text NOT NULL,
+    batch_key                 text COLLATE "C",
     on_complete_identifier    text,
     on_complete_content_type  text,
     on_complete_payload       bytea,
@@ -191,6 +192,8 @@ CREATE INDEX IF NOT EXISTS task_batch_running_idx
     ON varde.task_batch (batch_id) WHERE state IN (0, 1);
 CREATE INDEX IF NOT EXISTS task_batch_finished_idx
     ON varde.task_batch (completed_at) WHERE state IN (2, 3);
+CREATE UNIQUE INDEX IF NOT EXISTS task_batch_active_key_uq
+    ON varde.task_batch (batch_key) WHERE batch_key IS NOT NULL AND state IN (0, 1);
 
 -- What someone did by hand, through the admin API, its endpoints or the dashboard: one row for each call and topic. Nothing
 -- else writes here. That makes few rows, so looking for a task reads them all: a GIN index would grow for ever, since it

@@ -29,7 +29,7 @@ import org.jspecify.annotations.Nullable;
  */
 public interface Batches {
 
-    /** Starts describing a new batch called {@code name} (a label for operators; batches are found by id). */
+    /** Starts describing a new batch called {@code name} (a label for operators; set {@link Builder#key(String)} to look up by external key). */
     Builder create(String name);
 
     /**
@@ -45,6 +45,12 @@ public interface Batches {
     Optional<BatchInfo> get(long batchId);
 
     /**
+     * The active ({@link BatchInfo.State#OPEN} or {@link BatchInfo.State#SEALED}) batch currently holding {@code key},
+     * or empty if no active batch has that key.
+     */
+    Optional<BatchInfo> findByKey(String key);
+
+    /**
      * Cancels a batch that has not completed: it never pushes its {@code onComplete} task, its waiting members are
      * cancelled, and its running members are asked to stop ({@link Task#isCancelRequested()}).
      *
@@ -52,6 +58,14 @@ public interface Batches {
      *     not exist
      */
     boolean cancel(long batchId);
+
+    /**
+     * Cancels the active ({@link BatchInfo.State#OPEN} or {@link BatchInfo.State#SEALED}) batch holding {@code key}:
+     * same semantics as {@link #cancel(long)}.
+     *
+     * @return true if an active batch with {@code key} was cancelled; false if no active batch has that key
+     */
+    boolean cancelByKey(String key);
 
     /**
      * Opens a batch called {@code name}, adds {@code drafts} to it and seals it, in one transaction: the one-shot
@@ -69,8 +83,17 @@ public interface Batches {
         }
     }
 
-    /** Describes a batch before {@link #open()} creates it. */
+    /** Describes a batch before {@link #open()} or {@link #openOrGet()} creates it. */
     interface Builder {
+
+        /**
+         * Associates an optional caller-supplied external key with this batch. At most one active
+         * ({@link BatchInfo.State#OPEN} or {@link BatchInfo.State#SEALED}) batch may hold a given key at a time;
+         * once a batch completes or is cancelled, the key may be reused for a new batch.
+         *
+         * @param key non-blank external key (must not contain NUL characters)
+         */
+        Builder key(String key);
 
         /**
          * The task to push once the batch completes. It takes the identifier, payload and headers of the draft; a
@@ -89,7 +112,24 @@ public interface Batches {
             return onComplete(TaskDraft.of(topic, identifier));
         }
 
-        /** Creates the batch, open, and returns its id for {@link TaskDraft.Builder#batch(long)}. */
+        /**
+         * Creates the batch, open, and returns its id for {@link TaskDraft.Builder#batch(long)}.
+         *
+         * @throws IllegalStateException if {@link #key(String)} is set and an active (open or sealed) batch already
+         *     holds that key
+         */
         long open();
+
+        /**
+         * Idempotently creates an open batch for the configured {@link #key(String)}, or returns the {@code batchId}
+         * of the existing active ({@link BatchInfo.State#OPEN} or {@link BatchInfo.State#SEALED}) batch holding that
+         * key. Safe under concurrent callers racing on the same key.
+         *
+         * <p>When an active batch already exists for {@code key}, its existing {@code name} and {@code onComplete}
+         * configuration are kept and its {@code batchId} is returned without modifying it.
+         *
+         * @throws IllegalStateException if {@link #key(String)} was not set
+         */
+        long openOrGet();
     }
 }

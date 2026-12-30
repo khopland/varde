@@ -19,6 +19,15 @@ public interface BatchAdmin {
     /** One batch as it stands now; empty if there is no such batch (or it was pruned after finishing). */
     Optional<BatchInfo> get(long batchId);
 
+    /**
+     * The active ({@link BatchInfo.State#OPEN} or {@link BatchInfo.State#SEALED}) batch currently holding {@code key},
+     * or empty if no active batch has that key.
+     */
+    Optional<BatchInfo> findByKey(String key);
+
     /** Same as {@link Batches#cancel(long)}. */
     boolean cancel(long batchId);
+
+    /** Same as {@link Batches#cancelByKey(String)}. */
+    boolean cancelByKey(String key);
 }

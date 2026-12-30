@@ -38,7 +38,8 @@ class SchemaPackagingTest {
         assertThat(core.module()).isEqualTo("varde-core");
         assertThat(core.description()).isEqualTo("varde schema");
         assertThat(core.sql())
-            .contains("CREATE SCHEMA orders_q", "nspname = 'orders_q'", "orders_q.run_queue", "orders_q.task_view")
+            .contains("CREATE SCHEMA orders_q", "nspname = 'orders_q'", "orders_q.run_queue", "orders_q.task_view",
+                "batch_key", "task_batch_active_key_uq", "ON orders_q.task_batch (batch_key)")
             .doesNotContain("varde.");
     }
 }

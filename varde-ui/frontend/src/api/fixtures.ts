@@ -367,6 +367,7 @@ const fixtureBatches: BatchSummary[] = [
   {
     batchId: 42,
     name: 'nightly-import-2026-12-20',
+    key: 'import:2026-12-20',
     state: 'SEALED',
     total: 1200,
     pending: 37,

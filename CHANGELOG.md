@@ -7,6 +7,14 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-spring-boot-starter`, `varde-ui`, `varde-junit`: added optional caller-supplied external keys for
+  fan-in batches (`Batches.Builder.key(String)`, `openOrGet()`, `Batches.findByKey(String)`, `Batches.cancelByKey(String)`,
+  `BatchAdmin.findByKey(String)`, `BatchAdmin.cancelByKey(String)`, and `@Nullable String BatchInfo.key()`). Keys are unique
+  among active (`OPEN` / `SEALED`) batches via partial unique index `task_batch_active_key_uq` on `varde.task_batch` and are
+  released for reuse once a batch completes or is cancelled, with zero extra columns or indexes on `varde.run_queue`. Added
+  `GET /varde/admin/batches/by-key/{key}` and `POST /varde/admin/batches/by-key/{key}/cancel` (synced to
+  `docs/admin-openapi.yaml`), `BatchAssert.hasKey(...)` / `VardeAssert.batchByKey(...)`, and key display in the dashboard.
+  See [batches](docs/tasks.md#batches).
 - `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
   Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
   `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the

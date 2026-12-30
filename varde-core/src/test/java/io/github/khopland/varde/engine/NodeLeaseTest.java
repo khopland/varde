@@ -227,4 +227,61 @@ class NodeLeaseTest {
         assertThat(closing.join(Duration.ofSeconds(20))).isTrue();
         assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE stopped_at IS NULL")).isZero();
     }
+
+    @Test
+    void theLowestLiveWorkerNodeIsLeaderAndHandsOffWhenItStops() throws Exception {
+        try (VardeEngine first = node(true); VardeEngine second = node(true); VardeEngine producer = node(false)) {
+            first.lease.heartbeat();
+            second.lease.heartbeat();
+            VardeEngine lower = first.nodeId() < second.nodeId() ? first : second;
+            VardeEngine higher = lower == first ? second : first;
+
+            assertThat(lower.lease.isLeader()).isTrue();
+            assertThat(higher.lease.isLeader()).isFalse();
+            assertThat(producer.lease.isLeader()).isFalse();
+
+            lower.close();
+            assertThat(lower.lease.isLeader()).isFalse();
+            higher.lease.heartbeat();
+            assertThat(higher.lease.isLeader()).isTrue();
+        }
+    }
+
+    @Test
+    void anIdleHeartbeatSkipsTheCancelRequestsStatement() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        List<String> sqls = new CopyOnWriteArrayList<>();
+        probe.before = sqls::add;
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("idle-hb").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, _ -> {
+                    entered.countDown();
+                    release.await();
+                    return Decision.success();
+                })).build()) {
+            varde.start();
+            TestDb.await(() -> !worker(varde).isBusy());
+            sqls.clear();
+
+            varde.lease.heartbeat();
+            assertThat(sqls).filteredOn(s -> s.contains("UPDATE varde.node"))
+                .isNotEmpty()
+                .allSatisfy(s -> assertThat(s).doesNotContain("cancel_requested_at"));
+
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "running", "v"));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            sqls.clear();
+
+            varde.lease.heartbeat();
+            assertThat(sqls).filteredOn(s -> s.contains("UPDATE varde.node"))
+                .isNotEmpty()
+                .anySatisfy(s -> assertThat(s).contains("cancel_requested_at"));
+            release.countDown();
+        } finally {
+            release.countDown();
+        }
+    }
 }

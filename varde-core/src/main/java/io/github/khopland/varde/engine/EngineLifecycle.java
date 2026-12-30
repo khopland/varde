@@ -55,6 +55,8 @@ final class EngineLifecycle {
 
     /** How long a forced shutdown waits for handlers to react to their interrupt. */
     static final Duration FORCED_STOP_GRACE = Duration.ofSeconds(2);
+    /** A producer-only node asks for the time once in so many heartbeat intervals: every minute by default. */
+    private static final int CLOCK_INTERVALS = 12;
 
     private final VardeEngine engine;
     /** Held while the node starts or stops, and to register topics. */
@@ -196,13 +198,14 @@ final class EngineLifecycle {
         engine.lease.register(config.processingEnabled());
 
         long id = engine.lease.id;
-        // One thread each for heartbeats, deadlines and notifications, so that none waits for another
-        ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(3,
+        // One thread each for heartbeats, deadlines and notifications, so that none waits for another. A producer-only node has
+        // notifications and, now and then, the clock
+        ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(config.processingEnabled() ? 3 : 1,
             Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
         scheduler = timers;
         bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
             config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
-            () -> {
+            engine.housekeeper::heardOfDueAt, () -> {
                 if (!engine.isListening()) { // when Postgres crashes, this ends too, and commits may be gone that it had not flushed
                     engine.lease.suspectLost = true;
                 }
@@ -211,7 +214,8 @@ final class EngineLifecycle {
         startExtensions();
         long heartbeatMs = config.heartbeatInterval().toMillis();
         if (!config.processingEnabled()) {
-            var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
+            long clockMs = config.heartbeatInterval().multipliedBy(CLOCK_INTERVALS).toMillis();
+            var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, clockMs, clockMs, TimeUnit.MILLISECONDS);
             return;
         }
         if (config.debugging()) { // before any handler runs: a breakpoint can stop the whole JVM before the next line of it

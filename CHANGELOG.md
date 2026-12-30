@@ -7,6 +7,22 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- Many nodes cost the database less:
+  - One node, the leader, makes due tasks ready, takes over from nodes that died and cleans up. Before, every node did so at the
+    same moment. The leader is the live node with the lowest id, as each heartbeat finds out. The others look a second or two
+    later, and clean up when they start and every 5 minutes, so nothing depends on the leader.
+  - **Breaking:** under Spring, one node asks the database for the queue and index gauges, and those of the others are `NaN`
+    instead of the same values once more. `max`, as in the dashboard and alerts that come with Varde, passes over them; `sum` and
+    `avg` do not. If no node runs tasks, all producer-only nodes ask. `varde.metrics.queue-gauges-leader-only=false`
+    brings back the old way, which `VardeQueueMetrics.builder` still has unless you set `leaderOnly(true)`.
+  - The gauges of indexes are refreshed every 5 minutes instead of every 10 seconds; see `varde.metrics.index-refresh-interval`.
+  - A producer-only node has no heartbeat pool any more, which held two connections, and asks for the time once a minute instead
+    of every 5 seconds.
+  - `listeningPollInterval` is 15 seconds by default instead of 2. It is how long a task may wait that no node was told of, such as
+    one that you insert with plain SQL. Set it on the topic if that is too long.
+- Fixed: a delayed task that a producer-only node pushed ran up to half a minute late, because that node does no housekeeping and
+  told nobody. The same went for tasks that its dashboard rescheduled.
+
 - `varde-core`, `varde-concurrency`, `varde-spring-boot-starter`, `varde-ui`: extended persisted runtime concurrency
   overrides (`varde.topic.concurrency` JSONB, no schema migration) to support any non-empty combination of per-node
   concurrency (`perNode`), cluster-wide concurrency (`globalMax`), and claim batch size (`batchSize`) via

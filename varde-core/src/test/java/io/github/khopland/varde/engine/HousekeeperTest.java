@@ -179,4 +179,95 @@ class HousekeeperTest {
             assertThat(log.lines("Housekeeping failed")).hasSize(failures);
         }
     }
+
+    /** A node with the lowest possible id, which is the leader as long as it lives, and does nothing. */
+    private void leaderThatDoesNothing() throws SQLException {
+        TestDb.update(ds, "INSERT INTO varde.node (id, name, topics, started_at, heartbeat_at, expires_at) OVERRIDING SYSTEM VALUE "
+            + "VALUES (1, 'leader', '{}', now(), now(), now() + interval '1 hour')");
+    }
+
+    private VardeEngine worker(List<String> statements) {
+        JdbcProbe sent = new JdbcProbe();
+        sent.before = statements::add;
+        VardeEngine engine = (VardeEngine) Varde.builder(sent.wrap(ds)).nodeName("w").migrateSchema(false).listenNotifications(false)
+            .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, TopicOptions.defaults(), _ -> Decision.success())).build();
+        engine.start();
+        return engine;
+    }
+
+    private boolean isQueueEmpty() {
+        try {
+            return count("run_queue") == 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static long sweeps(List<String> statements) {
+        return statements.stream().filter(sql -> sql.contains("DELETE FROM varde.admin_action")).count();
+    }
+
+    private static long ticks(List<String> statements) {
+        return statements.stream().filter(sql -> sql.contains("wake_at")).count();
+    }
+
+    /** What a node left behind that stopped halfway must not wait until the leader happens to change. */
+    @Test
+    void everyNodeSweepsWhenItStartsAndAfterThatTheLeaderDoes() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            assertThat(follower.lease.isLeader()).isFalse();
+            TestDb.await(() -> sweeps(statements) == 1);
+            for (int i = 0; i < 3; i++) {
+                long before = ticks(statements);
+                follower.housekeeper.dueIn(Duration.ZERO);
+                TestDb.await(() -> ticks(statements) > before);
+            }
+            assertThat(sweeps(statements)).isOne();
+        }
+    }
+
+    @Test
+    void anotherNodeDoesWhatIsDueIfTheLeaderDoesNot() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            TestDb.await(() -> sweeps(statements) == 1);
+            queue(1, "stage", "2");
+            long start = System.nanoTime();
+            follower.housekeeper.heardOfDueAt(follower.now());
+            TestDb.await(this::isQueueEmpty);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(Housekeeper.STANDBY_MS));
+        }
+    }
+
+    /** A web pod does no housekeeping. Before it told the others, they found its task up to half a minute late. */
+    @Test
+    void aDelayedTaskFromAProducerOnlyNodeRunsWhenItIsDue() throws Exception {
+        try (VardeEngine worker = (VardeEngine) Varde.builder(ds).nodeName("w").migrateSchema(false)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, TopicOptions.defaults(), _ -> Decision.success())).build();
+             VardeEngine web = (VardeEngine) Varde.builder(ds).nodeName("web").migrateSchema(false).producerOnly()
+                .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, TopicOptions.defaults())).build()) {
+            worker.start();
+            web.start();
+            TestDb.await(worker::isListening);
+            long start = System.nanoTime();
+            web.push(TaskDraft.builderInternal("mail", TestDb.STRING, "k").payload("v").delay(Duration.ofMillis(500)).build());
+            TestDb.await(this::isQueueEmpty);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isBetween(Duration.ofMillis(500), Duration.ofSeconds(5));
+        }
+    }
+
+    @Test
+    void aProducerOnlyNodeSpeaksForTheClusterWhenNoneRunsTasks() throws Exception {
+        try (VardeEngine web = (VardeEngine) Varde.builder(ds).nodeName("web").migrateSchema(false).producerOnly().build()) {
+            web.start();
+            assertThat(web.speaksForCluster()).isTrue();
+            leaderThatDoesNothing();
+            web.lease.followClock();
+            assertThat(web.speaksForCluster()).isFalse();
+        }
+    }
 }

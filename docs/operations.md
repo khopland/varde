@@ -461,8 +461,14 @@ queueMetrics.bindTo(registry);
 
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
-`maxRefreshInterval` and resets once a refresh succeeds. The ages of the oldest tasks are measured against the database's clock when
-the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.queue-*` properties set all of this.
+`maxRefreshInterval` and resets once a refresh succeeds. The sizes of indexes change slowly
+and are read every 5 minutes (`indexRefreshInterval`; `0` turns them off). The ages of the oldest tasks are measured against the database's clock when
+the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.*` properties set all of this.
+
+The queue is the same whichever node asks, so under Spring one node does (`leaderOnly(true)` on the builder): the one that does
+the housekeeping. The gauges of the others are `NaN`. Use `max` to sum up the nodes, which passes over those: `sum` and `avg` don't.
+When no node runs tasks, all producer-only nodes ask, within a minute, so that you still see the queue grow. For a
+monitoring system that can't handle `NaN`, set `varde.metrics.queue-gauges-leader-only=false`.
 
 For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For rate limits, bind
 `new VardeRateLimitMetrics(rateLimits)` to `registry`.

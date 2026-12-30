@@ -43,6 +43,10 @@ final class NodeLease {
     volatile long id = -1;
     volatile boolean fenced;
     volatile boolean healthy;
+    /** Of the nodes that run tasks, the one with the lowest id does the housekeeping for all. As of the last heartbeat. */
+    private volatile boolean leader;
+    /** What a node that runs no tasks last saw: whether any other does. */
+    private volatile boolean workersLive = true;
     volatile @Nullable Instant lastHeartbeatAt;
     private volatile long renewedNanos;
     /** A claim or commit failed without an answer: the database may hold tasks for this node that it does not run. */
@@ -64,28 +68,46 @@ final class NodeLease {
     void register(boolean processes) {
         long start = clock.nanoTime();
         long registered = 0;
+        boolean elected = false;
         if (processes) {
-            registered = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
+            record Registered(long id, boolean leader) {}
+            Registered row = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
                 .set("name", engine.config.nodeName())
                 .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
                 .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
                     engine.databaseClock.told(Db.time(rs, "server_time"), start);
                     server = Db.time(rs, "server_started");
-                    return rs.getLong("id");
+                    return new Registered(rs.getLong("id"), rs.getBoolean("leader"));
                 })).getFirst();
+            registered = row.id();
+            elected = row.leader();
         } else {
             readClock();
         }
         renewed(start); // first, or the new id would be fenced for the silence of the old one
         id = registered;
+        leader = elected;
         fenced = false;
+    }
+
+    /** For a while there may be two, or none, so the others must do the same work in the end. */
+    boolean isLeader() {
+        return leader && !fenced && !engine.closed;
+    }
+
+    /** Whether this node runs no tasks, and neither did any other when it last looked. */
+    boolean isWithoutWorkers() {
+        return id == 0 && !workersLive;
     }
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
     private void readClock() {
         long start = clock.nanoTime();
         engine.databaseClock.told(engine.tx.heartbeat(conn ->
-            engine.db.sql(CLOCK).list(conn, rs -> Db.time(rs, "server_time"))).getFirst(), start);
+            engine.db.sql(CLOCK).list(conn, rs -> {
+                workersLive = rs.getBoolean("workers_live");
+                return Db.time(rs, "server_time");
+            })).getFirst(), start);
     }
 
     /** For a node that has no heartbeat. */
@@ -126,6 +148,7 @@ final class NodeLease {
                 return;
             }
             fenced = true;
+            leader = false;
         }
         healthy = false;
         VardeEngine.log.error("Varde node {} is FENCED and does nothing until it can renew its lease or get a new one: {}",
@@ -134,6 +157,8 @@ final class NodeLease {
     }
 
     private record OverrideChange(String topic, @Nullable ConcurrencyOverride override) {}
+
+    private record Renewal(Instant serverStarted, boolean leader) {}
 
     void heartbeat() {
         long start = clock.nanoTime();
@@ -146,29 +171,32 @@ final class NodeLease {
             boolean wasFenced = isFenced();
             List<TopicWorker<?>> workers = List.copyOf(engine.workers.values());
             Set<Integer> found = new HashSet<>();
-            Instant serverNow = engine.tx.<@Nullable Instant>heartbeat(conn -> {
+            Renewal renewal = engine.tx.<@Nullable Renewal>heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
-                try (Db.Results results = engine.db.run(conn, List.of(
-                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
-                            .set("progress", progress(id)),
-                        engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
-                        followed(workers)))) {
-                    List<Instant> renewed = results.list(rs -> {
+                List<Db.Call> calls = new ArrayList<>(List.of(
+                    engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
+                        .set("progress", progress(id)),
+                    followed(workers)));
+                if (!running.isEmpty()) {
+                    calls.add(engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running));
+                }
+                try (Db.Results results = engine.db.run(conn, calls)) {
+                    List<Renewal> renewed = results.list(rs -> {
                         engine.databaseClock.told(Db.time(rs, "server_time"), start);
-                        return Db.time(rs, "server_started");
+                        return new Renewal(Db.time(rs, "server_started"), rs.getBoolean("leader"));
                     });
-                    for (long taskId : results.list(rs -> rs.getLong(1))) {
+                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
+                    for (long taskId : running.isEmpty() ? List.<Long>of() : results.list(rs -> rs.getLong(1))) {
                         ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
                         if (task != null) {
                             task.requestCancel();
                         }
                     }
-                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
                     return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });
-            observe(serverNow != null, start);
-            if (serverNow == null) {
+            observe(renewal != null, start);
+            if (renewal == null) {
                 fence("its lease expired or another node stopped it");
                 if (!engine.isStopping()) {
                     rejoin();
@@ -176,14 +204,15 @@ final class NodeLease {
                 return;
             }
             renewed(start);
+            leader = renewal.leader();
             if (wasFenced) { // too early: no other node had taken anything
                 suspectLost = true; // what finished meanwhile was not committed
                 fenced = false;
                 VardeEngine.log.info("Varde node {} renewed its lease in time and goes on", id);
                 engine.wakeAll();
             }
-            if (!serverNow.equals(server)) {
-                server = serverNow;
+            if (!renewal.serverStarted().equals(server)) {
+                server = renewal.serverStarted();
                 suspectLost = true; // it may lack the last commits, and hold what this node had finished
                 VardeEngine.log.info("Postgres has restarted, or another server has taken over");
             }
@@ -364,12 +393,14 @@ final class NodeLease {
     /** Clears the node id from a previous run before starting afresh. */
     void reset() {
         id = -1;
+        leader = false;
     }
 
     /** Ends the lease and puts back what still runs here. */
     void stop() {
         lock.lock();
         try {
+            leader = false;
             if (id > 0) {
                 engine.afterSettled(engine.tx.heartbeat(conn -> {
                     engine.db.sql(STOP).set("node", id).update(conn);

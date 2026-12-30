@@ -45,8 +45,10 @@ public class VardeMetricsAutoConfiguration {
         VardeQueueMetrics vardeQueueMetrics(Varde varde, MeterRegistry meterRegistry, VardeMetricsProperties properties) {
             VardeQueueMetrics.Builder builder = VardeQueueMetrics.builder(varde)
                 .refreshInterval(properties.getQueueRefreshInterval())
+                .indexRefreshInterval(properties.getIndexRefreshInterval())
                 .queryTimeout(properties.getQueueQueryTimeout())
-                .backoffFactor(properties.getQueueBackoffFactor());
+                .backoffFactor(properties.getQueueBackoffFactor())
+                .leaderOnly(properties.isQueueGaugesLeaderOnly());
             if (properties.getQueueMaxRefreshInterval() != null) {
                 builder.maxRefreshInterval(properties.getQueueMaxRefreshInterval());
             }

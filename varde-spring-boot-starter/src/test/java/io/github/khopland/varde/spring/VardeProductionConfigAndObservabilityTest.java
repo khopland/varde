@@ -36,6 +36,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.aot.hint.RuntimeHints;
@@ -213,6 +218,7 @@ class VardeProductionConfigAndObservabilityTest {
                     return Decision.success();
                 }));
             runner
+                .withConfiguration(AutoConfigurations.of(VardeHeartbeatPoolAutoConfiguration.class))
                 .withPropertyValues("varde.mode=producer-only")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -224,6 +230,8 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(engine.processingTopicNames()).isEmpty();
                     assertThat(engine.usesDirectListenConnection()).isFalse();
                     assertThat(engine.admin().cluster().nodes()).as("no row in varde.node").isEmpty();
+                    assertThat(ctx.getBean(VardeHeartbeatPool.class).dataSource())
+                        .as("producer-only skips dedicated heartbeat pool").isNull();
 
                     engine.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
                     assertThat(processed).isEmpty();
@@ -569,6 +577,37 @@ class VardeProductionConfigAndObservabilityTest {
                             assertThat(batch.target()).isEqualTo(io.github.khopland.varde.RetentionPurgeCallback.Target.OUTCOME);
                             assertThat(batch.taskIds()).containsExactly(taskId);
                         });
+                });
+        }
+    }
+
+    /** Of all nodes only one asks, but a web tier whose workers are all gone must still say that the queue grows. */
+    @ParameterizedTest
+    @CsvSource({"true, true, NaN", "true, false, 1", "false, true, 1"})
+    void aProducerOnlyNodeLeavesQueueGaugesToTheWorkersIfThereAreAny(boolean leaderOnly, boolean workers, Double topics) throws SQLException {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            if (workers) {
+                try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement()) {
+                    st.execute("INSERT INTO varde.node (name, topics, started_at, heartbeat_at, expires_at) "
+                        + "VALUES ('worker', '{}', now(), now(), now() + interval '1 hour')");
+                }
+            }
+            baseRunner(db)
+                .withConfiguration(AutoConfigurations.of(VardeMetricsAutoConfiguration.class))
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
+                .withPropertyValues(
+                    "varde.mode=producer-only",
+                    "varde.metrics.queue-gauges-leader-only=" + leaderOnly,
+                    "varde.metrics.index-refresh-interval=0s"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    MeterRegistry meters = ctx.getBean(MeterRegistry.class);
+                    ctx.getBean(Varde.class).push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
+                    ctx.getBean(VardeQueueMetrics.class).refreshNow();
+                    assertThat(meters.get(VardeQueueMetrics.TOPICS).gauge().value()).isEqualTo(topics);
+                    assertThat(meters.find(VardeQueueMetrics.INDEX_SIZE_BYTES).gauge()).isNull();
                 });
         }
     }

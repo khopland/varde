@@ -203,9 +203,9 @@ final class EngineLifecycle {
         ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(config.processingEnabled() ? 3 : 1,
             Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
         scheduler = timers;
-        bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
+        bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), engine.wakeUps, config.listenNotifications(),
             config.processingEnabled() && config.listenNotifications(), WakeUpBus.LISTEN_CHECK, timers, engine::wake,
-            engine.housekeeper::heardOfDueAt, () -> {
+            () -> {
                 if (!engine.isListening()) { // when Postgres crashes, this ends too, and commits may be gone that it had not flushed
                     engine.lease.suspectLost = true;
                 }

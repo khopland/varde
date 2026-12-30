@@ -7,7 +7,10 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
-- Many nodes cost the database less:
+- Many nodes cost the database less, see [what it costs](docs/operations.md#what-it-costs-on-kubernetes-and-azure):
+  - A new task wakes one node instead of all. With 24 workers and 200 tasks a second, Postgres used 62% less CPU; with one
+    worker it used about 15% more. A node that has no room passes the task on. If the node was just killed, another one finds
+    the task a second or two later.
   - One node, the leader, makes due tasks ready, takes over from nodes that died and cleans up. Before, every node did so at the
     same moment. The leader is the live node with the lowest id, as each heartbeat finds out. The others look a second or two
     later, and clean up when they start and every 5 minutes, so nothing depends on the leader.

@@ -275,6 +275,57 @@ node that doesn't run the topic, `explain()` says whether that is because the no
 or leaves it out with its include and exclude topics, and that one of the nodes that run it has to be asked about rate limits
 and concurrency.
 
+## What it costs on Kubernetes and Azure
+
+Most of the bill is the database and pods that wait. The number of worker pods hardly matters to Postgres, as each task wakes one
+of them. This is the CPU time that Postgres 17 used at 200 tasks a second that did nothing, pushed by 4 producer-only
+nodes, on a laptop. Each number is the mean of two or three runs. Compare the columns with each other, not with your server:
+
+| Workers | 0.4, ms per second | Before, ms per second | 99% started within, before |
+|---|---|---|---|
+| 1 | 390 | 330 | 17 ms, 9 ms |
+| 24 | 330 | 870 | 7 ms, 460 ms |
+
+With one worker it costs a little more than before, because Postgres now picks which node to wake.
+
+**Pods**
+
+- Run the web tier as [producer-only](#producers-and-worker-pools). Such a pod needs no connections besides those of your own pool.
+- Let the number of workers follow the queue. [KEDA](https://keda.sh/docs/latest/scalers/postgresql/), an add-on of AKS, can
+  ask Postgres itself:
+
+  ```yaml
+  triggers:
+    - type: postgresql
+      metadata:
+        # Ready and running tasks, and delayed ones that are due. Stops counting at 1,000
+        query: >-
+          SELECT count(*) FROM (SELECT 1 FROM varde.run_queue
+          WHERE stage < 2 OR (stage = 2 AND run_at <= now()) LIMIT 1000) q
+        targetQueryValue: "50"   # tasks per pod
+        connectionFromEnv: DATABASE_URL
+  ```
+
+  With `minReplicaCount: 0`, nothing runs while there is nothing to do. Keep one worker if you have
+  [recurring schedules](tasks.md#recurring-schedules-varde-recurring), since no other node starts those, or if a task can't wait for a pod to start.
+- Set `terminationGracePeriodSeconds` to more than `varde.shutdown-drain-timeout` (30 seconds, the same as the default of
+  Kubernetes), so that a pod that scales away gives back its tasks. Those of a pod that is killed wait for `varde.node-lease`.
+- Workers can run on spot nodes if their handlers [may run twice](guarantees.md#running-more-than-once), which they should anyway.
+- A [native image](configuration.md#native-images) starts faster and needs less memory, which counts when pods come and go.
+
+**Azure Database for PostgreSQL**
+
+- With high availability the standby is [billed like the primary](https://learn.microsoft.com/azure/reliability/reliability-postgresql-flexible-server),
+  so a size smaller saves twice. [Reserved capacity](https://learn.microsoft.com/azure/postgresql/configure-maintain/how-to-cost-optimization)
+  is up to 40% cheaper for one year and 60% for three. Reserve after you have found the size.
+- Connections cost memory. The built-in [PgBouncer](https://learn.microsoft.com/azure/postgresql/connectivity/concepts-pgbouncer) shares
+  them between pods, but not on the Burstable tier. Connect to port 6432, set the server parameter
+  `pgbouncer.max_prepared_statements` to 256, because Azure turns it off by default, and point `varde.listen-url` at port 5432.
+  Without `listen-url`, no pod hears of new tasks, and [each polls 4 times a second](configuration.md#jdbc-settings).
+- WAL is written to disk, copied to the standby and kept with the backups. Retaining succeeded tasks
+  [adds to it](#high-volume-retention-and-maintenance), and large payloads do most of all: store the document in Blob Storage and
+  push its name. `synchronousCommit(false)` on a topic [saves waiting for the disk](tasks.md#options), not WAL.
+
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath in a Spring Boot web application, the dashboard mounts inside your own server at `/varde`

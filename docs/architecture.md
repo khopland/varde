@@ -123,9 +123,17 @@ the transaction updates each batch's counters once at the end, in id order. A ba
 it is sealed moves to completed and pushes its `onComplete` task in a single statement. That row lock makes the push
 happen once. Rows without `batch_id` skip all of it.
 
-**Wake up.** After a commit, a node sends at most one `NOTIFY` per 10 ms, and other nodes wake the workers concerned.
+**Wake up.** A claim that finds nothing costs about as much as one that does, so for a few new tasks one node looks (`WakeUps`): the
+one that pushed them if it runs their topic, or else one that Postgres picks at random as it sends the `NOTIFY`. A node is told of up to
+8 tasks, so many tasks wake many nodes. A node that has no room tells all others, and one that filled up with what it found tells one
+more. Everyone hears the `NOTIFY`, and those it isn't for look a second or two later, in case the node was killed. A node sends at most
+one `NOTIFY` per 10 ms.
 Polling is only a safety net: one statement per node looks at every idle topic (`IdlePoll`), and wakes the workers of
-those that have something. The housekeeper sleeps until the next delayed task is due.
+those that have something.
+
+**Housekeeping.** The live node with the lowest id is the leader, as every heartbeat finds out. Its housekeeper sleeps until the
+next delayed task is due, or the lease of a node ends. The others see to the delays and retries of their own tasks, and look a second
+or two after the leader should have, so that it doesn't matter if there are two leaders for a while, or none.
 
 **Plans.** Hot statements run on generic plans, with bitmap scans and JIT turned off for that transaction only, because
 statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` checks the plans on a million rows.

@@ -46,8 +46,42 @@ class WakeUpBusThrottleTest {
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon(true).factory());
     private final List<String> woken = new CopyOnWriteArrayList<>();
     private final List<String> payloads = new ArrayList<>();
+    private final List<String> told = new CopyOnWriteArrayList<>();
     private Connection listener;
     private WakeUpBus bus;
+
+    private final class Node implements WakeUpBus.Node {
+        private final long id;
+
+        Node(long id) {
+            this.id = id;
+        }
+
+        @Override
+        public long id() {
+            return id;
+        }
+
+        @Override
+        public void wakeAlone(int topicId) {
+            woken.add("alone " + topicId);
+        }
+
+        @Override
+        public void toldAnother(int topicId) {
+            woken.add("another " + topicId);
+        }
+
+        @Override
+        public void due(Instant runAt) {
+            woken.add("due " + runAt.toEpochMilli());
+        }
+
+        @Override
+        public void tellSome(Connection conn, List<Integer> topicIds, List<Integer> nodes) {
+            told.add(topicIds + " " + nodes);
+        }
+    }
 
     @BeforeAll
     static void createDatabase() throws Exception {
@@ -65,8 +99,7 @@ class WakeUpBusThrottleTest {
         try (Statement st = listener.createStatement()) {
             st.execute("LISTEN bus");
         }
-        bus = new WakeUpBus(ds, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic),
-            at -> woken.add("due " + at.toEpochMilli()), () -> { });
+        bus = new WakeUpBus(ds, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
     }
 
     @AfterEach
@@ -116,7 +149,7 @@ class WakeUpBusThrottleTest {
             }
             return method.invoke(ds, args);
         });
-        itself.set(new WakeUpBus(slow, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, _ -> { }, () -> { }));
+        itself.set(new WakeUpBus(slow, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { }));
         itself.get().announce(1, false);
         TestDb.await(() -> topics().equals(List.of("1", "2")));
     }
@@ -144,7 +177,7 @@ class WakeUpBusThrottleTest {
             closed.await(20, TimeUnit.SECONDS);
             throw new SQLException("the pool has closed", "XX000");
         });
-        WakeUpBus other = new WakeUpBus(fails, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, _ -> { }, () -> { });
+        WakeUpBus other = new WakeUpBus(fails, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { });
         other.announce(1, false);
         assertThat(asked.await(20, TimeUnit.SECONDS)).isTrue();
         other.close();
@@ -201,6 +234,42 @@ class WakeUpBusThrottleTest {
     }
 
     @Test
+    void tellsOnlySomeNodesUnlessAllAreToldAnyway() throws Exception {
+        CountDownLatch announced = new CountDownLatch(1);
+        var _ = scheduler.submit(() -> announced.await(20, TimeUnit.SECONDS));
+        bus.tellSome(1, 1);
+        bus.tellSome(1, 2);
+        bus.tellSome(2, 1);
+        bus.tellAll(2, false);
+        announced.countDown();
+        TestDb.await(() -> topics().equals(List.of("2")) && told.equals(List.of("[1] [3]")));
+        assertThat(woken).isEmpty();
+    }
+
+    @Test
+    void whatIsForOneNodeWakesOnlyThatOne() {
+        bus.receive("7>42:1");
+        bus.receive("42>42:2"); // it told itself
+        bus.receive("7>8:3");
+        bus.receive("42>8:4");
+        bus.receive("7>x");
+        assertThat(woken).containsExactly("alone 1", "alone 2", "another 3", "another 4");
+    }
+
+    /** Nobody heard, so whoever wanted to tell someone has to look itself. */
+    @Test
+    void looksItselfIfItCouldTellNobody() throws Exception {
+        DataSource fails = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, _, _) -> {
+            throw new SQLException("the pool has closed", "XX000");
+        });
+        try (WakeUpBus other = new WakeUpBus(fails, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler,
+                (_, topic) -> woken.add("" + topic), () -> { })) {
+            other.tellSome(1, 1);
+            TestDb.await(() -> woken.equals(List.of("1")));
+        }
+    }
+
+    @Test
     void aClosedBusStillWakesWorkersHere() throws Exception {
         bus.close();
         bus.announce(1, false);
@@ -234,8 +303,8 @@ class WakeUpBusThrottleTest {
             UnknownPool pool = new UnknownPool(own);
             String channel = "pooled_" + autoCommit;
             List<String> changes = new CopyOnWriteArrayList<>();
-            WakeUpBus other = new WakeUpBus(pool.source, null, channel, 43, false, true, WakeUpBus.LISTEN_CHECK, scheduler,
-                (_, topic) -> woken.add("" + topic), _ -> { }, () -> changes.add(woken.isEmpty() ? "starts" : "ends"));
+            WakeUpBus other = new WakeUpBus(pool.source, null, channel, new Node(43), false, true, WakeUpBus.LISTEN_CHECK, scheduler,
+                (_, topic) -> woken.add("" + topic), () -> changes.add(woken.isEmpty() ? "starts" : "ends"));
             TestDb.await(other::isListening);
             assertThat(other.usesDirectListenConnection()).isFalse();
             notify(channel, "7:5");
@@ -456,8 +525,8 @@ class WakeUpBusThrottleTest {
     }
 
     private WakeUpBus bus(DataSource dataSource, @Nullable String listenUrl, String channel, Duration check) {
-        return new WakeUpBus(dataSource, listenUrl, channel, 43, false, true, check, scheduler, (_, topic) -> woken.add("" + topic),
-            _ -> { }, () -> { });
+        return new WakeUpBus(dataSource, listenUrl, channel, new Node(43), false, true, check, scheduler, (_, topic) -> woken.add("" + topic),
+            () -> { });
     }
 
     private static long sessions(String lastStatement) {

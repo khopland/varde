@@ -55,6 +55,7 @@ public final class VardeEngine implements Varde {
     final DatabaseClock databaseClock = new DatabaseClock();
     final Housekeeper housekeeper;
     final IdlePoll idlePoll;
+    final WakeUps wakeUps;
     final EngineTestHooks testHooks;
     final EngineLifecycle lifecycle;
     final FailureLog failures;
@@ -82,6 +83,7 @@ public final class VardeEngine implements Varde {
         this.pushes = new PushPath(this);
         this.lease = new NodeLease(this);
         this.housekeeper = new Housekeeper(this);
+        this.wakeUps = new WakeUps(this);
         this.idlePoll = new IdlePoll(this);
         this.testHooks = new EngineTestHooks(this);
         this.lifecycle = new EngineLifecycle(this);
@@ -400,12 +402,26 @@ public final class VardeEngine implements Varde {
     void announce(Collection<Integer> topicIds) {
         for (int id : Set.copyOf(topicIds)) {
             if (id > 0) {
-                TopicWorker<?> worker = workers.get(id);
-                if (worker != null) {
-                    worker.startOver();
-                }
+                startOver(id);
                 announce(id, false);
             }
+        }
+    }
+
+    /** Tasks were put back on these topics, so many in all. */
+    private void announce(Collection<Integer> topicIds, int tasks) {
+        for (int id : Set.copyOf(topicIds)) {
+            if (id > 0) {
+                startOver(id);
+                wakeUps.announce(id, tasks, false);
+            }
+        }
+    }
+
+    private void startOver(int topicId) {
+        TopicWorker<?> worker = workers.get(topicId);
+        if (worker != null) {
+            worker.startOver();
         }
     }
 
@@ -440,13 +456,13 @@ public final class VardeEngine implements Varde {
 
     /** Call this once the write has committed. */
     void afterEffect(TaskStore.Effect effect) {
-        announce(effect.topics());
+        announce(effect.topics(), effect.tasks());
         completeBatches(effect.readyBatches());
     }
 
     void afterSettled(Collection<TaskStore.Settled> settled) {
         settled.stream().filter(s -> s.outcome() == TaskStore.DEAD).forEach(failures::crashed);
-        announce(settled.stream().map(TaskStore.Settled::topicId).toList());
+        announce(settled.stream().map(TaskStore.Settled::topicId).toList(), settled.size());
         completeBatches(settled);
     }
 
@@ -459,7 +475,8 @@ public final class VardeEngine implements Varde {
             return;
         }
         try {
-            announce(tx.auto(conn -> batchStore.complete(conn, ready)).topics());
+            TaskStore.Effect completed = tx.auto(conn -> batchStore.complete(conn, ready));
+            announce(completed.topics(), completed.tasks());
         } catch (RuntimeException e) {
             log.warn("Could not complete batches {}, the next sweep does: {}", ready, e.getMessage());
         }

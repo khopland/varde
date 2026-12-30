@@ -82,6 +82,11 @@ final class TopicWorker<T> {
     private long wakeUps;
     private long gateWakeUps;
     private long nextPollAt;
+    /** When to poll at the latest, as nanoTime, because another node was told of a task; 0 if none was. */
+    private long pollBy;
+    /** The last of the wake-ups that only this node got, and the last that a claim has answered, as {@link #wakeUps} counts. */
+    private long alone;
+    private long answered;
     private @Nullable Executor executor;
     /** The limit was lowered, and slots may still run more than it gives them. Until they don't, the others have less room. */
     private boolean lowered;
@@ -277,6 +282,41 @@ final class TopicWorker<T> {
         }
     }
 
+    /** Only this node was told that there is a task. If no slot can look for it, or one takes all it can, others are told. */
+    void wakeAlone() {
+        lock.lock();
+        try {
+            wake();
+            alone = wakeUps;
+            passOnIfStuck(false);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void passOnIfStuck(boolean tookSome) {
+        if (alone > answered && slots.stream().allMatch(slot -> slot.stuck)) {
+            answered = alone;
+            engine.wakeUps.passOn(topicId, tookSome);
+        }
+    }
+
+    /** Another node was told of a task. Looks at this nanoTime whether it is still there. */
+    void pollBy(long at) {
+        lock.lock();
+        try {
+            if (pollBy == 0) {
+                pollBy = at;
+            }
+            if (!idle.isEmpty() && pollBy - nextPollAt < 0) {
+                nextPollAt = pollBy;
+                engine.idlePoll.dueAt(nextPollAt);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private void wakeIdleSlot() {
         Slot slot = idle.poll();
         if (slot != null) {
@@ -312,6 +352,7 @@ final class TopicWorker<T> {
         lock.lock();
         try {
             nextPollAt = now + EngineSupport.micros(pollInterval()) * 1_000L;
+            pollBy = 0;
         } finally {
             lock.unlock();
         }
@@ -385,6 +426,8 @@ final class TopicWorker<T> {
         private long graceUntil;
         private boolean signalled;
         private boolean parked;
+        /** It waits for something else than a wake-up, or for nothing any more. */
+        private boolean stuck;
         private boolean exited;
         private @Nullable Instant gatedUntil;
         /** So many tasks may run here once the claim that is under way is done. */
@@ -432,6 +475,8 @@ final class TopicWorker<T> {
             try {
                 exited = true;
                 parked = true;
+                stuck = true;
+                passOnIfStuck(false);
             } finally {
                 lock.unlock();
             }
@@ -526,7 +571,7 @@ final class TopicWorker<T> {
             if (again) {
                 return true;
             }
-            await(wait, wait == Wait.WAKE_UP_OR_POLL ? wakeUpsSeen : gateWakeUpsSeen, timeout, turn.passed());
+            await(wait, wait == Wait.WAKE_UP_OR_POLL ? wakeUpsSeen : gateWakeUpsSeen, timeout, turn);
             return true;
         }
 
@@ -584,23 +629,30 @@ final class TopicWorker<T> {
             }
         }
 
-        /** {@code passed}: the claim knows of tasks that it went by, so this slot looks again soon, by itself. */
-        private void await(Wait wait, long wakeUpsSeen, Duration timeout, boolean passed) {
+        /** If the claim of this turn knows of tasks that it went by, this slot looks again soon, by itself. */
+        private void await(Wait wait, long wakeUpsSeen, Duration timeout, Committer.Turn turn) {
             lock.lock();
             try {
                 claimingUpTo(0);
                 long start = System.nanoTime();
                 long limit = EngineSupport.micros(timeout) * 1_000L;
-                long patience = passed ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
+                long patience = turn.passed() ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
                 if (wait == Wait.WAKE_UP_OR_POLL) {
                     if (wakeUps != wakeUpsSeen) {
                         return; // something came after the claim had looked
                     }
+                    answered = wakeUpsSeen;
                     nextPollAt = start + limit;
+                    if (pollBy != 0 && pollBy - nextPollAt < 0) {
+                        nextPollAt = pollBy;
+                    }
                     idle.add(this);
                     engine.idlePoll.dueAt(nextPollAt);
                 } else if (wait != Wait.FINISHED_TASKS && gateWakeUps != wakeUpsSeen) {
                     return;
+                } else {
+                    stuck = true;
+                    passOnIfStuck(!turn.claimed().isEmpty());
                 }
                 signalled = false;
                 while (true) {
@@ -632,6 +684,7 @@ final class TopicWorker<T> {
                 running.forEach(ActiveTaskHandle::interrupt); // a forced shutdown
             } finally {
                 parked = false;
+                stuck = false;
                 idle.remove(this);
                 lock.unlock();
             }

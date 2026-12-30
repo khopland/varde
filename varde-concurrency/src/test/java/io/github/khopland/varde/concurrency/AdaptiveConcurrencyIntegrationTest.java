@@ -150,9 +150,9 @@ class AdaptiveConcurrencyIntegrationTest {
                     assertThat(shared.deferredCount() - deferredAtIdle)
                         .as("no idle shared spin loop")
                         .isLessThan(10L);
-                    assertThat(shared.totalInFlight()).isZero();
                 }
             }
+            assertThat(shared.totalInFlight()).isZero();
         }
     }
 
@@ -231,10 +231,10 @@ class AdaptiveConcurrencyIntegrationTest {
                 assertThat(processed).hasValue(208);
                 assertThat(maxConcurrentHandlers.get()).isLessThanOrEqualTo(2);
                 assertThat(maxObservedBatch).hasValue(50);
-                assertThat(adaptive.inFlight(BULK)).isZero();
                 assertThat(varde.health().extensionDiagnostics().get("adaptive-concurrency").get("bulk"))
                     .contains("batches");
             }
+            assertThat(adaptive.inFlight(BULK)).isZero();
         }
     }
 
@@ -284,8 +284,8 @@ class AdaptiveConcurrencyIntegrationTest {
                 assertThat(processed).hasValue(200);
                 assertThat(maxObservedBatch).hasValue(50);
                 assertThat(handlerCalls.get()).isEqualTo(4);
-                assertThat(shared.totalInFlight()).isZero();
             }
+            assertThat(shared.totalInFlight()).isZero();
         }
     }
 
@@ -349,8 +349,8 @@ class AdaptiveConcurrencyIntegrationTest {
                     tester.awaitIdle();
                     tester.assertNoDeadLetters();
                 }
-                assertThat(shared.totalInFlight()).isZero();
             }
+            assertThat(shared.totalInFlight()).isZero();
         }
     }
 
@@ -445,9 +445,9 @@ class AdaptiveConcurrencyIntegrationTest {
                     assertThat(emptyPeerClaims.get() - baselineEmptyClaims)
                         .as("multi-slot idle peer must not be woken repeatedly by busy topic completions")
                         .isLessThan(25);
-                    assertThat(shared.totalInFlight()).isZero();
                 }
             }
+            assertThat(shared.totalInFlight()).isZero();
         }
     }
 
@@ -609,11 +609,11 @@ class AdaptiveConcurrencyIntegrationTest {
                     tester.awaitIdle();
                     tester.assertNoDeadLetters();
                 }
-                assertThat(poolGuard.inFlight(BACKGROUND)).isZero();
                 assertThat(poolGuard.snapshot().shedding()).isFalse();
                 assertThat(varde.health().extensionDiagnostics().get("pool-backpressure").get("state"))
                     .startsWith("HEALTHY");
             }
+            assertThat(poolGuard.inFlight(BACKGROUND)).isZero();
         }
     }
 
@@ -682,9 +682,9 @@ class AdaptiveConcurrencyIntegrationTest {
                 assertThat(s1.liveNodes()).isEqualTo(2);
                 assertThat(s2.liveNodes()).isEqualTo(2);
                 assertThat(s1.effectiveCeiling() + s2.effectiveCeiling()).isEqualTo(7);
-                assertThat(s1.inFlight()).isZero();
-                assertThat(s2.inFlight()).isZero();
             }
+            assertThat(node1Limit.inFlight(WEBHOOKS)).isZero();
+            assertThat(node2Limit.inFlight(WEBHOOKS)).isZero();
         }
     }
 

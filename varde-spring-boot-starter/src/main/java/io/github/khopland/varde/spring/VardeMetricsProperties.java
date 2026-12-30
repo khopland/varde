@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "varde.metrics")
 public class VardeMetricsProperties {
     private boolean queueGaugesEnabled = true;
-    /** Only refresh queue/index gauges on the cluster leader worker pod; followers and producer-only pods skip DB queries. */
+    /** One node asks the database for all; the gauges of the others are {@code NaN}. */
     private boolean queueGaugesLeaderOnly = true;
     private Duration queueRefreshInterval = Duration.ofSeconds(10);
     /** Minimum interval between index size/bloat catalog queries ({@code 0} disables index gauges). */

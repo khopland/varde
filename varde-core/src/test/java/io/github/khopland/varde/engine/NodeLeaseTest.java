@@ -236,14 +236,14 @@ class NodeLeaseTest {
             VardeEngine lower = first.nodeId() < second.nodeId() ? first : second;
             VardeEngine higher = lower == first ? second : first;
 
-            assertThat(lower.isClusterLeader()).isTrue();
-            assertThat(higher.isClusterLeader()).isFalse();
-            assertThat(producer.isClusterLeader()).isFalse();
+            assertThat(lower.lease.isLeader()).isTrue();
+            assertThat(higher.lease.isLeader()).isFalse();
+            assertThat(producer.lease.isLeader()).isFalse();
 
             lower.close();
-            assertThat(lower.isClusterLeader()).isFalse();
+            assertThat(lower.lease.isLeader()).isFalse();
             higher.lease.heartbeat();
-            assertThat(higher.isClusterLeader()).isTrue();
+            assertThat(higher.lease.isLeader()).isTrue();
         }
     }
 

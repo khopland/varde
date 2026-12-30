@@ -168,7 +168,7 @@ final class AdminTasks {
         int changed = change(now ? Kind.RUN_NOW : Kind.RESCHEDULE, now ? null : "to " + runAt, target,
             (conn, _) -> run(conn, RESCHEDULE, target, "run_at", runAt)).size();
         if (changed > 0) {
-            admin.engine.housekeeper.dueAt(runAt);
+            admin.engine.dueAt(runAt);
         }
         return changed;
     }
@@ -242,7 +242,7 @@ final class AdminTasks {
                 return Changed.copied(rs);
             }));
         if (!changed.isEmpty() && options.ratePerSecond() != null && earliest[0] != null) {
-            admin.engine.housekeeper.dueAt(earliest[0]);
+            admin.engine.dueAt(earliest[0]);
         }
         return new ReviveResult(changed.size(),
             computeNextRunAt(options, earliest[0], changed.size(), admin.engine.now()));

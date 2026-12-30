@@ -43,8 +43,10 @@ final class NodeLease {
     volatile long id = -1;
     volatile boolean fenced;
     volatile boolean healthy;
-    /** Whether this node currently holds the lowest live node id in {@code varde.node}. */
-    volatile boolean leader;
+    /** Of the nodes that run tasks, the one with the lowest id does the housekeeping for all. As of the last heartbeat. */
+    private volatile boolean leader;
+    /** What a node that runs no tasks last saw: whether any other does. */
+    private volatile boolean workersLive = true;
     volatile @Nullable Instant lastHeartbeatAt;
     private volatile long renewedNanos;
     /** A claim or commit failed without an answer: the database may hold tasks for this node that it does not run. */
@@ -88,16 +90,24 @@ final class NodeLease {
         fenced = false;
     }
 
-    /** Whether this node is the cluster leader (lowest live worker node id) for non-urgent background work. */
+    /** For a while there may be two, or none, so the others must do the same work in the end. */
     boolean isLeader() {
-        return leader && id > 0 && !fenced && !engine.closed;
+        return leader && !fenced && !engine.closed;
+    }
+
+    /** Whether this node runs no tasks, and neither did any other when it last looked. */
+    boolean isWithoutWorkers() {
+        return id == 0 && !workersLive;
     }
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
     private void readClock() {
         long start = clock.nanoTime();
         engine.databaseClock.told(engine.tx.heartbeat(conn ->
-            engine.db.sql(CLOCK).list(conn, rs -> Db.time(rs, "server_time"))).getFirst(), start);
+            engine.db.sql(CLOCK).list(conn, rs -> {
+                workersLive = rs.getBoolean("workers_live");
+                return Db.time(rs, "server_time");
+            })).getFirst(), start);
     }
 
     /** For a node that has no heartbeat. */
@@ -163,31 +173,25 @@ final class NodeLease {
             Set<Integer> found = new HashSet<>();
             Renewal renewal = engine.tx.<@Nullable Renewal>heartbeat(conn -> {
                 List<Long> running = List.copyOf(engine.activeTasks.keySet());
-                boolean checkCancels = !running.isEmpty();
-                List<Db.Call> calls = checkCancels
-                    ? List.of(
-                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
-                            .set("progress", progress(id)),
-                        engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running),
-                        followed(workers))
-                    : List.of(
-                        engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
-                            .set("progress", null),
-                        followed(workers));
+                List<Db.Call> calls = new ArrayList<>(List.of(
+                    engine.db.sql(HEARTBEAT).set("node", id).set("lease_ms", engine.config.nodeLease().toMillis())
+                        .set("progress", progress(id)),
+                    followed(workers)));
+                if (!running.isEmpty()) {
+                    calls.add(engine.db.sql(CANCEL_REQUESTS).set("node", id).set("ids", running));
+                }
                 try (Db.Results results = engine.db.run(conn, calls)) {
                     List<Renewal> renewed = results.list(rs -> {
                         engine.databaseClock.told(Db.time(rs, "server_time"), start);
                         return new Renewal(Db.time(rs, "server_started"), rs.getBoolean("leader"));
                     });
-                    if (checkCancels) {
-                        for (long taskId : results.list(rs -> rs.getLong(1))) {
-                            ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
-                            if (task != null) {
-                                task.requestCancel();
-                            }
+                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
+                    for (long taskId : running.isEmpty() ? List.<Long>of() : results.list(rs -> rs.getLong(1))) {
+                        ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
+                        if (task != null) {
+                            task.requestCancel();
                         }
                     }
-                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
                     return renewed.isEmpty() ? null : renewed.getFirst();
                 }
             });

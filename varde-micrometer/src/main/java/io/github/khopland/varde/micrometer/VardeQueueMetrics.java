@@ -57,7 +57,9 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
     public static final double DEFAULT_BACKOFF_FACTOR = 4.0;
     public static final Duration DEFAULT_MAX_REFRESH_INTERVAL = Duration.ofMinutes(5);
 
-    private static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of());
+    private static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), 0.0);
+    /** Of a node that leaves it to another to say how the queue is doing. A 0 would say that it is empty. */
+    private static final Snapshot SILENT = new Snapshot(Map.of(), Map.of(), Double.NaN);
 
     private static final Logger log = LoggerFactory.getLogger(VardeQueueMetrics.class);
     /** Transient index names created by PostgreSQL during {@code REINDEX INDEX CONCURRENTLY}. */
@@ -77,9 +79,11 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
 
     private record IndexKey(String index) implements Key {}
 
+    /** @param absent what the gauge of something says that is not in here */
     private record Snapshot(
         Map<String, VardeAdmin.TopicQueueSnapshot> topics,
-        Map<String, VardeAdmin.IndexStats> indexes
+        Map<String, VardeAdmin.IndexStats> indexes,
+        double absent
     ) {}
 
     private final Varde varde;
@@ -186,9 +190,9 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
             if (!varde.isRunning()) {
                 return null;
             }
-            if (leaderOnly && varde instanceof VardeEngine engine && !engine.isClusterLeader()) {
+            if (leaderOnly && varde instanceof VardeEngine engine && !engine.speaksForCluster()) {
                 indexesLoaded = false;
-                return EMPTY;
+                return SILENT;
             }
             VardeAdmin admin = adminForRefresh();
             List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
@@ -196,7 +200,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
             for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
                 byTopic.put(s.topic(), s);
             }
-            return new Snapshot(Map.copyOf(byTopic), loadIndexesIfDue(admin, previous.indexes()));
+            return new Snapshot(Map.copyOf(byTopic), loadIndexesIfDue(admin, previous.indexes()), 0.0);
         }
 
         @Override
@@ -213,7 +217,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
 
         @Override
         public void registerFixedGauges(MeterRegistry registry) {
-            Gauge.builder(TOPICS, binder, b -> (double) b.latest().topics().size())
+            Gauge.builder(TOPICS, binder, b -> b.latest().topics().size() + b.latest().absent())
                 .strongReference(true)
                 .register(registry);
         }
@@ -286,7 +290,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         ToDoubleFunction<VardeAdmin.IndexStats> extractor
     ) {
         VardeAdmin.IndexStats stats = binder.latest().indexes().get(index);
-        return stats != null ? extractor.applyAsDouble(stats) : 0.0;
+        return stats != null ? extractor.applyAsDouble(stats) : binder.latest().absent();
     }
 
     private void registerTopicGauges(MeterRegistry registry, String topic) {
@@ -320,7 +324,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         ToDoubleFunction<VardeAdmin.TopicQueueSnapshot> extractor
     ) {
         VardeAdmin.TopicQueueSnapshot snapshot = binder.latest().topics().get(topic);
-        return snapshot != null ? extractor.applyAsDouble(snapshot) : 0.0;
+        return snapshot != null ? extractor.applyAsDouble(snapshot) : binder.latest().absent();
     }
 
     private static double ageSeconds(@Nullable Instant oldest, Instant takenAt) {
@@ -379,9 +383,8 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         }
 
         /**
-         * When {@code true}, only the cluster leader worker node queries Postgres for queue and index snapshots;
-         * follower and producer-only nodes skip queries and report {@code 0} so Prometheus {@code max(...)} queries
-         * across pods always reflect the live leader without duplicate DB scans.
+         * Whether one node of the cluster asks the database and the gauges of the others are {@code NaN} (default false). Use
+         * {@code max}, which passes over those, to sum up the nodes. If no node runs tasks, all producer-only nodes ask.
          */
         public Builder leaderOnly(boolean leaderOnly) {
             this.leaderOnly = leaderOnly;

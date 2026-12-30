@@ -180,46 +180,94 @@ class HousekeeperTest {
         }
     }
 
+    /** A node with the lowest possible id, which is the leader as long as it lives, and does nothing. */
+    private void leaderThatDoesNothing() throws SQLException {
+        TestDb.update(ds, "INSERT INTO varde.node (id, name, topics, started_at, heartbeat_at, expires_at) OVERRIDING SYSTEM VALUE "
+            + "VALUES (1, 'leader', '{}', now(), now(), now() + interval '1 hour')");
+    }
+
+    private VardeEngine worker(List<String> statements) {
+        JdbcProbe sent = new JdbcProbe();
+        sent.before = statements::add;
+        VardeEngine engine = (VardeEngine) Varde.builder(sent.wrap(ds)).nodeName("w").migrateSchema(false).listenNotifications(false)
+            .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, TopicOptions.defaults(), _ -> Decision.success())).build();
+        engine.start();
+        return engine;
+    }
+
+    private boolean isQueueEmpty() {
+        try {
+            return count("run_queue") == 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static long sweeps(List<String> statements) {
+        return statements.stream().filter(sql -> sql.contains("DELETE FROM varde.admin_action")).count();
+    }
+
+    private static long ticks(List<String> statements) {
+        return statements.stream().filter(sql -> sql.contains("wake_at")).count();
+    }
+
+    /** What a node left behind that stopped halfway must not wait until the leader happens to change. */
     @Test
-    void onlyTheClusterLeaderRunsPeriodicSweeps() throws Exception {
-        JdbcProbe firstProbe = new JdbcProbe();
-        JdbcProbe secondProbe = new JdbcProbe();
-        List<String> firstSql = new CopyOnWriteArrayList<>();
-        List<String> secondSql = new CopyOnWriteArrayList<>();
-        firstProbe.before = firstSql::add;
-        secondProbe.before = secondSql::add;
+    void everyNodeSweepsWhenItStartsAndAfterThatTheLeaderDoes() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            assertThat(follower.lease.isLeader()).isFalse();
+            TestDb.await(() -> sweeps(statements) == 1);
+            for (int i = 0; i < 3; i++) {
+                long before = ticks(statements);
+                follower.housekeeper.dueIn(Duration.ZERO);
+                TestDb.await(() -> ticks(statements) > before);
+            }
+            assertThat(sweeps(statements)).isOne();
+        }
+    }
 
-        TopicOptions options = TopicOptions.builder().pollInterval(Duration.ofHours(1)).build();
-        try (VardeEngine first = (VardeEngine) Varde.builder(firstProbe.wrap(ds)).nodeName("hk-1").migrateSchema(false)
-                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
-                .internalTopic(InternalTopic.of("work", TestDb.STRING, options, _ -> Decision.success())).build();
-             VardeEngine second = (VardeEngine) Varde.builder(secondProbe.wrap(ds)).nodeName("hk-2").migrateSchema(false)
-                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
-                .internalTopic(InternalTopic.of("work", TestDb.STRING, options, _ -> Decision.success())).build()) {
-            // Insert a live node row with id 1 so neither random node starts as leader until we explicitly test handoff
-            TestDb.update(ds, "INSERT INTO varde.node (id, name, topics, started_at, heartbeat_at, expires_at) "
-                + "OVERRIDING SYSTEM VALUE VALUES (1, 'seed-leader', '{}', now(), now(), now() + interval '5 minutes')");
-            first.start();
-            second.start();
-            // Both are followers behind id=1, so neither runs the periodic sweep (admin_action pruning)
-            TestDb.await(() -> firstSql.stream().anyMatch(s -> s.contains("wake_at"))
-                && secondSql.stream().anyMatch(s -> s.contains("wake_at")));
-            assertThat(first.isClusterLeader()).isFalse();
-            assertThat(second.isClusterLeader()).isFalse();
-            assertThat(firstSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
-            assertThat(secondSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
+    @Test
+    void anotherNodeDoesWhatIsDueIfTheLeaderDoesNot() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            TestDb.await(() -> sweeps(statements) == 1);
+            queue(1, "stage", "2");
+            long start = System.nanoTime();
+            follower.housekeeper.heardOfDueAt(follower.now());
+            TestDb.await(this::isQueueEmpty);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(Housekeeper.STANDBY_MS));
+        }
+    }
 
-            // Stop the synthetic leader: lower node takes leadership on heartbeat and runs its sweep
-            TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() WHERE id = 1");
-            first.lease.heartbeat();
-            second.lease.heartbeat();
-            VardeEngine leader = first.nodeId() < second.nodeId() ? first : second;
-            List<String> leaderSql = leader == first ? firstSql : secondSql;
-            List<String> followerSql = leader == first ? secondSql : firstSql;
-            assertThat(leader.isClusterLeader()).isTrue();
-            leader.housekeeper.dueIn(Duration.ZERO);
-            TestDb.await(() -> leaderSql.stream().anyMatch(s -> s.contains("DELETE FROM varde.admin_action")));
-            assertThat(followerSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
+    /** A web pod does no housekeeping. Before it told the others, they found its task up to half a minute late. */
+    @Test
+    void aDelayedTaskFromAProducerOnlyNodeRunsWhenItIsDue() throws Exception {
+        try (VardeEngine worker = (VardeEngine) Varde.builder(ds).nodeName("w").migrateSchema(false)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, TopicOptions.defaults(), _ -> Decision.success())).build();
+             VardeEngine web = (VardeEngine) Varde.builder(ds).nodeName("web").migrateSchema(false).producerOnly()
+                .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, TopicOptions.defaults())).build()) {
+            worker.start();
+            web.start();
+            TestDb.await(worker::isListening);
+            long start = System.nanoTime();
+            web.push(TaskDraft.builderInternal("mail", TestDb.STRING, "k").payload("v").delay(Duration.ofMillis(500)).build());
+            TestDb.await(this::isQueueEmpty);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isBetween(Duration.ofMillis(500), Duration.ofSeconds(5));
+        }
+    }
+
+    @Test
+    void aProducerOnlyNodeSpeaksForTheClusterWhenNoneRunsTasks() throws Exception {
+        try (VardeEngine web = (VardeEngine) Varde.builder(ds).nodeName("web").migrateSchema(false).producerOnly().build()) {
+            web.start();
+            assertThat(web.speaksForCluster()).isTrue();
+            leaderThatDoesNothing();
+            web.lease.followClock();
+            assertThat(web.speaksForCluster()).isFalse();
         }
     }
 }

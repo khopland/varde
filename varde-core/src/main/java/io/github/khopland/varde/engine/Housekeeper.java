@@ -19,13 +19,19 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Makes due tasks ready, expires tasks and takes over from nodes that died, as soon as the next of those is due, and
- * twice a minute sweeps up everything that is not urgent. Every node does this; they share the work row by row.
+ * twice a minute sweeps up everything that is not urgent. The leader does this for all. The others only do what they know of
+ * themselves, such as the retry of a task that failed there, and look a little later whether the leader has done the rest.
  */
 final class Housekeeper {
 
     private static final int BATCH = 500;
     private static final int PURGE_BATCH = 5_000;
-    private static final long MAX_SLEEP_MS = 30_000L;
+    static final long MAX_SLEEP_MS = 30_000L;
+    /** How much later than the leader the others look, plus up to as much again so that they don't all do so at once. */
+    static final long STANDBY_MS = 1_000L;
+    private static final Duration SWEEP_INTERVAL = Duration.ofSeconds(30);
+    /** How often the others sweep, in case the leader renews its lease but gets nothing else done. */
+    private static final Duration STANDBY_SWEEP_INTERVAL = Duration.ofMinutes(5);
 
     private static final Sql PROMOTE = Sql.load("housekeeping/promote");
     private static final Sql NEXT_WAKE = Sql.load("housekeeping/next_wake");
@@ -41,7 +47,8 @@ final class Housekeeper {
     private final Condition sooner = lock.newCondition();
     /** When the loop looks again, as nanoTime; guarded by lock. */
     private long wakeAt = System.nanoTime();
-    private long sweepAt = System.nanoTime();
+    /** As nanoTime, or null before the first. */
+    private @Nullable Long sweepStartedAt;
     private boolean swept;
 
     Housekeeper(VardeEngine engine) {
@@ -61,6 +68,19 @@ final class Housekeeper {
 
     Duration until(Instant runAt) {
         return Duration.between(engine.now(), runAt);
+    }
+
+    /** Another node has pushed something that is due then, and does no housekeeping itself. */
+    void heardOfDueAt(Instant runAt) {
+        dueIn(until(runAt).plusMillis(standbyMs()));
+    }
+
+    private long standbyMs() {
+        return engine.lease.isLeader() ? 0L : STANDBY_MS + ThreadLocalRandom.current().nextLong(STANDBY_MS);
+    }
+
+    private boolean isSweepDue() {
+        return sweepStartedAt == null || System.nanoTime() - sweepStartedAt >= (engine.lease.isLeader() ? SWEEP_INTERVAL : STANDBY_SWEEP_INTERVAL).toNanos();
     }
 
     void dueIn(Duration delay) {
@@ -85,9 +105,9 @@ final class Housekeeper {
                 if (!tick.isFull()) {
                     long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;
                     sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
-                    sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);
-                    if (engine.lease.isLeader() && System.nanoTime() - sweepAt >= 0) {
-                        sweepAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_SLEEP_MS);
+                    sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1) + standbyMs();
+                    if (isSweepDue()) {
+                        sweepStartedAt = System.nanoTime();
                         sweep();
                     }
                 } else {
@@ -253,9 +273,6 @@ final class Housekeeper {
 
     /** Interrupts tasks whose batch deadline has passed. */
     void sweepDeadlines() {
-        if (engine.activeTasks.isEmpty()) {
-            return;
-        }
         for (ActiveTaskHandle<?> task : engine.activeTasks.values()) {
             if (task.deadline.pass()) {
                 task.interruptForDeadline();

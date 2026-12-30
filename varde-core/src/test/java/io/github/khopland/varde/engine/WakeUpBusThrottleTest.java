@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -64,7 +65,8 @@ class WakeUpBusThrottleTest {
         try (Statement st = listener.createStatement()) {
             st.execute("LISTEN bus");
         }
-        bus = new WakeUpBus(ds, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic), () -> { });
+        bus = new WakeUpBus(ds, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (gate, topic) -> woken.add((gate ? "g" : "") + topic),
+            at -> woken.add("due " + at.toEpochMilli()), () -> { });
     }
 
     @AfterEach
@@ -114,7 +116,7 @@ class WakeUpBusThrottleTest {
             }
             return method.invoke(ds, args);
         });
-        itself.set(new WakeUpBus(slow, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { }));
+        itself.set(new WakeUpBus(slow, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, _ -> { }, () -> { }));
         itself.get().announce(1, false);
         TestDb.await(() -> topics().equals(List.of("1", "2")));
     }
@@ -142,7 +144,7 @@ class WakeUpBusThrottleTest {
             closed.await(20, TimeUnit.SECONDS);
             throw new SQLException("the pool has closed", "XX000");
         });
-        WakeUpBus other = new WakeUpBus(fails, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { });
+        WakeUpBus other = new WakeUpBus(fails, null, "bus", 42, true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, _ -> { }, () -> { });
         other.announce(1, false);
         assertThat(asked.await(20, TimeUnit.SECONDS)).isTrue();
         other.close();
@@ -187,6 +189,18 @@ class WakeUpBusThrottleTest {
     }
 
     @Test
+    void tellsOnceWhenTheFirstOfTheDueTasksIs() throws Exception {
+        CountDownLatch announced = new CountDownLatch(1);
+        var _ = scheduler.submit(() -> announced.await(20, TimeUnit.SECONDS));
+        IntStream.of(5_000, 3_000, 4_000).forEach(at -> bus.announceDue(Instant.ofEpochMilli(at)));
+        announced.countDown();
+        TestDb.await(() -> topics().equals(List.of("d3000")));
+
+        bus.receive("7:d3000,1");
+        assertThat(woken).containsExactly("due 3000", "1");
+    }
+
+    @Test
     void aClosedBusStillWakesWorkersHere() throws Exception {
         bus.close();
         bus.announce(1, false);
@@ -221,7 +235,7 @@ class WakeUpBusThrottleTest {
             String channel = "pooled_" + autoCommit;
             List<String> changes = new CopyOnWriteArrayList<>();
             WakeUpBus other = new WakeUpBus(pool.source, null, channel, 43, false, true, WakeUpBus.LISTEN_CHECK, scheduler,
-                (_, topic) -> woken.add("" + topic), () -> changes.add(woken.isEmpty() ? "starts" : "ends"));
+                (_, topic) -> woken.add("" + topic), _ -> { }, () -> changes.add(woken.isEmpty() ? "starts" : "ends"));
             TestDb.await(other::isListening);
             assertThat(other.usesDirectListenConnection()).isFalse();
             notify(channel, "7:5");
@@ -443,7 +457,7 @@ class WakeUpBusThrottleTest {
 
     private WakeUpBus bus(DataSource dataSource, @Nullable String listenUrl, String channel, Duration check) {
         return new WakeUpBus(dataSource, listenUrl, channel, 43, false, true, check, scheduler, (_, topic) -> woken.add("" + topic),
-            () -> { });
+            _ -> { }, () -> { });
     }
 
     private static long sessions(String lastStatement) {

@@ -24,7 +24,7 @@ run after the properties are applied, in `@Order`.
 | `varde.heartbeat-interval` | `5s` | How often a node renews its lease |
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
 | `varde.debugging` | auto | Longer defaults for `node-lease` and for the deadlines of handlers, so that a handler can [wait at a breakpoint](tasks.md#breakpoints). Unset, they apply if a debugger started the JVM, or with DevTools if one can connect |
-| `varde.dedicated-heartbeat-pool` | `true` | Give worker-node heartbeats their own two connections (skipped on `producer-only` nodes) |
+| `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections. A `producer-only` node has no heartbeat, and gets none |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
 | `varde.admin-history-retention` | `30d` | How long the history of [who did what](operations.md#who-did-what) is kept; `0` writes none |
@@ -55,9 +55,9 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | Property | Default | Description |
 |---|---|---|
 | `varde.metrics.queue-gauges-enabled` | `true` | Publish queue gauges |
-| `varde.metrics.queue-gauges-leader-only` | `true` | Only query Postgres for queue and index gauges on the cluster leader worker node; follower and `producer-only` nodes skip queries and report `0` |
+| `varde.metrics.queue-gauges-leader-only` | `true` | One node asks the database for queue and index gauges, and [those of the others are `NaN`](operations.md#metrics-and-tracing-varde-micrometer). `false` makes every node ask |
 | `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes |
-| `varde.metrics.index-refresh-interval` | `5m` | Minimum interval between index size/bloat catalog queries; `0` disables index gauges |
+| `varde.metrics.index-refresh-interval` | `5m` | How often the size and bloat of indexes are read; `0` publishes no gauges for them |
 | `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes; `0` turns it off |
 | `varde.metrics.queue-backoff-factor` | `4.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
 | `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |

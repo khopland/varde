@@ -301,11 +301,11 @@ final class PushPath {
             }
         }
         if (runAt != null) {
-            engine.housekeeper.dueAt(runAt);
+            engine.dueAt(runAt);
             ready |= !runAt.isAfter(engine.now());
         }
         if (delay != null) {
-            engine.housekeeper.dueIn(Duration.ofNanos(delay * 1_000L));
+            engine.dueAt(engine.now().plusNanos(delay * 1_000L));
         }
         if (ready) {
             engine.announce(pushed.topicId, false);

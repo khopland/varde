@@ -244,9 +244,21 @@ public final class VardeEngine implements Varde {
         return lease.id;
     }
 
-    /** Whether this worker node currently holds the lowest live node id in {@code varde.node}. */
-    public boolean isClusterLeader() {
-        return lifecycle.started && mayClaim() && lease.isLeader();
+    /**
+     * Whether this node is to say how the queue is doing, so that not every node has to ask. It is the one that does the
+     * housekeeping. When no node runs tasks, every producer-only node is, because that is when someone has to see the queue grow.
+     */
+    public boolean speaksForCluster() {
+        return lease.isLeader() || lease.isWithoutWorkers();
+    }
+
+    /** Has the task looked at when it is due, also if this node does no housekeeping. */
+    void dueAt(Instant runAt) {
+        housekeeper.dueAt(runAt);
+        WakeUpBus bus = lifecycle.bus;
+        if (bus != null && !config.processingEnabled() && housekeeper.until(runAt).toMillis() <= Housekeeper.MAX_SLEEP_MS) {
+            bus.announceDue(runAt); // or else the others find it in time by themselves
+        }
     }
 
     @Override

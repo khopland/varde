@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -14,7 +15,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.ObjIntConsumer;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
@@ -25,7 +28,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Tells workers, here at once and on other nodes through NOTIFY, that a topic has work. A NOTIFY carries the sender's
- * node id and topic ids, {@code 12:3,4,g7}; a {@code g} also ends the wait of a worker that a claim gate holds back.
+ * node id and topic ids, {@code 12:3,4,g7}; a {@code g} also ends the wait of a worker that a claim gate holds back. With
+ * {@code d1767112000000}, a node that does no housekeeping says when a task that it pushed is due, in milliseconds.
  */
 final class WakeUpBus implements AutoCloseable {
 
@@ -49,8 +53,11 @@ final class WakeUpBus implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     /** Takes whether the wake-up is also for gated workers, and the topic. */
     private final ObjIntConsumer<Boolean> wake;
+    private final Consumer<Instant> due;
     private final Runnable onListening;
     private final Set<String> pending = ConcurrentHashMap.newKeySet();
+    /** The first of the times to tell of, in milliseconds. Whoever looks then sees the later ones too. */
+    private final AtomicLong firstDue = new AtomicLong(Long.MAX_VALUE);
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
     private final ReentrantLock flushing = new ReentrantLock();
     private final PoolInfo.@Nullable Direct direct;
@@ -66,7 +73,8 @@ final class WakeUpBus implements AutoCloseable {
     /** @param listenUrl where to listen if it is not where {@code dataSource} connects to, which may be a pooler */
     WakeUpBus(
         DataSource dataSource, @Nullable String listenUrl, String channel, long nodeId, boolean notifies, boolean listens, Duration listenCheck,
-        ScheduledExecutorService scheduler, ObjIntConsumer<Boolean> wake, Runnable onListening
+        ScheduledExecutorService scheduler, ObjIntConsumer<Boolean> wake, Consumer<Instant> due,
+        Runnable onListening
     ) {
         this.dataSource = dataSource;
         this.channel = channel;
@@ -75,6 +83,7 @@ final class WakeUpBus implements AutoCloseable {
         this.listenCheck = listenCheck;
         this.scheduler = scheduler;
         this.wake = wake;
+        this.due = due;
         this.onListening = onListening;
         PoolInfo.Direct pool = listens ? PoolInfo.direct(dataSource).orElse(null) : null;
         this.direct = !listens || listenUrl == null ? pool
@@ -123,9 +132,20 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
+    void announceDue(Instant runAt) {
+        if (notifies) {
+            firstDue.accumulateAndGet(runAt.toEpochMilli(), Math::min);
+            scheduleFlush();
+        }
+    }
+
+    private boolean isSilent() {
+        return pending.isEmpty() && firstDue.get() == Long.MAX_VALUE;
+    }
+
     /** One flush at a time: what comes while it waits for the database shares the next one. */
     private void scheduleFlush() {
-        if (!closed && !pending.isEmpty() && flushScheduled.compareAndSet(false, true)) {
+        if (!closed && !isSilent() && flushScheduled.compareAndSet(false, true)) {
             long delay = Math.max(0L, lastFlush + COALESCE_WINDOW.toNanos() - System.nanoTime());
             try {
                 var _ = scheduler.schedule(this::flush, delay, TimeUnit.NANOSECONDS);
@@ -156,7 +176,7 @@ final class WakeUpBus implements AutoCloseable {
         try {
             mine = flushing.tryLock(1, TimeUnit.SECONDS);
             pending.remove(ECHO);
-            if (mine && !pending.isEmpty()) {
+            if (mine && !isSilent()) {
                 send(from);
             }
         } catch (InterruptedException e) {
@@ -169,6 +189,10 @@ final class WakeUpBus implements AutoCloseable {
     }
 
     private void send(DataSource from) {
+        long dueMillis = firstDue.getAndSet(Long.MAX_VALUE);
+        if (dueMillis != Long.MAX_VALUE) {
+            pending.add("d" + dueMillis);
+        }
         List<String> tokens = List.copyOf(pending);
         List<String> payloads = new ArrayList<>();
         StringBuilder payload = new StringBuilder();
@@ -297,6 +321,10 @@ final class WakeUpBus implements AutoCloseable {
         for (String token : payload.substring(colon + 1).split(",", -1)) {
             boolean gate = token.startsWith("g");
             try {
+                if (token.startsWith("d")) {
+                    due.accept(Instant.ofEpochMilli(Long.parseLong(token.substring(1))));
+                    continue;
+                }
                 wake.accept(gate, Integer.parseInt(gate ? token.substring(1) : token));
             } catch (NumberFormatException ignored) {
                 // not from this version of Varde

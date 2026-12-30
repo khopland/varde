@@ -9,7 +9,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "varde.metrics")
 public class VardeMetricsProperties {
     private boolean queueGaugesEnabled = true;
+    /** Only refresh queue/index gauges on the cluster leader worker pod; followers and producer-only pods skip DB queries. */
+    private boolean queueGaugesLeaderOnly = true;
     private Duration queueRefreshInterval = Duration.ofSeconds(10);
+    /** Minimum interval between index size/bloat catalog queries ({@code 0} disables index gauges). */
+    private Duration indexRefreshInterval = Duration.ofMinutes(5);
     private Duration queueQueryTimeout = Duration.ofSeconds(5);
     private double queueBackoffFactor = 4.0;
     /** Upper bound for adaptive/failure backoff on queue gauge refreshes (defaults to 5m, or queue-refresh-interval if larger). */
@@ -23,6 +27,14 @@ public class VardeMetricsProperties {
         this.queueGaugesEnabled = queueGaugesEnabled;
     }
 
+    public boolean isQueueGaugesLeaderOnly() {
+        return queueGaugesLeaderOnly;
+    }
+
+    public void setQueueGaugesLeaderOnly(boolean queueGaugesLeaderOnly) {
+        this.queueGaugesLeaderOnly = queueGaugesLeaderOnly;
+    }
+
     public Duration getQueueRefreshInterval() {
         return queueRefreshInterval;
     }
@@ -32,6 +44,17 @@ public class VardeMetricsProperties {
             throw new IllegalArgumentException("varde.metrics.queue-refresh-interval must be > 0");
         }
         this.queueRefreshInterval = queueRefreshInterval;
+    }
+
+    public Duration getIndexRefreshInterval() {
+        return indexRefreshInterval;
+    }
+
+    public void setIndexRefreshInterval(Duration indexRefreshInterval) {
+        if (indexRefreshInterval.isNegative()) {
+            throw new IllegalArgumentException("varde.metrics.index-refresh-interval must be >= 0");
+        }
+        this.indexRefreshInterval = indexRefreshInterval;
     }
 
     public Duration getQueueQueryTimeout() {

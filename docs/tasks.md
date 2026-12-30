@@ -593,7 +593,7 @@ recognized.
 | `retryPolicy` | `standard()` | See above |
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | How often to look for tasks while the node's `LISTEN` connection is down. One statement looks for all idle topics that are due |
-| `listeningPollInterval` | 2 s | The same while it is up, as a safety net |
+| `listeningPollInterval` | 15 s | The same while it is up, as a safety net |
 | `synchronousCommit` | engine's | `false` trades the flush on commit for throughput; see below |
 | `startPaused` | `false` | Create the topic paused |
 | `settingsVersion` | 0 | See below |

@@ -55,6 +55,8 @@ final class EngineLifecycle {
 
     /** How long a forced shutdown waits for handlers to react to their interrupt. */
     static final Duration FORCED_STOP_GRACE = Duration.ofSeconds(2);
+    /** Producer-only nodes refresh their database clock far less often than worker leases ({@code 12 × heartbeatInterval}, e.g. 60 s by default). */
+    static final long PRODUCER_CLOCK_REFRESH_MULTIPLIER = 12L;
 
     private final VardeEngine engine;
     /** Held while the node starts or stops, and to register topics. */
@@ -196,8 +198,9 @@ final class EngineLifecycle {
         engine.lease.register(config.processingEnabled());
 
         long id = engine.lease.id;
-        // One thread each for heartbeats, deadlines and notifications, so that none waits for another
-        ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(3,
+        // Workers keep one thread each for heartbeats, deadlines and notifications; producer-only nodes need at most one
+        int timerThreads = config.processingEnabled() ? 3 : 1;
+        ScheduledExecutorService timers = new ScheduledThreadPoolExecutor(timerThreads,
             Thread.ofPlatform().daemon(true).name("varde-timer-" + id + "-", 0).factory());
         scheduler = timers;
         bus = new WakeUpBus(config.dataSource(), config.listenUrl(), config.schema().notifyChannel(), id, config.listenNotifications(),
@@ -211,7 +214,9 @@ final class EngineLifecycle {
         startExtensions();
         long heartbeatMs = config.heartbeatInterval().toMillis();
         if (!config.processingEnabled()) {
-            var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
+            long clockRefreshMs = Math.min(heartbeatMs, Long.MAX_VALUE / PRODUCER_CLOCK_REFRESH_MULTIPLIER)
+                * PRODUCER_CLOCK_REFRESH_MULTIPLIER;
+            var _ = timers.scheduleWithFixedDelay(engine.lease::followClock, clockRefreshMs, clockRefreshMs, TimeUnit.MILLISECONDS);
             return;
         }
         if (config.debugging()) { // before any handler runs: a breakpoint can stop the whole JVM before the next line of it

@@ -86,7 +86,7 @@ final class Housekeeper {
                     long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;
                     sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
                     sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);
-                    if (System.nanoTime() - sweepAt >= 0) {
+                    if (engine.lease.isLeader() && System.nanoTime() - sweepAt >= 0) {
                         sweepAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_SLEEP_MS);
                         sweep();
                     }
@@ -253,6 +253,9 @@ final class Housekeeper {
 
     /** Interrupts tasks whose batch deadline has passed. */
     void sweepDeadlines() {
+        if (engine.activeTasks.isEmpty()) {
+            return;
+        }
         for (ActiveTaskHandle<?> task : engine.activeTasks.values()) {
             if (task.deadline.pass()) {
                 task.interruptForDeadline();

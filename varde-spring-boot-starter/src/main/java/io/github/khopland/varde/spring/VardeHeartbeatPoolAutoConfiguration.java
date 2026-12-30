@@ -43,6 +43,9 @@ public class VardeHeartbeatPoolAutoConfiguration {
         ObjectProvider<DataSource> defaultDataSource,
         VardeProperties properties
     ) {
+        if (properties.producerOnly()) {
+            return new VardeHeartbeatPool(null, () -> {});
+        }
         DataSource dataSource = VardeDataSources.resolve(beanFactory, properties, qualifiedDataSource, defaultDataSource);
         HikariDataSource primary = unwrapHikari(dataSource);
         if (primary == null || primary.getJdbcUrl() == null) {

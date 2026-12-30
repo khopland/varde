@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.engine.VardeEngine;
 
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -51,9 +52,12 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
     public static final String INDEX_BLOAT_RATIO = "varde.index.bloat.ratio";
 
     public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofSeconds(10);
+    public static final Duration DEFAULT_INDEX_REFRESH_INTERVAL = Duration.ofMinutes(5);
     public static final Duration DEFAULT_QUERY_TIMEOUT = Duration.ofSeconds(5);
     public static final double DEFAULT_BACKOFF_FACTOR = 4.0;
     public static final Duration DEFAULT_MAX_REFRESH_INTERVAL = Duration.ofMinutes(5);
+
+    private static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of());
 
     private static final Logger log = LoggerFactory.getLogger(VardeQueueMetrics.class);
     /** Transient index names created by PostgreSQL during {@code REINDEX INDEX CONCURRENTLY}. */
@@ -80,27 +84,25 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
 
     private final Varde varde;
     private final Duration queryTimeout;
+    private final long indexRefreshNanos;
+    private final boolean leaderOnly;
+    private final LongSupplier nanoClock;
     private final BackgroundGaugeBinder<Key, Snapshot> binder;
+    private boolean indexesLoaded;
+    private long lastIndexRefreshNanos;
 
     public VardeQueueMetrics(Varde varde, Duration refreshInterval) {
         this(
             varde,
             refreshInterval,
+            DEFAULT_INDEX_REFRESH_INTERVAL,
             DEFAULT_QUERY_TIMEOUT,
             DEFAULT_BACKOFF_FACTOR,
             BackgroundGaugeBinder.maxDuration(
-                DEFAULT_MAX_REFRESH_INTERVAL, Objects.requireNonNull(refreshInterval, "refreshInterval"))
+                DEFAULT_MAX_REFRESH_INTERVAL, Objects.requireNonNull(refreshInterval, "refreshInterval")),
+            false,
+            System::nanoTime
         );
-    }
-
-    private VardeQueueMetrics(
-        Varde varde,
-        Duration refreshInterval,
-        Duration queryTimeout,
-        double backoffFactor,
-        Duration maxRefreshInterval
-    ) {
-        this(varde, refreshInterval, queryTimeout, backoffFactor, maxRefreshInterval, System::nanoTime);
     }
 
     VardeQueueMetrics(
@@ -111,15 +113,35 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         Duration maxRefreshInterval,
         LongSupplier nanoClock
     ) {
+        this(varde, refreshInterval, DEFAULT_INDEX_REFRESH_INTERVAL, queryTimeout, backoffFactor, maxRefreshInterval, false, nanoClock);
+    }
+
+    VardeQueueMetrics(
+        Varde varde,
+        Duration refreshInterval,
+        Duration indexRefreshInterval,
+        Duration queryTimeout,
+        double backoffFactor,
+        Duration maxRefreshInterval,
+        boolean leaderOnly,
+        LongSupplier nanoClock
+    ) {
         this.varde = Objects.requireNonNull(varde, "varde");
         this.queryTimeout = Objects.requireNonNull(queryTimeout, "queryTimeout");
+        Objects.requireNonNull(indexRefreshInterval, "indexRefreshInterval");
+        this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         if (queryTimeout.isNegative()) {
             throw new IllegalArgumentException("queryTimeout must be >= 0");
         }
+        if (indexRefreshInterval.isNegative()) {
+            throw new IllegalArgumentException("indexRefreshInterval must be >= 0");
+        }
+        this.indexRefreshNanos = indexRefreshInterval.toNanos();
+        this.leaderOnly = leaderOnly;
         this.binder = new BackgroundGaugeBinder<>(
             "queue",
             new QueueSource(),
-            new Snapshot(Map.of(), Map.of()),
+            EMPTY,
             refreshInterval,
             backoffFactor,
             maxRefreshInterval,
@@ -164,13 +186,17 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
             if (!varde.isRunning()) {
                 return null;
             }
+            if (leaderOnly && varde instanceof VardeEngine engine && !engine.isClusterLeader()) {
+                indexesLoaded = false;
+                return EMPTY;
+            }
             VardeAdmin admin = adminForRefresh();
             List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
             Map<String, VardeAdmin.TopicQueueSnapshot> byTopic = new HashMap<>(snapshots.size() * 2);
             for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
                 byTopic.put(s.topic(), s);
             }
-            return new Snapshot(Map.copyOf(byTopic), loadIndexes(admin, previous.indexes()));
+            return new Snapshot(Map.copyOf(byTopic), loadIndexesIfDue(admin, previous.indexes()));
         }
 
         @Override
@@ -214,10 +240,17 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         }
     }
 
-    private static Map<String, VardeAdmin.IndexStats> loadIndexes(
+    private Map<String, VardeAdmin.IndexStats> loadIndexesIfDue(
         VardeAdmin admin,
         Map<String, VardeAdmin.IndexStats> previous
     ) {
+        if (indexRefreshNanos == 0L) {
+            return Map.of();
+        }
+        long now = nanoClock.getAsLong();
+        if (indexesLoaded && now - lastIndexRefreshNanos < indexRefreshNanos) {
+            return previous;
+        }
         try {
             Map<String, VardeAdmin.IndexStats> byName = new HashMap<>();
             for (VardeAdmin.IndexStats i : admin.cluster().indexStats()) {
@@ -226,6 +259,8 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
                 }
                 byName.put(i.name(), i);
             }
+            indexesLoaded = true;
+            lastIndexRefreshNanos = now;
             return Map.copyOf(byName);
         } catch (RuntimeException e) {
             log.debug("Failed to refresh Varde index gauges: {}", e.getMessage());
@@ -300,9 +335,11 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
     public static final class Builder {
         private final Varde varde;
         private Duration refreshInterval = DEFAULT_REFRESH_INTERVAL;
+        private Duration indexRefreshInterval = DEFAULT_INDEX_REFRESH_INTERVAL;
         private Duration queryTimeout = DEFAULT_QUERY_TIMEOUT;
         private double backoffFactor = DEFAULT_BACKOFF_FACTOR;
         private @Nullable Duration maxRefreshInterval;
+        private boolean leaderOnly;
 
         private Builder(Varde varde) {
             this.varde = Objects.requireNonNull(varde, "varde");
@@ -311,6 +348,15 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         /** Base interval between background refreshes (default 10 s). */
         public Builder refreshInterval(Duration refreshInterval) {
             this.refreshInterval = Objects.requireNonNull(refreshInterval, "refreshInterval");
+            return this;
+        }
+
+        /**
+         * Minimum interval between index size/bloat catalog queries (default 5 m; {@link Duration#ZERO} disables
+         * index gauges). Index stats are still loaded on the first refresh when enabled.
+         */
+        public Builder indexRefreshInterval(Duration indexRefreshInterval) {
+            this.indexRefreshInterval = Objects.requireNonNull(indexRefreshInterval, "indexRefreshInterval");
             return this;
         }
 
@@ -332,11 +378,22 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
             return this;
         }
 
+        /**
+         * When {@code true}, only the cluster leader worker node queries Postgres for queue and index snapshots;
+         * follower and producer-only nodes skip queries and report {@code 0} so Prometheus {@code max(...)} queries
+         * across pods always reflect the live leader without duplicate DB scans.
+         */
+        public Builder leaderOnly(boolean leaderOnly) {
+            this.leaderOnly = leaderOnly;
+            return this;
+        }
+
         public VardeQueueMetrics build() {
             Duration maxInterval = maxRefreshInterval != null
                 ? maxRefreshInterval
                 : BackgroundGaugeBinder.maxDuration(DEFAULT_MAX_REFRESH_INTERVAL, refreshInterval);
-            return new VardeQueueMetrics(varde, refreshInterval, queryTimeout, backoffFactor, maxInterval);
+            return new VardeQueueMetrics(
+                varde, refreshInterval, indexRefreshInterval, queryTimeout, backoffFactor, maxInterval, leaderOnly, System::nanoTime);
         }
     }
 }

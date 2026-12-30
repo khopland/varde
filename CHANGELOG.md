@@ -7,6 +7,24 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`, `varde-micrometer`, `varde-spring-boot-starter`: reduced per-pod idle PostgreSQL, connection, and CPU
+  overhead for cloud and Kubernetes clusters with zero hot-path or schema changes:
+  - `producer-only` nodes now skip creating the dedicated 2-connection `varde-heartbeat` Hikari pool in Spring Boot,
+    use 1 timer thread instead of 3, and refresh the database clock every `12 × heartbeatInterval` (60 s by default)
+    instead of every `heartbeatInterval`.
+  - Worker registration and heartbeats now determine cluster leadership (`isClusterLeader()`, lowest live `varde.node.id`)
+    in their existing `RETURNING` clause with zero extra round trips; `Housekeeper.sweep()` (pruning, purging, realigning,
+    unhandled checks) now runs only on the cluster leader instead of every worker pod.
+  - Idle worker heartbeats skip the `cancel_requests` statement when no tasks are active, `sweepDeadlines()` short-circuits
+    when idle, and single-statement `Db.run` calls avoid intermediate `StringBuilder` allocation.
+  - Raised `TopicOptions.DEFAULT_LISTENING_POLL_INTERVAL` from `2s` to `15s` (7.5x less idle `ready_topics` polling while
+    `LISTEN/NOTIFY` is connected; still falls back immediately to `pollInterval` if `LISTEN` drops).
+  - `VardeQueueMetrics` now refreshes `indexStats()` on its own slower cadence (`indexRefreshInterval`, default `5m`,
+    `0` disables) and supports `leaderOnly(boolean)` (`varde.metrics.queue-gauges-leader-only`, default `true` in Spring
+    Boot) so only the cluster leader worker pod runs queue and index catalog scans while followers and `producer-only`
+    pods skip queries and report `0`. See [configuration](docs/configuration.md#modules) and
+    [metrics and tracing](docs/operations.md#metrics-and-tracing-varde-micrometer).
+
 - `varde-core`, `varde-concurrency`, `varde-spring-boot-starter`, `varde-ui`: extended persisted runtime concurrency
   overrides (`varde.topic.concurrency` JSONB, no schema migration) to support any non-empty combination of per-node
   concurrency (`perNode`), cluster-wide concurrency (`globalMax`), and claim batch size (`batchSize`) via

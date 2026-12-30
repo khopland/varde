@@ -244,6 +244,11 @@ public final class VardeEngine implements Varde {
         return lease.id;
     }
 
+    /** Whether this worker node currently holds the lowest live node id in {@code varde.node}. */
+    public boolean isClusterLeader() {
+        return lifecycle.started && mayClaim() && lease.isLeader();
+    }
+
     @Override
     public String schema() {
         return config.schema().name();

@@ -135,11 +135,17 @@ public final class Db {
     /** Sends the statements in one round trip. Read the results in the same order. */
     public Results run(Connection conn, List<Call> calls) throws SQLException {
         long offset = offsetMicros();
-        StringBuilder text = new StringBuilder();
-        for (Call call : calls) {
-            text.append(text.isEmpty() ? "" : ";\n").append(call.sql.text(offset));
+        String sqlText;
+        if (calls.size() == 1) {
+            sqlText = calls.getFirst().sql.text(offset);
+        } else {
+            StringBuilder text = new StringBuilder();
+            for (Call call : calls) {
+                text.append(text.isEmpty() ? "" : ";\n").append(call.sql.text(offset));
+            }
+            sqlText = text.toString();
         }
-        PreparedStatement ps = conn.prepareStatement(text.toString());
+        PreparedStatement ps = conn.prepareStatement(sqlText);
         try {
             int i = 1;
             for (Call call : calls) {

@@ -179,4 +179,47 @@ class HousekeeperTest {
             assertThat(log.lines("Housekeeping failed")).hasSize(failures);
         }
     }
+
+    @Test
+    void onlyTheClusterLeaderRunsPeriodicSweeps() throws Exception {
+        JdbcProbe firstProbe = new JdbcProbe();
+        JdbcProbe secondProbe = new JdbcProbe();
+        List<String> firstSql = new CopyOnWriteArrayList<>();
+        List<String> secondSql = new CopyOnWriteArrayList<>();
+        firstProbe.before = firstSql::add;
+        secondProbe.before = secondSql::add;
+
+        TopicOptions options = TopicOptions.builder().pollInterval(Duration.ofHours(1)).build();
+        try (VardeEngine first = (VardeEngine) Varde.builder(firstProbe.wrap(ds)).nodeName("hk-1").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
+                .internalTopic(InternalTopic.of("work", TestDb.STRING, options, _ -> Decision.success())).build();
+             VardeEngine second = (VardeEngine) Varde.builder(secondProbe.wrap(ds)).nodeName("hk-2").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5))
+                .internalTopic(InternalTopic.of("work", TestDb.STRING, options, _ -> Decision.success())).build()) {
+            // Insert a live node row with id 1 so neither random node starts as leader until we explicitly test handoff
+            TestDb.update(ds, "INSERT INTO varde.node (id, name, topics, started_at, heartbeat_at, expires_at) "
+                + "OVERRIDING SYSTEM VALUE VALUES (1, 'seed-leader', '{}', now(), now(), now() + interval '5 minutes')");
+            first.start();
+            second.start();
+            // Both are followers behind id=1, so neither runs the periodic sweep (admin_action pruning)
+            TestDb.await(() -> firstSql.stream().anyMatch(s -> s.contains("wake_at"))
+                && secondSql.stream().anyMatch(s -> s.contains("wake_at")));
+            assertThat(first.isClusterLeader()).isFalse();
+            assertThat(second.isClusterLeader()).isFalse();
+            assertThat(firstSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
+            assertThat(secondSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
+
+            // Stop the synthetic leader: lower node takes leadership on heartbeat and runs its sweep
+            TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() WHERE id = 1");
+            first.lease.heartbeat();
+            second.lease.heartbeat();
+            VardeEngine leader = first.nodeId() < second.nodeId() ? first : second;
+            List<String> leaderSql = leader == first ? firstSql : secondSql;
+            List<String> followerSql = leader == first ? secondSql : firstSql;
+            assertThat(leader.isClusterLeader()).isTrue();
+            leader.housekeeper.dueIn(Duration.ZERO);
+            TestDb.await(() -> leaderSql.stream().anyMatch(s -> s.contains("DELETE FROM varde.admin_action")));
+            assertThat(followerSql).noneMatch(s -> s.contains("DELETE FROM varde.admin_action"));
+        }
+    }
 }

@@ -213,6 +213,7 @@ class VardeProductionConfigAndObservabilityTest {
                     return Decision.success();
                 }));
             runner
+                .withConfiguration(AutoConfigurations.of(VardeHeartbeatPoolAutoConfiguration.class))
                 .withPropertyValues("varde.mode=producer-only")
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();
@@ -224,6 +225,8 @@ class VardeProductionConfigAndObservabilityTest {
                     assertThat(engine.processingTopicNames()).isEmpty();
                     assertThat(engine.usesDirectListenConnection()).isFalse();
                     assertThat(engine.admin().cluster().nodes()).as("no row in varde.node").isEmpty();
+                    assertThat(ctx.getBean(VardeHeartbeatPool.class).dataSource())
+                        .as("producer-only skips dedicated heartbeat pool").isNull();
 
                     engine.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
                     assertThat(processed).isEmpty();
@@ -569,6 +572,57 @@ class VardeProductionConfigAndObservabilityTest {
                             assertThat(batch.target()).isEqualTo(io.github.khopland.varde.RetentionPurgeCallback.Target.OUTCOME);
                             assertThat(batch.taskIds()).containsExactly(taskId);
                         });
+                });
+        }
+    }
+
+    @Test
+    void leaderOnlyQueueGaugesSkipQueriesOnProducerOnlyAndCanBeOptedOut() {
+        // Default queue-gauges-leader-only=true: producer-only pod is never cluster leader -> skips queue scans
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            baseRunner(db)
+                .withConfiguration(AutoConfigurations.of(VardeMetricsAutoConfiguration.class))
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
+                .withPropertyValues(
+                    "varde.mode=producer-only",
+                    "varde.metrics.index-refresh-interval=0s"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    MeterRegistry meters = ctx.getBean(MeterRegistry.class);
+                    VardeQueueMetrics queueMetrics = ctx.getBean(VardeQueueMetrics.class);
+
+                    varde.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
+                    queueMetrics.refreshNow();
+                    assertThat(meters.get(VardeQueueMetrics.TOPICS).gauge().value()).isZero();
+                });
+        }
+
+        // Explicit queue-gauges-leader-only=false: producer-only pod queries queue snapshots directly
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            baseRunner(db)
+                .withConfiguration(AutoConfigurations.of(VardeMetricsAutoConfiguration.class))
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withBean(ReportsFast.class, () -> new ReportsFast(_ -> Decision.success()))
+                .withPropertyValues(
+                    "varde.mode=producer-only",
+                    "varde.metrics.queue-gauges-leader-only=false",
+                    "varde.metrics.index-refresh-interval=0s"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    Varde varde = ctx.getBean(Varde.class);
+                    MeterRegistry meters = ctx.getBean(MeterRegistry.class);
+                    VardeQueueMetrics queueMetrics = ctx.getBean(VardeQueueMetrics.class);
+
+                    varde.push(TaskDraft.of(REPORTS_FAST_TOPIC, "p1", "payload"));
+                    queueMetrics.refreshNow();
+                    assertThat(meters.get(VardeQueueMetrics.TOPICS).gauge().value()).isGreaterThanOrEqualTo(1.0);
+                    assertThat(meters.get(VardeQueueMetrics.TASKS)
+                        .tag("topic", "reports.fast").tag("state", "ready").gauge().value()).isEqualTo(1.0);
+                    assertThat(meters.find(VardeQueueMetrics.INDEX_SIZE_BYTES).gauge()).isNull();
                 });
         }
     }

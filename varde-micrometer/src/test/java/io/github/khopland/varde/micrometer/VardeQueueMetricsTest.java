@@ -183,9 +183,77 @@ class VardeQueueMetricsTest {
     }
 
     @Test
+    void indexStatsRefreshesAtItsOwnCadenceAndCanBeDisabled() {
+        AtomicLong fakeNanos = new AtomicLong(1_000_000_000L);
+        AtomicInteger snapshotCalls = new AtomicInteger();
+        AtomicInteger indexCalls = new AtomicInteger();
+
+        VardeAdmin admin = fakeAdmin(
+            () -> {
+                snapshotCalls.incrementAndGet();
+                return List.of(snapshot("orders", 2));
+            },
+            () -> {
+                int c = indexCalls.incrementAndGet();
+                return List.of(new VardeAdmin.IndexStats("run_queue_pkey", 4096L * c, 0.05, true));
+            },
+            new AtomicReference<>()
+        );
+        Varde varde = fakeVarde(() -> true, admin);
+
+        SimpleMeterRegistry reg = new SimpleMeterRegistry();
+        try (VardeQueueMetrics metrics = new VardeQueueMetrics(
+            varde,
+            Duration.ofSeconds(10),
+            Duration.ofMinutes(5),
+            Duration.ofSeconds(5),
+            4.0,
+            Duration.ofMinutes(5),
+            false,
+            fakeNanos::get
+        )) {
+            metrics.bindTo(reg);
+            assertThat(snapshotCalls.get()).isEqualTo(1);
+            assertThat(indexCalls.get()).isEqualTo(1);
+            assertThat(reg.get(VardeQueueMetrics.INDEX_SIZE_BYTES)
+                .tag("index", "run_queue_pkey").gauge().value()).isEqualTo(4096.0);
+
+            // 1 minute later: queueSnapshots runs again, but indexStats is skipped and cached value stays
+            fakeNanos.addAndGet(Duration.ofMinutes(1).toNanos());
+            metrics.refreshNow();
+            assertThat(snapshotCalls.get()).isEqualTo(2);
+            assertThat(indexCalls.get()).isEqualTo(1);
+            assertThat(reg.get(VardeQueueMetrics.INDEX_SIZE_BYTES)
+                .tag("index", "run_queue_pkey").gauge().value()).isEqualTo(4096.0);
+
+            // After full 5 minutes: indexStats refreshes
+            fakeNanos.addAndGet(Duration.ofMinutes(4).toNanos());
+            metrics.refreshNow();
+            assertThat(snapshotCalls.get()).isEqualTo(3);
+            assertThat(indexCalls.get()).isEqualTo(2);
+            assertThat(reg.get(VardeQueueMetrics.INDEX_SIZE_BYTES)
+                .tag("index", "run_queue_pkey").gauge().value()).isEqualTo(8192.0);
+        }
+
+        // Duration.ZERO disables indexStats queries completely
+        indexCalls.set(0);
+        SimpleMeterRegistry disabledReg = new SimpleMeterRegistry();
+        try (VardeQueueMetrics metrics = VardeQueueMetrics.builder(varde)
+            .refreshInterval(Duration.ofSeconds(10))
+            .indexRefreshInterval(Duration.ZERO)
+            .build()) {
+            metrics.bindTo(disabledReg);
+            assertThat(indexCalls.get()).isZero();
+            assertThat(disabledReg.find(VardeQueueMetrics.INDEX_SIZE_BYTES).gauge()).isNull();
+        }
+    }
+
+    @Test
     void validatesBuilderArguments() {
         Varde varde = fakeVarde(() -> false, fakeAdmin(List::of, List::of, new AtomicReference<>()));
         assertThatThrownBy(() -> VardeQueueMetrics.builder(varde).refreshInterval(Duration.ZERO).build())
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> VardeQueueMetrics.builder(varde).indexRefreshInterval(Duration.ofSeconds(-1)).build())
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> VardeQueueMetrics.builder(varde).queryTimeout(Duration.ofSeconds(-1)).build())
             .isInstanceOf(IllegalArgumentException.class);

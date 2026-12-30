@@ -461,8 +461,12 @@ queueMetrics.bindTo(registry);
 
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
 queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
-`maxRefreshInterval` and resets once a refresh succeeds. The ages of the oldest tasks are measured against the database's clock when
-the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.queue-*` properties set all of this.
+`maxRefreshInterval` and resets once a refresh succeeds. Index size and bloat catalog queries run on their own slower
+cadence (`indexRefreshInterval`, default `5m`, or `0` to disable them) rather than every queue refresh. Under Spring,
+`varde.metrics.queue-gauges-leader-only` defaults to `true`, so only the cluster leader worker node queries Postgres
+while follower and `producer-only` nodes report `0`—matching Prometheus `max(...)` queries across pods without
+duplicating queue scans. The ages of the oldest tasks are measured against the database's clock when
+the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.*` properties set all of this.
 
 For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `VardeScheduler`. For rate limits, bind
 `new VardeRateLimitMetrics(rateLimits)` to `registry`.

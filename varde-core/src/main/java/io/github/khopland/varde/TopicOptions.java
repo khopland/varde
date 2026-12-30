@@ -54,7 +54,7 @@ import org.jspecify.annotations.Nullable;
 public final class TopicOptions {
 
     public static final Duration DEFAULT_BATCH_DEADLINE = Duration.ofMinutes(30);
-    public static final Duration DEFAULT_LISTENING_POLL_INTERVAL = Duration.ofSeconds(2);
+    public static final Duration DEFAULT_LISTENING_POLL_INTERVAL = Duration.ofSeconds(15);
 
     private final Ordering ordering;
     private final RetryPolicy retryPolicy;
@@ -335,7 +335,7 @@ public final class TopicOptions {
         }
 
         /**
-         * Idle poll interval while {@code LISTEN} is connected (default 2 s; never shorter than
+         * Idle poll interval while {@code LISTEN} is connected (default 15 s; never shorter than
          * {@link #pollInterval}).
          */
         public Builder listeningPollInterval(Duration listeningPollInterval) {

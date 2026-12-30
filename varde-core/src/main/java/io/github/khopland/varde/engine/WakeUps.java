@@ -43,7 +43,7 @@ final class WakeUps implements WakeUpBus.Node {
         }
         int left = worker != null ? tasks - TASKS_PER_NODE : tasks;
         if (left > 0) {
-            bus.tellSome(topicId, Math.ceilDiv(left, TASKS_PER_NODE));
+            bus.tellSome(new WakeUpBus.Some(topicId, worker != null), Math.ceilDiv(left, TASKS_PER_NODE));
         }
     }
 
@@ -54,16 +54,17 @@ final class WakeUps implements WakeUpBus.Node {
             return;
         }
         if (tookSome) {
-            bus.tellSome(topicId, 1);
+            bus.tellSome(new WakeUpBus.Some(topicId, true), 1);
         } else {
             bus.tellAll(topicId, false);
         }
     }
 
     @Override
-    public void tellSome(Connection conn, List<Integer> topicIds, List<Integer> nodes) throws SQLException {
+    public void tellSome(Connection conn, List<WakeUpBus.Some> topics, List<Integer> nodes) throws SQLException {
         engine.db.sql(TELL_SOME).set("channel", engine.config.schema().notifyChannel()).set("sender", id())
-            .set("topics", topicIds).set("nodes", nodes).list(conn, rs -> 0);
+            .column("topics", topics, WakeUpBus.Some::topicId).column("others", topics, WakeUpBus.Some::others).set("nodes", nodes)
+            .list(conn, rs -> 0);
     }
 
     @Override

@@ -67,8 +67,11 @@ final class WakeUpBus implements AutoCloseable {
         void due(Instant runAt);
 
         /** Notifies as many of the nodes that run each topic as {@code nodes} says. */
-        void tellSome(Connection conn, List<Integer> topicIds, List<Integer> nodes) throws SQLException;
+        void tellSome(Connection conn, List<Some> topics, List<Integer> nodes) throws SQLException;
     }
+
+    /** Some of the nodes that run a topic, and whether this one, which knows already, is not to be among them. */
+    record Some(int topicId, boolean others) {}
 
     private final DataSource dataSource;
     private final String channel;
@@ -81,7 +84,7 @@ final class WakeUpBus implements AutoCloseable {
     private final Runnable onListening;
     private final Set<String> pending = ConcurrentHashMap.newKeySet();
     /** How many nodes to tell of a topic, if not all. */
-    private final Map<Integer, Integer> pendingForSome = new ConcurrentHashMap<>();
+    private final Map<Some, Integer> pendingForSome = new ConcurrentHashMap<>();
     /** The first of the times to tell of, in milliseconds. Whoever looks then sees the later ones too. */
     private final AtomicLong firstDue = new AtomicLong(Long.MAX_VALUE);
     private final AtomicBoolean flushScheduled = new AtomicBoolean();
@@ -161,10 +164,10 @@ final class WakeUpBus implements AutoCloseable {
         }
     }
 
-    /** Tells so many of the nodes that run the topic, which may include this one. */
-    void tellSome(int topicId, int nodes) {
+    /** Tells so many of the nodes that run the topic. */
+    void tellSome(Some some, int nodes) {
         if (notifies) {
-            pendingForSome.merge(topicId, nodes, Integer::sum);
+            pendingForSome.merge(some, nodes, Integer::sum);
             scheduleFlush();
         }
     }
@@ -230,16 +233,16 @@ final class WakeUpBus implements AutoCloseable {
         if (dueMillis != Long.MAX_VALUE) {
             pending.add("d" + dueMillis);
         }
-        Map<Integer, Integer> forSome = new HashMap<>();
-        for (int topic : List.copyOf(pendingForSome.keySet())) {
-            Integer nodes = pendingForSome.remove(topic);
-            if (nodes == null || pending.contains(Integer.toString(topic))) {
+        Map<Some, Integer> forSome = new HashMap<>();
+        for (Some some : List.copyOf(pendingForSome.keySet())) {
+            Integer nodes = pendingForSome.remove(some);
+            if (nodes == null || pending.contains(Integer.toString(some.topicId))) {
                 continue;
             }
             if (forSome.size() < MOST_FOR_SOME) {
-                forSome.put(topic, nodes);
+                forSome.put(some, nodes);
             } else {
-                pending.add(Integer.toString(topic));
+                pending.add(Integer.toString(some.topicId));
             }
         }
         List<String> tokens = List.copyOf(pending);
@@ -264,17 +267,17 @@ final class WakeUpBus implements AutoCloseable {
                     }
                 }
                 if (!forSome.isEmpty()) {
-                    List<Integer> topics = List.copyOf(forSome.keySet());
+                    List<Some> topics = List.copyOf(forSome.keySet());
                     node.tellSome(conn, topics, topics.stream().map(forSome::get).toList());
                 }
                 return null;
             });
         } catch (RuntimeException e) {
             log.debug("NOTIFY failed, other nodes still poll: {}", e.getMessage());
-            forSome.keySet().forEach(topic -> wake.accept(false, topic)); // it may have been for this node
+            forSome.keySet().forEach(some -> wake.accept(false, some.topicId)); // it may have been for this node
             if (closed) { // for flushLast
                 pending.addAll(tokens);
-                forSome.keySet().forEach(topic -> pending.add(Integer.toString(topic)));
+                forSome.keySet().forEach(some -> pending.add(Integer.toString(some.topicId)));
             }
         }
     }

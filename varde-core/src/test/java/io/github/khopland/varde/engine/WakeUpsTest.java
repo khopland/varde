@@ -7,11 +7,14 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +22,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.postgresql.PGConnection;
+import org.postgresql.PGNotification;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -30,6 +35,7 @@ class WakeUpsTest {
     private HikariDataSource ds;
     private final List<VardeEngine> nodes = new ArrayList<>();
     private final AtomicInteger claims = new AtomicInteger();
+    private final AtomicInteger notifies = new AtomicInteger();
     private final Set<String> ran = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
@@ -45,7 +51,10 @@ class WakeUpsTest {
 
     private VardeEngine worker(int concurrency, TaskHandler<String> handler) {
         JdbcProbe probe = new JdbcProbe();
-        probe.before = sql -> claims.addAndGet(sql.contains("max_concurrency_per_key AS cap") ? 1 : 0);
+        probe.before = sql -> {
+            claims.addAndGet(sql.contains("max_concurrency_per_key AS cap") ? 1 : 0);
+            notifies.addAndGet(sql.contains("pg_notify") ? 1 : 0);
+        };
         TopicOptions options = TopicOptions.builder().concurrency(concurrency).pollInterval(Duration.ofHours(1)).build();
         return start(Varde.builder(probe.wrap(ds)).nodeName("w" + nodes.size())
             .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, handler)));
@@ -136,6 +145,32 @@ class WakeUpsTest {
         } finally {
             release.countDown();
         }
+    }
+
+    /** It fills up with every task, and passes on that there may be more. */
+    @Test
+    void aNodeDoesNotPassTasksOnToItself() throws Exception {
+        List<String> heard = new CopyOnWriteArrayList<>();
+        VardeEngine worker = worker(1, task -> run(task.payload()));
+        awaitIdle(List.of(worker));
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("LISTEN " + worker.config.schema().notifyChannel());
+            int before = notifies.get();
+            for (int i = 0; i < 5; i++) {
+                String name = "t" + i;
+                push(worker, name);
+                TestDb.await(() -> ran.contains(name));
+                awaitIdle(List.of(worker));
+            }
+            TestDb.await(() -> notifies.get() > before);
+            st.execute("NOTIFY " + worker.config.schema().notifyChannel() + ", 'last'");
+            while (!heard.contains("last")) {
+                for (PGNotification each : conn.unwrap(PGConnection.class).getNotifications(1_000)) {
+                    heard.add(each.getParameter());
+                }
+            }
+        }
+        assertThat(heard).containsExactly("last");
     }
 
     /** A pod that was killed is picked until its lease ends. */

@@ -78,8 +78,8 @@ class WakeUpBusThrottleTest {
         }
 
         @Override
-        public void tellSome(Connection conn, List<Integer> topicIds, List<Integer> nodes) {
-            told.add(topicIds + " " + nodes);
+        public void tellSome(Connection conn, List<WakeUpBus.Some> topics, List<Integer> nodes) {
+            told.add(topics.stream().map(WakeUpBus.Some::topicId).toList() + " " + nodes);
         }
     }
 
@@ -237,9 +237,9 @@ class WakeUpBusThrottleTest {
     void tellsOnlySomeNodesUnlessAllAreToldAnyway() throws Exception {
         CountDownLatch announced = new CountDownLatch(1);
         var _ = scheduler.submit(() -> announced.await(20, TimeUnit.SECONDS));
-        bus.tellSome(1, 1);
-        bus.tellSome(1, 2);
-        bus.tellSome(2, 1);
+        bus.tellSome(new WakeUpBus.Some(1, false), 1);
+        bus.tellSome(new WakeUpBus.Some(1, false), 2);
+        bus.tellSome(new WakeUpBus.Some(2, false), 1);
         bus.tellAll(2, false);
         announced.countDown();
         TestDb.await(() -> topics().equals(List.of("2")) && told.equals(List.of("[1] [3]")));
@@ -264,7 +264,7 @@ class WakeUpBusThrottleTest {
         });
         try (WakeUpBus other = new WakeUpBus(fails, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler,
                 (_, topic) -> woken.add("" + topic), () -> { })) {
-            other.tellSome(1, 1);
+            other.tellSome(new WakeUpBus.Some(1, false), 1);
             TestDb.await(() -> woken.equals(List.of("1")));
         }
     }

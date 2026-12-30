@@ -122,6 +122,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Adaptive concurrency](docs/concurrency.md) | AIMD adaptive concurrency limits and DB pool headroom backpressure (`varde-concurrency`) |
+| [Kotlin](docs/kotlin.md) | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL builders (`varde-kotlin`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
@@ -144,6 +145,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-ratelimit` | Rate limits that all nodes share |
 | `varde-concurrency` | Adaptive concurrency limits and DB pool headroom backpressure |
 | `varde-pipeline` | Step-by-step batch pipelines on top of `BatchHandler` |
+| `varde-kotlin` | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL extensions |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
 

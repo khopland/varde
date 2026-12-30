@@ -1,0 +1,98 @@
+# Opens the pull request that moves main past a release, once Maven Central serves it: the release's changelog section, README
+# and examples, the next snapshot, the API to compare with, and the checksums of the released schema scripts.
+#
+# Does nothing if main is past the newest release already, so it is safe to run again.
+name: after-release
+
+# Not `on: release`, as the upload to Maven Central has to succeed first
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: after-release
+  cancel-in-progress: false
+
+jobs:
+  move-main:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write # to push the branch
+      pull-requests: write
+      actions: write # to start the checks
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Find the newest release
+        id: release
+        run: |
+          version=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' |
+            sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -1)
+          if grep -qF "<varde.api.baseline>$version<" pom.xml; then
+            echo "main is past $version already." >> "$GITHUB_STEP_SUMMARY"
+          else
+            published=$(gh release view "v$version" --json publishedAt --jq .publishedAt)
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "date=$(TZ=Europe/Oslo date -d "$published" +%F)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-maven
+        if: steps.release.outputs.version
+        with:
+          offline: 'false'
+      # The checks of the pull request compare the API with it
+      - name: Wait for Maven Central
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          url=https://repo1.maven.org/maven2/io/github/khopland/varde/varde-core/$VERSION/varde-core-$VERSION.jar
+          for _ in {1..90}; do
+            if curl -fsSIo /dev/null "$url"; then exit 0; fi
+            sleep 60
+          done
+          echo "::error::Maven Central doesn't serve $VERSION after 90 minutes. Run this workflow again when it does."
+          exit 1
+      - name: Move main past the release
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          DATE: ${{ steps.release.outputs.date }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "release/after-$VERSION"
+          # A tag from draft-release is one commit beside main. If the changelog on main got entries after the release was
+          # published, this step fails: do it by hand, as RELEASING.md says
+          if ! git merge-base --is-ancestor "v$VERSION" HEAD; then
+            git cherry-pick --no-commit "v$VERSION"
+          fi
+          scripts/release.sh move-on "$VERSION" "$DATE"
+          git commit -qam "chore: move main past $VERSION"
+          git push --force origin "HEAD:refs/heads/release/after-$VERSION"
+      - name: Open the pull request and start its checks
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          branch=release/after-$VERSION
+          # GitHub starts no checks for what a workflow pushes. These two are the ones that a pull request must pass
+          gh workflow run build.yml --ref "$branch"
+          gh workflow run bench-cost.yml --ref "$branch"
+          if [[ -n $(gh pr list --head "$branch" --json number --jq '.[].number') ]]; then exit 0; fi
+          body="Varde $VERSION is on Maven Central. This brings its changelog section, README and examples to \`$BASE\`, sets the
+          next snapshot, compares the API with $VERSION from now on, and locks the schema scripts it released."
+          if ! gh pr create --base "$BASE" --head "$branch" --title "chore: move main past $VERSION" --body "$body"; then
+            echo "::warning::Workflows may not open pull requests in this repository; see RELEASING.md. The branch is ready."
+            echo "[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          fi

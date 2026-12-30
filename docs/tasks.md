@@ -622,10 +622,23 @@ database a wake-up, a claim and a commit of its own. If a topic's tasks can wait
   meanwhile it runs again, and on a `SINGULAR` topic the next task of its key waits too. A node with more to claim doesn't wait.
 - It needs no setting on a node that only pushes, as long as that node has the topic's handler too, as a
   [producer-only](operations.md#producers-and-worker-pools) one does. A node without it tells the others at once.
+- A task with a `priority` above 0 is told of at once, together with those that wait, and committed as soon as it has finished. So
+  don't give one to tasks that can wait: if all have it, you save nothing.
 - Delayed tasks and retries start when they are due, and don't gather first.
 
 It can [halve what the tasks cost Postgres](operations.md#what-it-costs-on-kubernetes-and-azure). If you have several tasks to push at once,
 `pushAll` does so without a wait.
+
+Under Spring you can let every topic wait and exempt those that can't:
+
+```yaml
+varde:
+  defaults:
+    batch-wait: 2s
+  topics:
+    payments:
+      batch-wait: 0s
+```
 
 **A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a

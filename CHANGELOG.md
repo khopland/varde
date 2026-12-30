@@ -12,7 +12,8 @@ schema; the release's section says what changed and what to do about it.
     worker it used about 15% more. A node that has no room passes the task on. If the node was just killed, another one finds
     the task a second or two later.
   - New topic option `batchWait` (`batch-wait` in Spring), off by default: how long a task may wait for others, so that one call to
-    the database handles more of them. With 12 workers and a wait of a second, Postgres used about half the CPU. See
+    the database handles more of them. A task with a `priority` above 0 doesn't wait. With 12 workers and a wait of a second,
+    Postgres used about half the CPU. See
     [tasks that can wait](docs/tasks.md#options).
   - When a task on a `FIFO` topic ends, its node no longer looks for the next one if it knows that there is none, which saves
     up to 30% of the statements.

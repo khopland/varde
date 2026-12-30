@@ -258,6 +258,17 @@ class WakeUpsTest {
     }
 
     @Test
+    void anUrgentTaskTakesTheOthersAlong() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        VardeEngine web = web(gathering(Duration.ofSeconds(30)));
+        awaitIdle(List.of(worker));
+        push(web, "t");
+        assertThat(ran).isEmpty();
+        web.push(urgent("now"));
+        TestDb.await(() -> ran.size() == 2);
+    }
+
+    @Test
     void aTaskThatStaysAloneRunsWhenItsTimeIsUp() throws Exception {
         VardeEngine worker = worker(16, task -> run(task.payload()));
         VardeEngine web = web(gathering(Duration.ofMillis(20)));
@@ -302,6 +313,31 @@ class WakeUpsTest {
         }
         awaitIdle(List.of(worker));
         assertThat(completions).hasValue(1);
+    }
+
+    @Test
+    void anUrgentTaskThatFinishedDoesNotWaitForTheOthers() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        VardeEngine worker = worker(10, Duration.ofSeconds(30), task -> {
+            if (task.payload().equals("slow")) {
+                release.await(60, TimeUnit.SECONDS);
+            }
+            return run(task.payload());
+        });
+        VardeEngine web = web();
+        awaitIdle(List.of(worker));
+        completions.set(0);
+        web.pushAll(List.of(TaskDraft.ofInternal("mail", TestDb.STRING, "slow", "slow"), urgent("now")));
+        try {
+            TestDb.await(() -> completions.get() == 1);
+            assertThat(ran).containsExactly("now");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static TaskDraft<String> urgent(String name) {
+        return TaskDraft.ofInternal("mail", TestDb.STRING, name, name).toBuilder().priority(1).build();
     }
 
     private static TopicOptions gathering(Duration wait) {

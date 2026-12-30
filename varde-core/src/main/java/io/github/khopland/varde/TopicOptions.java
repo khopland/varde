@@ -430,7 +430,8 @@ public final class TopicOptions {
          * (default zero, at most 30 seconds). A node that pushes a task tells of it once {@link #batchSize} of them have
          * gathered, or after this time. A task that has finished waits as long for the others of its claim before it is
          * committed. If the node dies meanwhile it runs again, and on a {@link Ordering#SINGULAR} topic the next task of its key
-         * waits too. Nodes that only push need this option as well, since it is they who wait.
+         * waits too. A task with a {@link TaskDraft.Builder#priority} above 0 waits for neither. Nodes that only push need this
+         * option as well, since it is they who wait.
          */
         public Builder batchWait(Duration batchWait) {
             this.batchWait = Objects.requireNonNull(batchWait, "batchWait");

@@ -41,8 +41,11 @@ final class WakeUps implements WakeUpBus.Node {
         this.engine = engine;
     }
 
-    /** This node pushed so many tasks that are ready. Tells of them now, or when there are enough for a batch, or time is up. */
-    void pushed(int topicId, int tasks, @Nullable TopicOptions options) {
+    /**
+     * This node pushed so many tasks that are ready. Tells of them now, or when there are enough for a batch, one is urgent or
+     * time is up.
+     */
+    void pushed(int topicId, int tasks, boolean urgent, @Nullable TopicOptions options) {
         long wait = options != null ? EngineSupport.micros(options.batchWait()) : 0;
         ScheduledExecutorService timers = engine.lifecycle.timers();
         if (options == null || wait == 0 || timers == null || engine.isStopping()) {
@@ -54,7 +57,7 @@ final class WakeUps implements WakeUpBus.Node {
             Gathered before = gathering.get(topicId);
             Gathered mine = before != null ? before : new Gathered();
             mine.tasks += tasks;
-            if (mine.tasks >= options.batchSize()) {
+            if (urgent || mine.tasks >= options.batchSize()) {
                 all = mine.tasks;
                 gathering.remove(topicId);
             } else if (before == null) {
@@ -74,7 +77,7 @@ final class WakeUps implements WakeUpBus.Node {
     private void timeIsUp(int topicId, Gathered mine, int batchSize) {
         synchronized (gathering) {
             if (!gathering.remove(topicId, mine)) {
-                return; // there were enough before
+                return; // they were told of before
             }
         }
         announce(topicId, mine.tasks, Math.max(TASKS_PER_NODE, batchSize), true);

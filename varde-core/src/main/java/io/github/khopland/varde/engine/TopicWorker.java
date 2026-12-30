@@ -652,8 +652,6 @@ final class TopicWorker<T> {
                 claimingUpTo(0);
                 long start = System.nanoTime();
                 long limit = EngineSupport.micros(timeout) * 1_000L;
-                // Only a slot that wants no more tasks waits for longer, since what has finished takes up room
-                long grace = wait == Wait.WAKE_UP_OR_POLL ? Math.max(GRACE_NANOS, EngineSupport.micros(options.batchWait()) * 1_000L) : GRACE_NANOS;
                 long patience = turn.passed() ? Math.min(limit, committer.nanosUntilStartOver()) : wait == Wait.GATE_OR_TIMEOUT ? limit : Long.MAX_VALUE;
                 if (wait == Wait.WAKE_UP_OR_POLL) {
                     if (wakeUps != wakeUpsSeen) {
@@ -677,7 +675,7 @@ final class TopicWorker<T> {
                     long now = System.nanoTime();
                     long left = Long.MAX_VALUE;
                     if (!finished.isEmpty()) {
-                        left = running.isEmpty() ? 0 : contexts.isEmpty() ? startedAt + (isStopping() ? 0 : grace) - now : left;
+                        left = running.isEmpty() ? 0 : contexts.isEmpty() ? startedAt + grace(wait) - now : left;
                     }
                     if (wait != Wait.FINISHED_TASKS) {
                         if (signalled || isStopping()) {
@@ -706,6 +704,16 @@ final class TopicWorker<T> {
                 idle.remove(this);
                 lock.unlock();
             }
+        }
+
+        /** How long after the start of a claim's tasks those that have finished wait for the others. */
+        private long grace(Wait wait) {
+            if (isStopping()) {
+                return 0;
+            }
+            // A slot that wants more tasks doesn't wait for long, since what has finished takes up room
+            boolean mayWait = wait == Wait.WAKE_UP_OR_POLL && finished.stream().noneMatch(task -> task.row.priority() > 0);
+            return mayWait ? Math.max(GRACE_NANOS, EngineSupport.micros(options.batchWait()) * 1_000L) : GRACE_NANOS;
         }
 
         /** Runs what this node claimed under the id {@code node}, or a newer one. */

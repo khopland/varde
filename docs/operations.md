@@ -76,16 +76,17 @@ admin.tasks(4711, 4712).cancel();
 | Hold or move them | `suspend`, `reschedule`, `reprioritize` (not on `SINGULAR` topics) |
 | Remove them | `cancel`, `discard` (dead letters, with an optional reason and name) |
 | **A topic:** `admin.topic(Topics.ORDERS)`, `admin.topic("orders")` | |
-| Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, `recentOutcomes`, `outcomes`, `outcomeCounts` |
+| Look at it | `stats`, `queuedTasks`, `activeTasks`, `deadLetters`, [`deadLetterGroups`](#dead-letters-by-cause-and-reviving-them-slowly), `recentOutcomes`, `outcomes`, `outcomeCounts` |
 | Hold it, on every node | `pause`, `resume` |
 | Run more or fewer at once | [`setConcurrency`, `clearConcurrency`, `concurrency`](#change-the-concurrency) |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
-| **Batches:** `admin.batches()` | `list`, `get`, `cancel` |
+| **Batches:** `admin.batches()` | `list`, `get`, `cancel`, and `findByKey` and `cancelByKey` for those with a [key](tasks.md#batches) |
 | **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `concurrencies`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
+| Run one in a test | [`exportTask`](testing.md#a-task-from-production) |
 | Run one again | `replay` (a finished task), [`reviveWithPayload`](#fix-a-dead-letters-payload) (a dead letter, with another payload) |
 | Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#fix-a-dead-letters-payload) (do dead letters' payloads still decode?) |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
@@ -457,7 +458,7 @@ With the Spring starter:
 A node logs what it runs once it has started, so a topic that is missing or set up another way is easy to see:
 
 ```
-Varde 0.3.0 is running as node 1483920577 (shop-1) in schema "varde"
+Varde 0.4.0 is running as node 1483920577 (shop-1) in schema "varde"
   mail          FIFO      16 at once       5 attempts        2 dead letters
   stock-levels  SINGULAR  4 batches of 10  1 attempt         paused
   web-hooks     FIFO      2 at once        retries for 12 h

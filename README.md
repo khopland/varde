@@ -18,7 +18,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 - **No connection held while a handler runs.** Every change to a running task is fenced, so a node that lost its lease
   can't complete work another node took over. [Guarantees](docs/guarantees.md) says exactly what you can rely on.
 - **Plain SQL.** The schema is tables and indexes, with no stored procedures, and `varde.task_view` shows every task.
-- **More on top.** Pipelines, cron schedules and rate limits are there when you need them.
+- **More on top.** Pipelines, cron schedules, rate limits and adaptive concurrency are there when you need them.
 
 ## Quick start (Spring Boot)
 
@@ -28,7 +28,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-bom</artifactId>
-      <version>0.3.0</version>
+      <version>0.4.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -123,7 +123,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Adaptive concurrency](docs/concurrency.md) | AIMD adaptive concurrency limits and DB pool headroom backpressure (`varde-concurrency`) |
 | [Kotlin](docs/kotlin.md) | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL builders (`varde-kotlin`) |
-| [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, batch contexts) |
+| [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, claim contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |

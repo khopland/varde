@@ -261,3 +261,31 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
   [steps that run once](tasks.md#steps-that-run-once).
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
+
+## A task from production
+
+A task that failed in production can become a test. Download it with **Export repro** in the dashboard's panel for the task, or
+with `varde.admin().exportTask(taskId)`. The JSON has its payload, headers, cursor, signals and errors, and the results of its
+[steps that run once](tasks.md#steps-that-run-once):
+
+```java
+@Test
+void theChargeThatFailedOnMonday() throws Exception {
+    TestTask<Order> task = TestTask.fromExport(Path.of("src/test/resources/task-4711.json"), codecs, Topics.ORDERS);
+    assertThat(task.run(handler)).isSuccess(); // steps that were done in production don't run again
+}
+```
+
+`tester.seedExport(...)` puts it into the test's database instead, for `drain` to run. What the handler read elsewhere, such as in
+your own tables, is not in the export.
+
+**Leave out what must not leave production.** By default everything is exported as it is, and the dashboard's button does the same,
+so only users who may see payloads have it. From code, give `ExportOptions`:
+
+```java
+varde.admin().exportTask(4711, ExportOptions.builder()
+    .redactHeaders("authorization", "tenant-id")
+    .replacePayloadJson("{\"id\":4711,\"amount\":5}")
+    .omitOnceResults()
+    .build()).orElseThrow().writeTo(Path.of("task-4711.json"));
+```

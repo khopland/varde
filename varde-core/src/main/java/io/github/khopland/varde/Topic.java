@@ -3,6 +3,7 @@ package io.github.khopland.varde;
 import java.sql.Connection;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BinaryOperator;
 
 import org.jspecify.annotations.Nullable;
 
@@ -143,6 +144,16 @@ public final class Topic<T> extends TopicPushes<T, @Nullable PushResult, @Nullab
         }
 
         public R coalesce() {
+            this.coalesceMerge = null;
+            return insertion(Insertion.COALESCE).push();
+        }
+
+        /**
+         * Enqueues with {@link Insertion#COALESCE}, invoking {@code merge} with {@code (existing, incoming)}
+         * when a never-claimed coalescable task for the same identifier is already waiting.
+         */
+        public R coalesce(BinaryOperator<@Nullable T> merge) {
+            this.coalesceMerge = Objects.requireNonNull(merge, "merge");
             return insertion(Insertion.COALESCE).push();
         }
     }

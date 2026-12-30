@@ -490,6 +490,14 @@ class PublicApiPolishTest {
         assertThat(pusher.coalesce(keyTopic, "k-3")).isSameAs(fakeResult);
         assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(keyTopic, "k-3").coalesce().build());
 
+        java.util.function.BinaryOperator<String> merger = (a, b) -> (a != null ? a : "") + "+" + (b != null ? b : "");
+        assertThat(pusher.coalesce(DEMO_TOPIC, "id-3m", "p3m", merger)).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(TaskDraft.builder(DEMO_TOPIC, "id-3m").payload("p3m").coalesce(merger).build());
+
+        assertThat(pusher.draft(DEMO_TOPIC, "id-4m", "p4m").header("h", "v").coalesce(merger)).isSameAs(fakeResult);
+        assertThat(lastDraft.get()).isEqualTo(
+            TaskDraft.builder(DEMO_TOPIC, "id-4m").payload("p4m").header("h", "v").coalesce(merger).build());
+
         assertThat(pusher.draft(DEMO_TOPIC, "id-4").payload("p4").header("h", "v").delay(Duration.ofSeconds(5)).push())
             .isSameAs(fakeResult);
         assertThat(lastDraft.get()).isEqualTo(
@@ -509,6 +517,9 @@ class PublicApiPolishTest {
         assertThatNullPointerException().isThrownBy(() -> pusher.replace(null, "id-1"));
         assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(null, "id-1", "p"));
         assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(null, "id-1"));
+        assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(null, "id-1", "p", merger));
+        assertThatNullPointerException().isThrownBy(() -> pusher.coalesce(DEMO_TOPIC, "id-1", "p", null));
+        assertThatNullPointerException().isThrownBy(() -> pusher.draft(DEMO_TOPIC, "id-1", "p").coalesce(null));
         assertThatNullPointerException().isThrownBy(() -> pusher.draft(null, "id-1"));
         assertThatNullPointerException().isThrownBy(() -> pusher.draft(null, "id-1", "p"));
     }

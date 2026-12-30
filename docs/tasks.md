@@ -90,6 +90,26 @@ A draft also takes `runAt`, `priority`, `dedupKey` (a second push with the same 
 or running), `debounce(quietPeriod, maxWait)`, `batch`, `suspended(reason)` and, for `FAIR` topics, `fairnessKey` (see [fair ordering](#fair-ordering)).
 `pushAll` sends many in one transaction.
 
+**Merging coalesced payloads.** Plain `coalesce` keeps the latest payload. To accumulate payloads instead (such as
+merging sets of changed fields or summing deltas), pass a merge function:
+
+```java
+varde.coalesce(Topics.STATS, "customer-7", delta, Stats::merge);
+
+varde.draft(Topics.STATS, "customer-7", delta)
+    .delay(Duration.ofSeconds(5))
+    .coalesce(Stats::merge);
+```
+
+When no never-claimed coalescable task is waiting for the identifier, the incoming payload is inserted directly without
+calling the merger. When one is already waiting, Varde locks that row (`FOR UPDATE`), decodes its payload with the
+topic's `PayloadCodec`, invokes `merge.apply(existing, incoming)`, re-encodes the result, and updates the row inside
+the same transaction (keeping the highest priority, the earlier `runAt`, and any signals already delivered). If the
+waiting task is claimed or cancelled concurrently, Varde retries and inserts a fresh waiting task behind it. Throwing
+from the merge function rolls back the transaction and leaves the existing task untouched. It works with
+`varde.on(connection)`, `Topic<T>`, `Task.coalesce(...)` / `TopicScope` staging, and `.debounce(quietPeriod, maxWait)`,
+reuses `coalesce`'s partial unique index, and adds no cost to ordinary pushes or plain `coalesce`.
+
 **Debouncing rapid updates.** `coalesce` is leading-edge: later pushes keep the earlier `runAt`. To collapse a burst of
 updates for a key until it goes quiet, use `debounce(quietPeriod, maxWait)`:
 

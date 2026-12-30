@@ -67,6 +67,7 @@ class PushOrderAndTopicIdTest {
         SIMPLE_BATCH(3, i -> builder("k" + i).header("h", "v")),
         DEDUP(2, i -> builder("k" + i).dedupKey("d" + i)),
         COALESCE(2, i -> builder("k" + i).coalesce()),
+        COALESCE_MERGE(2, i -> builder("k" + i).coalesce((a, b) -> (a != null ? a : "") + "+" + (b != null ? b : ""))),
         DEBOUNCE(2, i -> builder("k" + i).debounce(Duration.ofSeconds(5), Duration.ofSeconds(30))),
         REPLACE(2, i -> builder("k" + i).replace()),
         MIXED(4, i -> i % 2 == 0 ? builder("k" + i) : builder("k" + i).replace()),
@@ -89,6 +90,9 @@ class PushOrderAndTopicIdTest {
                     .payload("v" + i).insertion(d.insertion()).dedupKey(d.dedupKey()).headers(d.headers());
                 if (d.debounceQuietPeriod() != null && d.debounceMaxWait() != null) {
                     b.debounce(d.debounceQuietPeriod(), d.debounceMaxWait());
+                }
+                if (d.coalesceMerge() != null) {
+                    b.coalesce(d.coalesceMerge());
                 }
                 out.add((d.suspended() ? b.suspended("hold") : b).build());
             }
@@ -372,6 +376,27 @@ class PushOrderAndTopicIdTest {
         assertThatIllegalArgumentException()
             .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").debounce(quiet, maxWait).insertion(Insertion.APPEND).build())
             .withMessageContaining("APPEND");
+
+        java.util.function.BinaryOperator<String> merge = (a, b) -> a + b;
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce(merge).dedupKey("d").build())
+            .withMessageContaining("dedupKey");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce(merge).suspended().build())
+            .withMessageContaining("suspended");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce(merge).batch(1L).build())
+            .withMessageContaining("batch");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce(merge).replace().build())
+            .withMessageContaining("REPLACE");
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> TaskDraft.builderInternal("t", STRING, "k").coalesce(merge).insertion(Insertion.APPEND).build())
+            .withMessageContaining("APPEND");
+        TaskDraft<String> mergeDraft = TaskDraft.builderInternal("t", STRING, "k").payload("a").coalesce(merge).build();
+        assertThat(mergeDraft.coalesceMerge()).isSameAs(merge);
+        assertThat(mergeDraft.toBuilder().build()).isEqualTo(mergeDraft).hasSameHashCodeAs(mergeDraft);
+        assertThat(mergeDraft.toBuilder().coalesce().build().coalesceMerge()).isNull();
 
         assertThat(TaskDraft.builderInternal("t", STRING, "k").dedupKey("d").suspended().build().suspended()).isTrue();
         assertThat(TaskDraft.builderInternal("t", STRING, "k").replace().suspended().build().suspended()).isTrue();

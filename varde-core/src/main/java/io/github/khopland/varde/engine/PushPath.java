@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BinaryOperator;
 import org.jspecify.annotations.Nullable;
 
 /** Turns drafts into queued tasks, and tells workers about them. */
@@ -191,12 +192,20 @@ final class PushPath {
             meta = HeadersJson.with(metaJson, ClaimedRow.FAIRNESS_KEY, fairnessKey);
         }
         Duration delay = draft.debounceQuietPeriod() != null ? draft.debounceQuietPeriod() : draft.delay();
+        BinaryOperator<@Nullable T> coalesceMerge = draft.coalesceMerge();
+        EncodedPush.PayloadMerger merger = coalesceMerge == null ? null : (existingBytes, existingContentType) -> {
+            T existing = existingBytes != null ? codec.decode(existingBytes, existingContentType) : null;
+            T merged = coalesceMerge.apply(existing, draft.payload());
+            byte[] encoded = merged != null ? codec.encode(merged) : null;
+            checkSize(topic, encoded);
+            return encoded;
+        };
         return new EncodedPush(draft.identifier(), codec.contentType(), payload, HeadersJson.encodeNullable(draft.headers()),
             meta, draft.insertion(), draft.priority(), draft.dedupKey(), micros(draft.dedupWindow()), draft.runAt(),
             delay == null || delay.isZero() ? null : micros(delay), micros(draft.debounceMaxWait()), micros(draft.ttl()),
             origin.parentId(), origin.rootId(), draft.suspended(),
             draft.suspended() && draft.suspendReason() != null ? EngineSupport.formatText(draft.suspendReason()) : null,
-            draft.batchId(), draft.batchId() != null && draft.batchId().equals(parentBatch));
+            draft.batchId(), draft.batchId() != null && draft.batchId().equals(parentBatch), merger);
     }
 
     void checkSize(String topic, byte @Nullable [] payload) {
@@ -278,7 +287,7 @@ final class PushPath {
         Instant runAt = pushed.wake.dueAt;
         Long delay = null;
         for (EncodedPush item : prepared.items) {
-            if (item.suspended() || item.isDebounce()) {
+            if (item.suspended() || item.isDebounce() || item.hasMerger()) {
                 continue;
             }
             if (item.runAt() == null && item.delayMicros() == null) {

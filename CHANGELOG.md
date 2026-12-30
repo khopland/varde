@@ -21,6 +21,19 @@ schema; the release's section says what changed and what to do about it.
   `record`, `perNode()` is now `@Nullable Integer` (optional when only `globalMax` or `batchSize` is overridden), and
   `VardeActuatorEndpoint.action(...)` adds optional `globalMax` and `batchSize` parameters. `TopicAdmin.setConcurrency(int)`
   is preserved as a default method delegating to `setConcurrency(ConcurrencyOverride.Spec)`.
+- `varde-core`: added opt-in custom payload merging on `coalesce` via `varde.coalesce(topic, id, incoming, merge)`,
+  `topic.coalesce(id, incoming, merge)`, `varde.on(conn).coalesce(...)`, `task.coalesce(...)`, and
+  `draft.coalesce(merge)` (also composable with `debounce(quietPeriod, maxWait)`). Uses a lock-free
+  `INSERT ... ON CONFLICT DO NOTHING` fast path and, only on conflict, locks the waiting never-claimed row
+  `FOR UPDATE` via `run_queue_coalesce_uq`, decodes, merges, re-encodes, and updates atomically with bounded retries
+  on concurrent claim/cancel races — with no schema changes, no new indexes, and zero overhead on ordinary pushes or
+  plain last-write-wins `coalesce`. See [pushing](docs/tasks.md#pushing).
+- `varde-kotlin`: added a slim, idiomatic Kotlin module for the `TopicRef<T>` API: reified `topicRef<T>`,
+  `keyTopicRef`, and `signalRef<S>` factories preserving generic type parameters without `kotlin-reflect`;
+  coroutine handlers (`suspendHandler`, `SuspendTopicHandler`, `suspendBatchHandler`, `SuspendBatchTopicHandler`)
+  running via `runBlocking` on Varde's virtual threads with cooperative cancellation on timeouts and interrupts;
+  `@VardeDsl` builders for `Varde`, `TopicOptions`, `RetryPolicy`, `TaskDraft`, and `Varde.Pusher`; and optional
+  Kotlin DSL extensions for `varde-pipeline` and `varde-junit`. See [Kotlin](docs/kotlin.md).
 - `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
   Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
   `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the
@@ -214,7 +227,6 @@ schema; the release's section says what changed and what to do about it.
     those in [`monitoring`](monitoring/prometheus-alerts.yml). `maxTotalQueueSize` stays.
   - `varde-opentelemetry`, with `varde.opentelemetry.enabled`. `varde-micrometer` traces with `ObservationVardeObserver`, which
     Micrometer Tracing can send to OpenTelemetry.
-  - `varde-kotlin`. Kotlin can call the Java API; nothing takes the place of its `suspend` handlers.
 - **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
 - `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
   ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of

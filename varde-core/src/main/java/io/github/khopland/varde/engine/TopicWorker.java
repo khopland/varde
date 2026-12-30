@@ -7,6 +7,7 @@ import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;
@@ -57,6 +58,12 @@ final class TopicWorker<T> {
     volatile boolean laneBlocking;
     /** How many tasks, or batches of a batch handler, run here at once. */
     private volatile int concurrency;
+    /** The most tasks one claim fetches. */
+    private volatile int batchSize;
+    /** Current runtime override followed from the database, or null when using code defaults. */
+    private volatile @Nullable ConcurrencyOverride runtimeOverride;
+    private volatile int liveNodes = 1;
+    private volatile int nodeRank;
     /** Tasks from their claim until their commit. */
     final AtomicInteger inFlight = new AtomicInteger();
     final AtomicLong claims = new AtomicLong();
@@ -96,6 +103,7 @@ final class TopicWorker<T> {
         this.runner = new TaskRunner<>(engine, topic, options, handler, batchHandler, codec, contexts);
         this.committer = new Committer<>(engine, this);
         this.concurrency = options.concurrency();
+        this.batchSize = options.batchSize();
     }
 
     void start(Executor executor) {
@@ -119,7 +127,7 @@ final class TopicWorker<T> {
 
     /** How many tasks the slot with this number may run at once. */
     private int allowance(int slot) {
-        int each = options.batchSize();
+        int each = batchSize;
         return takesBatches() ? slot < concurrency ? each : 0 : (int) Math.clamp(concurrency - (long) slot * each, 0L, each);
     }
 
@@ -154,22 +162,71 @@ final class TopicWorker<T> {
         return concurrency;
     }
 
-    /** Follows the concurrency that is set in the database; null leaves it to the code. */
-    void limit(@Nullable Integer perNode) {
-        int limit = perNode != null ? perNode : options.concurrency();
-        if (limit == concurrency || isStopping()) {
-            return;
+    int batchSize() {
+        return batchSize;
+    }
+
+    @Nullable ConcurrencyOverride runtimeOverride() {
+        return runtimeOverride;
+    }
+
+    /** Fair-share per-node ceiling from a cluster-wide cap across {@code liveNodes} nodes. */
+    static int fairShare(int globalMax, int liveNodes, int nodeRank) {
+        int count = Math.max(1, liveNodes);
+        int rank = Math.clamp(nodeRank, 0, count - 1);
+        return globalMax / count + (rank < globalMax % count ? 1 : 0);
+    }
+
+    /**
+     * Follows the concurrency and batch-size override set in the database; {@code null} leaves everything to the code.
+     *
+     * @return {@code true} if the followed override (or live-node share for a {@code globalMax} override) changed
+     */
+    boolean applyOverride(@Nullable ConcurrencyOverride override, int liveNodes, int nodeRank) {
+        int safeNodes = Math.max(1, liveNodes);
+        int safeRank = Math.clamp(nodeRank, 0, safeNodes - 1);
+        ConcurrencyOverride previous = this.runtimeOverride;
+        int previousNodes = this.liveNodes;
+        int previousRank = this.nodeRank;
+        this.runtimeOverride = override;
+        this.liveNodes = safeNodes;
+        this.nodeRank = safeRank;
+
+        boolean overrideChanged = !Objects.equals(previous, override)
+            || (override != null && override.globalMax() != null
+                && (previousNodes != safeNodes || previousRank != safeRank));
+
+        int perNodeCap = override != null && override.perNode() != null ? override.perNode() : options.concurrency();
+        int newConcurrency = override != null && override.globalMax() != null
+            ? Math.max(1, Math.min(perNodeCap, fairShare(override.globalMax(), safeNodes, safeRank)))
+            : perNodeCap;
+        int newBatchSize = override != null && override.batchSize() != null ? override.batchSize() : options.batchSize();
+
+        if ((newConcurrency == concurrency && newBatchSize == batchSize) || isStopping()) {
+            return overrideChanged;
         }
-        VardeEngine.log.info("Topic {} runs up to {} at once on this node from now on, instead of {}", topic, limit, concurrency);
+        if (newConcurrency != concurrency && newBatchSize != batchSize) {
+            VardeEngine.log.info(
+                "Topic {} runs up to {} at once (batch size {}) on this node from now on, instead of {} (batch size {})",
+                topic, newConcurrency, newBatchSize, concurrency, batchSize);
+        } else if (newConcurrency != concurrency) {
+            VardeEngine.log.info("Topic {} runs up to {} at once on this node from now on, instead of {}",
+                topic, newConcurrency, concurrency);
+        } else {
+            VardeEngine.log.info("Topic {} claims up to {} per batch on this node from now on, instead of {}",
+                topic, newBatchSize, batchSize);
+        }
         lock.lock();
         try {
-            lowered |= limit < concurrency;
-            concurrency = limit;
+            lowered |= newConcurrency < concurrency || newBatchSize != batchSize;
+            concurrency = newConcurrency;
+            batchSize = newBatchSize;
             addSlots();
             wakeAll();
         } finally {
             lock.unlock();
         }
+        return overrideChanged;
     }
 
     void stop() {
@@ -280,7 +337,7 @@ final class TopicWorker<T> {
 
     /** Whether handlers use all the room that the topic has. */
     boolean isFull() {
-        return inFlight.get() >= (long) concurrency * (takesBatches() ? options.batchSize() : 1);
+        return inFlight.get() >= (long) concurrency * (takesBatches() ? batchSize : 1);
     }
 
     /** When claim gates let the topic claim again, if they hold back every slot. */
@@ -414,8 +471,8 @@ final class TopicWorker<T> {
                 gates.batchFinished(done.size());
             }
 
-            // A slot that has all the room it can ever have needs to hear of nothing but its own tasks
-            Wait full = allowed == options.batchSize() ? Wait.FINISHED_TASKS : Wait.FINISHED_TASKS_OR_LIMIT;
+            // Always listen for limit or batchSize changes while full so runtime increases take effect immediately
+            Wait full = Wait.FINISHED_TASKS_OR_LIMIT;
             Wait wait = free > 0 || isStopping() ? Wait.FINISHED_TASKS : empty ? Wait.GATE_OR_TIMEOUT : full;
             Duration timeout = UNTIL_CHANGED;
             ClaimGateCoordinator.Grant grant = null;
@@ -630,7 +687,7 @@ final class TopicWorker<T> {
                     return;
                 }
             }
-            runner.dispatch(runnable, deadline, this);
+            runner.dispatch(runnable, batchSize, deadline, this);
         }
 
         @Override

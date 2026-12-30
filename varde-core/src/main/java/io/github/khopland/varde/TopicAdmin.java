@@ -2,7 +2,9 @@ package io.github.khopland.varde;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
@@ -102,7 +104,7 @@ public interface TopicAdmin {
     /** Pushes tasks without the Java class of their payload. Returns their ids. */
     List<Long> pushRaw(List<ManualTask> tasks);
 
-    /** The concurrency that is set for the topic in the database, if any. */
+    /** The concurrency and batch-size overrides that are set for the topic in the database, if any. */
     Optional<ConcurrencyOverride> concurrency();
 
     /**
@@ -110,11 +112,33 @@ public interface TopicAdmin {
      * run. They follow with their next heartbeat, and it holds until {@link #clearConcurrency()}, also for nodes that start
      * later. When it is lowered, handlers that run are left to finish.
      *
+     * <p>Replaces any existing override (clearing any previously set {@code globalMax} or {@code batchSize}). Use
+     * {@link #setConcurrency(ConcurrencyOverride.Spec)} to set any combination of per-node concurrency, cluster-wide
+     * {@code globalMax}, and claim {@code batchSize}.
+     *
      * @param perNode the most on each node, instead of its {@link TopicOptions#concurrency()}
      */
-    ConcurrencyOverride setConcurrency(int perNode);
+    default ConcurrencyOverride setConcurrency(int perNode) {
+        return setConcurrency(ConcurrencyOverride.Spec.ofPerNode(perNode));
+    }
 
-    /** Removes the concurrency from the database, so that nodes go back to the one in their code. False if there was none. */
+    /**
+     * Changes a topic's runtime per-node concurrency, cluster-wide {@code globalMax}, and/or claim {@code batchSize}
+     * without a deploy. Nodes follow with their next heartbeat, and the override holds until {@link #clearConcurrency()},
+     * also for nodes that start later. Calling this replaces any previously persisted override.
+     */
+    ConcurrencyOverride setConcurrency(ConcurrencyOverride.Spec spec);
+
+    /**
+     * Configures and persists a runtime concurrency override via {@link ConcurrencyOverride.Spec.Builder}.
+     */
+    default ConcurrencyOverride setConcurrency(Consumer<ConcurrencyOverride.Spec.Builder> configure) {
+        ConcurrencyOverride.Spec.Builder builder = ConcurrencyOverride.Spec.builder();
+        Objects.requireNonNull(configure, "configure").accept(builder);
+        return setConcurrency(builder.build());
+    }
+
+    /** Removes the concurrency override from the database, so that nodes go back to the settings in their code. False if there was none. */
     boolean clearConcurrency();
 
     /**

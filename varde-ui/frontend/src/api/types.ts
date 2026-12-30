@@ -222,12 +222,20 @@ export interface RateLimitEntry {
   refilledAt: string;
 }
 
-/** The concurrency that is set for a topic, instead of the one in the code of the nodes. */
+/** The concurrency and batch-size overrides set for a topic, instead of what the code says. */
 export interface ConcurrencyEntry {
   topic: string;
-  perNode: number;
+  perNode: number | null;
+  globalMax: number | null;
+  batchSize: number | null;
   updatedAt: string;
   updatedBy: string | null;
+}
+
+export interface ConcurrencyUpdate {
+  perNode?: number | null;
+  globalMax?: number | null;
+  batchSize?: number | null;
 }
 
 export interface IndexStats {

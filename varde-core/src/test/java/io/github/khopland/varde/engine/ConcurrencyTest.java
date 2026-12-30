@@ -115,6 +115,14 @@ class ConcurrencyTest {
         return varde.workers.values().iterator().next().concurrency();
     }
 
+    private static int batchSize(VardeEngine varde) {
+        return varde.workers.values().iterator().next().batchSize();
+    }
+
+    private static boolean isBusy(VardeEngine varde) {
+        return varde.workers.values().iterator().next().isBusy();
+    }
+
     private static void await(String what, BooleanSupplier condition) {
         long deadline = System.nanoTime() + WAIT_NANOS;
         while (!condition.getAsBoolean()) {
@@ -399,6 +407,146 @@ class ConcurrencyTest {
             varde.admin().history().latest(null, 10).reversed().forEach(action -> details.putIfAbsent(action.kind(), action.detail()));
             assertThat(details).containsEntry(AdminAction.Kind.SET_CONCURRENCY, "4 per node")
                 .containsEntry(AdminAction.Kind.CLEAR_CONCURRENCY, null);
+        }
+    }
+
+    @Test
+    void partialOverridesAndHistoryDetailsAndLegacyJsonbRowsWork() throws Exception {
+        try (VardeEngine varde = start(options(8, 10))) {
+            ConcurrencyOverride full = varde.admin().by("kari").topic("mail")
+                .setConcurrency(s -> s.perNode(40).globalMax(120).batchSize(20));
+            assertThat(full.perNode()).isEqualTo(40);
+            assertThat(full.globalMax()).isEqualTo(120);
+            assertThat(full.batchSize()).isEqualTo(20);
+            assertThat(full.updatedBy()).isEqualTo("kari");
+            assertThat(varde.admin().topic("mail").concurrency()).contains(full);
+
+            ConcurrencyOverride globalOnly = varde.admin().topic("mail").setConcurrency(s -> s.globalMax(60));
+            assertThat(globalOnly.perNode()).isNull();
+            assertThat(globalOnly.globalMax()).isEqualTo(60);
+            assertThat(globalOnly.batchSize()).isNull();
+
+            ConcurrencyOverride batchOnly = varde.admin().topic("mail").setConcurrency(s -> s.batchSize(15));
+            assertThat(batchOnly.perNode()).isNull();
+            assertThat(batchOnly.globalMax()).isNull();
+            assertThat(batchOnly.batchSize()).isEqualTo(15);
+
+            List<String> details = varde.admin().history().ofTopic("mail", null, 10).stream()
+                .filter(a -> a.kind() == AdminAction.Kind.SET_CONCURRENCY)
+                .map(AdminAction::detail)
+                .toList();
+            assertThat(details).containsExactly("batch 15", "60 global", "40 per node, 120 global, batch 20");
+
+            // Backwards compatibility with legacy JSONB rows containing only per_node
+            try (var conn = ds.getConnection(); var st = conn.createStatement()) {
+                st.execute("""
+                    UPDATE varde.topic
+                    SET concurrency = '{"per_node": 5, "updated_at": "2026-01-01T00:00:00Z", "updated_by": "legacy"}'::jsonb
+                    WHERE name = 'mail'
+                    """);
+            }
+            ConcurrencyOverride legacy = varde.admin().topic("mail").concurrency().orElseThrow();
+            assertThat(legacy.perNode()).isEqualTo(5);
+            assertThat(legacy.globalMax()).isNull();
+            assertThat(legacy.batchSize()).isNull();
+            assertThat(legacy.updatedBy()).isEqualTo("legacy");
+            await("worker follows legacy row", () -> concurrency(varde) == 5 && batchSize(varde) == 10);
+        }
+    }
+
+    @Test
+    void batchSizeOverrideChangesClaimSizeDynamicallyForTaskHandler() {
+        // Start with batchSize=1 (inline execution) and raise to 4, then lower to 2, then clear
+        try (VardeEngine varde = start(untilFree(options(8, 1)), builder -> builder.observer(observer))) {
+            varde.admin().topic("mail").setConcurrency(s -> s.batchSize(4));
+            await("raised batch size", () -> batchSize(varde) == 4 && !isBusy(varde));
+            assertThat(concurrency(varde)).isEqualTo(8);
+
+            push(varde, 8);
+            await("all eight running concurrently", () -> runs.size() == 8);
+            assertThat(claims).as("claimed in batches up to 4").anyMatch(c -> c == 4);
+            assertThat(claims).allSatisfy(c -> assertThat(c).isLessThanOrEqualTo(4));
+
+            claims.clear();
+            varde.admin().topic("mail").setConcurrency(s -> s.batchSize(2));
+            await("lowered batch size", () -> batchSize(varde) == 2);
+            free.addAll(runs);
+            await("first eight done", () -> unfinished(varde) == 0 && !isBusy(varde));
+            free.clear();
+
+            push(varde, 8);
+            await("next eight running", () -> runs.size() == 8);
+            assertThat(claims).as("claims capped at overridden batchSize=2").allSatisfy(c -> assertThat(c).isLessThanOrEqualTo(2));
+
+            assertThat(varde.admin().topic("mail").clearConcurrency()).isTrue();
+            await("reverted batch size", () -> batchSize(varde) == 1 && concurrency(varde) == 8);
+            free.addAll(runs);
+            await("all done", () -> unfinished(varde) == 0);
+        }
+    }
+
+    @Test
+    void batchSizeOverrideChangesDeliveredBatchSizeForBatchHandler() {
+        InternalTopic<String> topic = InternalTopic.batch("mail", TestDb.STRING, options(1, 2), tasks -> {
+            claims.add(tasks.size());
+            work();
+            return Map.of();
+        });
+        try (VardeEngine varde = start(topic)) {
+            varde.admin().topic("mail").setConcurrency(s -> s.batchSize(5));
+            await("batch size 5", () -> batchSize(varde) == 5 && !isBusy(varde));
+
+            push(varde, 10);
+            await("first batch of 5", () -> claims.size() == 1);
+            assertThat(claims).containsExactly(5);
+
+            varde.admin().topic("mail").setConcurrency(s -> s.batchSize(2));
+            await("batch size 2", () -> batchSize(varde) == 2);
+            ends.release(10);
+            await("all drained", () -> unfinished(varde) == 0);
+            assertThat(claims.subList(1, claims.size())).allSatisfy(size -> assertThat(size).isLessThanOrEqualTo(2));
+        }
+    }
+
+    @Test
+    void globalMaxOverrideFairSharesAcrossLiveNodesAndAdaptsWhenNodeLeaves() {
+        VardeEngine first = start(options(8, 2));
+        try {
+            VardeEngine second = start(options(8, 2));
+            try {
+                first.admin().topic("mail").setConcurrency(s -> s.globalMax(5));
+                await("fair share across two nodes",
+                    () -> concurrency(first) + concurrency(second) == 5 && !isBusy(first) && !isBusy(second));
+                assertThat(List.of(concurrency(first), concurrency(second))).containsExactlyInAnyOrder(3, 2);
+
+                push(first, 15);
+                await("five running across both nodes", () -> running.get() == 5);
+                ends.release(10);
+                await("ten finished while five stay active", () -> finished.get() == 10 && running.get() == 5);
+                assertThat(most).as("never exceeds globalMax=5 across cluster").hasValue(5);
+
+                // Combining perNode + globalMax takes the minimum on each node
+                first.admin().topic("mail").setConcurrency(s -> s.perNode(2).globalMax(10));
+                await("perNode caps below fair share", () -> concurrency(first) == 2 && concurrency(second) == 2);
+
+                // globalMax smaller than node count stays >= 1 per node so work does not stall
+                first.admin().topic("mail").setConcurrency(s -> s.globalMax(1));
+                await("minimum of 1 per node", () -> concurrency(first) == 1 && concurrency(second) == 1);
+
+                first.admin().topic("mail").setConcurrency(s -> s.globalMax(5));
+                await("back to 5 global", () -> concurrency(first) + concurrency(second) == 5);
+                ends.release(5);
+                await("all fifteen finished", () -> finished.get() == 15);
+            } finally {
+                second.close();
+            }
+            // Once node 2 stops, node 1 gets the full globalMax=5
+            await("node 1 absorbs full globalMax", () -> concurrency(first) == 5);
+
+            assertThat(first.admin().topic("mail").clearConcurrency()).isTrue();
+            await("node 1 returns to code concurrency", () -> concurrency(first) == 8);
+        } finally {
+            first.close();
         }
     }
 }

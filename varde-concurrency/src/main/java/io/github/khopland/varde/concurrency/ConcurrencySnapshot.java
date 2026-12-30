@@ -81,7 +81,7 @@ public final class ConcurrencySnapshot {
         return minConcurrency;
     }
 
-    /** Configured per-node maximum concurrency ceiling. */
+    /** Active per-node maximum concurrency ceiling (configured default or active database override). */
     public int maxConcurrency() {
         return maxConcurrency;
     }

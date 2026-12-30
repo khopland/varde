@@ -69,7 +69,7 @@ public record AdminAction(
         RESUME_TOPIC,
         /** {@link TopicAdmin#delete()}. */
         DELETE_TOPIC,
-        /** {@link TopicAdmin#setConcurrency(int)}. */
+        /** {@link TopicAdmin#setConcurrency(int)} or {@link TopicAdmin#setConcurrency(VardeAdmin.ConcurrencyOverride.Spec)}. */
         SET_CONCURRENCY,
         /** {@link TopicAdmin#clearConcurrency()}. */
         CLEAR_CONCURRENCY,

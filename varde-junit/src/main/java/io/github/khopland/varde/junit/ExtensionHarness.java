@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
@@ -78,6 +79,9 @@ public final class ExtensionHarness implements AutoCloseable {
     private final AtomicInteger liveNodes = new AtomicInteger(1);
     private final AtomicReference<Supplier<Optional<PoolUsage>>> poolUsageSupplier =
         new AtomicReference<>(Optional::empty);
+    private final Map<String, VardeAdmin.ConcurrencyOverride> concurrencyOverrides = new ConcurrentHashMap<>();
+    private final List<BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride>> overrideListeners =
+        new CopyOnWriteArrayList<>();
     private @Nullable DataSource dataSource;
     private boolean started;
     private boolean closed;
@@ -484,6 +488,23 @@ public final class ExtensionHarness implements AutoCloseable {
         }
     }
 
+    /**
+     * Sets or clears the simulated database runtime {@link VardeAdmin.ConcurrencyOverride} for {@code topic}
+     * and notifies any registered {@link ExtensionContext#onConcurrencyOverrideChanged} listeners.
+     */
+    public ExtensionHarness concurrencyOverride(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
+        Objects.requireNonNull(topic, "topic");
+        if (override == null) {
+            concurrencyOverrides.remove(topic);
+        } else {
+            concurrencyOverrides.put(topic, override);
+        }
+        for (BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener : overrideListeners) {
+            listener.accept(topic, override);
+        }
+        return this;
+    }
+
     private final class HarnessContext implements ExtensionContext {
         @Override
         public DataSource dataSource() {
@@ -565,6 +586,16 @@ public final class ExtensionHarness implements AutoCloseable {
         @Override
         public boolean isBatchTopic(String topic) {
             return batchTopics.contains(Objects.requireNonNull(topic, "topic"));
+        }
+
+        @Override
+        public Optional<VardeAdmin.ConcurrencyOverride> concurrencyOverride(String topic) {
+            return Optional.ofNullable(concurrencyOverrides.get(Objects.requireNonNull(topic, "topic")));
+        }
+
+        @Override
+        public void onConcurrencyOverrideChanged(BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener) {
+            overrideListeners.add(Objects.requireNonNull(listener, "listener"));
         }
     }
 }

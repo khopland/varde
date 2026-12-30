@@ -76,8 +76,8 @@ export const fixturesClient: ApiClient = {
   setRateLimit: async () => ({ ok: true }),
   clearRateLimit: async () => ({ ok: true }),
   concurrencies: async () => fixtures.getFixtureConcurrencies(),
-  setConcurrency: async (topic, perNode) => {
-    fixtures.setFixtureConcurrency(topic, perNode);
+  setConcurrency: async (topic, update) => {
+    fixtures.setFixtureConcurrency(topic, update);
     return { ok: true };
   },
   clearConcurrency: async (topic) => {

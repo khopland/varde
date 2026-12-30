@@ -11,6 +11,7 @@ import type {
   NodeSummary,
   Overview,
   ConcurrencyEntry,
+  ConcurrencyUpdate,
   QueueSample,
   RateLimitEntry,
   ScheduleSummary,
@@ -219,7 +220,7 @@ const fixtureRateLimits: RateLimitEntry[] = [
 ];
 
 let fixtureConcurrencies: ConcurrencyEntry[] = [
-  { topic: 'payments.authorize', perNode: 4, updatedAt: iso(-30), updatedBy: 'ola' },
+  { topic: 'payments.authorize', perNode: 4, globalMax: null, batchSize: null, updatedAt: iso(-30), updatedBy: 'ola' },
 ];
 
 const fixtureSchedules: ScheduleSummary[] = [
@@ -501,10 +502,17 @@ export function getFixtureConcurrencies(): ConcurrencyEntry[] {
   return fixtureConcurrencies;
 }
 
-export function setFixtureConcurrency(topic: string, perNode: number | null) {
+export function setFixtureConcurrency(topic: string, update: ConcurrencyUpdate | null) {
   fixtureConcurrencies = fixtureConcurrencies.filter((c) => c.topic !== topic);
-  if (perNode != null) {
-    fixtureConcurrencies.push({ topic, perNode, updatedAt: new Date().toISOString(), updatedBy: null });
+  if (update != null && (update.perNode != null || update.globalMax != null || update.batchSize != null)) {
+    fixtureConcurrencies.push({
+      topic,
+      perNode: update.perNode ?? null,
+      globalMax: update.globalMax ?? null,
+      batchSize: update.batchSize ?? null,
+      updatedAt: new Date().toISOString(),
+      updatedBy: null,
+    });
   }
 }
 

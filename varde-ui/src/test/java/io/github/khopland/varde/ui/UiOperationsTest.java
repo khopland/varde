@@ -165,8 +165,13 @@ final class UiOperationsTest {
     void changesTheConcurrency() throws Exception {
         assertThat(client.post("/api/topics/uo-mail/concurrency").statusCode()).isEqualTo(400);
         assertThat(client.post("/api/topics/uo-mail/concurrency?perNode=many").statusCode()).isEqualTo(400);
-        assertThat(post("topics/uo-mail/concurrency?perNode=4")).contains("\"perNode\":4");
+        assertThat(client.post("/api/topics/uo-mail/concurrency?batchSize=bad").statusCode()).isEqualTo(400);
+        assertThat(post("topics/uo-mail/concurrency?perNode=4")).contains("\"perNode\":4", "\"globalMax\":null", "\"batchSize\":null");
         assertThat(get("concurrencies")).contains("\"topic\":\"uo-mail\"", "\"perNode\":4");
+        assertThat(post("topics/uo-mail/concurrency?perNode=6&globalMax=24&batchSize=12"))
+            .contains("\"perNode\":6", "\"globalMax\":24", "\"batchSize\":12");
+        assertThat(post("topics/uo-mail/concurrency?globalMax=18"))
+            .contains("\"perNode\":null", "\"globalMax\":18", "\"batchSize\":null");
         assertThat(post("topics/uo-mail/concurrency/clear")).isEqualTo("{\"cleared\":true}");
         assertThat(get("concurrencies")).isEqualTo("[]");
     }

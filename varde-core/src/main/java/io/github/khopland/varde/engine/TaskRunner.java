@@ -189,10 +189,10 @@ final class TaskRunner<T> {
     }
 
     /** Runs decoded tasks on this thread (for batches or batchSize == 1) or on virtual threads. */
-    void dispatch(List<ActiveTaskHandle<T>> runnable, BatchDeadline deadline, Finisher<T> finisher) {
+    void dispatch(List<ActiveTaskHandle<T>> runnable, int batchSize, BatchDeadline deadline, Finisher<T> finisher) {
         if (batchHandler != null) {
             runBatch(batchHandler, runnable, deadline, finisher);
-        } else if (options.batchSize() == 1) { // or else a higher limit would have to wait for this handler
+        } else if (batchSize == 1 && runnable.size() == 1) { // or else a higher limit would have to wait for this handler
             run(runnable.getFirst(), finisher);
         } else {
             for (ActiveTaskHandle<T> task : runnable) {

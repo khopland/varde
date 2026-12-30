@@ -204,8 +204,7 @@ final class TasksUiHandler {
             case "topics/*/pause" -> UiAnswer.done("paused", admin.topic(call.name()).pause(call.reason(), by));
             case "topics/*/resume" -> UiAnswer.done("resumed", admin.topic(call.name()).resume());
             case "topics/*/delete" -> deleteTopic(admin, call.name());
-            case "topics/*/concurrency" -> UiAnswer.json(
-                admin.topic(call.name()).setConcurrency(Integer.parseInt(call.param("perNode", ""))));
+            case "topics/*/concurrency" -> setConcurrency(admin, call);
             case "topics/*/concurrency/clear" -> UiAnswer.done("cleared", admin.topic(call.name()).clearConcurrency());
             case "topics/*/rate-limit" -> setRateLimit(call);
             case "topics/*/rate-limit/clear" -> hasRateLimits()
@@ -216,6 +215,23 @@ final class TasksUiHandler {
             case "schedules/*/run-now" -> UiAnswer.done("fired", UiQueries.runScheduleNow(dataSource, varde, call.name()));
             default -> null;
         };
+    }
+
+    private static UiAnswer setConcurrency(VardeAdmin admin, UiCall call) {
+        VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+            .perNode(optionalInt(call, "perNode"))
+            .globalMax(optionalInt(call, "globalMax"))
+            .batchSize(optionalInt(call, "batchSize"))
+            .build();
+        return UiAnswer.json(admin.topic(call.name()).setConcurrency(spec));
+    }
+
+    private static @Nullable Integer optionalInt(UiCall call, String name) {
+        String raw = call.param(name);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return Integer.parseInt(raw.strip());
     }
 
     /** Exports a self-contained repro bundle for one task, for users permitted to see payloads. */

@@ -241,7 +241,15 @@ final class VardeAdminRequests {
         }
     }
 
-    record ConcurrencyRequest(int perNode) {}
+    record ConcurrencyRequest(
+        @Nullable Integer perNode,
+        @Nullable Integer globalMax,
+        @Nullable Integer batchSize
+    ) {
+        ConcurrencyRequest(@Nullable Integer perNode) {
+            this(perNode, null, null);
+        }
+    }
 
     record QueryRequest(
         VardeAdmin.@Nullable SelectorScope scope,

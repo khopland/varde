@@ -274,7 +274,11 @@ class AdaptiveConcurrencyIntegrationTest {
                     for (int i = 0; i < 200; i++) {
                         varde.push(BULK, "shared-row-" + i, "v");
                     }
-                    tester.drain(BULK);
+                    // Step one batch at a time so concurrent FIFO slots do not split a batch via cursor wrap-around
+                    for (int b = 0; b < 4; b++) {
+                        assertThat(tester.step(BULK)).isEqualTo(50);
+                    }
+                    assertThat(tester.step(BULK)).isZero();
                     tester.assertNoDeadLetters();
                 }
                 assertThat(processed).hasValue(200);

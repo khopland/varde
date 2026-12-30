@@ -119,6 +119,10 @@ class ConcurrencyTest {
         return varde.workers.values().iterator().next().batchSize();
     }
 
+    private static boolean isBusy(VardeEngine varde) {
+        return varde.workers.values().iterator().next().isBusy();
+    }
+
     private static void await(String what, BooleanSupplier condition) {
         long deadline = System.nanoTime() + WAIT_NANOS;
         while (!condition.getAsBoolean()) {
@@ -455,7 +459,7 @@ class ConcurrencyTest {
         // Start with batchSize=1 (inline execution) and raise to 4, then lower to 2, then clear
         try (VardeEngine varde = start(untilFree(options(8, 1)), builder -> builder.observer(observer))) {
             varde.admin().topic("mail").setConcurrency(s -> s.batchSize(4));
-            await("raised batch size", () -> batchSize(varde) == 4);
+            await("raised batch size", () -> batchSize(varde) == 4 && !isBusy(varde));
             assertThat(concurrency(varde)).isEqualTo(8);
 
             push(varde, 8);
@@ -467,7 +471,7 @@ class ConcurrencyTest {
             varde.admin().topic("mail").setConcurrency(s -> s.batchSize(2));
             await("lowered batch size", () -> batchSize(varde) == 2);
             free.addAll(runs);
-            await("first eight done", () -> unfinished(varde) == 0);
+            await("first eight done", () -> unfinished(varde) == 0 && !isBusy(varde));
             free.clear();
 
             push(varde, 8);
@@ -490,7 +494,7 @@ class ConcurrencyTest {
         });
         try (VardeEngine varde = start(topic)) {
             varde.admin().topic("mail").setConcurrency(s -> s.batchSize(5));
-            await("batch size 5", () -> batchSize(varde) == 5);
+            await("batch size 5", () -> batchSize(varde) == 5 && !isBusy(varde));
 
             push(varde, 10);
             await("first batch of 5", () -> claims.size() == 1);
@@ -511,7 +515,8 @@ class ConcurrencyTest {
             VardeEngine second = start(options(8, 2));
             try {
                 first.admin().topic("mail").setConcurrency(s -> s.globalMax(5));
-                await("fair share across two nodes", () -> concurrency(first) + concurrency(second) == 5);
+                await("fair share across two nodes",
+                    () -> concurrency(first) + concurrency(second) == 5 && !isBusy(first) && !isBusy(second));
                 assertThat(List.of(concurrency(first), concurrency(second))).containsExactlyInAnyOrder(3, 2);
 
                 push(first, 15);

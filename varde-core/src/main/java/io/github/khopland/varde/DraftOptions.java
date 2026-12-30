@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BinaryOperator;
 
 import org.jspecify.annotations.Nullable;
 
@@ -21,6 +22,7 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
     String identifier;
     @Nullable T payload;
     Insertion insertion = Insertion.APPEND;
+    @Nullable BinaryOperator<@Nullable T> coalesceMerge;
     short priority;
     @Nullable String dedupKey;
     @Nullable Duration dedupWindow;
@@ -211,7 +213,7 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
      * @throws IllegalArgumentException if the draft combines options that contradict each other, see {@link TaskDraft}
      */
     public TaskDraft<T> build() {
-        return new TaskDraft<>(topicName, payloadType, identifier, payload, insertion, priority, dedupKey, dedupWindow,
+        return new TaskDraft<>(topicName, payloadType, identifier, payload, insertion, coalesceMerge, priority, dedupKey, dedupWindow,
             delay, runAt, debounceQuietPeriod, debounceMaxWait, ttl, headers, suspended, suspendReason, batchId, fairnessKey);
     }
 }

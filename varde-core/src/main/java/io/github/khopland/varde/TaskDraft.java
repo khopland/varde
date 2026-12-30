@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BinaryOperator;
 
 import org.jspecify.annotations.Nullable;
 
@@ -27,6 +28,7 @@ public final class TaskDraft<T> {
     private final String identifier;
     private final @Nullable T payload;
     private final Insertion insertion;
+    private final @Nullable BinaryOperator<@Nullable T> coalesceMerge;
     private final short priority;
     private final @Nullable String dedupKey;
     private final @Nullable Duration dedupWindow;
@@ -47,6 +49,7 @@ public final class TaskDraft<T> {
         String identifier,
         @Nullable T payload,
         Insertion insertion,
+        @Nullable BinaryOperator<@Nullable T> coalesceMerge,
         short priority,
         @Nullable String dedupKey,
         @Nullable Duration dedupWindow,
@@ -66,6 +69,7 @@ public final class TaskDraft<T> {
         this.identifier = Checks.notBlank(identifier, "identifier");
         this.payload = payload;
         this.insertion = Objects.requireNonNull(insertion, "insertion");
+        this.coalesceMerge = coalesceMerge;
         this.priority = priority;
         this.dedupKey = dedupKey;
         this.dedupWindow = dedupWindow;
@@ -111,6 +115,17 @@ public final class TaskDraft<T> {
         } else if (batchId != null && (dedupKey != null || insertion != Insertion.APPEND)) {
             conflict = "A batch member must be a plain append, without dedupKey, COALESCE, REPLACE or REPLACE_WAITING";
         }
+        if (conflict == null && coalesceMerge != null) {
+            if (dedupKey != null) {
+                conflict = "dedupKey cannot be combined with coalesce merge";
+            } else if (suspended) {
+                conflict = "A suspended task cannot be pushed with coalesce merge";
+            } else if (batchId != null) {
+                conflict = "A batch member cannot be pushed with coalesce merge";
+            } else if (insertion != Insertion.COALESCE) {
+                conflict = "coalesce merge cannot be combined with " + insertion;
+            }
+        }
         if (conflict != null) {
             throw new IllegalArgumentException(conflict + " (topic '" + topicName + "', identifier '" + identifier + "')");
         }
@@ -135,6 +150,15 @@ public final class TaskDraft<T> {
 
     public Insertion insertion() {
         return insertion;
+    }
+
+    /**
+     * Optional payload merger invoked with {@code (existing, incoming)} when coalescing into a waiting,
+     * never-claimed task ({@link Builder#coalesce(BinaryOperator)}), or {@code null} for last-write-wins
+     * coalescing.
+     */
+    public @Nullable BinaryOperator<@Nullable T> coalesceMerge() {
+        return coalesceMerge;
     }
 
     public short priority() {
@@ -243,6 +267,7 @@ public final class TaskDraft<T> {
         Builder<T> b = new Builder<>(topicName, payloadType, identifier);
         b.payload = payload;
         b.insertion = insertion;
+        b.coalesceMerge = coalesceMerge;
         b.priority = priority;
         b.dedupKey = dedupKey;
         b.dedupWindow = dedupWindow;
@@ -272,6 +297,7 @@ public final class TaskDraft<T> {
             && identifier.equals(other.identifier)
             && Objects.equals(payload, other.payload)
             && insertion == other.insertion
+            && Objects.equals(coalesceMerge, other.coalesceMerge)
             && Objects.equals(dedupKey, other.dedupKey)
             && Objects.equals(dedupWindow, other.dedupWindow)
             && Objects.equals(delay, other.delay)
@@ -288,7 +314,7 @@ public final class TaskDraft<T> {
     @Override
     public int hashCode() {
         return Objects.hash(
-            topicName, payloadType, identifier, payload, insertion, priority, dedupKey, dedupWindow,
+            topicName, payloadType, identifier, payload, insertion, coalesceMerge, priority, dedupKey, dedupWindow,
             delay, runAt, debounceQuietPeriod, debounceMaxWait, ttl, headers, suspended, suspendReason, batchId, fairnessKey
         );
     }
@@ -315,6 +341,18 @@ public final class TaskDraft<T> {
         }
 
         public Builder<T> coalesce() {
+            this.coalesceMerge = null;
+            return insertion(Insertion.COALESCE);
+        }
+
+        /**
+         * Sets {@link Insertion#COALESCE} with a custom payload merger. When a waiting, never-claimed
+         * coalescable task for the same identifier already exists, Postgres locks that row, decodes its
+         * payload, invokes {@code merge.apply(existing, incoming)}, and stores the merged payload. When
+         * no such task is waiting, {@code incoming} is inserted directly without invoking {@code merge}.
+         */
+        public Builder<T> coalesce(BinaryOperator<@Nullable T> merge) {
+            this.coalesceMerge = Objects.requireNonNull(merge, "merge");
             return insertion(Insertion.COALESCE);
         }
 

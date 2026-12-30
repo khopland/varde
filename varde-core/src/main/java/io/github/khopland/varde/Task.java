@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BinaryOperator;
 
 import org.jspecify.annotations.Nullable;
 
@@ -325,6 +326,20 @@ public interface Task<T> {
     /** Stages a downstream key-only task on {@code topic} with {@link Insertion#COALESCE}. */
     default void coalesce(TopicRef<Void> topic, String identifier) {
         push(TaskDraft.builder(topic, identifier).coalesce().build());
+    }
+
+    /**
+     * Stages a downstream task on {@code topic} with {@link Insertion#COALESCE}, invoking {@code merge}
+     * with {@code (existing, incoming)} inside the completion transaction when a never-claimed coalescable
+     * task for {@code identifier} is already waiting.
+     */
+    default <C> void coalesce(
+        TopicRef<C> topic,
+        String identifier,
+        @Nullable C incoming,
+        BinaryOperator<@Nullable C> merge
+    ) {
+        push(TaskDraft.builder(topic, identifier).payload(incoming).coalesce(merge).build());
     }
 
     /** Stages a downstream task on {@code topic} reusing this task's {@link #identifier()}. */

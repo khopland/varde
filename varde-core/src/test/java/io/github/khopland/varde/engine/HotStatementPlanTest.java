@@ -178,6 +178,8 @@ class HotStatementPlanTest {
             Map<String, Hot> hot = new LinkedHashMap<>();
             hot.put("push", new Hot(Settings.DEFAULT, 130, c -> push(engine, c, fifo, Insertion.APPEND, null)));
             hot.put("push coalescing", new Hot(Settings.DEFAULT, 170, c -> push(engine, c, fifo, Insertion.COALESCE, null)));
+            hot.put("push coalescing with merge", new Hot(Settings.DEFAULT, 260, c -> pushCoalesceMerge(engine, c, fifo, "mrg-new-")));
+            hot.put("push coalescing with merge conflict", new Hot(Settings.DEFAULT, 420, c -> pushCoalesceMerge(engine, c, fifo, "deb")));
             hot.put("push debouncing", new Hot(Settings.DEFAULT, 180, c -> pushDebounce(engine, c, fifo, "deb-new-")));
             hot.put("push debouncing conflict", new Hot(Settings.DEFAULT, 180, c -> pushDebounce(engine, c, fifo, "deb")));
             hot.put("push replacing", new Hot(Settings.DEFAULT, 480, c -> push(engine, c, fifo, Insertion.REPLACE, null)));
@@ -253,6 +255,15 @@ class HotStatementPlanTest {
         List<EncodedPush> pushes = IntStream.range(0, BATCH).mapToObj(i -> new EncodedPush(prefix + i, "text",
             "v".getBytes(StandardCharsets.UTF_8), null, null, Insertion.COALESCE, (short) 0, null, null,
             null, 5_000_000L, 30_000_000L, null, null, null, false, null, null, false)).toList();
+        assertThat(engine.tasks.push(conn, topic, pushes, true, new ArrayList<>())).hasSize(BATCH);
+    }
+
+    private static void pushCoalesceMerge(VardeEngine engine, Connection conn, int topic, String prefix) throws SQLException {
+        byte[] incoming = "v".getBytes(StandardCharsets.UTF_8);
+        EncodedPush.PayloadMerger merger = (existing, _) -> incoming;
+        List<EncodedPush> pushes = IntStream.range(0, BATCH).mapToObj(i -> new EncodedPush(prefix + i, "text",
+            incoming, null, null, Insertion.COALESCE, (short) 0, null, null,
+            null, null, null, null, null, null, false, null, null, false, merger)).toList();
         assertThat(engine.tasks.push(conn, topic, pushes, true, new ArrayList<>())).hasSize(BATCH);
     }
 

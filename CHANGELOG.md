@@ -7,6 +7,13 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+- `varde-core`: added opt-in custom payload merging on `coalesce` via `varde.coalesce(topic, id, incoming, merge)`,
+  `topic.coalesce(id, incoming, merge)`, `varde.on(conn).coalesce(...)`, `task.coalesce(...)`, and
+  `draft.coalesce(merge)` (also composable with `debounce(quietPeriod, maxWait)`). Uses a lock-free
+  `INSERT ... ON CONFLICT DO NOTHING` fast path and, only on conflict, locks the waiting never-claimed row
+  `FOR UPDATE` via `run_queue_coalesce_uq`, decodes, merges, re-encodes, and updates atomically with bounded retries
+  on concurrent claim/cancel races — with no schema changes, no new indexes, and zero overhead on ordinary pushes or
+  plain last-write-wins `coalesce`. See [pushing](docs/tasks.md#pushing).
 - `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
   Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
   `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the

@@ -142,7 +142,7 @@ class SqlStateMachineRandomTest {
 
     /** Paths every CI run must reach, so a change to the generator cannot quietly stop testing them. */
     private static final List<String> REQUIRED_COVERAGE = List.of(
-        "push.append", "push.coalesce-merge", "push.debounce-merge", "push.debounce-capped", "push.debounce-ready",
+        "push.append", "push.coalesce-merge", "push.coalesce-custom-merge", "push.debounce-merge", "push.debounce-capped", "push.debounce-ready",
         "push.dedup-hit", "push.dedup-window-hit", "push.delayed",
         "push.replace", "push.replace-dead", "push.replace-waiting",
         "claim.task", "claim.paused", "claim.dead-node",
@@ -257,6 +257,8 @@ class SqlStateMachineRandomTest {
         TreeMap<String, String> signals = new TreeMap<>();
         /** Those it had when it was claimed. */
         Map<String, String> seen = Map.of();
+        /** Single-byte payload tracked for coalescing merge verification. */
+        byte payloadByte;
 
         Row(long id, int topic, String ident, boolean coalescable, @Nullable String dedup, long createdAt) {
             this.id = id;
@@ -618,9 +620,15 @@ class SqlStateMachineRandomTest {
 
             // Producers send delays; a task's own time comes along as an instant
             boolean asInstant = !debounce && delay > 0 && rnd.nextBoolean();
-            EncodedPush encoded = new EncodedPush(ident, "bin", new byte[] { 0 }, null, systemMeta, pushInsertion,
+            boolean customMerge = coalesce && rnd.nextBoolean();
+            byte incomingByte = (byte) (1 + rnd.nextInt(5));
+            EncodedPush.PayloadMerger merger = !customMerge ? null : (existingBytes, _) -> {
+                byte prev = existingBytes != null && existingBytes.length > 0 ? existingBytes[0] : 0;
+                return new byte[] { (byte) (prev + incomingByte) };
+            };
+            EncodedPush encoded = new EncodedPush(ident, "bin", new byte[] { incomingByte }, null, systemMeta, pushInsertion,
                 (short) priority, pushDedup, micros(window), asInstant ? baseInstant.plusMillis(now + delay) : null,
-                delay > 0 && !asInstant ? micros(delay) : null, micros(maxWait), micros(ttl), null, null, false, null, null, false);
+                delay > 0 && !asInstant ? micros(delay) : null, micros(maxWait), micros(ttl), null, null, false, null, null, false, merger);
             PushResult result = op(c -> engine.tasks.push(c, topicIds[t], List.of(encoded), true, new ArrayList<>())).getFirst();
             long id = result.taskId();
 
@@ -656,6 +664,11 @@ class SqlStateMachineRandomTest {
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
                     existing.once = null;
+                    existing.payloadByte = customMerge ? (byte) (existing.payloadByte + incomingByte) : incomingByte;
+                    if (customMerge) {
+                        verifyPayloadByte(existing.id, existing.payloadByte);
+                        hit("push.coalesce-custom-merge");
+                    }
                     if (!existing.signals.isEmpty()) {
                         hit("push.coalesce-keeps-signals");
                     }
@@ -670,7 +683,7 @@ class SqlStateMachineRandomTest {
                 }
             } else if (coalesce) {
                 Row existing = queue.values().stream()
-                    .filter(r -> r.topic == t && r.ident.equals(ident) && r.coalescable)
+                    .filter(r -> r.topic == t && r.ident.equals(ident) && r.coalescable && r.state != 3)
                     .findFirst().orElse(null);
                 if (existing != null) {
                     expect("coalesce returns the queued task", existing.id + " COALESCED", id + " " + result.status());
@@ -680,6 +693,11 @@ class SqlStateMachineRandomTest {
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
                     existing.once = null;
+                    existing.payloadByte = customMerge ? (byte) (existing.payloadByte + incomingByte) : incomingByte;
+                    if (customMerge) {
+                        verifyPayloadByte(existing.id, existing.payloadByte);
+                        hit("push.coalesce-custom-merge");
+                    }
                     if (!existing.signals.isEmpty()) {
                         hit("push.coalesce-keeps-signals");
                     }
@@ -718,6 +736,7 @@ class SqlStateMachineRandomTest {
             row.priority = priority;
             row.runAt = runAt;
             row.state = runAt <= now ? 0 : 2;
+            row.payloadByte = incomingByte;
             row.expiresAt = expiresAt;
             row.fairnessKey = fairnessKey;
             queue.put(id, row);
@@ -1764,6 +1783,17 @@ class SqlStateMachineRandomTest {
                 throw e;
             } finally {
                 conn.setAutoCommit(true);
+            }
+        }
+
+        private void verifyPayloadByte(long taskId, byte expected) throws SQLException {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT payload FROM varde.run_queue WHERE task_id = ?")) {
+                ps.setLong(1, taskId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    expect("merged row exists", true, rs.next());
+                    byte[] actual = rs.getBytes(1);
+                    expect("merged payload byte", expected, actual != null && actual.length == 1 ? actual[0] : null);
+                }
             }
         }
 

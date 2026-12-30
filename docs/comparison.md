@@ -28,8 +28,8 @@ transaction: send the mail, call the payment service, tell the next system.
 - **You run many more tasks than one Postgres can take.** The [benchmarks](benchmarks.md) show what a small one manages. Every
   task costs a few writes, so measure with your own payloads.
 - **Long processes with a lot of logic are the main thing**, not a queue. [Temporal](https://temporal.io) and
-  [DBOS](https://docs.dbos.dev) are built around that. Varde has tasks that [push the next one](tasks.md#follow-up-tasks) and
-  [steps that run once](tasks.md#steps-that-run-once), and nothing beyond that.
+  [DBOS](https://docs.dbos.dev) are built around that. Varde has tasks that [push the next one](tasks.md#follow-up-tasks),
+  [steps that run once](tasks.md#steps-that-run-once) and [signals to wait for](tasks.md#wait-for-a-signal), and nothing beyond that.
 
 ## Side by side
 

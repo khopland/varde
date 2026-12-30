@@ -7,367 +7,279 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
-- Many nodes cost the database less, see [what it costs](docs/operations.md#what-it-costs-on-kubernetes-and-azure):
-  - A new task wakes one node instead of all. With 24 workers and 200 tasks a second, Postgres used 62% less CPU; with one
-    worker it used about 15% more. A node that has no room passes the task on. If the node was just killed, another one finds
-    the task a second or two later.
-  - New topic option `batchWait` (`batch-wait` in Spring), off by default: how long a task may wait for others, so that one call to
-    the database handles more of them. A task with a `priority` above 0 doesn't wait. With 12 workers and a wait of a second,
-    Postgres used about half the CPU. See
-    [tasks that can wait](docs/tasks.md#options).
-  - When a task on a `FIFO` topic ends, its node no longer looks for the next one if it knows that there is none, which saves
-    up to 30% of the statements.
-  - One node, the leader, makes due tasks ready, takes over from nodes that died and cleans up. Before, every node did so at the
-    same moment. The leader is the live node with the lowest id, as each heartbeat finds out. The others look a second or two
-    later, and clean up when they start and every 5 minutes, so nothing depends on the leader.
-  - **Breaking:** under Spring, one node asks the database for the queue and index gauges, and those of the others are `NaN`
-    instead of the same values once more. `max`, as in the dashboard and alerts that come with Varde, passes over them; `sum` and
-    `avg` do not. If no node runs tasks, all producer-only nodes ask. `varde.metrics.queue-gauges-leader-only=false`
-    brings back the old way, which `VardeQueueMetrics.builder` still has unless you set `leaderOnly(true)`.
-  - The gauges of indexes are refreshed every 5 minutes instead of every 10 seconds; see `varde.metrics.index-refresh-interval`.
-  - A producer-only node has no heartbeat pool any more, which held two connections, and asks for the time once a minute instead
-    of every 5 seconds.
-  - `listeningPollInterval` is 15 seconds by default instead of 2. It is how long a task may wait that no node was told of, such as
-    one that you insert with plain SQL. Set it on the topic if that is too long.
-- Fixed: a delayed task that a producer-only node pushed ran up to half a minute late, because that node does no housekeeping and
-  told nobody. The same went for tasks that its dashboard rescheduled.
+## [0.4.0] - 2026-12-31
 
-- `varde-core`, `varde-concurrency`, `varde-spring-boot-starter`, `varde-ui`: extended persisted runtime concurrency
-  overrides (`varde.topic.concurrency` JSONB, no schema migration) to support any non-empty combination of per-node
-  concurrency (`perNode`), cluster-wide concurrency (`globalMax`), and claim batch size (`batchSize`) via
-  `TopicAdmin.setConcurrency(ConcurrencyOverride.Spec)` and `setConcurrency(s -> s.perNode(...).globalMax(...).batchSize(...))`.
-  Workers follow `perNode`, fair-share `globalMax` across live nodes handling the topic, and `batchSize` dynamically on
-  heartbeat; `ExtensionContext.concurrencyOverride(String)` and `onConcurrencyOverrideChanged(...)` expose live overrides so
-  `AdaptiveConcurrency` (in per-topic mode) dynamically raises or lowers its per-node and global ceilings and reverts to code
-  defaults on `clearConcurrency()`. Updated `PUT /varde/admin/concurrency/{topic}`, `/actuator/varde/{topic}`,
-  `docs/admin-openapi.yaml`, and the dashboard Topics concurrency dialog. See [change the concurrency](docs/operations.md#change-the-concurrency)
-  and [adaptive concurrency](docs/concurrency.md).
-- **Breaking:** `VardeAdmin.ConcurrencyOverride` is now a `final` class (with `builder(...)` and nested `Spec`) instead of a
-  `record`, `perNode()` is now `@Nullable Integer` (optional when only `globalMax` or `batchSize` is overridden), and
-  `VardeActuatorEndpoint.action(...)` adds optional `globalMax` and `batchSize` parameters. `TopicAdmin.setConcurrency(int)`
-  is preserved as a default method delegating to `setConcurrency(ConcurrencyOverride.Spec)`.
-- `varde-core`, `varde-spring-boot-starter`, `varde-ui`, `varde-junit`: added optional caller-supplied external keys for
-  fan-in batches (`Batches.Builder.key(String)`, `openOrGet()`, `Batches.findByKey(String)`, `Batches.cancelByKey(String)`,
-  `BatchAdmin.findByKey(String)`, `BatchAdmin.cancelByKey(String)`, and `@Nullable String BatchInfo.key()`). Keys are unique
-  among active (`OPEN` / `SEALED`) batches via partial unique index `task_batch_active_key_uq` on `varde.task_batch` and are
-  released for reuse once a batch completes or is cancelled, with zero extra columns or indexes on `varde.run_queue`. Added
-  `GET /varde/admin/batches/by-key/{key}` and `POST /varde/admin/batches/by-key/{key}/cancel` (synced to
-  `docs/admin-openapi.yaml`), `BatchAssert.hasKey(...)` / `VardeAssert.batchByKey(...)`, and key display in the dashboard.
-  See [batches](docs/tasks.md#batches).
-- `varde-core`: added opt-in custom payload merging on `coalesce` via `varde.coalesce(topic, id, incoming, merge)`,
-  `topic.coalesce(id, incoming, merge)`, `varde.on(conn).coalesce(...)`, `task.coalesce(...)`, and
-  `draft.coalesce(merge)` (also composable with `debounce(quietPeriod, maxWait)`). Uses a lock-free
-  `INSERT ... ON CONFLICT DO NOTHING` fast path and, only on conflict, locks the waiting never-claimed row
-  `FOR UPDATE` via `run_queue_coalesce_uq`, decodes, merges, re-encodes, and updates atomically with bounded retries
-  on concurrent claim/cancel races — with no schema changes, no new indexes, and zero overhead on ordinary pushes or
-  plain last-write-wins `coalesce`. See [pushing](docs/tasks.md#pushing).
-- `varde-kotlin`: added a slim, idiomatic Kotlin module for the `TopicRef<T>` API: reified `topicRef<T>`,
-  `keyTopicRef`, and `signalRef<S>` factories preserving generic type parameters without `kotlin-reflect`;
-  coroutine handlers (`suspendHandler`, `SuspendTopicHandler`, `suspendBatchHandler`, `SuspendBatchTopicHandler`)
-  running via `runBlocking` on Varde's virtual threads with cooperative cancellation on timeouts and interrupts;
-  `@VardeDsl` builders for `Varde`, `TopicOptions`, `RetryPolicy`, `TaskDraft`, and `Varde.Pusher`; and optional
-  Kotlin DSL extensions for `varde-pipeline` and `varde-junit`. See [Kotlin](docs/kotlin.md).
-- `varde-core`: added trailing-edge debounce with bounded coalescing via `draft.debounce(quietPeriod, maxWait)`.
-  Repeated pushes for the same identifier merge into one never-claimed waiting task, sliding `runAt` forward by
-  `quietPeriod` on each push while capping at `maxWait` from the first push so hot keys never starve. Reuses the
-  existing partial unique index `run_queue_coalesce_uq` with no schema changes or extra cost on other push modes.
-  See [pushing](docs/tasks.md#pushing).
-- `varde-core`, `varde-junit`, `varde-ui`: added dead-letter repro bundles (`VardeAdmin.exportTask(long)` / `exportTask(long, ExportOptions)`),
-  producing a self-contained, zero-dependency versioned JSON snapshot (`TaskExport`) of a task's payload (UTF-8 or base64),
-  headers, cursor, saved `task.once(...)` results, signals, schedule time, batch metadata, idempotency key, and failed attempt errors,
-  with opt-in redaction (`ExportOptions`). Load bundles directly in DB-free JUnit tests via `TestTask.fromExport(...)` (short-circuiting
-  already-completed `task.once(...)` steps) or into embedded Postgres via `VardeTester.seedExport(...)`, and download them from the
-  dashboard via `GET /api/tasks/{id}/export` (requiring `UiUser.seesPayloads()`).
-- `varde-concurrency`: new companion module with `AdaptiveConcurrency` (utilization-gated AIMD backoff with
-  start-timestamp wave protection, `Decision.Retry#retryAfter` claim pauses, batch-unit permit accounting,
-  optional `.shared()` budgets with bounded fair handoff, background-refreshed cluster fair-share
-  `globalMaxConcurrency(N)`, and exact `ClaimGate` permit accounting) and `PoolBackpressure` (automatic JDBC pool
-  headroom shedding with hysteresis, full-pool wait-spike detection, per-topic floors, sustained-shedding trickle
-  safety valve, rate-limited transition logging, and immediate wake on recovery). Zero SQL changes and zero
-  overhead on topics that do not opt in. See [adaptive concurrency](docs/concurrency.md).
-- `varde-core`, `varde-junit`: added read-only `PoolUsage`, `ExtensionContext.poolUsage()`, and
-  `ExtensionContext.isBatchTopic(String)` (backed by cached `PoolInfo` for HikariCP/Agroal and short-window
-  `ConnectionWaits` spikes), plus `ExtensionHarness.poolUsage(...)` and `ExtensionHarness.batchTopic(...)`.
-- `varde-micrometer`, `varde-spring-boot-starter`: added `VardeConcurrencyMetrics` (per-topic `varde.concurrency.*`
-  gauges, limiter counters, and `varde.pool.backpressure.*` meters) and opt-in Spring Boot auto-configuration under
-  `varde.concurrency.*` and `varde.pool-backpressure.*`. See [configuration](docs/configuration.md#modules).
-- `varde-core`: a task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
-  `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells the handler
-  whether the signal has come, has not, or never will because the timeout has passed. A signal that comes first is kept. The topic
-  has to be `replaceable`. See [wait for a signal](docs/tasks.md#wait-for-a-signal). The metrics count such an attempt with the
-  outcome `waiting`.
-- **Breaking:** `Decision.WaitFor` and `TaskEvent.Waiting` are new, so a `switch` over `Decision` or `TaskEvent` without a `default`
-  needs a case for them. Classes of your own that implement `Varde` or `Varde.Pusher` need `signal`.
-- `varde-junit`: `tester.drain(...)` stops at tasks that wait for a signal. `TestTask` has `withSignal` and `withTimedOut`, and
-  `DecisionAssert` has `isWaitingFor`.
-- `varde-core`: added `task.complete()`, which finishes the task in the transaction that the handler has open, such as that of a
-  `@Transactional` method. So what a handler writes with JPA happens once, together with the task's outcome, hooks and follow-up
-  tasks. See [finish in your own transaction](docs/tasks.md#finish-in-your-own-transaction). `TestTask.isCompleted()` tells
-  whether a handler called it. A `TransactionBinding` of your own should implement `afterCompletion`, and `rolledBackPartly` if its
-  transactions have savepoints.
-- `varde-core`: when a commit hook throws in `task.saveCursor(...)` inside a transaction of the handler, and the handler catches that
-  and commits, nothing of the call stays. The cursor was saved without what the hook should have written.
-- `varde-junit`: `tester.withChaos(...)` could time out after a lost lease. A task that the node was just claiming could stay with the
-  old node for up to half a minute. And on a machine with one CPU, everything could hang when the lost lease interrupted handlers
-  that were giving their connections back to HikariCP.
-- `varde-core`: added `Varde.draft(TopicRef, ...)` (`TopicScope`-aware, like `Varde.push(TopicRef, ...)`) and `TopicRef`
-  shortcuts (`push`, `replace`, `coalesce`, `draft`) on `Varde.Pusher` (`varde.on(connection)`).
-- `varde-spring-boot-starter`: added `META-INF/additional-spring-configuration-metadata.json` with IDE value hints
-  (`varde.headers.propagate`, `varde.headers.mdc.keys`, `varde.ui.path`, `varde.admin.path`, `varde.schema`),
-  entries for `management.info.varde.enabled` and `varde.test.observe-data-source`, and error-level deprecation hints
-  for removed 0.3 properties pointing to their 0.4 replacements.
-- `varde-junit`: added `TestTask.run(TaskHandler)` and `TestTask.run(TopicHandler)` to execute handlers with `TopicScope`
-  automatically bound so `Decision.next(...)` and `TopicScope.current()` work in DB-free unit tests. `TestTask.runCommitHooks(Connection)`
-  now also binds `TopicScope` and invokes `TopicScope.afterCompletion(...)` callbacks (`true` on success, `false` on failure).
-- `varde-core`: added `Task.requirePayload()`, returning the non-null payload or throwing `IllegalStateException` if absent
-  (symmetric with `Task.requireHeader(...)`).
-- **Breaking:** `Retention`, `VardeAdmin.ReviveOptions`, `VardeAdmin.ManualTask`, `VardeAdmin.QueuedTask`,
-  `VardeAdmin.AttemptError`, `VardeAdmin.TopicInfo`, `VardeAdmin.TopicQueueSnapshot`, `VardeAdmin.TaskSummary`,
-  `VardeAdmin.NodeInfo`, `VardeHealth`, `Diagnosis.Finding`, and `RecurringSchedule` are now `final` classes with
-  package-private constructors instead of public `record`s so future fields can be added in 1.x without breaking binary
-  or source compatibility. Accessor methods, `equals`/`hashCode`/`toString`, static factories, `with*` methods, and
-  Jackson 3 JSON serialization are preserved; construct them via their `builder(...)` or static factory methods instead
-  of `new`.
-- **Breaking:** removed the 0.x `default` `UnsupportedOperationException` stubs on `Varde.batches()`,
-  `Varde.Pusher.batches()`, `TopicAdmin.deadLetterGroups(int)`, and `TaskAdmin.revive(VardeAdmin.ReviveOptions)`; they
-  are now regular abstract interface methods.
-- `varde-core`, `varde-recurring`, `varde-ratelimit`: Liquibase changelogs now support custom schemas via the
-  `varde.schema` property (default `varde`), and `SchemaMigrator.scripts(String)` returns versioned `SchemaScript`
-  records (`version`, `module`, `description`, `sql`) for applying Varde's migrations to a custom schema with Flyway's
-  `JavaMigration` or other external tools. See [schema migration](docs/configuration.md#schema-migration) and the
-  new [high-volume retention and maintenance](docs/operations.md#high-volume-retention-and-maintenance) guide.
-- Docs: added prominent links to the documentation site, Javadoc, and Admin HTTP API in `README.md`, plus a full Admin HTTP
-  API reference (`docs/admin-api.md`) and OpenAPI 3.1 specification (`docs/admin-openapi.yaml`) verified against the Spring
-  controllers by `AdminOpenApiSyncTest`.
-- `varde-recurring`: added `CronExpression.nextAfter(ZonedDateTime)` alongside `nextAfter(Instant, ZoneId)`, and documented
-  the [dynamic and per-tenant schedules](docs/tasks.md#dynamic-and-per-tenant-schedules) pattern for user-configured cron
-  schedules.
-- `varde-spring-boot-starter`: `VardeCommitTransaction.bind(...)` now fails fast with an `IllegalStateException` if a
-  JPA/Hibernate `EntityManagerHolder` is bound while Varde owns the completion transaction, preventing silent split-brain
-  writes. Added a [Spring Data JPA and Hibernate](docs/tasks.md#spring-data-jpa-and-hibernate) guide.
-- **Breaking:** removed `VardeAdmin.ActiveTaskInfo`; `TopicAdmin.activeTasks(int)` and `VardeAdminController.activeTasks(...)`
-  now return `List<VardeAdmin.QueuedTask>`. Promoted `VardeAdmin.Selector` to the top-level `TaskSelector` class
-  (`io.github.khopland.varde.TaskSelector`).
-- **Breaking:** `RetryPolicy` and `TaskSelector` (formerly `VardeAdmin.Selector`) are now `final` classes with package-private
-  constructors instead of public `record`s so future options can be added in 1.x without breaking binary or source
-  compatibility. Accessor methods, `equals`/`hashCode`/`toString`, static factories, `with*` methods, `toBuilder()`, and
-  `Builder` (`RetryPolicy.builder()`, `TaskSelector.builder(...)`) are preserved; construct them via builders or
-  factories instead of `new`.
-- **Breaking:** removed the redundant `Varde.Builder.processingEnabled(boolean)` method. Use `Varde.Builder.producerOnly()`
-  instead.
-- **Breaking:** `varde-junit`: removed the redundant `Topic<?>` overloads on `VardeTester` (`drain`, `drainOnly`, `claimOnly`,
-  `step`, `deliverTwice`, `deliverOnce`, `pushed`, `pushedPayloads`, `pushedIdentifiers`, `assertPushed`, `assertNothingPushed`,
-  `failNext`, `pendingInjectedFailures`, `task`, `findTask`, `assertSucceeded`, `assertDeadLettered`, `assertFiltered`,
-  `assertCancelled`, `assertSuspended`, `assertNoDeadLetters`, `lineage`). Pass a `TopicRef<?>` or `topic.name()` instead.
+Varde is a task queue and nothing else now. Workflows and most add-ons are gone, and the feeds are a library of their own.
+What is left has one way to name a topic, waits for signals, finishes tasks in your own transaction, and costs the
+database much less when many nodes run.
 
-- **Breaking:** `varde-spring-boot-starter`: removed the deprecated `varde.processing.enabled`, `varde.processing.include`, and
-  `varde.processing.exclude` properties (`VardeProperties.Processing`). Use `varde.mode=producer-only`,
-  `varde.worker.include-topics`, and `varde.worker.exclude-topics` instead. Extracted `VardeProperties.TopicOverride` (with
-  `RetryOverride` and `RetentionOverride`) into the top-level `VardeTopicProperties` class; `varde.defaults.*` and
-  `varde.topics.<name>.*` property bindings are unchanged.
+**Upgrading from 0.3 takes work.** Varde 0.4 can't read the tables of 0.3 and refuses to start on them (`VRD-E105`), and
+most code that names a topic changes:
 
-- **Breaking:** `TopicOptions` and `TaskDraft` are now `final` classes with package-private constructors instead of public
-  `record`s so future options can be added in 1.x without breaking binary or source compatibility. Accessor methods,
-  `equals`/`hashCode`/`toString`, static factories, `toBuilder()`, and `Builder` are unchanged; construct them via
-  `TopicOptions.builder()` / `TopicOptions.defaults()` and `TaskDraft.of(...)` / `TaskDraft.builder(...)`.
-- **Breaking:** removed the redundant `Task.push(Topic, ...)`, `Task.replace(Topic, ...)`, and `Task.coalesce(Topic, ...)`
-  overloads. Use `topic.from(task)...` or `task.push(TopicRef, ...)` / `replace` / `coalesce` instead.
-- `varde-core`: `FIFO` topics advance their claim cursor immediately, skip the empty priority scan on start-over claims, and
-  coalesce concurrent slot round trips more aggressively, cutting FIFO drain shared buffers by ~25% and commits/round trips by ~22%.
-- `varde-core`: `FAIR` topics: a steady stream of prioritized tasks no longer keeps all other keys from their turn.
-- `varde-core`: a node that stops still tells the other nodes about what it pushed last. Before, those tasks could wait for the
-  next poll.
-- `varde-core`: a `PushInterceptor` for a topic that something was pushed to before `start()` is made anew at the start. It never got
-  the topic's options otherwise.
-- **Breaking:** `task.onCommit(...)` throws `IllegalStateException` inside a commit hook, also in a `TestTask`. Such a hook was
-  silently never run.
-- **Breaking:** `VardeAdmin.TopicQueueSnapshot.oldestReadyAt` and the meter `varde.queue.oldest.ready.seconds` count from when a
-  task became due, and not from when it was pushed. A task that had been delayed for a day looked like a backlog of a day once it
-  was due.
-- **Breaking:** `VardeAdmin.TopicQueueSnapshot.failing` and `oldestFailingAt`, and the meters `varde.queue.failing` and
-  `varde.queue.oldest.failing.seconds`, leave out dead letters, which have a count of their own. The alert `VardeTasksKeepFailing` in
-  `monitoring` stayed on for as long as a topic had an old dead letter.
-- **Breaking:** a `BatchHandler`, or a step that a pipeline adds with `with(...)`, that returns a decision for a task that is not in
-  the batch fails the batch. The decision was ignored, so the task that it was meant for counted as done.
-- **Breaking:** `VardeTester.drain` throws if there is no such topic. It returned zeros, as if there was nothing to do.
-- `varde-core`: the advice of some diagnostics named classes and tables that don't exist.
-- `varde-recurring`, `varde-spring-boot-starter`: with Spring, the scheduler starts only when all schedules are registered and
-  those without a bean are pruned, so a schedule that the new release lacks doesn't fire once more. While the database is
-  away, the scheduler logs one warning, and not one a second.
-- `varde-junit`: the embedded Postgres is always the test run's own. When another run beside it took the same port first, both used
-  one server, and the tests lost it as soon as the other run was done.
-- `varde-junit`: `VardeTester.reset` also clears limits set with `setConcurrency`, so they don't reach the next test.
-- `varde-spring-boot-starter`: the Actuator endpoint no longer lists the parameters `permits`, `per` and `burst`, which did nothing.
-- `varde-ui`: **fixes in the dashboard**.
-  - A bulk action also keeps to the identifier typed in the search field. It used to take every task of the topic and state.
-    A failure group chosen for one topic no longer stays on, unseen, for another.
-  - **Edit & revive** no longer changes large numbers in a payload, such as ids with 17 digits, and refuses payloads that are not
-    text, which it would have damaged.
-  - The overview's charts show the queue since the page was opened. They used to mix the topics' latest snapshots. With all
+1. Let 0.3 finish its tasks, and its workflow runs if you have any. Then move the tables of feeds that you want to keep,
+   and drop the schema or give 0.4 another one. [Upgrading](docs/configuration.md#upgrading) has the steps, also for
+   Flyway and Liquibase.
+2. Change the code as the table says. The sections below have the rest, marked **Breaking**.
+
+| 0.3 | 0.4 |
+|---|---|
+| `interface OrdersTopic extends TopicSpec<Order>`, `@VardeName("orders")` | `static final TopicRef<Order> ORDERS = TopicRef.of("orders", Order.class)` |
+| `varde.push(OrdersHandler.class, id, order)`, and all else that took a class | `varde.push(ORDERS, id, order)` |
+| A handler is named after its class | It implements `TopicRef<Order> topic()` |
+| `KeyTopicSpec`, `KeyTopicHandler` | `TopicRef.keyOnly("recalculate")`, `TopicHandler<Void>` |
+| `TopicHandlers.of(...)`, `TopicHandler.forTopic(...)`, `@VardeTask` methods | `builder.topic(ORDERS, task -> ...)`, in Spring in a `VardeConfigurer` bean |
+| `new RetryPolicy(...)`, `new TopicOptions(...)` and other records | Their builders and factory methods |
+| `VardeAdmin.Selector` | `TaskSelector` |
+| `BatchContext`, `BatchSender` | `ClaimContext`, `ClaimSender`, in `varde.extension` |
+| `Pipeline`, `PipelineHandler` in `varde-core` | The same in the module `varde-pipeline`, package `varde.pipeline` |
+| `varde-resilience` | `varde-ratelimit`, with only `RateLimit` |
+| `admin.topic(...).setRateLimit(...)` | `RateLimitAdmin.of(varde).set(...)` |
+| `varde.processing.enabled=false`, `.include`, `.exclude` | `varde.mode=producer-only`, `varde.worker.include-topics`, `.exclude-topics` |
+| `varde.mdc-headers` | `varde.headers.propagate` and `varde.headers.mdc`, with `TopicScope.callWithHeader(...)` where work comes in |
+| `varde.ui.bearer-token`, `varde.ui.viewer-token` | Your application's own login, with a `VardeUiUserResolver` |
+
+A 0.3 topic without `@VardeName` was named after its class, such as `order-fulfillment` for `OrderFulfillmentHandler`. Use
+the same name in its `TopicRef` if your `varde.topics.*` properties, dashboards or alerts go by it.
+
+### Added
+
+**Tasks**
+
+- A task can wait for a signal, such as a payment or an approval. `Decision.waitFor(signal, timeout)` puts it aside,
+  `varde.signal(signal, identifier, value)` gets it going again, in your own transaction, and `task.signal(signal)` tells
+  the handler whether the signal has come, has not, or never will because the timeout has passed. A signal that comes
+  first is kept. The topic has to be `replaceable`. Metrics count such an attempt with the outcome `waiting`. See [wait
+  for a signal](docs/tasks.md#wait-for-a-signal).
+- `task.complete()` finishes the task in the transaction that the handler has open, such as that of a `@Transactional`
+  method. So what a handler writes with JPA happens once, together with the task's outcome, hooks and follow-up tasks. See
+  [finish in your own transaction](docs/tasks.md#finish-in-your-own-transaction).
+- `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
+  doesn't make the call again. See [steps that run once](docs/tasks.md#steps-that-run-once).
+- A long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with the
+  `task.onCommit` hooks and follow-up tasks staged so far, or in the transaction that is open. The next attempt finds it
+  with `task.cursor()`. `task.isShuttingDown()` tells a handler that its node stops, so that another node can go on. See
+  [long tasks](docs/tasks.md#long-tasks).
+- `draft.debounce(quietPeriod, maxWait)` runs a task once a burst of pushes for its identifier has gone quiet, and after
+  `maxWait` at the latest. See [pushing](docs/tasks.md#pushing).
+- `varde.coalesce(topic, id, payload, merge)` and `draft.coalesce(merge)` merge the payload with that of the task that
+  waits, rather than replace it. See [pushing](docs/tasks.md#pushing).
+- Headers that follow the work: `HeaderKey` gives a header a type, and those named in
+  `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up tasks. They can be in
+  the MDC too (`varde.headers.mdc`). `TopicScope.callWithHeader(...)` sets one where work comes in. See [headers that
+  follow the work](docs/tasks.md#headers-that-follow-the-work).
+- `TopicScope.capture()` gives the threads of a handler its task, MDC and trace, for a `StructuredTaskScope` or an
+  executor. See [several threads in one handler](docs/tasks.md#several-threads-in-one-handler).
+- Batches can have a key of your own, unique among those that are open or sealed: `key(...)`, `openOrGet()`,
+  `findByKey(...)` and `cancelByKey(...)`, also at `/varde/admin/batches/by-key/{key}`. See
+  [batches](docs/tasks.md#batches).
+- `Task.requirePayload()` returns the payload, or throws if there is none. `Varde.draft(topic, ...)` is short for
+  `varde.topic(topic).draft(...)`, and `varde.on(connection)` has `push`, `replace`, `coalesce` and `draft` too.
+- A breakpoint no longer loses the task. It also stopped the heartbeats, so after 30 seconds the handler was interrupted
+  and the task started over. When a debugger started the JVM, the lease is now five minutes and handlers have a day. What
+  you have set yourself still applies, and `varde.debugging=false` turns it off. See
+  [breakpoints](docs/tasks.md#breakpoints).
+
+**Less load on the database**
+
+- New topic option `batchWait` (`batch-wait` in Spring), off by default: how long a task may wait for others, so that one
+  call to the database handles more of them. A task with a `priority` above 0 doesn't wait. With 12 workers and a wait of
+  a second, Postgres used about half the CPU. See [tasks that can wait](docs/tasks.md#options).
+- `varde-concurrency`, a new module. `AdaptiveConcurrency` runs fewer tasks at once while the service they call is
+  overloaded, and more when it copes. `PoolBackpressure` holds back tasks before they use up the connection pool that they
+  share with your web requests. Both are off until you turn them on (`varde.concurrency.*`, `varde.pool-backpressure.*`),
+  and have meters. See [adaptive concurrency](docs/concurrency.md).
+- A guide to [what it costs on Kubernetes and Azure](docs/operations.md#what-it-costs-on-kubernetes-and-azure), and one to
+  [high-volume retention](docs/operations.md#high-volume-retention-and-maintenance).
+
+**Operations**
+
+- Change how many tasks of a topic run at once without a deploy, on each node, on all nodes together, or for each claim:
+  `admin.topic(...).setConcurrency(s -> s.perNode(40).globalMax(120).batchSize(20))`, the dashboard's Topics page,
+  `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`. Running nodes follow
+  within a heartbeat. See [change the concurrency](docs/operations.md#change-the-concurrency).
+- Dead letters are grouped by cause: `TopicAdmin.deadLetterGroups(...)`, `TaskSelector.Builder.errorSignature(...)`, and
+  **Failure Groups** on the dashboard's Tasks page. `ReviveOptions.atRate(...)` revives them slowly. See [dead letters by
+  cause](docs/operations.md#dead-letters-by-cause-and-reviving-them-slowly).
+- `VardeAdmin.exportTask(id)`, or **Export repro** in the dashboard, writes a task with its payload, headers, saved steps
+  and errors as JSON, and `TestTask.fromExport(...)` or `VardeTester.seedExport(...)` runs it again in a test.
+  `ExportOptions` leaves out what must not leave production. See [a task from
+  production](docs/testing.md#a-task-from-production).
+- Errors in the set-up, payloads that can't be read, `health()` and `diagnose()` have a stable code, such as `VRD-E201`,
+  show what differs, and say how to fix it. See [diagnostic codes](docs/operations.md#diagnostic-codes).
+- The [Admin HTTP API](docs/admin-api.md) has a reference and an OpenAPI 3.1 specification.
+- `/actuator/varde` also has the schema, the mode, totals, the dashboard's address and schedules, and `/actuator/info`
+  tells which version, topics and modules run.
+- **Run now** on the dashboard's Schedules page pushes a schedule's task at once.
+
+**Schedules**
+
+- `Task.scheduledFor()` is the time in its schedule that a task is for, also when it runs late, is retried or is revived.
+  See [recurring schedules](docs/tasks.md#recurring-schedules-varde-recurring).
+- `CronExpression.nextAfter(ZonedDateTime)`, and a guide to [schedules that users
+  set](docs/tasks.md#dynamic-and-per-tenant-schedules).
+
+**Spring, Kotlin and other frameworks**
+
+- `VardeCommitHooks.jdbcClient(...)` and the bean `VardeCommitTransaction` let Spring JDBC and Spring Data JDBC write in
+  the transaction that completes a task. `VardeCommitTransaction` refuses JPA, which would write in a transaction of its
+  own. See [follow-up tasks](docs/tasks.md#follow-up-tasks) and [JPA](docs/tasks.md#spring-data-jpa-and-hibernate).
+- With Spring Boot DevTools, nodes stop and start fast (`varde.devtools.fast-lifecycle`), and the dashboard is on and logs
+  its address.
+- IDEs suggest values for the `varde.*` properties, and say what replaces those that are gone.
+- `VardeUi` runs the dashboard inside any HTTP framework. See [the dashboard](docs/operations.md#dashboard-varde-ui).
+- Varde without Spring got easier, such as in Quarkus. The jars bring the GraalVM metadata for what Varde itself needs,
+  Varde knows the connection pool Agroal as it knows HikariCP, and the guide has a `TransactionBinding` for JTA. See
+  [other frameworks](docs/configuration.md#other-frameworks).
+- `SchemaMigrator.scripts(schema)` and the Liquibase property `varde.schema` install Varde's tables in a schema of another
+  name with Flyway or Liquibase. See [schema migration](docs/configuration.md#schema-migration).
+- `ExtensionContext.poolUsage()` tells an extension how busy the connection pool is, and `TopicScope.afterCompletion(...)`
+  tells a commit hook how its transaction ended.
+
+**Tests (`varde-junit`)**
+
+- `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die, and names the ones that
+  it does not survive. `withChaos` runs a test with duplicates, lost leases, late starts and JDBC errors, and prints the
+  seed that repeats them. See [crashes](docs/testing.md#crashes) and [chaos](docs/testing.md#chaos).
+- `VardeAssertions.assertThat(...)` has AssertJ assertions for topics, tasks, batches, lineage, `TestTask` and `Decision`,
+  which show the state of the queue when they fail. See [AssertJ assertions](docs/testing.md#fluent-assertj-assertions).
+- `TestTask.run(handler)` runs a handler as the engine does, so that `Decision.next(...)` works. `TestTask` also has
+  `withCursor`, `withOnce`, `withSignal`, `withTimedOut`, `withScheduledFor`, `requestShutdown` and `isCompleted`.
+
+### Changed
+
+- **A new task wakes one node instead of all.** With 24 workers and 200 tasks a second, Postgres used 62% less CPU; with
+  one worker it used about 15% more. A node that has no room passes the task on. If the node was just killed, another one
+  finds the task a second or two later.
+- One node, the leader, makes due tasks ready, takes over from nodes that died and cleans up. Before, every node did so at
+  the same moment. The others look a second or two later, so nothing depends on the leader.
+- `FIFO` topics take about 25% fewer buffers and 22% fewer round trips to drain, and a task that ends no longer looks for
+  the next one if its node knows that there is none.
+- `listeningPollInterval` is 15 seconds by default instead of 2. It is how long a task may wait that no node was told of,
+  such as one that you insert with plain SQL.
+- A producer-only node has no heartbeat pool any more, which held two connections, and asks for the time once a minute
+  instead of every 5 seconds.
+- **Breaking:** under Spring, one node asks the database for the queue and index gauges, and those of the others are `NaN`
+  instead of the same values once more. `max`, as in the dashboard and alerts that come with Varde, passes over them;
+  `sum` and `avg` do not. `varde.metrics.queue-gauges-leader-only=false` brings back the old way. The gauges of indexes
+  are refreshed every 5 minutes instead of every 10 seconds (`varde.metrics.index-refresh-interval`).
+- **Breaking:** `TopicRef<T>` is the only way to name a topic. `TopicSpec`, `KeyTopicSpec`, `KeyHandler`,
+  `KeyTopicHandler`, `TopicHandlers`, `@VardeName`, `@VardeTask`, `SpecResolver` and every method that took a topic's
+  class are gone, as are the overloads that took a `Topic` on `Task` and `VardeTester`. `TopicHandler` and
+  `BatchTopicHandler` are no longer functional interfaces, since they have a method `topic()`.
+- **Breaking:** `TopicOptions`, `TaskDraft`, `RetryPolicy`, `Retention`, `VardeHealth`, `Diagnosis.Finding`,
+  `RecurringSchedule`, and `ManualTask`, `QueuedTask`, `AttemptError`, `TopicInfo`, `TopicQueueSnapshot`, `TaskSummary`
+  and `NodeInfo` of `VardeAdmin` are classes and no longer records, so that they can grow. Accessors, factory methods and
+  JSON are the same. Use a builder or a factory method instead of `new`, and accessors instead of record patterns.
+- **Breaking:** pipelines moved to the module `varde-pipeline`, and `BatchContext`, `BatchContextRegistration` and
+  `BatchSender` became `ClaimContext`, `ClaimContextRegistration` and `ClaimSender` in
+  `io.github.khopland.varde.extension`. So `Varde.Builder.batchContext(...)` and `TopicExtension.batchContext(...)` are
+  called `claimContext(...)`.
+- **Breaking:** `varde-resilience` is called `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), and limits
+  that are set while nodes run have moved from `VardeAdmin` to its `RateLimitAdmin`. The meters are
+  `varde.rate_limit.deferred` and `varde.rate_limit.permits`, from `VardeRateLimitMetrics`. The Actuator endpoint no
+  longer sets or clears rate limits: use `/varde/admin/rate-limits/{topic}` or the dashboard. `VardeAdmin.history()` no
+  longer has them.
+- **Breaking:** in a Spring MVC application, the dashboard is part of it, at `/varde` (`varde.ui.path`), and no longer on
+  port 8085. Your application's own login protects it. Without DevTools, it refuses to start unless there is a
+  `VardeUiUserResolver` bean or Spring Security. `varde.ui.standalone=true` keeps the server of its own, and applications
+  without Spring MVC still have that. See [the dashboard](docs/operations.md#dashboard-varde-ui).
+- **Breaking:** `varde-kotlin` is written anew for `TopicRef`: `topicRef<Order>("orders")` and `signalRef`, `suspend`
+  handlers, and builders for the engine, options, drafts, pipelines and tests. See [Kotlin](docs/kotlin.md).
+- **Breaking:** `Decision.WaitFor` and `TaskEvent.Waiting` are new, so a `switch` over `Decision` or `TaskEvent` without a
+  `default` needs a case for them. Classes of your own that implement `Varde`, `Varde.Pusher` or the admin interfaces have
+  more methods to implement.
+- **Breaking:** `TopicQueueSnapshot.oldestReadyAt` and the meter `varde.queue.oldest.ready.seconds` count from when a task
+  became due, and not from when it was pushed. A task that had been delayed for a day looked like a backlog of a day once
+  it was due.
+- **Breaking:** `TopicQueueSnapshot.failing` and `oldestFailingAt`, and the meters `varde.queue.failing` and
+  `varde.queue.oldest.failing.seconds`, leave out dead letters, which have a count of their own. The alert
+  `VardeTasksKeepFailing` stayed on for as long as a topic had an old dead letter.
+- **Breaking:** mistakes that were silently ignored now fail:
+  - `task.push(...)` and `task.onCommit(...)` throw in a thread that is still running when its handler has returned. Wait
+    for the threads of a handler before it returns.
+  - `task.onCommit(...)` throws inside a commit hook, also in a `TestTask`. Such a hook never ran.
+  - A `BatchHandler`, or a step that a pipeline adds with `with(...)`, that returns a decision for a task that is not in
+    the batch fails the batch.
+  - `VardeTester.drain` throws if there is no such topic.
+- The schema is checked for Postgres 15 or later (`VRD-E102`) and for the rights to create it (`VRD-E106`).
+- Nodes and topics have random ids: `node 1483920577` rather than `node 12`. `ClusterAdmin.nodes()` and the dashboard
+  still list the newest nodes first.
+- [`examples/shop`](examples/shop) was a workflow and is now three topics.
+
+### Removed
+
+- **Breaking:** `varde-workflow`, and all that the other modules had for it: `VardeWorkflow*`, `varde.workflow.*`
+  properties and meters, the dashboard's Flows page and `/varde/admin/flows`. Nothing goes on with runs that are under way
+  when you upgrade. Instead, let each step be a task that [pushes the next one](docs/tasks.md#follow-up-tasks), use
+  [`task.once`](docs/tasks.md#steps-that-run-once) in a handler that calls a few systems, and [wait for
+  signals](docs/tasks.md#wait-for-a-signal). For long processes with many steps, use a workflow engine; see [the
+  comparison](docs/comparison.md).
+- **Breaking:** the feeds, which are a library of their own now, [Tidemark](https://github.com/khopland/tidemark), with or
+  without Varde. Gone are `varde-feed`, `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` and `-test`, and all that the
+  other modules had for them.
+  - Tidemark can go on with the feeds you have, with their positions and events, if you [move their
+    tables](docs/configuration.md#upgrading) first. It has web and Kafka sources, but not those for RabbitMQ and SQS, and
+    nothing yet for Spring, Micrometer or the dashboard. Its guide says [what to
+    change](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#coming-from-varde).
+  - Tasks and feeds still commit together, through the JDBC connection. See [Tidemark with
+    Varde](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#with-varde).
+- **Breaking:** `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` of `varde-resilience`, with their
+  meters. All three were built on `TopicExtension`, so you can take over their code or write [your
+  own](docs/extensions.md).
+- **Breaking:** `DeadLetterAutoRevive` and `varde.*.dead-letter-auto-revive.*`. Give the topic a `RetryPolicy` with more
+  attempts or a longer delay, or revive its dead letters when the cause is fixed.
+- **Breaking:** `TopicHealthPolicy`, `varde.defaults.health.*`, `varde.topics.<name>.health.*`, and the `IssueKind`s that
+  came from them. Use alerts on the metrics instead, such as those in [`monitoring`](monitoring/prometheus-alerts.yml).
+  `maxTotalQueueSize` stays.
+- **Breaking:** `varde-opentelemetry`. `varde-micrometer` traces with `ObservationVardeObserver`, which Micrometer Tracing
+  can send to OpenTelemetry.
+- **Breaking:** the properties `varde.processing.*`, `varde.mdc-headers`, `varde.ui.bearer-token` and
+  `varde.ui.viewer-token`, and `Varde.Builder.processingEnabled(...)` and `VardeObserver.mdc(...)`. The table above says
+  what to use.
+- **Breaking:** `VardeAdmin.ActiveTaskInfo`; `activeTasks(...)` returns `QueuedTask`s. In the starter, the request types
+  inside `VardeAdminController` are gone, and `VardeProperties.TopicOverride` is `VardeTopicProperties`.
+- **Breaking:** `VardeTester.wipeTables`. Run a `TRUNCATE` of your own.
+
+### Fixed
+
+- A failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their ids
+  came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
+  another topic.
+- A task whose commit did not take, for example after a failover, always runs again. It could stay marked as running until
+  the node stopped or lost its lease.
+- `FAIR` topics: a steady stream of prioritized tasks no longer keeps all other keys from their turn.
+- A delayed task that a producer-only node pushed, or that its dashboard rescheduled, ran up to half a minute late.
+- A node that stops still tells the other nodes about what it pushed last. Those tasks could wait for the next poll.
+- A node whose shutdown is interrupted still gives up its lease at once.
+- A `PushInterceptor` for a topic that something was pushed to before `start()` gets the topic's options.
+- `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The count is now
+  right for a topic with up to 5,000 finished tasks.
+- After a failed look for new tasks, a node keeps its pause of a second before the next one.
+- `varde-recurring`: with Spring, the scheduler starts only when all schedules are registered and those without a bean are
+  pruned, so a schedule that the new release lacks doesn't fire once more. While the database is away, it logs one
+  warning, and not one a second.
+- `varde-ui`:
+  - A bulk action also keeps to the identifier typed in the search field. It took every task of the topic and state.
+  - **Edit & revive** no longer changes large numbers in a payload, such as ids with 17 digits, and refuses payloads that
+    are not text, which it would have damaged.
+  - The overview's charts show the queue since the page was opened. They mixed the topics' latest snapshots. With all
     topics chosen, the Tasks page lists the latest failures first.
   - A topic with a rate limit in code says "From code" rather than "Unlimited", and deleting a topic asks first.
-  - Links with a number as topic or identifier work, a rate limit over too long a period is refused with a reason, and errors are
-    logged with their cause.
+  - Links with a number as topic or identifier work, a rate limit over too long a period is refused with a reason, and
+    errors are logged with their cause.
   - The Schedules page says so when it shows only the first 500.
-- **Breaking:** further core simplification:
-  - `varde-resilience` is renamed to `varde-ratelimit` (package `io.github.khopland.varde.ratelimit`), with its own
-    `varde.rate_limit_override` table and Liquibase changelog (`V005__varde_ratelimit.sql` / `.xml`). Live rate-limit
-    overrides move out of `varde.topic.rate_limit` and `VardeAdmin` into `RateLimitAdmin`, and `VardeResilienceMetrics` is
-    renamed to `VardeRateLimitMetrics` (`varde.rate_limit.deferred`, `varde.rate_limit.permits`).
-  - `Pipeline`, `PipelineHandler` and `PipelineRuntime` move out of `varde-core` into `varde-pipeline`
-    (`io.github.khopland.varde.pipeline`).
-  - `BatchContext`, `BatchContextRegistration` and `BatchSender` are renamed to `ClaimContext`,
-    `ClaimContextRegistration` and `ClaimSender` and moved to `io.github.khopland.varde.extension`
-    (`Varde.Builder.claimContext(...)`, `TopicExtension.claimContext(...)`).
-  - Headers and MDC propagation are unified onto `HeaderKey` (`HeaderKey.of(...)`, `Varde.Builder.propagateHeaders(...)`,
-    `varde.headers.propagate` / `varde.headers.mdc`). `VardeObserver.mdc(...)`, `MdcVardeObserver`, and `varde.mdc-headers`
-    are removed.
-  - **`TopicRef<T>` is now the single official topic API.** `TopicSpec`, `KeyTopicSpec`, `KeyHandler`, `KeyTopicHandler`,
-    `@VardeName`, `@VardeTask`, `TopicHandlers`, and `SpecResolver` are removed. Define topics as `TopicRef<T>` constants
-    (`TopicRef.of("name", Payload.class)` / `TopicRef.keyOnly("name")`) and register handlers either inline via
-    `Varde.Builder.topic(TopicRef, ...)` / `batchTopic(TopicRef, ...)` (or a `VardeConfigurer` bean in Spring) or as
-    `TopicHandler<T>` / `BatchTopicHandler<T>` beans implementing `TopicRef<T> topic()`.
-- **Breaking: Varde 0.4 cannot read the tables of 0.3** and refuses to start on them (`VRD-E105`). Let 0.3 finish its tasks, move
-  the tables of feeds that you want to keep, then drop the schema or give 0.4 another schema name.
-  [Upgrading](docs/configuration.md#upgrading) has the steps, also for Flyway and Liquibase. Each module now has one schema script,
-  and `V001__varde_schema.sql` has all of the core. From 0.4.0 on, a release works with the tables of the one before it.
-- **Breaking:** `varde-workflow` is gone, and so is all that the other modules had for it: `VardeWorkflow*` in the starter and
-  `varde-micrometer`, `varde.workflow.*` properties and meters, the dashboard's Flows page, `/varde/admin/flows`, and
-  `workflow(...) { }` in `varde-kotlin`. It was experimental. Varde is a task queue, and stays one.
-  - **Before you upgrade, let the runs that are under way finish, or cancel them.** Nothing goes on with them afterwards.
-  - Instead, let each step be a task that [pushes the next one](docs/tasks.md#follow-up-tasks) as it completes, with a delay if it
-    should wait. A handler that calls a few systems can use [`task.once`](docs/tasks.md#steps-that-run-once), and one that makes
-    one call for many tasks a [pipeline](docs/pipelines.md). [`examples/shop`](examples/shop) was a workflow and is now three
-    topics. For long processes that wait for events, use a workflow engine; see [the comparison](docs/comparison.md).
-- **Breaking:** the feeds are gone from Varde. They are a library of their own now, [Tidemark](https://github.com/khopland/tidemark),
-  which works with and without Varde. Gone are `varde-feed`, `varde-feed-web`, `-kafka`, `-rabbitmq`, `-sqs` and `-test`, and all
-  that the other modules had for them: `VardeFeed*` in the starter and `varde-micrometer`, `varde.feed.*` properties and meters,
-  the dashboard's Feeds page, `/varde/admin/feeds`, the health indicator, and the feed alerts and panels in `monitoring`.
-  - **Tidemark can go on with the feeds you have**, with their positions and events. Move their tables before you drop the schema of
-    0.3, as [upgrading](docs/configuration.md#upgrading) says. It has web and Kafka sources, but not those for RabbitMQ and SQS, and
-    nothing yet for Spring, Micrometer or the dashboard. Its guide says
-    [what to change](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#coming-from-varde).
-  - A feed handler pushes tasks with `varde.on(ctx.connection()).push(...)`, and a task publishes an event with
-    `task.onCommit(conn -> orderEvents.on(conn).append(...))`. Both are still all or nothing. See
-    [Tidemark with Varde](https://github.com/khopland/tidemark/blob/main/docs/feeds.md#with-varde).
-- **Breaking:** more that a task queue can do without is gone, so that there is less to learn and to support.
-  - `CircuitBreaker`, `PrioritizingTaskLimiter` and `DeadLetterGuard` of `varde-resilience`, with their meters
-    `varde.resilience.circuit_breaker.*`, `.limiter.*` and `.dead_letter_guard.*`. `RateLimit` stays. All three were built on
-    `TopicExtension`, so you can take over their code or write [your own](docs/extensions.md).
-  - `DeadLetterAutoRevive` and `varde.*.dead-letter-auto-revive.*`. Give the topic a `RetryPolicy` with more attempts or a longer
-    delay, or revive its dead letters with `VardeAdmin` when the cause is fixed.
-  - `TopicHealthPolicy`, `varde.defaults.health.*` and `varde.topics.<name>.health.*`. Use alerts on the metrics instead, such as
-    those in [`monitoring`](monitoring/prometheus-alerts.yml). `maxTotalQueueSize` stays.
-  - `varde-opentelemetry`, with `varde.opentelemetry.enabled`. `varde-micrometer` traces with `ObservationVardeObserver`, which
-    Micrometer Tracing can send to OpenTelemetry.
-- **Breaking:** `VardeTester.wipeTables` is gone, since only `varde-workflow` used it. Run a `TRUNCATE` of your own.
-- `varde-core`: a failover to an asynchronous standby no longer mixes up nodes or topics that were registered just before it. Their
-  ids came from a sequence, which went back too, so two nodes could go on under one id, and tasks could run in the handler of
-  another topic. New nodes and topics now get random ids: `node 1483920577` rather than `node 12`. `ClusterAdmin.nodes()`
-  and the dashboard list the newest nodes first, as before. If a topic is lost, the nodes that run it declare it again with their
-  next heartbeat, so nobody has to restart them.
-- **Varde without Spring** got easier, such as in Quarkus. See [other frameworks](docs/configuration.md#other-frameworks), which has a
-  `TransactionBinding` for JTA.
-  - Every module: the jars bring the GraalVM metadata for what Varde itself needs in a native image. So far, only the Spring starter
-    registered it.
-  - `varde-core`: Varde knows the connection pool Agroal as it knows HikariCP. Its size limits `maxDbInFlight`, diagnosis tells how
-    it is used, and the connection that listens is opened outside of it.
-  - `varde-core`: the stack traces kept with failures leave out Quarkus and the classes that it makes around beans.
-  - `varde-junit`: copies of `EmbeddedVardePostgres` in several class loaders of a JVM share one server.
-- `varde-core`, `varde-ui`, `varde-spring-boot-starter`: in a native image, the dashboard failed on dead-letter groups. The type
-  they are written with was not registered.
-- `varde-junit`, `varde-spring-boot-starter`: tests for what goes wrong. See [testing](docs/testing.md#crashes).
-  - `VardeTester.assertSurvivesEveryCrash` runs a task once for each place where its node could die: around each JDBC statement and
-    commit of the handler, `saveCursor`, `once`, and the calls that you mark with `CrashPoints`. A failure names the place.
-    `VardeTester.crashTest()` has settings.
-  - `VardeTester.withChaos` runs a test with duplicate deliveries, lost leases, late starts and JDBC errors. A failure prints the
-    seed that repeats those decisions.
-  - `@VardeTest` puts a proxy around the application's `DataSource` beans to see their statements;
-    `varde.test.observe-data-source=false` turns it off.
-- `varde-junit`: `VardeTester.drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
-  without a connection pool.
-- `varde-core`, `varde-ui`: **dead letters by cause, and reviving them slowly**.
-  - **Dead-letter grouping & signature filtering**: stores a normalized `error_signature` (`<rootCause> @ <class.method>`)
-    on dead letters, adds
-    `TopicAdmin.deadLetterGroups(int)` and `VardeAdmin.Selector.Builder.errorSignature(String)`, and adds a clickable
-    **Failure Groups** table in the `varde-ui` Tasks page.
-  - **Rate-limited bulk revive**: adds `VardeAdmin.ReviveOptions` (`atRate(rate, burst)`, `withStartAt(...)`),
-    `VardeAdmin.ReviveResult`, and `TaskAdmin.revive(ReviveOptions)`, staggering revived copies into the future via
-    `run_at` (preserving `SINGULAR` lane order with `lane_slot = -copy_id`) with multi-page chaining and a revive-rate
-    selector in `varde-ui`.
-    See [operations](docs/operations.md#dead-letters-by-cause-and-reviving-them-slowly).
-- `varde-core`, `varde-junit`, `varde-spring-boot-starter`: a breakpoint no longer loses the task. It also stopped
-  the heartbeats, so after 30 seconds, or 6 with Spring Boot DevTools, the handler was interrupted and the task started over.
-  When a debugger started the JVM, the default lease is now five minutes and handlers have a day. What you have set yourself
-  still applies, and `varde.debugging=false` or `Varde.Builder.debugging(false)` turns it off. See
-  [tasks](docs/tasks.md#breakpoints).
-- `varde-core`, `varde-spring-boot-starter`: **Spring Boot DX Bundle**.
-  - **Spring JDBC in `onCommit` hooks**: `VardeCommitHooks.jdbcClient(...)` / `jdbcTemplate(...)`, and the auto-configured
-    `VardeCommitTransaction.bind(...)`, which binds Varde's completion connection to `TransactionSynchronizationManager` for
-    existing Spring JDBC / Spring Data JDBC beans. They run inside Varde's completion transaction, without holding a
-    connection while handlers run. With `bind`, `@TransactionalEventListener` methods and other transaction callbacks run too,
-    and a transaction that something marked as rollback-only fails the attempt. `TopicScope.afterCompletion(...)` gives the same
-    to other frameworks: it tells a commit hook how its transaction ended.
-  - **DevTools & Actuator polish**: logs the clickable live `varde-ui` URL on `ApplicationReadyEvent` (embedded MVC and
-    standalone), enriches `/actuator/varde` with `schema`, `mode`, aggregated `totals`, optional UI/schedule
-    sections, per-topic `info` + HTTP 404 on unknown topics, adds a zero-DB-query `VardeInfoContributor` for
-    `/actuator/info`, applies fast local lifecycle defaults when Spring Boot DevTools is on the classpath
-    (`varde.devtools.fast-lifecycle=true`), and fixes `EngineLifecycle` so an interrupted shutdown still releases the
-    node lease immediately.
-- `varde-core`: `task.once("charge", String.class, () -> ...)` saves the result of a call with the task, so that a retry or a revive
-  doesn't make the call again. For handlers with two or three calls. See
-  [tasks](docs/tasks.md#steps-that-run-once).
-- `varde-core`, `varde-spring-boot-starter`: headers that follow the work. `HeaderKey` gives a header a type, and
-  those named in `Varde.Builder.propagateHeaders(...)` or `varde.headers.propagate` go from a task to its follow-up
-  tasks. `TopicScope.callWithHeader(...)` sets one where work comes in. They can also be
-  in the MDC (`varde.headers.mdc`). See [tasks](docs/tasks.md#headers-that-follow-the-work).
-- `varde-core`: `TopicScope.capture()` gives the threads of a handler its task, its MDC and its trace, for a `StructuredTaskScope`
-  or an executor. See [tasks](docs/tasks.md#several-threads-in-one-handler).
-- `varde-core`: what one thread of a handler stages while another is in `task.saveCursor(...)` is no longer lost.
-- **Breaking:** `task.push(...)` and `task.onCommit(...)` throw `IllegalStateException` in a thread that is still running when its
-  handler has returned. Until now, what they staged was silently dropped, or committed if it came just in time. Wait for the
-  threads of a handler before it returns.
-- `varde-core`, `varde-spring-boot-starter`, `varde-ui`: structured, compiler-style diagnostics (`Diagnostic`,
-  with stable codes `VRD-E101`..`VRD-E501` and `VRD-W101`..`VRD-W503`, side-by-side comparisons, copy-pasteable fixes, and
-  documentation anchors) across startup failures (`VardeSetupException`, `VardeSetupFailureAnalyzer` with optional ANSI color),
-  payload decode errors (`UnreadablePayloadException`), `VardeHealth`, `Diagnosis.Finding`, Actuator health indicators, and the dashboard's **Diagnosis** page.
-  `SchemaMigrator` now also verifies PostgreSQL 15+ (`VRD-E102`) and reports insufficient migration privileges (`VRD-E106`).
-  See [operations](docs/operations.md#diagnostic-codes).
-- **Breaking:** `Diagnosis.Finding` and `VardeHealth` each gain a trailing `@Nullable Diagnostic` /
-  `List<Diagnostic>` record component (with backward-compatible constructors preserved).
-- `varde-junit`: fluent AssertJ assertion DSL (`VardeAssertions.assertThat(...)`, with optional `assertj-core` dependency). Chain across `Varde` / `VardeTester` /
-  `VardeExtension`, topics, tasks, lineage, batches, `TestTask`, and `Decision`, with automatic lazy DB state diagnostics on failure.
-  See [testing](docs/testing.md#fluent-assertj-assertions).
-- `varde-core`: a long task can go on where it stopped. `task.saveCursor(...)` saves how far it has come, in one transaction with
-  the `task.onCommit` hooks and follow-up tasks staged so far, or in the Spring transaction that is open. The next attempt finds
-  it with `task.cursor()`, after a failure, a crash or a revive. `task.isShuttingDown()` tells a handler that its node stops, so
-  that it can return `Decision.later(Duration.ZERO)` and another node goes on. `TestTask` has `withCursor(...)`, `savedCursor()`
-  and `requestShutdown()`. See [tasks](docs/tasks.md#long-tasks).
-- `varde-core`: `Task.scheduledFor()` is the time in its schedule that a task of `varde-recurring` is for, also when it runs late,
-  is retried or is revived. `TestTask.withScheduledFor(...)` sets it in a test. See
-  [tasks](docs/tasks.md#recurring-schedules-varde-recurring).
-- `varde-ui`: **Run now** on the Schedules page pushes a schedule's task at once, like `VardeScheduler.triggerNow`.
-- Change how many tasks of a topic run at once without a deploy: `admin.topic("orders").setConcurrency(40)`, the
-  dashboard's Topics page, `/varde/admin/concurrency/{topic}` and the Actuator actions `concurrency` and `clear-concurrency`.
-  Running nodes follow within a heartbeat. See [operations](docs/operations.md#change-the-concurrency).
-- `varde-core`: a task whose commit did not take, for example after a failover, always runs again. Before, a heartbeat at the
-  moment the node found out could leave the task marked as running until the node stopped or lost its lease.
-- `varde-core`: `TopicAdmin.delete()` could report too few deleted tasks when another node started at the same moment. The
-  count is now right for a topic with up to 5,000 finished tasks.
-- `varde-core`: `IdlePoll` now keeps its 1-second backoff after a failed poll even when idle worker slots run dry and
-  schedule an earlier poll.
-- `varde-junit`: `VardeTester.awaitIdle()` now waits for full worker and committer quiescence (including in-flight
-  shared round trips and monotonic claim/completion activity) rather than only checking `inFlight > 0`.
-- `varde-ui`: extracted transport-agnostic `VardeUi` (`UiRequest` / `UiResponse`) with sub-path mounting (`basePath`), so
-  the dashboard can run inside any HTTP framework (Spring MVC, Jakarta Servlet, Ktor, Javalin, etc.) behind the
-  application's own authentication and authorization stack.
-- `varde-spring-boot-starter`: the dashboard now embeds in Spring MVC at `varde.ui.path` (default `/varde`), auto-enables
-  in `dev` mode when Spring Boot DevTools is on the classpath, fails closed in `protected` mode without authentication,
-  and exposes `VardeUiUserResolver` (plus `varde.ui.operator-roles` for `Principal`/`isUserInRole`) to hook in any auth
-  package. Non-web apps (or `varde.ui.standalone=true`) continue to use standalone `VardeUiServer`.
-- **Breaking:** removed `varde.ui.bearer-token`, `varde.ui.viewer-token`, and the browser `sessionStorage` bearer-token
-  prompt from `varde-ui` and `varde-spring-boot-starter`. Use `VardeUiUserResolver` (embedded) or `VardeUiConfigurer`
-  (standalone) to wire your application's auth stack instead.
+- `varde-junit`: the embedded Postgres is always the test run's own. When another run beside it took the same port first,
+  both used one server, and the tests lost it as soon as the other run was done.
+- `varde-junit`: `drain` and `awaitIdle` no longer time out where a look at the database takes more than 10 ms, such as
+  without a connection pool, and `awaitIdle` waits until everything that runs is committed.
+
+### Schema
+
+- `V001__varde_schema.sql` (core) and `V005__varde_ratelimit.sql` are new, and can't run on the tables of 0.3.
+  `V002__varde_recurring.sql` is as it was, and those of feeds and workflows are gone.
+- `varde.topic` has a column `concurrency`, `varde.task_batch` a key, and dead letters an `error_signature`. Limits that
+  are set while nodes run are in `varde.rate_limit_override`.
+- From 0.4.0 on, a release works with the tables of the release before it, and the two can run side by side.
 
 ## [0.3.0] - 2026-12-25
 
@@ -1503,7 +1415,8 @@ Spring Boot 4 and Jackson 3.
 - `varde-ui`: an admin HTTP API and web dashboard for every `VardeAdmin` action.
 - `varde-bom`: a BOM that aligns the module versions.
 
-[Unreleased]: https://github.com/khopland/varde/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/khopland/varde/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/khopland/varde/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khopland/varde/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/varde/releases/tag/v0.1.0

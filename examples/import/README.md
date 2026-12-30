@@ -19,7 +19,7 @@ curl localhost:8080/imports/1
 ```
 
 The first call answers when the file is queued, and the second shows how many lines have finished. The dashboard is on
-<http://localhost:8085>, with the token `demo`.
+<http://localhost:8080/varde>.
 
 ## Things to try
 

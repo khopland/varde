@@ -91,7 +91,6 @@ create the same schema, and lists every table.
 From 0.4.0 on, a release has to work with the tables of the release before it, and both have to run side by side during a
 deploy:
 
-- **Until 0.4.0 is released, change the script of the module itself.** Each module has one.
 - **A released script never changes.** Flyway refuses a changed one, and the built-in migrator would not run it again.
   `released-scripts.txt` in the starter's tests holds their checksums.
 - **Add first, remove later.** One release adds the new column or table and writes both, and only a later one drops the old.

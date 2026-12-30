@@ -52,9 +52,19 @@ The poms on `main` always carry the next snapshot.
    version. The tag and the documentation site keep these files as they are at the release. CI tests the examples against
    the modules in the repository, so it passes before the version is on Maven Central. Until then, the snippet on `main`
    doesn't work, so publish soon after merging.
-2. **Publish a GitHub release** on `main` with the tag `v<version>`, and paste the version's
-   changelog section as its notes. Before 1.0, mark it as a GitHub pre-release. A tag with a
-   suffix, such as `v0.2.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but
+2. **Publish a GitHub release** on `main` with the tag `v<version>` and the version's changelog section as its notes. Before
+   1.0, mark it as a GitHub pre-release. This does all of it, and makes the links in the notes lead to the files of that
+   version:
+
+   ```sh
+   git switch main && git pull
+   version=0.4.0
+   awk -v v="## [$version]" 'index($0, "## [") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md |
+     sed -E "s#\]\(([A-Za-z][A-Za-z./-]*[)\#])#](https://github.com/khopland/varde/blob/v$version/\1#g" > target/notes.md
+   gh release create "v$version" --prerelease --target main --title "Varde $version" --notes-file target/notes.md
+   ```
+
+   A tag with a suffix, such as `v0.4.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but
    uploads nothing, so it is a free dry run and needs no changelog section.
 3. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
    missing `## [<version>]` section in `CHANGELOG.md`, on a snapshot dependency, and on any failing
@@ -62,10 +72,10 @@ The poms on `main` always carry the next snapshot.
    finishing.
    When it has finished, the `docs` workflow adds the version to the documentation site, if GitHub Pages is on.
 4. **Move `main` past the release** in a pull request:
-   - set the next snapshot, for example `0.3.0-SNAPSHOT` after 0.2.0:
+   - set the next snapshot, for example `0.5.0-SNAPSHOT` after 0.4.0:
 
      ```sh
-     mvn versions:set -DnewVersion=0.3.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
+     mvn versions:set -DnewVersion=0.5.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
      ```
 
    - set `varde.api.baseline` in `pom.xml` to the release, which CI compares the API with, and which the nightly failure
@@ -93,9 +103,9 @@ a calendar month. The [Usage Center](https://central.sonatype.com/publishing/usa
 December 2026 they were 1,000 files, 80 MB and 7 releases, for all of `io.github.khopland` together, not only Varde.
 
 Every artifact goes up as four files: the file, its `.asc` signature, and its MD5 and SHA-1 checksums. The `release` profile
-leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has 83 artifacts (a jar, sources
-jar, Javadoc jar, CycloneDX SBOM and pom for each of the 16 library modules, plus the `varde-parent` pom and SBOM and the
-`varde-bom` pom), so it costs 332 files and about 9 MB: three releases a month fit if nothing else is published. A new library
+leaves out the optional SHA-256 and SHA-512 checksums, which would make it six. A Varde release has 53 artifacts (a jar, sources
+jar, Javadoc jar, CycloneDX SBOM and pom for each of the 10 library modules, plus the `varde-parent` pom and SBOM and the
+`varde-bom` pom), so it costs 212 files and about 7 MB: four releases a month fit if nothing else is published. A new library
 module adds 20 files to every release.
 
 The first month over a limit starts a grace period of 30 days. After it, Central refuses a release that would keep the month over

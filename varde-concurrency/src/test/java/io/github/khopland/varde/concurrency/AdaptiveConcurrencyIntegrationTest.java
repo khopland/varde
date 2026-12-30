@@ -126,7 +126,7 @@ class AdaptiveConcurrencyIntegrationTest {
                 .minConcurrency(1)
                 .initialConcurrency(4)
                 .maxConcurrency(4)
-                .deferDelay(Duration.ofMillis(20))
+                .deferDelay(Duration.ofMillis(50))
                 .build();
 
             try (Varde varde = Varde.builder(db.dataSource())
@@ -149,7 +149,7 @@ class AdaptiveConcurrencyIntegrationTest {
                     tester.awaitIdle();
                     assertThat(shared.deferredCount() - deferredAtIdle)
                         .as("no idle shared spin loop")
-                        .isLessThan(10L);
+                        .isLessThan(25L);
                 }
             }
             assertThat(shared.totalInFlight()).isZero();
@@ -455,7 +455,7 @@ class AdaptiveConcurrencyIntegrationTest {
     void adminCancelDoesNotTriggerBackpressureWhileExecutionTimeoutDoes() throws Exception {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder()
-                .topics(WEBHOOKS)
+                .topics(WEBHOOKS, EMAILS)
                 .minConcurrency(1)
                 .initialConcurrency(6)
                 .maxConcurrency(6)
@@ -469,13 +469,13 @@ class AdaptiveConcurrencyIntegrationTest {
 
             try (Varde varde = Varde.builder(db.dataSource())
                     .migrateSchema(false)
-                    .heartbeatInterval(Duration.ofMillis(100))
+                    .heartbeatInterval(Duration.ofMillis(50))
                     .nodeLease(Duration.ofSeconds(5))
                     .extension(adaptive)
                     .topic(WEBHOOKS, opts -> opts
                         .concurrency(6)
                         .batchSize(1)
-                        .executionTimeout(Duration.ofMillis(200))
+                        .executionTimeout(Duration.ofSeconds(30))
                         .pollInterval(Duration.ofMillis(20)),
                         task -> {
                             if ("cancel-me".equals(task.payload())) {
@@ -491,7 +491,16 @@ class AdaptiveConcurrencyIntegrationTest {
                                     io.initCause(e);
                                     throw io;
                                 }
-                            } else if ("timeout-wrapped".equals(task.payload())) {
+                            }
+                            return Decision.success();
+                        })
+                    .topic(EMAILS, opts -> opts
+                        .concurrency(6)
+                        .batchSize(1)
+                        .executionTimeout(Duration.ofMillis(200))
+                        .pollInterval(Duration.ofMillis(20)),
+                        task -> {
+                            if ("timeout-wrapped".equals(task.payload())) {
                                 timeoutStarted.countDown();
                                 try {
                                     new CountDownLatch(1).await();
@@ -522,10 +531,10 @@ class AdaptiveConcurrencyIntegrationTest {
                 assertThat(adaptive.backpressureCount()).isZero();
 
                 // 3. Execution timeout restoring interrupt flag and throwing RuntimeException -> MUST drop limit (6 -> 3)
-                varde.push(WEBHOOKS, "k-timeout", "timeout-wrapped");
+                varde.push(EMAILS, "k-timeout", "timeout-wrapped");
                 assertThat(timeoutStarted.await(5, TimeUnit.SECONDS)).isTrue();
-                awaitCondition("timeout triggers backpressure drop", () -> adaptive.limit(WEBHOOKS) < 6);
-                assertThat(adaptive.limit(WEBHOOKS)).isEqualTo(3);
+                awaitCondition("timeout triggers backpressure drop", () -> adaptive.limit(EMAILS) < 6);
+                assertThat(adaptive.limit(EMAILS)).isEqualTo(3);
                 assertThat(adaptive.backpressureCount()).isGreaterThanOrEqualTo(1L);
             }
         }

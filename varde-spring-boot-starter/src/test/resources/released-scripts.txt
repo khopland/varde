@@ -1,1 +1,4 @@
 # The SHA-256 of every schema script that has been in a release, from 0.4.0 on. They never change; see docs/development.md.
+a7142775cf81bf5b539ff61d6a8b8aa960a6583ccb8e93cb632c700ed6ab6980  V001__varde_schema.sql
+ad28bbb8f1802e58035c379c0a4997075c91e4b2549268a43923cffd060e4c4d  V002__varde_recurring.sql
+0537995fbbaf92d3c7ba667889f9df82f439b692da9fd3945373a8d69ccf2b40  V005__varde_ratelimit.sql

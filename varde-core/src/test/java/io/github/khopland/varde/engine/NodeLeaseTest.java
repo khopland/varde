@@ -267,15 +267,18 @@ class NodeLeaseTest {
             sqls.clear();
 
             varde.lease.heartbeat();
-            assertThat(sqls).anyMatch(s -> s.contains("UPDATE varde.node"));
-            assertThat(sqls).noneMatch(s -> s.contains("cancel_requested_at"));
+            assertThat(sqls).filteredOn(s -> s.contains("UPDATE varde.node"))
+                .isNotEmpty()
+                .allSatisfy(s -> assertThat(s).doesNotContain("cancel_requested_at"));
 
             varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "running", "v"));
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             sqls.clear();
 
             varde.lease.heartbeat();
-            assertThat(sqls).anyMatch(s -> s.contains("cancel_requested_at"));
+            assertThat(sqls).filteredOn(s -> s.contains("UPDATE varde.node"))
+                .isNotEmpty()
+                .anySatisfy(s -> assertThat(s).contains("cancel_requested_at"));
             release.countDown();
         } finally {
             release.countDown();

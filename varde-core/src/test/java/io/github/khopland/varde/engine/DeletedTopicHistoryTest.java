@@ -6,7 +6,9 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.DeletedTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
@@ -84,6 +86,9 @@ class DeletedTopicHistoryTest {
             public void onTopicDeleted(Connection conn, String topic) throws SQLException {
                 assertThat(topic).isEqualTo("gone");
                 assertThat(conn.getAutoCommit()).isFalse();
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 1 FROM varde.topic WHERE name = 'gone'")) {
+                    assertThat(rs.next()).as("the transaction has deleted it").isFalse();
+                }
                 deleted.incrementAndGet();
                 if (fails.get()) {
                     throw new SQLException("no luck");

@@ -558,7 +558,9 @@ class TaskStoreTest {
             List<PushResult> first = engine.tasks.push(probed, topic, pushes, synchronousCommit, new ArrayList<>());
             assertThat(sent).filteredOn(sql -> sql.contains("synchronous_commit")).hasSize(synchronousCommit ? 0 : 1);
             assertThat(first).extracting(PushResult::status).containsOnly(PushResult.Status.ENQUEUED);
+            sent.clear();
             List<PushResult> again = engine.tasks.push(probed, topic, pushes, synchronousCommit, new ArrayList<>());
+            assertThat(sent).filteredOn(sql -> sql.contains("synchronous_commit")).hasSize(synchronousCommit ? 0 : 1);
             if (!kind.equals("plain")) {
                 assertThat(again).extracting(PushResult::taskId).isEqualTo(first.stream().map(PushResult::taskId).toList());
             }

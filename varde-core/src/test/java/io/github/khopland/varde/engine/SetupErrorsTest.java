@@ -10,7 +10,6 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.Task;
-import java.net.ServerSocket;
 import java.util.List;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
@@ -137,20 +136,17 @@ class SetupErrorsTest {
         assertThat(e.action()).contains("settingsVersion to 1", "varde.topics.mail.settings-version");
     }
 
+    /** Port 1 is not one that the system hands out, so the Postgres of another test never takes it. */
     @Test
-    void noDatabase() throws Exception {
-        int port;
-        try (ServerSocket closed = new ServerSocket(0)) {
-            port = closed.getLocalPort();
-        }
+    void noDatabase() {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl("jdbc:postgresql://localhost:" + port + "/shop");
+        config.setJdbcUrl("jdbc:postgresql://localhost:1/shop");
         config.setInitializationFailTimeout(-1);
-        config.setConnectionTimeout(250);
+        config.setConnectionTimeout(1000); // a busy machine takes a while to hear that nobody listens
         try (HikariDataSource nowhere = new HikariDataSource(config)) {
             VardeSetupException e = failure(() -> start(Varde.builder(nowhere).nodeName("n")));
             assertThat(e.diagnostic().code()).isEqualTo("VRD-E101");
-            assertThat(e.problem()).contains("cannot connect to Postgres database", "localhost:" + port);
+            assertThat(e.problem()).contains("cannot connect to Postgres database", "localhost:1 ");
             assertThat(e).hasCauseInstanceOf(Exception.class);
         }
     }

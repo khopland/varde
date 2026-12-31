@@ -32,7 +32,8 @@ schema; the release's section says what changed and what to do about it.
 - `varde-core`: `FifoCursor` no longer gets permanently stuck in a lower-priority band after claiming a negative-priority
   task, and now tracks sustained higher-priority bursts without rescanning from the front of the index.
 - `varde-core`: deduplicated pushes now retry unresolved keys atomically when a conflicting active task finishes between
-  insert and resolution, instead of returning `taskId = 0` or failing with a spurious deleted-topic error.
+  insert and resolution, instead of returning `taskId = 0` or failing with a spurious deleted-topic error. Multi-key
+  deduplicated `pushAll` batches now run in an explicit transaction so retries cannot commit a partial batch.
 - `varde-spring-boot-starter`: lowered `VardeLifecycle`, `vardeSchedulerLifecycle`, and `vardeUiLifecycle` phases below
   Spring Boot 4's web server startup and graceful shutdown phases, so Varde starts before HTTP traffic is accepted and
   stays open while in-flight HTTP requests drain.

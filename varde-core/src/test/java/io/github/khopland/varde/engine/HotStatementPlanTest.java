@@ -300,7 +300,7 @@ class HotStatementPlanTest {
     private static Map<String, Work> sweeps(VardeEngine engine) {
         return Map.of(
             "taking over from stopped nodes", c -> engine.tasks.settleNodeless(c, -1),
-            "realigning topics", c -> engine.topicStore.realign(c),
+            "realigning topics", c -> engine.topicStore.realignBatch(c, 0L, TopicStore.REALIGN_BATCH_SIZE),
             "completing batches", c -> engine.batchStore.complete(c, null),
             "looking for topics that nothing handles", c ->
                 engine.unhandled.find().list(c, UnhandledTopics.Unhandled::read),

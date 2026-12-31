@@ -179,9 +179,20 @@ final class TaskStore {
             return false;
         }
         Kind kind = groups.getFirst().getKey();
-        // Multi-key dedup pushes may retry unresolved keys after a concurrent completion, so they need one transaction
-        // rather than auto-commit to keep the batch atomic.
-        return !kind.customMerge && !(kind.dedup && items.size() > 1);
+        if (kind.customMerge) {
+            return false;
+        }
+        if (kind.dedup && items.size() > 1) {
+            // Multiple distinct dedup keys may retry only the unresolved subset after a concurrent completion,
+            // so they need one explicit transaction rather than auto-commit to stay atomic.
+            String firstKey = items.getFirst().dedupKey();
+            for (int i = 1; i < items.size(); i++) {
+                if (!Objects.equals(firstKey, items.get(i).dedupKey())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** Splits a push into statements. A later push of the same identifier or dedup key stays behind an earlier one. */

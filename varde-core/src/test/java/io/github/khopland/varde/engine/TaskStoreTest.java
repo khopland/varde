@@ -405,6 +405,8 @@ class TaskStoreTest {
         EncodedPush deb = debounced("a", "v", 1_000_000L, 5_000_000L);
         assertThat(TaskStore.isSingleStatement(List.of(plain, append("a")))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", null)))).isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "other", null))))
+            .as("multiple distinct dedup keys need one transaction in case a subset retries").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(deb, debounced("b", "v", 1_000_000L, 5_000_000L)))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(coalesce("a"), deb))).as("coalesce then debounce on same identifier").isFalse();

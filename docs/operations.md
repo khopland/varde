@@ -359,8 +359,11 @@ default whenever DevTools is absent), the dashboard is **fail-closed**: it refus
 
 A request is given up with HTTP 503 after 30 seconds (`requestTimeout` on the builder, `varde.ui.request-timeout`), and
 each of its queries after 5 or 10. At most 8 requests run at once (`maxConcurrentRequests`,
-`varde.ui.max-concurrent-requests`). Every `POST` requires the `X-Varde-Csrf` header (and forwards `X-XSRF-TOKEN` when an
-`XSRF-TOKEN` cookie is present).
+`varde.ui.max-concurrent-requests`). Every `POST` requires the `X-Varde-Csrf` header, validates `Origin` and
+`Sec-Fetch-Site` on embedded MVC mounts, and forwards Spring Security's CSRF token (from injected `<meta name="_csrf">`
+/ `<meta name="_csrf_header">` tags or an `XSRF-TOKEN` cookie). Browsers send `Sec-Fetch-Site` only over HTTPS and to
+`localhost`. Over plain HTTP behind a proxy that changes the `Host` header, let the proxy send `X-Forwarded-Host` and set
+`server.forward-headers-strategy=framework`, or every `POST` gets 403 `forbidden_origin`.
 An action that timed out may still have taken effect, so look before you repeat it. Lists are cut off at a fixed length, and
 outcomes are read at most 31 days back from where the request starts.
 
@@ -428,8 +431,9 @@ With the Spring starter:
 
 - `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
   `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui` and `schedules`
-  sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics), and simple topic actions. Expose
-  it like any other.
+  sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics; dead letters are returned as
+  `RedactedTask` entries without payloads, headers, or error messages, and so is the preview of `dry-run`), and simple
+  topic actions. Expose it like any other.
 - `/actuator/info` includes a zero-DB-query `varde` section (`version`, `schema`, `mode`, `running`, `healthy`,
   registered `topics`, and active `modules`), controlled by `management.info.varde.enabled`.
 - When `varde-ui` is enabled, Varde logs a single clickable `Varde UI available at http://...` line on

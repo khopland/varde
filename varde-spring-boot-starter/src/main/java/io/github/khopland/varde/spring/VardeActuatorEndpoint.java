@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.security.Principal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,36 @@ public class VardeActuatorEndpoint {
 
     /** Aggregated queue counts summed across all topic snapshots (computed in memory, no extra SQL). */
     public record QueueTotals(long ready, long active, long scheduled, long suspended, long deadLetters) {}
+
+    /**
+     * A task as Actuator shows it, among a topic's dead letters and in the preview of a {@code dry-run}. It leaves out the
+     * payload, the headers and the error, which can hold personal data or credentials.
+     */
+    public record RedactedTask(
+        long taskId,
+        String state,
+        String identifier,
+        int claims,
+        int failures,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Instant createdAt,
+        @Nullable Instant completedAt
+    ) {
+        static RedactedTask from(VardeAdmin.TaskSummary summary) {
+            return new RedactedTask(
+                summary.taskId(),
+                summary.state(),
+                summary.identifier(),
+                summary.claims(),
+                summary.failures(),
+                summary.parentId(),
+                summary.rootId(),
+                summary.createdAt(),
+                summary.completedAt()
+            );
+        }
+    }
 
     private final Varde varde;
     private final VardeAdmin admin;
@@ -89,7 +120,14 @@ public class VardeActuatorEndpoint {
         out.put("topic", topic);
         out.put("info", info);
         out.put("stats", topicAdmin.stats());
-        out.put("deadLetters", topicAdmin.deadLetters(50));
+        // Redacted summaries only: never expose raw payloads, headers, or exception text (PII) via Actuator.
+        out.put("deadLetters", admin.query(
+                VardeAdmin.SelectorScope.DEAD_LETTER,
+                TaskSelector.builder(topic).limit(50).build(),
+                true)
+            .stream()
+            .map(RedactedTask::from)
+            .toList());
         out.put("activeTasks", topicAdmin.activeTasks(50));
         topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
         return out;
@@ -121,7 +159,7 @@ public class VardeActuatorEndpoint {
                 TaskSelector selector = TaskSelector.builder(topic).limit(effectiveLimit).build();
                 yield Map.of(
                     "count", admin.count(effectiveScope, selector),
-                    "preview", admin.preview(effectiveScope, selector));
+                    "preview", admin.preview(effectiveScope, selector).stream().map(RedactedTask::from).toList());
             }
             case "concurrency" -> {
                 VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()

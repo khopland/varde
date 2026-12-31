@@ -36,6 +36,9 @@ schema; the release's section says what changed and what to do about it.
   Compatible with 0.4.0 nodes running side by side.
 ### Added
 
+- `varde-core`: added `RetryPolicy.Builder.giveUpAfter(Duration)` and `RetryPolicy.Builder.forever()` so builder-based
+  policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
+- `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
 
 ### Changed
@@ -45,6 +48,17 @@ schema; the release's section says what changed and what to do about it.
   self-merging) when calling `replace()`, `coalesce()`, or `coalesce(merge)` inside the block. Recompile Kotlin callers
   against this version; blocks that called `.push()` explicitly or declared lambdas typed as `Topic.DraftBuilder` must
   drop `.push()` / update their receiver type.
+- **Breaking:** `varde-spring-boot-starter`: `GET /actuator/varde/{topic}` now returns
+  `VardeActuatorEndpoint.RedactedTask` items under `deadLetters` without raw payloads, task headers, or exception
+  messages, and the `preview` of its `dry-run` action has the same type. Use the Admin REST API or dashboard for payload and
+  header inspection.
+- **Breaking:** `varde-spring-boot-starter`: `VardeAdminController` now rejects non-positive `limit`, `limit > 500`
+  (`> 1000` for `/tasks/{taskId}/lineage`), and `taskIds` / `pushRaw` batches exceeding `TaskSelector.MAX_LIMIT`
+  (10,000) with HTTP `400 Bad Request`.
+- **Breaking:** `varde-spring-boot-starter`: `VardeDataSources` now fails fast with `IllegalStateException` when
+  multiple `@VardeDataSource` beans are registered (even if one is `@Primary`) instead of silently falling back.
+- **Breaking:** `varde-junit`: `VardeAssert.isDegraded()` now asserts `VardeHealth.Status.DEGRADED` specifically and no
+  longer matches `VardeHealth.Status.DOWN` (use `VardeAssert.isDown()` for `DOWN`).
 - `varde-spring-boot-starter`: in `varde.mode=producer-only`, `vardeSchedulerLifecycle` no longer starts the recurring
   scheduler polling loop or prunes schedules when `varde.recurring.prune-unregistered=true` (while keeping the
   `VardeScheduler` bean available for inspection and dynamic schedule management). Deployments that previously relied
@@ -67,11 +81,28 @@ schema; the release's section says what changed and what to do about it.
 - `varde-spring-boot-starter`: setting `varde.metrics.queue-gauges-enabled=false` now disables only `VardeQueueMetrics`
   and leaves `VardeRateLimitMetrics` and `VardeConcurrencyMetrics` active; setting `varde.enabled=false` now also
   suppresses `VardeConcurrencyAutoConfiguration` and its metric binders.
+- `varde-spring-boot-starter` & `varde-ui`: embedded `VardeUi` now rewrites asset URLs and `varde-base-path` for
+  non-empty `server.servlet.context-path` (with HTML escaping and protocol-relative prefix rejection), injects Spring
+  Security `<meta name="_csrf">` / `<meta name="_csrf_header">` tokens (with `Cache-Control: no-store` and GraalVM
+  native-image reflection hints) and handles default session CSRF, `csrf.spa()`, and cookie CSRF cleanly in the
+  dashboard client, validates `Origin` and `Sec-Fetch-Site` on embedded `POST` mutations (respecting forwarded servlet
+  scheme/host/port), hardens CSP (`base-uri 'self'; form-action 'self'; object-src 'none'`), and sanitizes control
+  characters and Unicode line separators in `io.github.khopland.varde.ui.changes` audit logs.
+- `varde-spring-boot-starter`: `VardeHeartbeatPoolAutoConfiguration` now backs off when a custom `Varde` bean is
+  defined and preserves Hikari pool lifecycle/timeout/validation/metrics settings (defaulting transaction isolation to
+  `TRANSACTION_READ_COMMITTED`); `VardeHealthAutoConfiguration` honors `@ConditionalOnEnabledHealthIndicator("varde")`;
+  `VardeAdminAutoConfiguration` honors Spring Boot 4's `management.endpoint.varde.access=none` and
+  `management.endpoints.access.default=none`; `VardeAutoConfiguration.resolveTimings` uses relaxed binding; and
+  `VardeInfoContributor` reports `ratelimit` and `pipeline` in `modules`.
 - `varde-micrometer`: `varde.heartbeat.duration` timers are now registered lazily on the first heartbeat instead of in the
   observer constructor, preventing `VardeNoHeartbeats` from alerting permanently on `producer-only` nodes while keeping
   both `alive="true"` and `alive="false"` registered on worker nodes from the first heartbeat.
 - `varde-ratelimit`: `RateLimit.diagnostics()` now reports locally projected token estimates (`~N/M tokens`, or `unknown`
   when Postgres is unreachable or no snapshot has been observed) instead of querying Postgres on every health check.
+- `varde-pipeline`: `PipelineRuntime.concurrently(...)` now captures and propagates `TopicScope`, SLF4J MDC, and
+  observer context into virtual threads spawned by `parallel(...)`, `withEachConcurrent(...)`, and `doEachConcurrent(...)`.
+- `varde-kotlin`: `Task.once` now supports nullable result types (`R?`) and `Unit` side-effect-only actions (without
+  requiring a `PayloadCodec<Unit>`), and `TypeRef<T>` permits `@Nullable` type arguments.
 
 ## [0.4.0] - 2026-12-31
 

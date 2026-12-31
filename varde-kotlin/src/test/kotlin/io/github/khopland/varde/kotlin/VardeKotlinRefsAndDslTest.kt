@@ -382,4 +382,49 @@ class VardeKotlinRefsAndDslTest {
         }
         assertThat(decision).isEqualTo(Decision.success("ok:payload"))
     }
+
+    @Test
+    fun `task once supports Unit actions and nullable generic results`() {
+        val onceTopic = topicRef<String>("kt-once-nullable-unit")
+        val unitCalls = AtomicInteger()
+        val nullCalls = AtomicInteger()
+        val listCalls = AtomicInteger()
+        val seen = CopyOnWriteArrayList<String>()
+
+        varde(vardeExt.dataSource()) {
+            schema("varde")
+            migrateSchema(false)
+            codecs(io.github.khopland.varde.jackson.JacksonPayloadCodecs(tools.jackson.databind.json.JsonMapper.builder().build()))
+            topic(onceTopic, options = {
+                retryPolicy { maxAttempts(3); initialDelay(Duration.ofMillis(10)); maxDelay(Duration.ofMillis(10)) }
+            }) { task ->
+                task.once<Unit>("notify") { unitCalls.incrementAndGet() }
+                val missing = task.once<String?>("lookup-missing") {
+                    nullCalls.incrementAndGet()
+                    null
+                }
+                val tags = task.once<List<String>?>("load-tags") {
+                    listCalls.incrementAndGet()
+                    listOf("vip", "eu")
+                }
+                seen += "${task.failures()}:$missing:$tags"
+                if (task.failures() == 0) {
+                    Decision.retryAfter(Duration.ZERO, IllegalStateException("retry once"))
+                } else {
+                    Decision.success()
+                }
+            }
+        }.use { engine ->
+            engine.start()
+            VardeTester.of(engine).use { tester ->
+                engine.push(onceTopic, "k-1", "go")
+                tester.drain(onceTopic)
+            }
+        }
+
+        assertThat(unitCalls.get()).isEqualTo(1)
+        assertThat(nullCalls.get()).isEqualTo(1)
+        assertThat(listCalls.get()).isEqualTo(1)
+        assertThat(seen).containsExactly("0:null:[vip, eu]", "1:null:[vip, eu]")
+    }
 }

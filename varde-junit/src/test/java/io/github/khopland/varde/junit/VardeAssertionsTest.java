@@ -282,4 +282,34 @@ class VardeAssertionsTest {
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("requires a VardeTester");
     }
+
+    @Test
+    void isDegradedAndIsDownDistinguishDegradedFromDown() {
+        io.github.khopland.varde.Varde degraded = vardeWithStatus(io.github.khopland.varde.VardeHealth.Status.DEGRADED);
+        io.github.khopland.varde.Varde down = vardeWithStatus(io.github.khopland.varde.VardeHealth.Status.DOWN);
+        io.github.khopland.varde.Varde up = vardeWithStatus(io.github.khopland.varde.VardeHealth.Status.UP);
+
+        assertThat(degraded).isDegraded();
+        assertThatThrownBy(() -> assertThat(degraded).isDown()).isInstanceOf(AssertionError.class).hasMessageContaining("DEGRADED");
+
+        assertThat(down).isDown();
+        assertThatThrownBy(() -> assertThat(down).isDegraded()).isInstanceOf(AssertionError.class).hasMessageContaining("DOWN");
+
+        assertThat(up).isHealthy();
+        assertThatThrownBy(() -> assertThat(up).isDegraded()).isInstanceOf(AssertionError.class).hasMessageContaining("UP");
+        assertThatThrownBy(() -> assertThat(up).isDown()).isInstanceOf(AssertionError.class).hasMessageContaining("UP");
+    }
+
+    private io.github.khopland.varde.Varde vardeWithStatus(io.github.khopland.varde.VardeHealth.Status status) {
+        io.github.khopland.varde.VardeHealth health = io.github.khopland.varde.VardeHealth.builder(status).build();
+        return (io.github.khopland.varde.Varde) java.lang.reflect.Proxy.newProxyInstance(
+            io.github.khopland.varde.Varde.class.getClassLoader(),
+            new Class<?>[] { io.github.khopland.varde.Varde.class },
+            (_, method, _) -> switch (method.getName()) {
+                case "health" -> health;
+                case "isHealthy" -> status == io.github.khopland.varde.VardeHealth.Status.UP;
+                case "admin" -> ext.varde().admin();
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+    }
 }

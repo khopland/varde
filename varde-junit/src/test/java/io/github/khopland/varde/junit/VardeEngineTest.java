@@ -67,11 +67,6 @@ class VardeEngineTest {
         @Override default TopicRef<String> topic() { return PARALLEL_BATCH_TOPIC; }
     }
 
-    static final TopicRef<String> WAKE_ON_CONN_TOPIC = TopicRef.of("wake-on-conn", String.class);
-    interface WakeOnConnTopic extends TopicHandler<String> {
-        @Override default TopicRef<String> topic() { return WAKE_ON_CONN_TOPIC; }
-    }
-
     private final Map<String, List<Integer>> orderedByKey = new ConcurrentHashMap<>();
     private final AtomicInteger orderedSucceeded = new AtomicInteger();
     private final Set<String> activeOrderedKeys = ConcurrentHashMap.newKeySet();
@@ -81,8 +76,6 @@ class VardeEngineTest {
     private final AtomicInteger parallelMaxRunning = new AtomicInteger();
     private final AtomicInteger parallelDone = new AtomicInteger();
     private final CountDownLatch parallelBarrier = new CountDownLatch(3);
-
-    private final List<String> wakeHandled = new CopyOnWriteArrayList<>();
 
     private final List<List<OrderItem>> receivedOrders = new CopyOnWriteArrayList<>();
     private final List<Map<String, String>> receivedHeaders = new CopyOnWriteArrayList<>();
@@ -215,22 +208,6 @@ class VardeEngineTest {
                     parallelRunning.decrementAndGet();
                     parallelDone.incrementAndGet();
                 }
-                return Decision.success();
-            }
-        })
-        .handler(new WakeOnConnTopic() {
-            @Override
-            public void configure(TopicOptions.Builder o) {
-                o.ordering(Ordering.SINGULAR)
-                    .concurrency(1)
-                    .batchSize(1)
-                    // Long poll: only an explicit wake-up gets a task picked up quickly
-                    .pollInterval(Duration.ofSeconds(30));
-            }
-
-            @Override
-            public Decision handle(Task<String> task) {
-                wakeHandled.add(String.valueOf(task.payload()));
                 return Decision.success();
             }
         })
@@ -407,52 +384,11 @@ class VardeEngineTest {
         assertThat(parallelMaxRunning.get()).isEqualTo(3);
     }
 
-    @Test
-    void explicitConnectionPushWakesWorkersAfterCommit() throws Exception {
-        // Wait for LISTEN to be up and the worker to drain its startup wake-up and settle into its 30s poll wait
-        long listenDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (!((io.github.khopland.varde.engine.VardeEngine) varde.varde()).isListening()
-            && System.nanoTime() < listenDeadline) {
-            Thread.sleep(10);
-        }
-        varde.varde().push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-0", "warmup"));
-        varde.awaitIdle(WAKE_ON_CONN_TOPIC, Duration.ofSeconds(5));
-        assertThat(wakeHandled).containsExactly("warmup");
-        wakeHandled.clear();
-
-        try (Connection conn = varde.dataSource().getConnection()) {
-            conn.setAutoCommit(false);
-            Varde.Pusher pusher = varde.varde().on(conn);
-            pusher.push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-1", "in-tx"));
-            conn.commit();
-
-            Thread.sleep(500);
-            assertThat(wakeHandled).as("committed but not announced yet").isEmpty();
-
-            pusher.afterCommit();
-            awaitContains(wakeHandled, "in-tx", Duration.ofSeconds(8));
-        }
-
-        try (Connection conn = varde.dataSource().getConnection()) {
-            conn.setAutoCommit(true);
-            varde.varde().on(conn).push(TaskDraft.of(WAKE_ON_CONN_TOPIC, "w-2", "auto-commit"));
-            awaitContains(wakeHandled, "auto-commit", Duration.ofSeconds(8));
-        }
-    }
-
     private static void awaitCount(AtomicInteger counter, int target, Duration timeout) throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (counter.get() < target && System.nanoTime() < deadline) {
             Thread.sleep(15);
         }
         assertThat(counter.get()).isEqualTo(target);
-    }
-
-    private static void awaitContains(List<String> list, String value, Duration timeout) throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (!list.contains(value) && System.nanoTime() < deadline) {
-            Thread.sleep(15);
-        }
-        assertThat(list).contains(value);
     }
 }

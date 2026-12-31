@@ -151,17 +151,18 @@ public interface VardeAdmin {
     Optional<Long> reviveWithPayload(long taskId, String contentType, byte @Nullable [] newPayload);
 
     /**
-     * Tries to decode the payloads of the dead letters that {@code selector} picks, with the codec that this node's handler
-     * for the topic uses, and changes nothing. Before a bulk revive it tells which of them would only fail again because
-     * their handler cannot read them. Pages like the other calls: up to {@link TaskSelector#limit()} dead letters, from
-     * {@link TaskSelector#afterTaskId()} on.
+     * Tries to decode the payloads of the tasks that {@code selector} matches in {@code scope}, with the codec that this node's
+     * handler for the topic uses, and changes nothing. Before a deploy it tells which queued tasks the new release cannot
+     * read, and before a bulk revive or replay which tasks would only fail again. It is enough that this node has the handler:
+     * a {@linkplain Varde.Builder#producerOnly() producer-only} node can check the queue without running anything from it.
+     * Pages like the other calls: up to {@link TaskSelector#limit()} tasks, from {@link TaskSelector#afterTaskId()} on.
      *
-     * @throws IllegalStateException if this node does not run the topic's handler, and so does not know how to read it
+     * @throws IllegalStateException if this node has no handler for the topic, and so does not know how to read it
      */
-    List<DecodeCheck> checkDecode(TaskSelector selector);
+    List<DecodeCheck> checkDecode(SelectorScope scope, TaskSelector selector);
 
     /**
-     * Whether a dead letter's payload decodes ({@link #checkDecode(TaskSelector)}).
+     * Whether a task's payload decodes ({@link #checkDecode(SelectorScope, TaskSelector)}).
      *
      * @param error why it does not, or null if it does
      */

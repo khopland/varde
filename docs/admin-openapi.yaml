@@ -370,39 +370,6 @@ paths:
                 $ref: '#/components/schemas/ReviveResult'
         '400':
           $ref: '#/components/responses/BadRequest'
-  /topics/{topic}/dead-letters/decode-check:
-    post:
-      tags: [Topics]
-      operationId: decodeCheckDeadLetters
-      summary: Check whether dead-letter payloads decode
-      description: |
-        Decodes selected dead-letter payloads with this node's handler codec without modifying any task.
-        Takes selector filters only (`taskIds` is rejected with 400). Returns 409 if this node does not run the topic's handler.
-      parameters:
-        - $ref: '#/components/parameters/TopicPath'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BulkActionRequest'
-      responses:
-        '200':
-          description: Per-task decode results
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/DecodeCheck'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '409':
-          description: This node does not run the topic's handler
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
   /topics/{topic}/dead-letters/discard:
     post:
       tags: [Topics]
@@ -611,6 +578,39 @@ paths:
                 $ref: '#/components/schemas/DryRunResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+  /topics/{topic}/decode-check:
+    post:
+      tags: [Topics]
+      operationId: decodeCheckTasks
+      summary: Check whether the payloads of tasks matching a selector decode
+      description: |
+        Decodes payloads with the codec of this node's handler, and changes nothing. Before a deploy, ask a node of the new
+        release about the scope `QUEUE`. Returns 409 if this node has no handler for the topic.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DryRunRequest'
+      responses:
+        '200':
+          description: One result for each task (default limit 50)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DecodeCheck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: This node has no handler for the topic
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /dead-letters/{taskId}/revive-with-payload:
     post:
       tags: [Tasks]

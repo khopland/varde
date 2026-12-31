@@ -59,6 +59,9 @@ schema; the release's section says what changed and what to do about it.
 - `varde-ui`: the dashboard says so when something on a page could not be loaded, instead of showing "none" or old numbers.
   The rows of the tasks page open with the keyboard too.
 - `varde-ui`: `GET /api/finished` and `GET /api/tasks` list the tasks of all topics.
+- `varde.admin().checkDecode(scope, selector)` also checks queued and finished tasks, not just dead letters, and works on a
+  producer-only node that has the topic's handler. So one instance of a new release can tell, before the deploy, which queued
+  tasks it could not read. See [the guide](docs/operations.md#check-payloads-before-a-deploy).
 - `varde.admin().cluster().queuedTasks(state, afterTaskId, limit)` lists the queued tasks of all topics, the oldest first, from one
   query.
 - `varde-ui`: exports of tasks are in the log `io.github.khopland.varde.ui.changes`, with who made them.
@@ -69,6 +72,9 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `VardeAdmin.checkDecode` takes a `SelectorScope` first, as `count`, `preview` and `query` do: the old
+  `checkDecode(selector)` is `checkDecode(SelectorScope.DEAD_LETTER, selector)`. The admin API's
+  `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body.
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
   in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the

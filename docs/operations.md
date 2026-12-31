@@ -88,7 +88,7 @@ admin.tasks(4711, 4712).cancel();
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one in a test | [`exportTask`](testing.md#a-task-from-production) |
 | Run one again | `replay` (a finished task), [`reviveWithPayload`](#fix-a-dead-letters-payload) (a dead letter, with another payload) |
-| Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#fix-a-dead-letters-payload) (do dead letters' payloads still decode?) |
+| Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#check-payloads-before-a-deploy) (do the payloads still decode?) |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
 
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
@@ -211,10 +211,29 @@ The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-pay
 "payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
 that its codec can read, or the call fails and changes nothing.
 
-Before reviving many dead letters, for example after a deploy that changed a payload type, check which of them their handler can
-still read. `checkDecode(selector)` decodes their payloads with the codec of this node's handler and changes nothing.
-`POST /varde/admin/topics/{topic}/dead-letters/decode-check` does the same, and so does **Check payloads** in the dashboard's
-bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, with HTTP 409.
+### Check payloads before a deploy
+
+`checkDecode(scope, selector)` decodes the payloads of tasks with the codec of this node's handler, and changes nothing. It
+tells whether a release that [changed a payload type](tasks.md#changing-a-payload-type) can read what the old one left behind:
+
+- `QUEUE`: what waits or runs. Check it before the deploy.
+- `DEAD_LETTER`: check it before you revive many. **Check payloads** in the dashboard's bulk revive does the same.
+- `OUTCOME`: check it before you replay finished tasks.
+
+To check the queue before the new release runs any of it, start one instance of that release as a
+[producer-only node](#producers-and-worker-pools). It has the new handlers, but claims nothing. Like the first new node of a
+rolling deploy, it migrates the schema and stores the options of its topics.
+
+```java
+TaskSelector all = TaskSelector.builder(Topics.ORDERS).limit(1_000).build();
+for (List<DecodeCheck> page; !(page = admin.checkDecode(SelectorScope.QUEUE, all)).isEmpty();
+        all = all.withAfterTaskId(page.getLast().taskId())) {
+    page.stream().filter(task -> !task.decodes()).forEach(task -> log.warn("{}: {}", task.taskId(), task.error()));
+}
+```
+
+`POST /varde/admin/topics/{topic}/decode-check` with `{"scope": "QUEUE", "limit": 1000}` does the same. A node without a
+handler for the topic can't tell, and answers with HTTP 409.
 
 ### Dead letters by cause, and reviving them slowly
 

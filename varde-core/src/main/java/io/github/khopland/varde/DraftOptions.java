@@ -153,9 +153,9 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         if (debounceQuietPeriod != null) {
             this.debounceQuietPeriod = null;
             this.debounceMaxWait = null;
+            this.coalesceMerge = null;
             if (insertion == Insertion.COALESCE) {
                 this.insertion = Insertion.APPEND;
-                this.coalesceMerge = null;
             }
         }
         return self();

@@ -97,6 +97,7 @@ class ApiValueTypesTest {
         TaskDraft<String> merged = TaskDraft.builder(TOPIC, "k").payload("x").debounce(Duration.ofSeconds(1), Duration.ofSeconds(5))
             .coalesce((a, b) -> a + b).build();
         assertThat(merged.toBuilder().noDebounce().build().insertion()).isEqualTo(Insertion.APPEND);
+        assertThat(merged.toBuilder().replace().noDebounce().build().insertion()).isEqualTo(Insertion.REPLACE);
         assertThat(debounced.toBuilder().replace().noDebounce().build().insertion()).isEqualTo(Insertion.REPLACE);
         assertThat(TaskDraft.builder(TOPIC, "k").insertion(Insertion.REPLACE).noDebounce().build().insertion()).isEqualTo(Insertion.REPLACE);
     }

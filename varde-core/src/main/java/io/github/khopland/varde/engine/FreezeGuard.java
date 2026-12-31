@@ -52,7 +52,8 @@ final class FreezeGuard {
 
     /**
      * Whether the pool has a connection to spare while somebody waits for one. That is also so while handlers use up the CPUs and
-     * keep a thread that was given a connection from running. Taking it does no harm then.
+     * keep a thread that was given a connection from running. Taking it then makes others wait half a second longer at most, and
+     * only in a pool of one or two connections.
      */
     private boolean isLeftLying() {
         return PoolInfo.use(pool).map(use -> use.waiting() > 0 && use.open() > use.active()).orElse(false);

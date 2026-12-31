@@ -464,6 +464,15 @@ class ClaimStatementsTest {
         assertThat(engine.tasks.commit(conn, List.of(), claim, true).claimed()).as("the retry comes before task %d", later).isEmpty();
     }
 
+    /** An older task can come back while a newer one waits for its retry, such as when it is resumed. */
+    @Test
+    void anOlderTaskDoesNotWaitForTheRetryOfANewerOne() throws SQLException {
+        int topic = topic(Ordering.SINGULAR);
+        List<Long> tasks = ready(topic, "k", "k");
+        holds(tasks.get(1), 2, -tasks.get(1));
+        assertThat(claim(topic, Ordering.SINGULAR, 5).tasks).containsExactly(tasks.getFirst());
+    }
+
     @Test
     void aDeadLetterBlocksItsKeyWhateverElseFailed() throws SQLException {
         int topic = topic(TopicOptions.builder().ordering(Ordering.SINGULAR).laneBlocking(LaneBlocking.ON_DEAD_LETTER));

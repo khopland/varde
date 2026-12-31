@@ -428,7 +428,7 @@ public class VardeAdminController {
         return new DryRunResponse(count, preview);
     }
 
-    /** Whether the payloads of the selected tasks decode, changing nothing. 409 if this node has no handler for the topic. */
+    /** Whether the payloads of the selected tasks decode, changing nothing. 409 if this node does not know the topic. */
     @PostMapping("/topics/{topic}/decode-check")
     public ResponseEntity<?> decodeCheck(
         @PathVariable String topic,

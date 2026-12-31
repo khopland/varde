@@ -584,8 +584,8 @@ paths:
       operationId: decodeCheckTasks
       summary: Check whether the payloads of tasks matching a selector decode
       description: |
-        Decodes payloads with the codec of this node's handler, and changes nothing. Before a deploy, ask a node of the new
-        release about the scope `QUEUE`. Returns 409 if this node has no handler for the topic.
+        Decodes payloads as the type that this node knows the topic by, and changes nothing. One page at a time: repeat it
+        with `afterTaskId` until the answer is empty. Returns 409 if this node does not know the topic.
       parameters:
         - $ref: '#/components/parameters/TopicPath'
       requestBody:
@@ -606,7 +606,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
-          description: This node has no handler for the topic
+          description: This node does not know the topic, or has no codec for its payloads
           content:
             application/json:
               schema:
@@ -617,8 +617,8 @@ paths:
       operationId: reviveDeadLetterWithPayload
       summary: Revive a dead letter with a replacement payload
       description: |
-        Revives the dead letter as a new task with the given payload. If this node runs the topic's handler, the payload
-        is validated with its codec before committing.
+        Revives the dead letter as a new task with the given payload. If this node has a handler for the topic, the
+        payload is validated with its codec before committing.
       parameters:
         - $ref: '#/components/parameters/TaskIdPath'
       requestBody:

@@ -68,7 +68,7 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `POST` | `/topics/{topic}/reschedule` | Move waiting tasks to `runAt` (`{"rescheduled": int}`) |
 | `POST` | `/topics/{topic}/query` | Query tasks in `QUEUE`, `DEAD_LETTER`, or `OUTCOME` scope (`limit=50`, `descending=false`) |
 | `POST` | `/topics/{topic}/dry-run` | Count and preview tasks matching a selector (`{"count": long, "preview": [...]}`) |
-| `POST` | `/topics/{topic}/decode-check` | [Whether payloads decode](operations.md#check-payloads-before-a-deploy), in a scope as for `query` (`limit=50`; `409` if this node has no handler for the topic) |
+| `POST` | `/topics/{topic}/decode-check` | [Whether payloads decode](operations.md#check-payloads-before-a-deploy), in a scope as for `query` (`limit=50`; `409` if this node does not know the topic) |
 
 ### Tasks
 

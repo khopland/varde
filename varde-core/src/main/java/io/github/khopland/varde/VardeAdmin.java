@@ -142,8 +142,9 @@ public interface VardeAdmin {
     /**
      * Revives a dead letter with another payload, given as it is stored: bytes in the format {@code contentType} names,
      * such as JSON text for {@code "json"}. This is what {@code /varde/admin} and the dashboard use, which do not know the
-     * payload's Java type. If this node runs the topic's handler, the payload has to be one that its {@link PayloadCodec}
-     * can read, or this throws {@link IllegalArgumentException}; otherwise it is not checked. {@link #history()} records it
+     * payload's Java type. If this node has a handler for the topic, also one that it does not run, the payload has to be one
+     * that its {@link PayloadCodec} can read, or this throws {@link IllegalArgumentException}; otherwise it is not checked.
+     * {@link #history()} records it
      * as a revive "with a new payload".
      *
      * @return the new task id, or empty if {@code taskId} is not a dead letter
@@ -151,13 +152,13 @@ public interface VardeAdmin {
     Optional<Long> reviveWithPayload(long taskId, String contentType, byte @Nullable [] newPayload);
 
     /**
-     * Tries to decode the payloads of the tasks that {@code selector} matches in {@code scope}, with the codec that this node's
-     * handler for the topic uses, and changes nothing. Before a deploy it tells which queued tasks the new release cannot
-     * read, and before a bulk revive or replay which tasks would only fail again. It is enough that this node has the handler:
-     * a {@linkplain Varde.Builder#producerOnly() producer-only} node can check the queue without running anything from it.
-     * Pages like the other calls: up to {@link TaskSelector#limit()} tasks, from {@link TaskSelector#afterTaskId()} on.
+     * Tries to decode the payloads of the tasks that {@code selector} matches in {@code scope}, as the payload type that this
+     * node knows the topic by, and changes nothing. Before a deploy it tells which queued tasks the new release cannot read,
+     * and before a bulk revive or replay which tasks would only fail again. The node need not run the topic's handler: one
+     * that knows it as a {@linkplain Varde.Builder#producerTopic producer topic} can check it too. Pages like the other calls:
+     * up to {@link TaskSelector#limit()} tasks, from {@link TaskSelector#afterTaskId()} on, whose payloads it reads at once.
      *
-     * @throws IllegalStateException if this node has no handler for the topic, and so does not know how to read it
+     * @throws IllegalStateException if this node does not know the topic, or has no codec for its payloads
      */
     List<DecodeCheck> checkDecode(SelectorScope scope, TaskSelector selector);
 

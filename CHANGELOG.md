@@ -56,9 +56,9 @@ schema; the release's section says what changed and what to do about it.
 - `varde-ui`: the dashboard says so when something on a page could not be loaded, instead of showing "none" or old numbers.
   The rows of the tasks page open with the keyboard too.
 - `varde-ui`: `GET /api/finished` and `GET /api/tasks` list the tasks of all topics.
-- `varde.admin().checkDecode(scope, selector)` also checks queued and finished tasks, not just dead letters, and works on a
-  producer-only node that has the topic's handler. So one instance of a new release can tell, before the deploy, which queued
-  tasks it could not read. See [the guide](docs/operations.md#check-payloads-before-a-deploy).
+- `varde.admin().checkDecode(scope, selector)` also checks queued and finished tasks, not just dead letters, on any node that
+  knows the topic. So a small program with the classes of a new release can tell, before the deploy, which queued tasks the
+  release could not read. See [the guide](docs/operations.md#check-payloads-before-a-deploy).
 - `varde.admin().cluster().queuedTasks(state, afterTaskId, limit)` lists the queued tasks of all topics, the oldest first, from one
   query.
 - `varde-ui`: exports of tasks are in the log `io.github.khopland.varde.ui.changes`, with who made them.
@@ -71,7 +71,10 @@ schema; the release's section says what changed and what to do about it.
 
 - **Breaking:** `VardeAdmin.checkDecode` takes a `SelectorScope` first, as `count`, `preview` and `query` do: the old
   `checkDecode(selector)` is `checkDecode(SelectorScope.DEAD_LETTER, selector)`. The admin API's
-  `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body.
+  `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body, and
+  checks 50 tasks unless `limit` says otherwise.
+- `reviveWithPayload(taskId, contentType, payload)`, the admin API and the dashboard also refuse a payload that the topic's
+  handler can't read on a node that has the handler but does not run it, such as a producer-only one.
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
   in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the

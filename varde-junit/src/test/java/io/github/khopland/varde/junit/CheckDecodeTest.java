@@ -1,12 +1,19 @@
 package io.github.khopland.varde.junit;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.DecodeCheck;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +31,9 @@ class CheckDecodeTest {
     record OldOrder(String amount) {}
 
     record NewOrder(int amount) {}
+
+    private static final TopicRef<OldOrder> OLD = TopicRef.of("orders", OldOrder.class);
+    private static final TopicRef<NewOrder> NEW = TopicRef.of("orders", NewOrder.class);
 
     private EmbeddedVardePostgres.TestDatabase db;
 
@@ -44,40 +54,90 @@ class CheckDecodeTest {
         return varde;
     }
 
-    private Varde newRelease(UnaryOperator<Varde.Builder> how) {
-        return node(b -> how.apply(b).topic(TopicRef.of("orders", NewOrder.class), o -> o.succeededRetentionDays(1),
-            _ -> Decision.success()));
+    private static Varde.Builder handled(Varde.Builder builder) {
+        return builder.topic(NEW, o -> o.succeededRetentionDays(1).retryPolicy(RetryPolicy.none()), _ -> Decision.success());
+    }
+
+    private static TaskSelector orders(int limit) {
+        return TaskSelector.builder("orders").limit(limit).build();
     }
 
     @Test
-    void aProducerOnlyNodeOfTheNewReleaseChecksTheQueueWithoutRunningAnything() {
+    void aProgramThatOnlyKnowsTheTopicChecksTheQueueWithoutChangingAnything() throws Exception {
         long good;
         long bad;
         long suspended;
-        try (Varde old = node(Varde.Builder::producerOnly)) {
-            good = old.push(TopicRef.of("orders", OldOrder.class), "a", new OldOrder("5")).taskId();
-            bad = old.push(TopicRef.of("orders", OldOrder.class), "b", new OldOrder("lots")).taskId();
-            suspended = old.push(TopicRef.of("orders", OldOrder.class), "c", new OldOrder("few")).taskId();
+        String options;
+        try (Varde old = node(b -> b.producerOnly().topic(OLD, o -> o.retryPolicy(RetryPolicy.standard().attempts(7)), _ -> Decision.success()))) {
+            good = old.push(OLD, "a", new OldOrder("5")).taskId();
+            bad = old.push(OLD, "b", new OldOrder("lots")).taskId();
+            suspended = old.push(OLD, "c", new OldOrder("few")).taskId();
             old.admin().tasks(suspended).suspend("later");
+            options = storedOptions();
         }
-        try (Varde next = newRelease(Varde.Builder::producerOnly)) {
-            TaskSelector all = TaskSelector.builder("orders").limit(2).build();
-            List<DecodeCheck> page = next.admin().checkDecode(SelectorScope.QUEUE, all);
-            assertThat(page).extracting(DecodeCheck::taskId, DecodeCheck::decodes)
-                .containsExactly(tuple(good, true), tuple(bad, false));
+        try (Varde check = node(b -> b.producerOnly().producerTopic(NEW))) {
+            List<DecodeCheck> page = check.admin().checkDecode(SelectorScope.QUEUE, orders(2));
+            assertThat(page).extracting(DecodeCheck::taskId, DecodeCheck::decodes).containsExactly(tuple(good, true), tuple(bad, false));
             assertThat(page.getLast().error()).contains("lots");
-            assertThat(next.admin().checkDecode(SelectorScope.QUEUE, all.withAfterTaskId(bad))).singleElement()
-                .satisfies(check -> assertThat(check.taskId()).isEqualTo(suspended));
-            assertThat(next.admin().count(SelectorScope.QUEUE, all)).isEqualTo(3);
+            assertThat(check.admin().checkDecode(SelectorScope.QUEUE, orders(2).withAfterTaskId(bad)))
+                .extracting(DecodeCheck::taskId).containsExactly(suspended);
 
-            assertThatThrownBy(() -> next.admin().checkDecode(SelectorScope.QUEUE, TaskSelector.builder("other").limit(1).build()))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("has no handler for topic 'other'");
-            assertThat(next.admin().tasks(bad).cancel()).isEqualTo(1); // or it would wait for a node that can read it
+            assertThatThrownBy(() -> check.admin().checkDecode(SelectorScope.QUEUE, TaskSelector.builder("other").limit(1).build()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not know topic 'other'");
+            assertThat(check.admin().count(SelectorScope.QUEUE, orders(1))).isEqualTo(3);
         }
-        try (Varde next = newRelease(b -> b); VardeTester tester = VardeTester.of(next)) {
-            tester.drain("orders");
-            assertThat(next.admin().checkDecode(SelectorScope.OUTCOME, TaskSelector.builder("orders").limit(10).build()))
-                .extracting(DecodeCheck::taskId, DecodeCheck::decodes).containsExactly(tuple(good, true), tuple(bad, false));
+        assertThat(storedOptions()).isEqualTo(options);
+    }
+
+    @Test
+    void finishedTasksCanBeCheckedToo() {
+        try (Varde varde = node(CheckDecodeTest::handled); VardeTester tester = VardeTester.of(varde)) {
+            long id = varde.push(NEW, "a", new NewOrder(5)).taskId();
+            tester.drain(NEW);
+            assertThat(varde.admin().checkDecode(SelectorScope.OUTCOME, orders(10)))
+                .extracting(DecodeCheck::taskId, DecodeCheck::decodes).containsExactly(tuple(id, true));
+        }
+    }
+
+    @Test
+    void aNodeWithoutACodecSaysSo() {
+        TopicRef<NewOrder> topic = TopicRef.of("no-codec", NewOrder.class);
+        try (Varde varde = Varde.builder(db.dataSource()).migrateSchema(false).producerOnly().codecs(PayloadCodecs.builtIn())
+                .producerTopic(topic).build()) {
+            varde.start();
+            assertThatThrownBy(() -> varde.admin().checkDecode(SelectorScope.QUEUE, TaskSelector.builder(topic).limit(1).build()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("no codec");
+        }
+    }
+
+    /** Whether or not it runs the handler. Someone who only pushes may know the topic by another type, and refuses nothing. */
+    @Test
+    void aNodeWithTheHandlerRefusesToReviveWithAPayloadThatTheHandlerCannotRead() {
+        long dead;
+        try (Varde varde = node(b -> b.topic(NEW, o -> o.retryPolicy(RetryPolicy.none()), _ -> Decision.deadLetter("no")));
+             VardeTester tester = VardeTester.of(varde)) {
+            dead = varde.push(NEW, "a", new NewOrder(5)).taskId();
+            tester.drain(NEW);
+        }
+        byte[] wrong = "{\"amount\":\"lots\"}".getBytes(StandardCharsets.UTF_8);
+        for (UnaryOperator<Varde.Builder> how : List.<UnaryOperator<Varde.Builder>>of(
+                b -> b.producerOnly(), b -> b.excludeTopics("orders"))) {
+            try (Varde varde = node(b -> how.apply(b).topic(NEW, o -> o.retryPolicy(RetryPolicy.none()), _ -> Decision.success()))) {
+                assertThat(varde.admin().checkDecode(SelectorScope.DEAD_LETTER, orders(1))).hasSize(1);
+                assertThatThrownBy(() -> varde.admin().reviveWithPayload(dead, "json", wrong))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("cannot read");
+            }
+        }
+        try (Varde varde = node(b -> b.producerOnly().producerTopic(NEW))) {
+            assertThat(varde.admin().reviveWithPayload(dead, "json", wrong)).isPresent();
+        }
+    }
+
+    private String storedOptions() throws SQLException {
+        try (Connection conn = db.dataSource().getConnection(); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT t::text FROM varde.topic t WHERE t.name = 'orders'")) {
+            assertThat(rs.next()).isTrue();
+            return rs.getString(1);
         }
     }
 }

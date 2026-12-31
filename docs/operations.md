@@ -208,32 +208,42 @@ admin.by("kari").reviveWithPayload(4711, "json", "{\"id\":4711,\"amount\":5}".ge
 ```
 
 The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-payload` (with `{"contentType": "json",
-"payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
-that its codec can read, or the call fails and changes nothing.
+"payload": "..."}`) and the dashboard's **Edit & revive** use. If the node has a handler for the topic, the payload has to be
+one that its codec can read, or the call fails and changes nothing.
 
 ### Check payloads before a deploy
 
-`checkDecode(scope, selector)` decodes the payloads of tasks with the codec of this node's handler, and changes nothing. It
-tells whether a release that [changed a payload type](tasks.md#changing-a-payload-type) can read what the old one left behind:
+`checkDecode(scope, selector)` tries to decode the payloads of tasks and changes nothing. It tells whether a release that
+[changed a payload type](tasks.md#changing-a-payload-type) can read the tasks of the old one:
 
-- `QUEUE`: what waits or runs. Check it before the deploy.
-- `DEAD_LETTER`: check it before you revive many. **Check payloads** in the dashboard's bulk revive does the same.
-- `OUTCOME`: check it before you replay finished tasks.
+- `QUEUE`: those that wait or run. Check them before the deploy.
+- `DEAD_LETTER`: check them before you revive many. **Check payloads** in the dashboard's bulk revive does the same.
+- `OUTCOME`: check them before you replay finished tasks.
 
-To check the queue before the new release runs any of it, start one instance of that release as a
-[producer-only node](#producers-and-worker-pools). It has the new handlers, but claims nothing. Like the first new node of a
-rolling deploy, it migrates the schema and stores the options of its topics.
+It uses the payload type and the codec that this node has for the topic. So a small program with the classes of the new release
+can check the queue while the old release goes on. It needs no handlers and claims nothing:
 
 ```java
-TaskSelector all = TaskSelector.builder(Topics.ORDERS).limit(1_000).build();
-for (List<DecodeCheck> page; !(page = admin.checkDecode(SelectorScope.QUEUE, all)).isEmpty();
-        all = all.withAfterTaskId(page.getLast().taskId())) {
-    page.stream().filter(task -> !task.decodes()).forEach(task -> log.warn("{}: {}", task.taskId(), task.error()));
+try (Varde varde = Varde.builder(dataSource).producerOnly().migrateSchema(false)
+        .codecs(codecs).producerTopic(Topics.ORDERS).build()) {
+    varde.start();
+    TaskSelector next = TaskSelector.builder(Topics.ORDERS).limit(100).build();
+    for (List<DecodeCheck> page; !(page = varde.admin().checkDecode(SelectorScope.QUEUE, next)).isEmpty();
+            next = next.withAfterTaskId(page.getLast().taskId())) {
+        page.stream().filter(task -> !task.decodes()).forEach(task -> log.warn("{}: {}", task.taskId(), task.error()));
+    }
 }
 ```
 
-`POST /varde/admin/topics/{topic}/decode-check` with `{"scope": "QUEUE", "limit": 1000}` does the same. A node without a
-handler for the topic can't tell, and answers with HTTP 409.
+- A page is read into memory at once, so keep `limit` low if payloads are large.
+- It doesn't see payloads that are not tasks yet: the `onComplete` of a batch that still runs, and those of schedules.
+- You can also ask a node of the application itself, with `POST /varde/admin/topics/{topic}/decode-check` and
+  `{"scope": "QUEUE", "afterTaskId": 0}`. Repeat it from the last `taskId` until the answer is empty. A node that doesn't know
+  the topic answers with HTTP 409.
+- **Starting an instance of the new application is already the first step of the deploy**, also as a
+  [producer-only node](#producers-and-worker-pools): it migrates the schema, and with a higher
+  [`settingsVersion`](tasks.md#options) it stores new topic options, which the old release follows from then on. They stay if you
+  call the deploy off.
 
 ### Dead letters by cause, and reviving them slowly
 

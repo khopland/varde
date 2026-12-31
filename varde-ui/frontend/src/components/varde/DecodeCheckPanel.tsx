@@ -32,7 +32,7 @@ export function DecodeCheckPanel({
       {check.error && (
         <p className="text-red-600 dark:text-red-400">
           {check.error.message === 'unknown_codec'
-            ? 'This node does not run the handler of this topic, so it cannot tell.'
+            ? 'This node does not know this topic, so it cannot tell.'
             : check.error.message}
         </p>
       )}

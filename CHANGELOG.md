@@ -76,7 +76,8 @@ schema; the release's section says what changed and what to do about it.
   (10,000) with HTTP `400 Bad Request`.
 - **Breaking:** `varde-spring-boot-starter`: the admin API answers `400` to `errorContains`, `errorSignature`, `deadAfter` and
   `deadBefore` on the actions on queued tasks (`suspend`, `reschedule`, `cancel`, `run-now`, and `suspended/resume` for all but
-  `errorContains`). It ignored those it did not know, and then acted on more tasks than the caller asked for.
+  `errorContains`). It ignored those it did not know, and then acted on more tasks than the caller asked for. With `taskIds` it
+  still ignores all filters, and acts on just those tasks.
 - **Breaking:** `varde-spring-boot-starter`: `VardeAdminController.reviveDeadLetters` takes a `ReviveRequest` and returns a
   `ReviveResult`. Its answer over HTTP has `nextRunAt` beside `revived`. This matters only to code that calls or extends the
   controller.

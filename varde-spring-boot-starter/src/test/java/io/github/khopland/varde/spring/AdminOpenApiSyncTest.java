@@ -13,6 +13,9 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.IntStream;
 
+import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.VardeAdmin;
+
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ResolvableType;
@@ -52,6 +55,13 @@ class AdminOpenApiSyncTest {
         "io.github.khopland.varde.%s",
         "io.github.khopland.varde.ratelimit.%s",
         "io.github.khopland.varde.recurring.%s"
+    );
+
+    /** What the methods answer whose return type doesn't tell. */
+    private static final Map<String, Class<?>> UNTYPED_ANSWERS = Map.of(
+        "deleteTopic", VardeAdmin.DeletedTopic.class,
+        "decodeCheck", VardeAdmin.DecodeCheck[].class,
+        "export", TaskExport.class
     );
 
     private static final Set<String> HTTP_METHODS = Set.of(
@@ -118,11 +128,12 @@ class AdminOpenApiSyncTest {
                 if (answer.resolve() == ResponseEntity.class) {
                     answer = answer.getGeneric(0);
                 }
-                // An answer of several types and one that is JSON already say nothing about their schema
-                if (answer.resolve() != null && answer.resolve() != String.class) {
-                    assertThat(typeIn(child(described, "responses", "200"))).as("answer of " + name).isEqualTo(describable(answer));
-                    compared.add(name);
-                }
+                Class<?> untyped = UNTYPED_ANSWERS.get(method.getName());
+                assertThat(answer.resolve() == null || answer.resolve() == String.class)
+                    .as(name + " says what it answers, or UNTYPED_ANSWERS does").isEqualTo(untyped != null);
+                assertThat(typeIn(child(described, "responses", "200"))).as("answer of " + name)
+                    .isEqualTo(describable(untyped != null ? ResolvableType.forClass(untyped) : answer));
+                compared.add(name);
                 ResolvableType body = IntStream.range(0, method.getParameterCount())
                     .filter(i -> method.getParameters()[i].isAnnotationPresent(RequestBody.class))
                     .mapToObj(i -> ResolvableType.forMethodParameter(method, i)).findFirst().orElse(ResolvableType.NONE);
@@ -132,17 +143,31 @@ class AdminOpenApiSyncTest {
         assertThat(compared).hasSizeGreaterThan(30);
     }
 
-    /** What has a schema of its own: the type, or that of the elements of a list, but no map. */
-    private static @Nullable Class<?> describable(ResolvableType type) {
-        Class<?> of = type.resolve() == List.class ? type.getGeneric(0).resolve() : type.resolve();
-        return of == Map.class ? null : of;
+    /** The simple name of the type, in brackets if there is a list of them, "object" for a map, and "none" for nothing. */
+    private static String describable(ResolvableType type) {
+        Class<?> of = type.resolve();
+        if (of == null) {
+            return "none";
+        }
+        if (of == List.class || of.isArray()) {
+            return "[" + describable(of.isArray() ? type.getComponentType() : type.getGeneric(0)) + "]";
+        }
+        return of == Map.class ? "object" : of.getSimpleName();
     }
 
-    /** The type of the JSON schema that a body refers to, itself or for its items. */
-    private static @Nullable Class<?> typeIn(Map<?, ?> body) {
-        Map<?, ?> schema = child(body, "content", "application/json", "schema");
-        Object ref = schema.containsKey("items") ? child(schema, "items").get("$ref") : schema.get("$ref");
-        return ref == null ? null : typeOf(ref.toString().substring("#/components/schemas/".length()));
+    /** The same for the JSON schema of a body. */
+    private static String typeIn(Map<?, ?> body) {
+        return typeInSchema(child(body, "content", "application/json", "schema"));
+    }
+
+    private static String typeInSchema(Map<?, ?> schema) {
+        if (schema.get("$ref") instanceof String ref) {
+            return typeOf(ref.substring("#/components/schemas/".length())).getSimpleName();
+        }
+        if ("array".equals(schema.get("type"))) {
+            return "[" + typeInSchema(child(schema, "items")) + "]";
+        }
+        return "object".equals(schema.get("type")) && !child(schema, "properties").isEmpty() ? "object" : "none";
     }
 
     /** Empty if there is none. */

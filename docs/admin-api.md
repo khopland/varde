@@ -26,9 +26,9 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 - **Bulk actions & limits:** `POST /topics/{topic}/...` actions accept either `taskIds` (at most `10000` entries; an
   empty list changes nothing) or selector filters (`identifier`, `headers`, `createdAfter`, `createdBefore`, `limit`,
   default `100`, max `10000`). Actions on dead letters also take `errorContains`, `errorSignature`, `deadAfter` and
-  `deadBefore`; the other actions answer `400` to those, except that
-  `suspended/resume` finds `errorContains` in the reason of a suspended task. `POST /topics/{topic}/tasks` accepts at most `10000` tasks per
-  request. Paginated `GET` list endpoints reject `limit < 1` or `limit > 500` (`> 1000` for `/tasks/{taskId}/lineage`)
+  `deadBefore`; the other actions answer `400` to those, except that `suspended/resume` finds `errorContains` in the
+  reason of a suspended task. With `taskIds`, all filters are ignored. `POST /topics/{topic}/tasks` accepts at most
+  `10000` tasks per request. Paginated `GET` list endpoints reject `limit < 1` or `limit > 500` (`> 1000` for `/tasks/{taskId}/lineage`)
   with `400 Bad Request`.
 - **Timestamps and durations:** JSON uses ISO-8601 strings (`2026-12-23T12:00:00Z`, `PT5S`).
 

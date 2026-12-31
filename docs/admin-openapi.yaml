@@ -2264,18 +2264,18 @@ components:
           default: 100
         errorContains:
           type: [string, 'null']
-          description: Answered with `400`. No task in the queue has an error to look for
+          description: Answered with `400`, unless `taskIds` is given. No task in the queue has an error to look for
         errorSignature:
           type: [string, 'null']
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
         deadAfter:
           type: [string, 'null']
           format: date-time
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
         deadBefore:
           type: [string, 'null']
           format: date-time
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
         reason:
           type: [string, 'null']
     RescheduleRequest:
@@ -2308,18 +2308,18 @@ components:
           format: date-time
         errorContains:
           type: [string, 'null']
-          description: Answered with `400`. No task in the queue has an error to look for
+          description: Answered with `400`, unless `taskIds` is given. No task in the queue has an error to look for
         errorSignature:
           type: [string, 'null']
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
         deadAfter:
           type: [string, 'null']
           format: date-time
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
         deadBefore:
           type: [string, 'null']
           format: date-time
-          description: Answered with `400`. For dead letters only
+          description: Answered with `400`, unless `taskIds` is given. For dead letters only
     QueryRequest:
       type: object
       required: [scope]

@@ -4,6 +4,7 @@ Releases go to Maven Central through the [Central Portal](https://central.sonaty
 GitHub release tagged `v<version>` starts [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which sets the poms to that version, runs every test, signs every artifact, uploads one bundle and attests where it was
 built. The portal publishes it as soon as it validates, so publishing the GitHub release is the only approval.
+A draft of the next release is always ready to publish.
 The poms on `main` always carry the next snapshot.
 
 ## One-time setup
@@ -28,73 +29,66 @@ The poms on `main` always carry the next snapshot.
    | `GPG_PRIVATE_KEY` | The armored secret key: `gpg --armor --export-secret-keys <key id>` |
    | `GPG_PASSPHRASE` | Its passphrase |
 
+5. **Pull requests.** Turn on *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*.
+   Without it, `after-release` only pushes a branch, and its summary links to the page that opens the pull request.
+
 ## A release
 
-1. **Update the changelog** in a pull request. Move what is under `## [Unreleased]` in
-   [`CHANGELOG.md`](CHANGELOG.md) to a new section for the version, with the date, leave
-   `[Unreleased]` empty, and update the links at the bottom:
+1. **Publish the draft** on the [releases page](https://github.com/khopland/varde/releases). Read its notes first: they are what is
+   under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md), so change them there, not in the draft, which is written anew
+   after every push to `main`.
+2. **Merge the pull request** "move main past …", which opens once Maven Central serves the release.
+   Until then, don't merge others that change the changelog, or their entries can end up in the released version's section.
 
-   ```markdown
-   ## [Unreleased]
+### What the workflows do
 
-   ## [0.2.0] - 2027-01-15
+- **`draft-release`** runs after every push to `main`. It commits the version's changelog section, `README.md` and
+  `examples/*/pom.xml` to the branch `release/next`, one commit on top of `main`, and points the draft there. Publishing the
+  draft tags that commit, so the tag and the documentation site have the right version, and `main` names it only once it is
+  on Maven Central. There is no draft while `[Unreleased]` is empty.
+- **The changelog picks the version.** Before 1.0, only `### Fixed` raises the patch version, and anything else or a
+  **Breaking** entry the minor version, marked as a GitHub pre-release. From 1.0 on, **Breaking** raises the major version. For
+  a higher version, such as 1.0.0, set it in the poms on `main` in a pull request:
 
-   ### Added
-   ...
+  ```sh
+  mvn versions:set -DnewVersion=1.0.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
+  ```
 
-   [Unreleased]: https://github.com/khopland/varde/compare/v0.2.0...HEAD
-   [0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0
-   ```
+- **`release`** starts when the draft is published. It fails on a tag that isn't `v` plus a release version, on a missing
+  `## [<version>]` section in `CHANGELOG.md`, on a snapshot dependency, and on any failing test or Javadoc error. Central
+  usually serves the release within half an hour of the workflow finishing. The `docs` workflow then adds the version to the
+  documentation site, if GitHub Pages is on.
+- **`after-release`** waits for Maven Central and opens the pull request for `main`: the commit of the tag with the date that
+  the release came out, the next snapshot, `varde.api.baseline` (the version that CI compares the API with, and that the nightly
+  failure lab runs next to `main`), and the checksums of new schema scripts in `released-scripts.txt`, so that a test fails if
+  one changes later.
 
-   Before 1.0, a break or a new feature raises the minor version and a fix the patch version.
-   Keep `[Unreleased]` up to date as pull requests merge, so this step is only a move.
-   In the same pull request, point the BOM snippet in `README.md` and `varde.version` in `examples/*/pom.xml` at the new
-   version. The tag and the documentation site keep these files as they are at the release. CI tests the examples against
-   the modules in the repository, so it passes before the version is on Maven Central. Until then, the snippet on `main`
-   doesn't work, so publish soon after merging.
-2. **Publish a GitHub release** on `main` with the tag `v<version>` and the version's changelog section as its notes. Before
-   1.0, mark it as a GitHub pre-release. This does all of it, and makes the links in the notes lead to the files of that
-   version:
+[`scripts/release.sh`](scripts/release.sh) has the parts that change files, and runs on your machine too.
 
-   ```sh
-   git switch main && git pull
-   version=0.4.0
-   awk -v v="## [$version]" 'index($0, "## [") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md |
-     sed -E "s#\]\(([A-Za-z][A-Za-z./-]*[)\#])#](https://github.com/khopland/varde/blob/v$version/\1#g" > target/notes.md
-   gh release create "v$version" --prerelease --target main --title "Varde $version" --notes-file target/notes.md
-   ```
+When `main` later breaks the released API, set `varde.version` in the examples that need the new one back to the snapshot. The
+next release sets it again.
 
-   A tag with a suffix, such as `v0.4.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but
-   uploads nothing, so it is a free dry run and needs no changelog section.
-3. **Wait for the release workflow.** It fails on a tag that isn't `v` plus a release version, on a
-   missing `## [<version>]` section in `CHANGELOG.md`, on a snapshot dependency, and on any failing
-   test or Javadoc error. Central usually serves the release within half an hour of the workflow
-   finishing.
-   When it has finished, the `docs` workflow adds the version to the documentation site, if GitHub Pages is on.
-4. **Move `main` past the release** in a pull request:
-   - set the next snapshot, for example `0.5.0-SNAPSHOT` after 0.4.0:
+### A dry run
 
-     ```sh
-     mvn versions:set -DnewVersion=0.5.0-SNAPSHOT -DprocessAllModules -DgenerateBackupPoms=false
-     ```
+A tag with a suffix, such as `v0.5.0-rc.1`, runs the whole release build (tests, Javadoc, signing) but uploads nothing:
 
-   - set `varde.api.baseline` in `pom.xml` to the release, which CI compares the API with, and which the nightly failure
-     lab runs next to `main`;
-   - if the release has new schema scripts, add them to `released-scripts.txt`, so that a test fails if one changes later:
+```sh
+gh release create v0.5.0-rc.1 --prerelease --target main --title "Varde 0.5.0-rc.1" --notes "A dry run"
+```
 
-     ```sh
-     for db in varde-*/src/main/resources/io/github/khopland/varde/db; do (cd "$db" && shasum -a 256 V*.sql); done |
-       sort -k2 | grep -vxFf varde-spring-boot-starter/src/test/resources/released-scripts.txt \
-       >> varde-spring-boot-starter/src/test/resources/released-scripts.txt
-     ```
+### When something fails
 
-   When `main` later breaks the released API, set `varde.version` in the examples that need the new one back to the snapshot,
-   and say in their `README.md` that `mvn install` comes first.
+- **`release`:** fix the cause. If nothing reached Maven Central, run *Actions → release → Run workflow* with the tag. If the
+  fix is a commit, delete the release and its tag instead, and run `draft-release` for a new draft. Maven Central never
+  accepts the same version twice, so if the upload went through, release a new patch version.
+- **`after-release`:** run it again; it does nothing if `main` is past the release. It stops if a pull request changed the
+  changelog on `main` after the draft was published. Then do it by hand:
 
-**If the release workflow fails**, fix the cause. If nothing reached Maven Central, run *Actions →
-release → Run workflow* with the tag, or delete the release and its tag and publish it again. Maven
-Central never accepts the same version twice, so if the upload went through, release a new patch
-version instead.
+  ```sh
+  git switch -c release/after-0.5.0 origin/main
+  git cherry-pick --no-commit v0.5.0        # later entries go under [Unreleased]
+  scripts/release.sh move-on 0.5.0 2027-01-15
+  ```
 
 ## The monthly limits
 

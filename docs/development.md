@@ -204,7 +204,9 @@ break. From 1.0 on, the build fails if a version breaks the API without a new ma
 | `mutation` | By hand: [would the tests notice?](#would-the-tests-notice) |
 | `bench`, `flake-hunt` | By hand |
 | `docs` | Changes to the documentation, and after a release: builds the [site](#documentation) and publishes it, if GitHub Pages is on |
+| `draft-release` | Every push to `main`: keeps a draft of the next GitHub release ready |
 | `release` | A published GitHub release; see [RELEASING.md](../RELEASING.md) |
+| `after-release` | After a release: opens the pull request that moves `main` past it |
 
 ### Keeping `build` fast
 

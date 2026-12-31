@@ -248,7 +248,7 @@ public final class TopicScope {
             bind(CURRENT);
             bind(CURRENT_OWNER);
             bind(STAGING_REFUSAL);
-            bind(HEADERS);
+            bindings.add(new Binding<>(HEADERS, headers())); // also when there are none, or it would see those of the other thread
             observers = currentOwner() instanceof VardeEngine engine ? engine.captureContext() : VardeObserver.ContextSnapshot.NOOP;
         }
 
@@ -267,7 +267,7 @@ public final class TopicScope {
                 for (Binding<?> binding : bindings) {
                     carrier = binding.on(carrier);
                 }
-                return carrier == null ? op.call() : carrier.call(op);
+                return Objects.requireNonNull(carrier).call(op);
             } finally {
                 setMdc(before);
             }

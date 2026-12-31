@@ -1,5 +1,5 @@
 # Alerts on the meters of varde-micrometer. The limits are a place to start: set them to what your topics promise.
-# Every node reports the whole queue, so the gauges are read with max and not with sum.
+# More than one node may report the whole queue, so the gauges are read with max and not with sum.
 groups:
   - name: varde
     rules:
@@ -24,10 +24,15 @@ groups:
           description: Its error is in the dashboard. On a SINGULAR topic it holds back the later tasks of its key.
 
       - alert: VardeDeadLetters
-        # The gauge and not the counter: the first increment of a counter that has no samples yet goes unseen
+        # The gauge and not the counter: the first increment of a counter that has no samples yet goes unseen. The second part is
+        # for a topic that is new, unless nobody told of any topic 15 minutes ago: dead letters may be old then. The gauges are
+        # NaN on a node that does not lead, as when one has stopped and the next does not lead yet
         expr: >-
           max by (job, topic) (varde_queue_tasks{state="dead_letter"})
           > max by (job, topic) (varde_queue_tasks{state="dead_letter"} offset 15m)
+          or (max by (job, topic) (varde_queue_tasks{state="dead_letter"}) > 0
+          unless max by (job, topic) (varde_queue_tasks{state="dead_letter"} offset 15m))
+          and on (job) max by (job) (varde_queue_topics offset 15m) > 0
         labels:
           severity: warning
         annotations:

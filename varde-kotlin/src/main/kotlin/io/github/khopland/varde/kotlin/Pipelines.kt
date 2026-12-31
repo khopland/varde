@@ -14,6 +14,8 @@ import io.github.khopland.varde.pipeline.PipelineHandler
 import java.sql.Connection
 import java.util.function.Consumer
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 
 /**
  * Builds a [PipelineHandler] bound to [topic] with optional [TopicOptions] and pipeline steps.
@@ -163,6 +165,33 @@ public open class PipelineStepDsl<T : Any> internal constructor(
             steps.prefetch(name, action)
         }
     }
+
+    /**
+     * Like [prefetch], for `suspend` functions. As in [suspendHandler], the coroutine stays on the thread of the step, which
+     * waits for it, and is cancelled when that is interrupted. Use `async` in it to load several things at once.
+     */
+    public fun suspendPrefetch(
+        name: String? = null,
+        action: suspend CoroutineScope.(List<Task<T>>, Pipeline.Context) -> Unit,
+    ): Unit = prefetch(name) { tasks, ctx -> runBlocking { action(tasks, ctx) } }
+
+    /** Like [with], for `suspend` functions. The coroutine runs as in [suspendPrefetch]. */
+    public fun suspendWith(
+        name: String? = null,
+        step: suspend CoroutineScope.(List<Task<T>>, Pipeline.Context) -> Map<Long, Decision>,
+    ): Unit = with(name) { tasks, ctx -> runBlocking { step(tasks, ctx) } }
+
+    /** Like [withEach], for `suspend` functions: one task after the other. The coroutine runs as in [suspendPrefetch]. */
+    public fun suspendWithEach(
+        name: String? = null,
+        step: suspend CoroutineScope.(Task<T>, Pipeline.Context) -> Decision,
+    ): Unit = withEach(name) { task, ctx -> runBlocking { step(task, ctx) } }
+
+    /** Like [doEach], for `suspend` functions: one task after the other. The coroutine runs as in [suspendPrefetch]. */
+    public fun suspendDoEach(
+        name: String? = null,
+        action: suspend CoroutineScope.(Task<T>, Pipeline.Context) -> Unit,
+    ): Unit = doEach(name) { task, ctx -> runBlocking { action(task, ctx) } }
 
     /** Runs two or more branches concurrently over the active batch. */
     public fun parallel(vararg branches: PipelineStepDsl<T>.() -> Unit) {

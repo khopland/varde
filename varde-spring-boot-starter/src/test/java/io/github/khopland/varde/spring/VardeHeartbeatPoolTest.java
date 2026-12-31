@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Map;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
@@ -82,6 +83,20 @@ class VardeHeartbeatPoolTest {
                     assertThat(db.dataSource().getTransactionIsolation()).isNull();
                     assertThat(pool.getTransactionIsolation()).as("One that was not set").isEqualTo("TRANSACTION_READ_COMMITTED");
                 });
+        }
+    }
+
+    @Test
+    void waitsAThirdOfTheLeaseForAConnection() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            Map.of("1s", 1_000L, "4500ms", 1_500L, "29s", 9_666L, "60s", 10_000L, Long.MAX_VALUE + "s", 10_000L).forEach((lease, timeout) ->
+                new ApplicationContextRunner()
+                    .withConfiguration(AutoConfigurations.of(VardeHeartbeatPoolAutoConfiguration.class))
+                    .withBean(DataSource.class, db::dataSource)
+                    .withPropertyValues("varde.node-lease=" + lease)
+                    .run(ctx -> assertThat(ctx.getBean(VardeHeartbeatPool.class).dataSource())
+                        .isInstanceOfSatisfying(HikariDataSource.class, pool ->
+                            assertThat(pool.getConnectionTimeout()).as(lease).isEqualTo(timeout))));
         }
     }
 

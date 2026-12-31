@@ -9,6 +9,8 @@ import io.github.khopland.varde.junit.VardeExtension
 import io.github.khopland.varde.junit.VardeTester
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration
+import kotlin.time.toJavaDuration
 import kotlinx.coroutines.CoroutineScope
 
 /**
@@ -63,3 +65,13 @@ public inline fun <R> VardeTester.claimOnly(
     topic: TopicRef<*>,
     block: () -> R,
 ): R = claimOnly(topic).use { block() }
+
+/** [VardeTester.advanceClock] with a Kotlin [Duration]. */
+public fun VardeTester.advanceClock(duration: Duration): Unit = advanceClock(duration.toJavaDuration())
+
+/** [VardeExtension.advanceClock] with a Kotlin [Duration]. */
+public fun VardeExtension.advanceClock(duration: Duration): Unit = advanceClock(duration.toJavaDuration())
+
+/** [VardeExtension.advanceClockWithoutHeartbeat] with a Kotlin [Duration]. */
+public fun VardeExtension.advanceClockWithoutHeartbeat(duration: Duration): Unit =
+    advanceClockWithoutHeartbeat(duration.toJavaDuration())

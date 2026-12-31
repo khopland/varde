@@ -162,3 +162,13 @@ public inline fun <reified C : Any> Task<*>.findContext(): C? = findContext(C::c
 
 /** Returns the decoded header for [key], or `null` if absent. */
 public fun <V : Any> Task<*>.headerOrNull(key: HeaderKey<V>): V? = header(key).orElse(null)
+
+/**
+ * Runs [block], in which every push gets the header [key], unless it sets that header itself. For where work comes in, such as
+ * a web request. [TopicScope.callWithHeader] does the same, but Kotlin can't infer its type arguments.
+ *
+ * The header is there on this thread until [block] returns. Coroutines that it starts run later and don't get it, so set the header
+ * on their drafts instead.
+ */
+public fun <V : Any, R> withHeader(key: HeaderKey<V>, value: V, block: () -> R): R =
+    TopicScope.callWithHeader<V, R, Throwable>(key, value) { block() }

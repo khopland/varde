@@ -7,31 +7,43 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Added
+
+- `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
+
+### Changed
+
+- **Breaking:** `varde-kotlin`: `Varde.draft`, `Varde.Pusher.draft`, `Topic.draft`, and `Topic.ConnectionPusher.draft`
+  now use `TaskDraft.Builder<T>` as their DSL receiver instead of `Topic.DraftBuilder<T, R>`, fixing double-pushing (and
+  self-merging) when calling `replace()`, `coalesce()`, or `coalesce(merge)` inside the block. Recompile Kotlin callers
+  against this version; blocks that called `.push()` explicitly or declared lambdas typed as `Topic.DraftBuilder` must
+  drop `.push()` / update their receiver type.
+- `varde-spring-boot-starter`: in `varde.mode=producer-only`, `vardeSchedulerLifecycle` no longer starts the recurring
+  scheduler polling loop or prunes schedules when `varde.recurring.prune-unregistered=true` (while keeping the
+  `VardeScheduler` bean available for inspection and dynamic schedule management). Deployments that previously relied
+  on a `producer-only` node to fire recurring schedules must run `varde-recurring` on a worker node.
+
 ### Fixed
 
-- `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks a bounded batch of rows and
-  computes updated columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from
-  corrupting `stage` or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters.
+- `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated
+  columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from corrupting `stage`
+  or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters without colliding on
+  `run_queue_lane_uq` when `lane_key` changes, and paging follow-up housekeeping sweeps in bounded `SKIP LOCKED` batches.
 - `varde-core`: `FifoCursor` no longer gets permanently stuck in a lower-priority band after claiming a negative-priority
   task, and now tracks sustained higher-priority bursts without rescanning from the front of the index.
-- `varde-core`: deduplicated pushes now retry unresolved keys when a conflicting active task finishes between insert and
-  resolution, instead of returning `taskId = 0` or failing with a spurious deleted-topic error.
+- `varde-core`: deduplicated pushes now retry unresolved keys atomically when a conflicting active task finishes between
+  insert and resolution, instead of returning `taskId = 0` or failing with a spurious deleted-topic error.
 - `varde-spring-boot-starter`: lowered `VardeLifecycle`, `vardeSchedulerLifecycle`, and `vardeUiLifecycle` phases below
   Spring Boot 4's web server startup and graceful shutdown phases, so Varde starts before HTTP traffic is accepted and
   stays open while in-flight HTTP requests drain.
 - `varde-spring-boot-starter`: setting `varde.metrics.queue-gauges-enabled=false` now disables only `VardeQueueMetrics`
   and leaves `VardeRateLimitMetrics` and `VardeConcurrencyMetrics` active; setting `varde.enabled=false` now also
   suppresses `VardeConcurrencyAutoConfiguration` and its metric binders.
-- `varde-spring-boot-starter`: in `varde.mode=producer-only`, `vardeSchedulerLifecycle` no longer starts the recurring
-  scheduler polling loop or prunes schedules when `varde.recurring.prune-unregistered=true` (while keeping the
-  `VardeScheduler` bean available for inspection and dynamic schedule management).
 - `varde-micrometer`: `varde.heartbeat.duration` timers are now registered lazily on the first heartbeat instead of in the
-  observer constructor, preventing `VardeNoHeartbeats` from alerting permanently on `producer-only` nodes.
-- `varde-ratelimit`: `RateLimit.diagnostics()` now reports locally projected token counts instead of querying Postgres on
-  every health check.
-- `varde-kotlin`: `Varde.draft`, `Varde.Pusher.draft`, `Topic.draft`, and `Topic.ConnectionPusher.draft` now take
-  `TaskDraft.Builder<T>` as their DSL receiver so calling `replace()`, `coalesce()`, or `coalesce(merge)` inside the
-  block no longer pushes twice.
+  observer constructor, preventing `VardeNoHeartbeats` from alerting permanently on `producer-only` nodes while keeping
+  both `alive="true"` and `alive="false"` registered on worker nodes from the first heartbeat.
+- `varde-ratelimit`: `RateLimit.diagnostics()` now reports locally projected token estimates (`~N/M tokens`, or `unknown`
+  when Postgres is unreachable or no snapshot has been observed) instead of querying Postgres on every health check.
 
 ## [0.4.0] - 2026-12-31
 

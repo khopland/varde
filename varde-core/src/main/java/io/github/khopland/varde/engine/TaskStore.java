@@ -175,7 +175,13 @@ final class TaskStore {
     /** Whether {@link #push} writes {@code items} in one round trip, which is one transaction in auto-commit mode. */
     static boolean isSingleStatement(List<EncodedPush> items) {
         List<Map.Entry<Kind, List<Integer>>> groups = groups(items);
-        return groups.size() == 1 && !groups.getFirst().getKey().customMerge;
+        if (groups.size() != 1) {
+            return false;
+        }
+        Kind kind = groups.getFirst().getKey();
+        // Multi-key dedup pushes may retry unresolved keys after a concurrent completion, so they need one transaction
+        // rather than auto-commit to keep the batch atomic.
+        return !kind.customMerge && !(kind.dedup && items.size() > 1);
     }
 
     /** Splits a push into statements. A later push of the same identifier or dedup key stays behind an earlier one. */
@@ -370,7 +376,7 @@ final class TaskStore {
             }
             if (unresolved.isEmpty()) {
                 pending = List.of();
-                break;
+                continue;
             }
             if (!topicExists(conn, topicId)) {
                 MissingTopicException missing = new MissingTopicException(topicId);

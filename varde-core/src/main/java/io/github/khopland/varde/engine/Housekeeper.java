@@ -185,10 +185,13 @@ final class Housekeeper {
             swept = true;
         });
         attempt("Realigning topics", () -> {
-            int updated;
+            long after = 0L;
+            TopicStore.RealignBatch batch;
             do {
-                updated = engine.tx.tx(engine.topicStore::realignBatch);
-            } while (updated == TopicStore.REALIGN_BATCH && !engine.isStopping());
+                long cursor = after;
+                batch = engine.tx.tx(conn -> engine.topicStore.realignBatch(conn, cursor, TopicStore.REALIGN_BATCH_SIZE));
+                after = batch.lastId();
+            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && !engine.isStopping());
         });
         attempt("Completing batches", this::completeBatches);
         attempt("Purging finished tasks", this::purge);

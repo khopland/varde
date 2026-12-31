@@ -413,55 +413,62 @@ class PushOrderAndTopicIdTest {
     }
 
     /**
-     * When a conflicting task finishes and leaves {@code run_queue} between {@code PUSH_DEDUP} and {@code DEDUP_RESOLVE},
-     * {@code DEDUP_RESOLVE} sees {@code task_id = 0}. The push must retry only the unresolved key(s) rather than
-     * returning {@code taskId = 0} or throwing a spurious "Topic was deleted" error.
+     * Uses a statement-level {@code AFTER INSERT} trigger on {@code run_queue} gated by an advisory lock to pause
+     * strictly between {@code PUSH_DEDUP} and {@code DEDUP_RESOLVE} while another connection deletes the conflicting
+     * task. Under READ COMMITTED, {@code DEDUP_RESOLVE} observes {@code task_id = 0}; {@code pushDedupGroup} must retry
+     * only the unresolved key(s) cleanly and keep multi-key {@code pushAll} atomic in a single transaction.
      */
     @Test
-    void dedupPushRetriesWhenConflictingTaskFinishesBetweenPushAndResolve() throws Exception {
+    void dedupPushRetriesAtomicallyWhenConflictingTaskFinishesBetweenPushAndResolve() throws Exception {
         String topic = "dedup-resolve-race";
-        AtomicBoolean triggerSingleRace = new AtomicBoolean();
-        AtomicBoolean triggerBatchRace = new AtomicBoolean();
-        JdbcProbe probe = new JdbcProbe();
-        probe.before = sql -> {
-            if (!sql.contains("current_setting('varde.pushed')")) {
-                return;
-            }
-            if (triggerSingleRace.getAndSet(false)) {
-                try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
-                    st.executeUpdate("DELETE FROM varde.run_queue WHERE dedup_key = 'race-single'");
-                }
-            } else if (triggerBatchRace.getAndSet(false)) {
-                try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
-                    st.executeUpdate("DELETE FROM varde.run_queue WHERE dedup_key = 'race-batch-b'");
-                }
-            }
-        };
-        try (Varde varde = Varde.builder(probe.wrap(ds)).nodeName("dedup-race")
-            .migrateSchema(false).listenNotifications(false).producerOnly()
-            .internalTopic(InternalTopic.producerOnly(topic, STRING, TopicOptions.defaults()))
-            .build()) {
+        long gateLock = 99887766L;
+        try (Connection setup = ds.getConnection(); Statement st = setup.createStatement()) {
+            st.execute("""
+                CREATE TABLE IF NOT EXISTS public.test_dedup_gate (armed boolean NOT NULL)
+                """);
+            st.execute("DELETE FROM public.test_dedup_gate");
+            st.execute("INSERT INTO public.test_dedup_gate VALUES (false)");
+            st.execute("""
+                CREATE OR REPLACE FUNCTION public.test_dedup_pause() RETURNS trigger AS $$
+                DECLARE was_armed boolean;
+                BEGIN
+                    UPDATE public.test_dedup_gate SET armed = false WHERE armed RETURNING true INTO was_armed;
+                    IF was_armed THEN
+                        PERFORM pg_advisory_lock(99887766);
+                        PERFORM pg_advisory_unlock(99887766);
+                    END IF;
+                    RETURN NULL;
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+            st.execute("""
+                CREATE TRIGGER test_dedup_pause_trg
+                AFTER INSERT ON varde.run_queue
+                FOR EACH STATEMENT EXECUTE FUNCTION public.test_dedup_pause()
+                """);
+        }
+        try (Varde varde = producer("dedup-race", topic);
+             var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
             varde.start();
 
-            // 1) Single-key dedup race
+            // 1) Single-key dedup race: PUSH_DEDUP hits ON CONFLICT, trigger pauses before DEDUP_RESOLVE,
+            //    conflicting task deletes, DEDUP_RESOLVE sees task_id = 0, retry inserts cleanly.
             long originalSingle = varde.push(TaskDraft.builderInternal(topic, STRING, "k1")
                 .payload("first").dedupKey("race-single").build()).taskId();
-            triggerSingleRace.set(true);
-            PushResult retriedSingle = varde.push(TaskDraft.builderInternal(topic, STRING, "k1")
-                .payload("second").dedupKey("race-single").build());
-            assertThat(triggerSingleRace).as("race was injected").isFalse();
+            PushResult retriedSingle = runWithMidPipelineDelete(pool, gateLock, "race-single", () ->
+                varde.push(TaskDraft.builderInternal(topic, STRING, "k1")
+                    .payload("second").dedupKey("race-single").build()));
             assertThat(retriedSingle.taskId()).isPositive().isNotEqualTo(originalSingle);
             assertThat(retriedSingle.status()).isEqualTo(PushResult.Status.ENQUEUED);
 
-            // 2) Mixed batch pushAll: key A inserts cleanly, key B hits the race and retries without returning taskId = 0
+            // 2) Mixed multi-key pushAll: key A inserts on attempt 1, key B hits the race and retries cleanly.
             long originalBatchB = varde.push(TaskDraft.builderInternal(topic, STRING, "kb")
                 .payload("first-b").dedupKey("race-batch-b").build()).taskId();
-            triggerBatchRace.set(true);
-            List<PushResult> batchResults = varde.pushAll(List.of(
-                TaskDraft.builderInternal(topic, STRING, "ka").payload("fresh-a").dedupKey("race-batch-a").build(),
-                TaskDraft.builderInternal(topic, STRING, "kb").payload("second-b").dedupKey("race-batch-b").build()
-            ));
-            assertThat(triggerBatchRace).as("batch race was injected").isFalse();
+            List<PushResult> batchResults = runWithMidPipelineDelete(pool, gateLock, "race-batch-b", () ->
+                varde.pushAll(List.of(
+                    TaskDraft.builderInternal(topic, STRING, "ka").payload("fresh-a").dedupKey("race-batch-a").build(),
+                    TaskDraft.builderInternal(topic, STRING, "kb").payload("second-b").dedupKey("race-batch-b").build()
+                )));
             assertThat(batchResults).hasSize(2);
             assertThat(batchResults.get(0).taskId()).isPositive();
             assertThat(batchResults.get(0).status()).isEqualTo(PushResult.Status.ENQUEUED);
@@ -469,6 +476,71 @@ class PushOrderAndTopicIdTest {
             assertThat(batchResults.get(1).status()).isEqualTo(PushResult.Status.ENQUEUED);
             assertThat(waiting(topic, "ka")).containsExactly("fresh-a");
             assertThat(waiting(topic, "kb")).containsExactly("second-b");
+
+            // 3) Multi-key dedup pushAll stays atomic in one transaction: if attempt 2 fails, key A is rolled back too.
+            java.util.concurrent.atomic.AtomicInteger dedupCalls = new java.util.concurrent.atomic.AtomicInteger();
+            JdbcProbe failOnRetry = new JdbcProbe();
+            failOnRetry.before = sql -> {
+                if (sql.contains("current_setting('varde.pushed')") && dedupCalls.incrementAndGet() == 2) {
+                    throw new SQLException("injected retry failure", "40001");
+                }
+            };
+            try (Varde atomicPusher = Varde.builder(failOnRetry.wrap(ds)).nodeName("dedup-atomic")
+                .migrateSchema(false).listenNotifications(false).producerOnly()
+                .internalTopic(InternalTopic.producerOnly(topic, STRING, TopicOptions.builder().replaceable(true).build()))
+                .build()) {
+                atomicPusher.start();
+                atomicPusher.push(TaskDraft.builderInternal(topic, STRING, "kb2")
+                    .payload("orig-b2").dedupKey("race-atomic-b").build());
+                dedupCalls.set(0);
+                assertThatThrownBy(() -> runWithMidPipelineDelete(pool, gateLock, "race-atomic-b", () ->
+                    atomicPusher.pushAll(List.of(
+                        TaskDraft.builderInternal(topic, STRING, "ka2").payload("fresh-a2").dedupKey("race-atomic-a").build(),
+                        TaskDraft.builderInternal(topic, STRING, "kb2").payload("retry-b2").dedupKey("race-atomic-b").build()
+                    )))).isInstanceOf(RuntimeException.class);
+                assertThat(waiting(topic, "ka2")).as("attempt 1 insert must roll back with the failed batch").isEmpty();
+            }
+        } finally {
+            try (Connection cleanup = ds.getConnection(); Statement st = cleanup.createStatement()) {
+                st.execute("DROP TRIGGER IF EXISTS test_dedup_pause_trg ON varde.run_queue");
+                st.execute("DROP FUNCTION IF EXISTS public.test_dedup_pause()");
+                st.execute("DROP TABLE IF EXISTS public.test_dedup_gate");
+            }
+        }
+    }
+
+    private static <R> R runWithMidPipelineDelete(
+        java.util.concurrent.ExecutorService pool, long gateLock, String dedupKeyToDelete, java.util.concurrent.Callable<R> push
+    ) throws Exception {
+        try (Connection blocker = ds.getConnection(); Statement st = blocker.createStatement()) {
+            st.execute("SELECT pg_advisory_lock(" + gateLock + ")");
+            try {
+                st.executeUpdate("UPDATE public.test_dedup_gate SET armed = true");
+                var future = pool.submit(push);
+                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (System.nanoTime() < deadline && query(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = " + gateLock + " AND NOT granted") == 0) {
+                    Thread.onSpinWait();
+                }
+                assertThat(query(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = " + gateLock + " AND NOT granted"))
+                    .as("pusher paused inside AFTER INSERT trigger between PUSH_DEDUP and DEDUP_RESOLVE")
+                    .isGreaterThanOrEqualTo(1L);
+                try (Connection deleter = ds.getConnection();
+                     var ps = deleter.prepareStatement("DELETE FROM varde.run_queue WHERE dedup_key = ?")) {
+                    ps.setString(1, dedupKeyToDelete);
+                    assertThat(ps.executeUpdate()).isEqualTo(1);
+                }
+                st.execute("SELECT pg_advisory_unlock(" + gateLock + ")");
+                return future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException e) {
+                if (e.getCause() instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw e;
+            } finally {
+                st.execute("SELECT pg_advisory_unlock_all()");
+            }
         }
     }
 

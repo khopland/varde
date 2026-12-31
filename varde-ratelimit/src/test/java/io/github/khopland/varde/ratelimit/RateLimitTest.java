@@ -192,19 +192,23 @@ class RateLimitTest {
                 assertThat(claim.allowed()).isEqualTo(8);
                 assertThat(claim.claimed()).isEqualTo(3);
                 assertThat(limit.available("emails")).isEqualTo(7);
-                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "~7/10 tokens");
             }
         }
 
         @Test
-        void diagnosticsDoesNotAcquireDatabaseConnections() {
+        void diagnosticsDoesNotAcquireDatabaseConnectionsAndReportsOutagesHonestly() {
             AtomicInteger connections = new AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean failDb = new java.util.concurrent.atomic.AtomicBoolean();
             javax.sql.DataSource counting = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
                 javax.sql.DataSource.class.getClassLoader(),
                 new Class<?>[]{javax.sql.DataSource.class},
                 (_, method, args) -> {
                     if ("getConnection".equals(method.getName())) {
                         connections.incrementAndGet();
+                        if (failDb.get()) {
+                            throw new java.sql.SQLException("simulated outage");
+                        }
                     }
                     return method.invoke(db.dataSource(), args);
                 });
@@ -214,10 +218,18 @@ class RateLimitTest {
                 int before = connections.get();
                 assertThat(before).isPositive();
 
-                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "~7/10 tokens");
                 h.advanceClock(Duration.ofSeconds(2));
-                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "9/10 tokens");
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "~9/10 tokens");
                 assertThat(connections).as("diagnostics must stay zero-SQL").hasValue(before);
+
+                // During a database outage, diagnostics must not project a stale snapshot up to full tokens
+                failDb.set(true);
+                assertThat(h.claim("emails", 1, 1).deferred()).isTrue();
+                int afterOutageClaim = connections.get();
+                h.advanceClock(Duration.ofMinutes(1));
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "unknown (database unreachable)");
+                assertThat(connections).as("outage diagnostics must still stay zero-SQL").hasValue(afterOutageClaim);
             }
         }
 
@@ -619,7 +631,7 @@ class RateLimitTest {
                 assertThat(ranCount).hasValue(4);
                 assertThat(limit.available(RL_ACROSS_TOPIC.name())).isEqualTo(0);
                 assertThat(ext.varde().health().extensionDiagnostics().get("rl-across"))
-                    .containsEntry(RL_ACROSS_TOPIC.name(), "0/4 tokens");
+                    .containsEntry(RL_ACROSS_TOPIC.name(), "~0/4 tokens");
             }
         }
 

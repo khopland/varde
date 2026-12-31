@@ -168,11 +168,11 @@ public final class MicrometerVardeObserver implements VardeObserver {
 
     @Override
     public void onHeartbeat(boolean alive, Duration duration) {
-        // Register alive="true" on the first heartbeat even if it failed, so worker outages still trigger
-        // VardeNoHeartbeats, while producer-only nodes (which never heartbeat) never emit the series.
-        if (!alive) {
-            heartbeatTimer(true);
-        }
+        // Register both tags on the first heartbeat so worker nodes expose alive="true" even if their first
+        // heartbeat fails (for VardeNoHeartbeats) and alive="false" starts at 0 (so the first failure is seen by
+        // increase()), while producer-only nodes (which never heartbeat) emit neither series.
+        heartbeatTimer(true);
+        heartbeatTimer(false);
         heartbeatTimer(alive).record(duration);
     }
 

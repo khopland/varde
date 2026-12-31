@@ -90,14 +90,23 @@ final class PostgresBuckets {
         return (int) (double) tokens;
     }
 
+    /** Whether the last database operation against {@code varde.rate_limit_bucket} failed. */
+    boolean isFailing() {
+        return failing;
+    }
+
     /**
-     * Last observed token count for {@code key}, projected forward by the local clock without hitting Postgres.
+     * Last observed token count for {@code key}, projected forward by the local clock without hitting Postgres,
+     * or {@code null} when Postgres is unreachable or no snapshot has been observed yet.
      * Used by health diagnostics so health checks never block on database connections.
      */
-    int estimatedAvailable(String key) {
+    @Nullable Integer estimatedAvailable(String key) {
+        if (failing) {
+            return null;
+        }
         Rate rate = rates.apply(key);
         Bucket bucket = buckets.get(key);
-        return bucket != null ? bucket.estimatedAvailable(rate) : rate.burst();
+        return bucket != null ? bucket.estimatedAvailable(rate) : null;
     }
 
     /** The keys this node has used, sorted. */
@@ -128,10 +137,10 @@ final class PostgresBuckets {
             lastSeen = new Snapshot(tokens, at);
         }
 
-        int estimatedAvailable(Rate rate) {
+        @Nullable Integer estimatedAvailable(Rate rate) {
             Snapshot snap = lastSeen;
             if (snap == null) {
-                return rate.burst();
+                return null;
             }
             double elapsedSeconds = Math.max(0.0,
                 Duration.between(snap.at, context.clock().instant()).toNanos() / 1_000_000_000.0);

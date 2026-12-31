@@ -253,18 +253,40 @@ public final class VardeUi implements AutoCloseable {
     }
 
     private @Nullable UiAnswer change(UiCall call) {
-        String asked = call.query() == null ? call.path() : call.path() + "?" + call.query();
+        String actor = sanitizeForLog(call.user().name());
+        String asked = sanitizeForLog(call.query() == null ? call.path() : call.path() + "?" + call.query());
         try {
             UiAnswer answer = tasks.post(call);
             if (answer != null) {
-                changes.info("{} did {}: {} {}", call.user().name(), asked, answer.status(), answer.json());
+                changes.info("{} did {}: {} {}", actor, asked, answer.status(), sanitizeForLog(answer.json()));
             }
             return answer;
         } catch (RuntimeException e) {
             // One that timed out may have taken effect
-            changes.info("{} tried {}: {}", call.user().name(), asked, e.toString());
+            changes.info("{} tried {}: {}", actor, asked, sanitizeForLog(e.toString()));
             throw e;
         }
+    }
+
+    /** Strips CR, LF, and other ASCII control characters so untrusted inputs cannot forge audit log lines. */
+    static String sanitizeForLog(@Nullable String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                if (out == null) {
+                    out = new StringBuilder(value.length());
+                    out.append(value, 0, i);
+                }
+                out.append(' ');
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? value : out.toString();
     }
 
     private @Nullable UiResponse serveStatic(String path) {

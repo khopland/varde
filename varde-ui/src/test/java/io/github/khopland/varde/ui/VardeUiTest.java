@@ -84,7 +84,8 @@ class VardeUiTest {
             assertThat(html.statusCode()).isEqualTo(200);
             assertThat(html.body()).contains("Varde Admin").contains("<div id=\"root\">").doesNotContain("onclick=");
             assertThat(html.headers().firstValue("Content-Security-Policy")).isPresent()
-                .get().asString().contains("script-src 'self'");
+                .get().asString().contains("script-src 'self'", "base-uri 'self'", "form-action 'self'", "object-src 'none'", "frame-ancestors 'none'");
+            assertThat(VardeUi.sanitizeForLog("alice\r\nFAKE\tENTRY\0")).isEqualTo("alice  FAKE ENTRY ");
             assertThat(html.headers().firstValue("X-Frame-Options")).contains("DENY");
             assertThat(html.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
 

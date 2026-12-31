@@ -43,11 +43,23 @@ class VardeHeartbeatPoolTest {
             config.setSchema("varde");
             config.setCatalog(db.name());
             config.setConnectionInitSql("SET application_name = 'orders'");
+            config.setConnectionTestQuery("SELECT 1");
+            config.setMaxLifetime(600_000L);
+            config.setKeepaliveTime(60_000L);
+            config.setIdleTimeout(120_000L);
+            config.setInitializationFailTimeout(5_000L);
+            config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
             config.addDataSourceProperty("options", "-c work_mem=5MB");
             config.setMaximumPoolSize(1);
             poolFor(() -> new HikariDataSource(config), pool -> {
                 assertThat(pool).isNotNull();
                 assertThat(pool.getMaximumPoolSize()).isEqualTo(2);
+                assertThat(pool.getConnectionTestQuery()).isEqualTo("SELECT 1");
+                assertThat(pool.getMaxLifetime()).isEqualTo(600_000L);
+                assertThat(pool.getKeepaliveTime()).isEqualTo(60_000L);
+                assertThat(pool.getIdleTimeout()).isEqualTo(120_000L);
+                assertThat(pool.getInitializationFailTimeout()).isEqualTo(5_000L);
+                assertThat(pool.getTransactionIsolation()).isEqualTo("TRANSACTION_READ_COMMITTED");
                 try (Connection connection = pool.getConnection(); var statement = connection.createStatement();
                      var row = statement.executeQuery("SELECT current_schema, current_setting('application_name'), "
                          + "current_setting('work_mem'), current_database()")) {

@@ -21,6 +21,25 @@ export function getBasePath(): string {
   return withLead.endsWith('/') ? withLead.slice(0, -1) : withLead;
 }
 
+/**
+ * Reads Spring Security CSRF metadata injected into `<head>` by `VardeUiController`
+ * (`<meta name="_csrf">` / `<meta name="_csrf_header">`), falling back to the `XSRF-TOKEN` cookie.
+ */
+export function getCsrfToken(): { header: string; token: string } | null {
+  if (typeof document === 'undefined') return null;
+  const metaToken = document.querySelector('meta[name="_csrf"]')?.getAttribute('content')?.trim() ?? '';
+  if (metaToken) {
+    const metaHeader =
+      document.querySelector('meta[name="_csrf_header"]')?.getAttribute('content')?.trim() || 'X-CSRF-TOKEN';
+    return { header: metaHeader, token: metaToken };
+  }
+  const xsrf = getXsrfCookie();
+  if (xsrf) {
+    return { header: 'X-XSRF-TOKEN', token: xsrf };
+  }
+  return null;
+}
+
 /** Reads the standard `XSRF-TOKEN` cookie (used by Spring Security's `CookieCsrfTokenRepository`), if present. */
 export function getXsrfCookie(): string {
   if (typeof document === 'undefined' || !document.cookie) return '';

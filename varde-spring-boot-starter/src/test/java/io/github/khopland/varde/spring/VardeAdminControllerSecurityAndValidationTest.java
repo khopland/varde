@@ -234,6 +234,30 @@ class VardeAdminControllerSecurityAndValidationTest {
                             .content("[{\"identifier\":\"k1\",\"headers\":{\"a\":null}}]"))
                         .andExpect(status().isBadRequest())
                         .andExpect(jsonPath("$.error").exists());
+
+                    // Non-positive limit -> 400; oversized limit clamped safely -> 200
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=0"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/topics/sec.alpha/dead-letters?limit=-5"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/batches?limit=0"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/tasks/1/lineage?limit=0"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=1000000"))
+                        .andExpect(status().isOk());
+
+                    // Oversized taskIds and pushRaw batches -> 400
+                    java.util.List<Long> tooManyIds = java.util.Collections.nCopies(io.github.khopland.varde.TaskSelector.MAX_LIMIT + 1, 1L);
+                    assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> VardeAdminRequests.toLongArray(tooManyIds)))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("at most");
+                    java.util.List<VardeAdminRequests.ManualTaskRequest> tooManyTasks = java.util.Collections.nCopies(
+                        io.github.khopland.varde.TaskSelector.MAX_LIMIT + 1,
+                        new VardeAdminRequests.ManualTaskRequest("k", null, null, null, null, null, null, null));
+                    assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> VardeAdminRequests.toManualTasks(tooManyTasks)))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("At most");
                 });
         }
     }

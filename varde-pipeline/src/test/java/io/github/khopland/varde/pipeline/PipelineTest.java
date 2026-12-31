@@ -429,6 +429,29 @@ class PipelineTest {
         assertThat(scoped).containsExactly(7L, 7L);
         assertThat(joined).containsExactly("7:active:oslo-7");
 
+        // TopicScope headers and owner propagate across parallel branches and concurrent per-task virtual threads
+        List<String> propagated = new CopyOnWriteArrayList<>();
+        io.github.khopland.varde.Varde owner = (io.github.khopland.varde.Varde) java.lang.reflect.Proxy.newProxyInstance(
+            io.github.khopland.varde.Varde.class.getClassLoader(),
+            new Class<?>[] { io.github.khopland.varde.Varde.class },
+            (_, m, _) -> "toString".equals(m.getName()) ? "owner-varde" : null);
+        Pipeline<Order> propagating = Pipeline.<Order>builder()
+            .parallel(
+                b -> b.doEach("p-a", (_, _) -> propagated.add(
+                    "p-a:" + TopicScope.headers().get("x-tenant") + ":" + (TopicScope.currentOwner() == owner))),
+                b -> b.doEach("p-b", (_, _) -> propagated.add(
+                    "p-b:" + TopicScope.headers().get("x-tenant") + ":" + (TopicScope.currentOwner() == owner))))
+            .doEachConcurrent("each-c", 2, (t, _) -> propagated.add(
+                "e-" + t.id() + ":" + TopicScope.headers().get("x-tenant") + ":" + (TopicScope.currentOwner() == owner)))
+            .build();
+        TopicScope.callWithOwner(owner, () ->
+            TopicScope.callWithHeaders(Map.of("x-tenant", "acme"), () ->
+                propagating.handle(List.of(task(1, "a", 1), task(2, "b", 2)))));
+        assertThat(propagated).containsExactlyInAnyOrder(
+            "p-a:acme:true", "p-a:acme:true",
+            "p-b:acme:true", "p-b:acme:true",
+            "e-1:acme:true", "e-2:acme:true");
+
         // Merging decisions across 3 branches + nested parallel: winning severity sets outcomeStep,
         // and a failure in one branch does not abort sibling branches.
         AtomicBoolean siblingCompleted = new AtomicBoolean();

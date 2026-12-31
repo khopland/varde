@@ -89,7 +89,11 @@ public class VardeActuatorEndpoint {
         out.put("topic", topic);
         out.put("info", info);
         out.put("stats", topicAdmin.stats());
-        out.put("deadLetters", topicAdmin.deadLetters(50));
+        // Summaries only: never expose raw payloads or headers (which may carry PII or credentials) via Actuator.
+        out.put("deadLetters", admin.query(
+            VardeAdmin.SelectorScope.DEAD_LETTER,
+            TaskSelector.builder(topic).limit(50).build(),
+            true));
         out.put("activeTasks", topicAdmin.activeTasks(50));
         topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
         return out;

@@ -27,6 +27,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
@@ -220,7 +221,8 @@ public class VardeAutoConfiguration {
     static LifecycleTimings resolveTimings(
         VardeProperties properties, Environment environment, boolean devToolsFast, boolean debugging
     ) {
-        boolean ownLease = environment.containsProperty("varde.node-lease")
+        Binder binder = Binder.get(environment);
+        boolean ownLease = binder.bind("varde.node-lease", Duration.class).isBound()
             || !properties.getNodeLease().equals(new VardeProperties().getNodeLease());
         if (!devToolsFast) {
             return new LifecycleTimings(
@@ -232,12 +234,12 @@ public class VardeAutoConfiguration {
         }
         boolean applied = false;
         Duration drain = properties.getShutdownDrainTimeout();
-        if (!environment.containsProperty("varde.shutdown-drain-timeout")) {
+        if (!binder.bind("varde.shutdown-drain-timeout", Duration.class).isBound()) {
             drain = DEVTOOLS_DRAIN_TIMEOUT;
             applied = true;
         }
         Duration heartbeat = properties.getHeartbeatInterval();
-        if (!environment.containsProperty("varde.heartbeat-interval")) {
+        if (!binder.bind("varde.heartbeat-interval", Duration.class).isBound()) {
             heartbeat = DEVTOOLS_HEARTBEAT_INTERVAL;
             applied = true;
         }

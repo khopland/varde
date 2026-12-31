@@ -64,6 +64,15 @@ class VardeActuatorEndpointTest {
                         Thread.sleep(10);
                     }
 
+                    // Topic detail must expose TaskSummary for deadLetters, never raw payload/headers (PII)
+                    Map<String, Object> topicView = endpoint.topic("doomed");
+                    assertThat(topicView).isNotNull();
+                    @SuppressWarnings("unchecked")
+                    java.util.List<io.github.khopland.varde.VardeAdmin.TaskSummary> dlSummaries =
+                        (java.util.List<io.github.khopland.varde.VardeAdmin.TaskSummary>) topicView.get("deadLetters");
+                    assertThat(dlSummaries).hasSize(4)
+                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(io.github.khopland.varde.VardeAdmin.TaskSummary.class));
+
                     // Paused, so that a revived task stays where the test can see it
                     assertThat(act(endpoint, "pause", null)).isEqualTo(Map.of("paused", true));
                     assertThat(topic.pause()).as("It is paused already").isFalse();

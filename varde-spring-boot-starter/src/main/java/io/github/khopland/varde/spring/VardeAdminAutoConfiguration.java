@@ -16,15 +16,21 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.actuate.info.InfoContributor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionOutcome;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -79,9 +85,36 @@ public class VardeAdminAutoConfiguration {
         }
     }
 
+    /**
+     * Matches when the {@code varde} Actuator endpoint is enabled under both legacy
+     * {@code management.endpoint.varde.enabled} and Spring Boot 4's {@code management.endpoint.varde.access} /
+     * {@code management.endpoints.access.default} settings.
+     */
+    static final class ActuatorEndpointAvailableCondition extends SpringBootCondition {
+        @Override
+        public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            Environment env = context.getEnvironment();
+            String enabled = env.getProperty("management.endpoint.varde.enabled");
+            if (enabled != null && !Boolean.parseBoolean(enabled.strip())) {
+                return ConditionOutcome.noMatch("management.endpoint.varde.enabled=false");
+            }
+            String access = env.getProperty("management.endpoint.varde.access");
+            if (access != null) {
+                return "none".equalsIgnoreCase(access.strip())
+                    ? ConditionOutcome.noMatch("management.endpoint.varde.access=none")
+                    : ConditionOutcome.match("management.endpoint.varde.access=" + access.strip());
+            }
+            String defaultAccess = env.getProperty("management.endpoints.access.default");
+            if (defaultAccess != null && "none".equalsIgnoreCase(defaultAccess.strip())) {
+                return ConditionOutcome.noMatch("management.endpoints.access.default=none");
+            }
+            return ConditionOutcome.match("varde Actuator endpoint is enabled");
+        }
+    }
+
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass({Endpoint.class, RateLimitAdmin.class})
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+    @Conditional(ActuatorEndpointAvailableCondition.class)
     static class ActuatorRateLimitSectionConfiguration {
 
         @Bean
@@ -103,7 +136,7 @@ public class VardeAdminAutoConfiguration {
 
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(Endpoint.class)
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+    @Conditional(ActuatorEndpointAvailableCondition.class)
     static class ActuatorEndpointConfiguration {
 
         @Bean
@@ -119,7 +152,7 @@ public class VardeAdminAutoConfiguration {
 
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass({Endpoint.class, VardeUi.class})
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+    @Conditional(ActuatorEndpointAvailableCondition.class)
     static class ActuatorUiSectionConfiguration {
 
         @Bean
@@ -165,7 +198,7 @@ public class VardeAdminAutoConfiguration {
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass({Endpoint.class, VardeScheduler.class})
     @ConditionalOnBean(VardeScheduler.class)
-    @ConditionalOnProperty(prefix = "management.endpoint.varde", name = "enabled", havingValue = "true", matchIfMissing = true)
+    @Conditional(ActuatorEndpointAvailableCondition.class)
     static class ActuatorScheduleSectionConfiguration {
 
         @Bean

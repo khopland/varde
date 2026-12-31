@@ -23,7 +23,7 @@ import type {
 import {
   ApiError,
   getBasePath,
-  getXsrfCookie,
+  getCsrfToken,
   mapBackendState,
   QUEUE_STATES,
   rateToPermitsPerMs,
@@ -47,9 +47,9 @@ async function request<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: s
   };
   if (method === 'POST') {
     headers['X-Varde-Csrf'] = '1';
-    const xsrf = getXsrfCookie();
-    if (xsrf) {
-      headers['X-XSRF-TOKEN'] = xsrf;
+    const csrf = getCsrfToken();
+    if (csrf) {
+      headers[csrf.header] = csrf.token;
     }
   }
   if (body !== undefined) {

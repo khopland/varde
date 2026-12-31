@@ -221,6 +221,103 @@ class VardeUiAutoConfigurationTest {
             });
     }
 
+    @Test
+    void embeddedHtmlRewritesAssetsAndBasePathForServletContextPathAndInjectsCsrfMeta() throws Exception {
+        webRunner()
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.mode=dev", "varde.ui.path=/varde")
+            .run(ctx -> {
+                VardeUiController controller = ctx.getBean(VardeUiController.class);
+
+                // Non-empty servlet contextPath rewrites assets and varde-base-path meta without double-prefixing
+                MockHttpServletRequest req = new MockHttpServletRequest("GET", "/app/varde");
+                req.setContextPath("/app");
+                ResponseEntity<byte[]> html = controller.handle(req);
+                assertThat(html.getStatusCode().value()).isEqualTo(200);
+                String body = new String(html.getBody(), StandardCharsets.UTF_8);
+                assertThat(body).contains("<meta name=\"varde-base-path\" content=\"/app/varde\" />");
+                assertThat(body).contains("src=\"/app/varde/assets/");
+                assertThat(body).doesNotContain("/app/app/");
+
+                // API calls under the same contextPath still resolve cleanly
+                MockHttpServletRequest apiReq = new MockHttpServletRequest("GET", "/app/varde/api/capabilities");
+                apiReq.setContextPath("/app");
+                assertThat(controller.handle(apiReq).getStatusCode().value()).isEqualTo(200);
+
+                // Spring Security CsrfToken attribute injects _csrf and _csrf_header meta tags with Cache-Control: no-store
+                Class<?> csrfIface = defineCsrfTokenInterface();
+                Object csrfProxy = java.lang.reflect.Proxy.newProxyInstance(
+                    csrfIface.getClassLoader(),
+                    new Class<?>[] { csrfIface },
+                    (_, method, _) -> switch (method.getName()) {
+                        case "getToken" -> "tok-\"123\"";
+                        case "getHeaderName" -> "X-CSRF-TOKEN";
+                        default -> null;
+                    });
+                MockHttpServletRequest csrfReq = new MockHttpServletRequest("GET", "/app/varde");
+                csrfReq.setContextPath("/app");
+                csrfReq.setAttribute("_csrf", csrfProxy);
+                ResponseEntity<byte[]> csrfHtml = controller.handle(csrfReq);
+                assertThat(csrfHtml.getStatusCode().value()).isEqualTo(200);
+                assertThat(csrfHtml.getHeaders().getCacheControl()).isEqualTo("no-store");
+                String csrfBody = new String(csrfHtml.getBody(), StandardCharsets.UTF_8);
+                assertThat(csrfBody)
+                    .contains("<meta name=\"_csrf\" content=\"tok-&quot;123&quot;\" />")
+                    .contains("<meta name=\"_csrf_header\" content=\"X-CSRF-TOKEN\" />");
+            });
+    }
+
+    @Test
+    void embeddedPostRejectsCrossOriginAndCrossSiteFetchMetadata() {
+        webRunner()
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.mode=dev")
+            .run(ctx -> {
+                VardeUiController controller = ctx.getBean(VardeUiController.class);
+
+                MockHttpServletRequest crossSite = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                crossSite.addHeader(VardeUi.CSRF_HEADER, "1");
+                crossSite.addHeader("Sec-Fetch-Site", "cross-site");
+                assertThat(controller.handle(crossSite).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest evilOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                evilOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                evilOrigin.addHeader("Host", "app.example");
+                evilOrigin.addHeader("Origin", "https://evil.example");
+                assertThat(controller.handle(evilOrigin).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest downgradedOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                downgradedOrigin.setSecure(true);
+                downgradedOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                downgradedOrigin.addHeader("Host", "app.example");
+                downgradedOrigin.addHeader("Origin", "http://app.example");
+                assertThat(controller.handle(downgradedOrigin).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest sameOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                sameOrigin.setSecure(true);
+                sameOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                sameOrigin.addHeader("Host", "app.example");
+                sameOrigin.addHeader("Origin", "https://app.example");
+                sameOrigin.addHeader("Sec-Fetch-Site", "same-origin");
+                assertThat(controller.handle(sameOrigin).getStatusCode().value()).isEqualTo(200);
+            });
+    }
+
+    private static Class<?> defineCsrfTokenInterface() throws ClassNotFoundException {
+        String name = "org.springframework.security.web.csrf.CsrfToken";
+        byte[] bytes = ClassFile.of().build(ClassDesc.of(name), cb -> cb
+            .withFlags(java.lang.reflect.AccessFlag.PUBLIC, java.lang.reflect.AccessFlag.INTERFACE, java.lang.reflect.AccessFlag.ABSTRACT)
+            .withMethod("getToken", java.lang.constant.MethodTypeDesc.of(ClassDesc.of("java.lang.String")),
+                ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, _ -> {})
+            .withMethod("getHeaderName", java.lang.constant.MethodTypeDesc.of(ClassDesc.of("java.lang.String")),
+                ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, _ -> {}));
+        ClassLoader cl = new ClassLoader(VardeUiAutoConfigurationTest.class.getClassLoader()) {
+            @Override
+            protected Class<?> findClass(String className) throws ClassNotFoundException {
+                return name.equals(className) ? defineClass(className, bytes, 0, bytes.length) : super.findClass(className);
+            }
+        };
+        return cl.loadClass(name);
+    }
+
     /** ClassLoader that defines an empty class named {@code presentClassName} for {@code ClassUtils.isPresent} checks. */
     private static ClassLoader classLoaderWithPresentClass(String presentClassName) {
         byte[] bytes = ClassFile.of().build(ClassDesc.of(presentClassName), _ -> {});

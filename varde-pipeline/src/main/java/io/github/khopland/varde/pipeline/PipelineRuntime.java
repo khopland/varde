@@ -136,9 +136,11 @@ final class PipelineRuntime {
         return t;
     }
 
-    /** Runs each piece of work on a virtual thread of its own. Returns the interrupt that stopped them, if one came. */
+    /** Runs each piece of work on a virtual thread of its own, propagating TopicScope, MDC, and observer context. */
     private static @Nullable InterruptedException concurrently(List<Runnable> work) {
-        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+        TopicScope.Context captured = TopicScope.capture();
+        try (ExecutorService threads = Executors.newThreadPerTaskExecutor(
+                captured.threadFactory(Thread.ofVirtual().factory()))) {
             List<Future<?>> running = new ArrayList<>(work.size());
             work.forEach(piece -> running.add(threads.submit(piece)));
             try {

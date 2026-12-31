@@ -5,6 +5,8 @@ import java.time.Duration;
 import java.util.Properties;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.Varde;
+
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.jspecify.annotations.Nullable;
@@ -36,7 +38,7 @@ public class VardeHeartbeatPoolAutoConfiguration {
     private static final Logger log = LoggerFactory.getLogger(VardeHeartbeatPoolAutoConfiguration.class);
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean({VardeHeartbeatPool.class, Varde.class})
     public VardeHeartbeatPool vardeHeartbeatPool(
         BeanFactory beanFactory,
         @VardeDataSource ObjectProvider<DataSource> qualifiedDataSource,
@@ -75,6 +77,24 @@ public class VardeHeartbeatPoolAutoConfiguration {
             if (primary.getConnectionInitSql() != null) {
                 cfg.setConnectionInitSql(primary.getConnectionInitSql());
             }
+            if (primary.getConnectionTestQuery() != null) {
+                cfg.setConnectionTestQuery(primary.getConnectionTestQuery());
+            }
+            if (primary.getTransactionIsolation() != null) {
+                cfg.setTransactionIsolation(primary.getTransactionIsolation());
+            }
+            if (primary.getExceptionOverride() != null) {
+                cfg.setExceptionOverride(primary.getExceptionOverride());
+            } else if (primary.getExceptionOverrideClassName() != null) {
+                cfg.setExceptionOverrideClassName(primary.getExceptionOverrideClassName());
+            }
+            if (primary.getMetricRegistry() != null) {
+                cfg.setMetricRegistry(primary.getMetricRegistry());
+            }
+            cfg.setInitializationFailTimeout(primary.getInitializationFailTimeout());
+            cfg.setMaxLifetime(primary.getMaxLifetime());
+            cfg.setKeepaliveTime(primary.getKeepaliveTime());
+            cfg.setIdleTimeout(primary.getIdleTimeout());
             Properties dsProps = primary.getDataSourceProperties();
             if (dsProps != null && !dsProps.isEmpty()) {
                 Properties copy = new Properties();

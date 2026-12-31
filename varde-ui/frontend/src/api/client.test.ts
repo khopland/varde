@@ -292,7 +292,9 @@ describe('nodes', () => {
 describe('embedded base path and XSRF forwarding', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    document.head.querySelectorAll('meta[name="varde-base-path"]').forEach((el) => el.remove());
+    document.head
+      .querySelectorAll('meta[name="varde-base-path"], meta[name="_csrf"], meta[name="_csrf_header"]')
+      .forEach((el) => el.remove());
     document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
   });
 
@@ -327,6 +329,41 @@ describe('embedded base path and XSRF forwarding', () => {
           'X-XSRF-TOKEN': 'abc-123',
         },
         credentials: 'same-origin',
+      },
+    ]);
+  });
+
+  it('forwards Spring Security _csrf and _csrf_header meta tags on POST', async () => {
+    const base = document.createElement('meta');
+    base.name = 'varde-base-path';
+    base.content = '/app/varde';
+    const token = document.createElement('meta');
+    token.name = '_csrf';
+    token.content = 'session-csrf-token';
+    const header = document.createElement('meta');
+    header.name = '_csrf_header';
+    header.content = 'X-CSRF-TOKEN';
+    document.head.append(base, token, header);
+
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, headers: init.headers as Record<string, string> });
+        return new Response(JSON.stringify({ resumed: 1 }), { status: 200 });
+      }),
+    );
+
+    await api.resumeTask(7);
+
+    expect(calls).toEqual([
+      {
+        url: '/app/varde/api/tasks/7/resume',
+        headers: {
+          Accept: 'application/json',
+          'X-Varde-Csrf': '1',
+          'X-CSRF-TOKEN': 'session-csrf-token',
+        },
       },
     ]);
   });

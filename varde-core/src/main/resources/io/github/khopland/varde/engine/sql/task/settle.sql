@@ -36,8 +36,9 @@ done AS MATERIALIZED (
     JOIN varde.topic t ON t.id = q.topic_id
     CROSS JOIN LATERAL (
         SELECT COALESCE((t.settings ->> 'retry_max_attempts')::int, 5) AS attempts,
-               (t.settings ->> 'retry_budget_ms')::bigint AS budget_ms,
-               COALESCE((t.settings ->> 'retry_max_ms')::float8, 300000) AS max_ms,
+               -- 100 years at most, since a time further away than Postgres can count to fails the statement
+               LEAST((t.settings ->> 'retry_budget_ms')::bigint, 3153600000000) AS budget_ms,
+               LEAST(COALESCE((t.settings ->> 'retry_max_ms')::float8, 300000), 3153600000000) AS max_ms,
                -- A failure that does not count must not turn into a loop without delay
                GREATEST(COALESCE((t.settings ->> 'retry_initial_ms')::float8, 1000),
                         CASE WHEN p.kind = -1 THEN 100 ELSE 0 END) AS initial_ms,

@@ -103,8 +103,9 @@ public class VardeHeartbeatPoolAutoConfiguration {
             }
             cfg.setMaximumPoolSize(2);
             cfg.setMinimumIdle(1);
-            long connTimeoutMs = Math.clamp(properties.getNodeLease().toMillis() / 3, 1_000L, Duration.ofSeconds(10).toMillis());
-            cfg.setConnectionTimeout(connTimeoutMs);
+            // A third of the lease, from 1 to 10 s. An endless lease doesn't fit in milliseconds
+            Duration lease = properties.getNodeLease();
+            cfg.setConnectionTimeout(lease.toSeconds() >= 30 ? 10_000 : Math.max(lease.toMillis() / 3, 1_000));
             cfg.setPoolName("varde-heartbeat");
             HikariDataSource hb = new HikariDataSource(cfg);
             return new VardeHeartbeatPool(hb, hb::close);

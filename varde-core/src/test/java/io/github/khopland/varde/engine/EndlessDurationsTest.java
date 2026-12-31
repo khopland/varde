@@ -56,4 +56,32 @@ class EndlessDurationsTest {
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue")).isZero();
         }
     }
+
+    @Test
+    void aTaskIsTriedAgainWithoutLimits() throws Exception {
+        TopicRef<String> slow = TopicRef.of("slow", String.class);
+        CountDownLatch triedAgain = new CountDownLatch(2);
+        try (HikariDataSource ds = TestDb.create(6);
+             Varde varde = Varde.builder(ds).migrateSchema(false)
+                 .topic(MAIL, options -> options.pollInterval(Duration.ofMillis(20))
+                     .retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), ENDLESS).giveUpAfter(ENDLESS)), _ -> {
+                         triedAgain.countDown();
+                         if (triedAgain.getCount() > 0) {
+                             throw new IllegalStateException("again");
+                         }
+                         return Decision.success();
+                     })
+                 .topic(slow, options -> options.retryPolicy(RetryPolicy.exponential(ENDLESS, ENDLESS).giveUpAfter(ENDLESS)), _ -> {
+                     throw new IllegalStateException("much later");
+                 })
+                 .build()) {
+            varde.start();
+            varde.push(MAIL, "a", "x");
+            varde.push(slow, "a", "x");
+            assertThat(triedAgain.await(20, TimeUnit.SECONDS)).as("It runs again").isTrue();
+            // One that waits as long as the longest delay allows, less what jitter takes off
+            TestDb.await(() -> varde.admin().topic(slow).stats().scheduled() == 1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE run_at > now() + interval '70 years'")).isEqualTo(1);
+        }
+    }
 }

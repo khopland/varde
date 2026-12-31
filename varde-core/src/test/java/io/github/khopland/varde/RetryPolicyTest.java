@@ -52,6 +52,17 @@ class RetryPolicyTest {
     }
 
     @Test
+    void keepsEveryDurationThatCanBeStored() {
+        // A node that starts compares them with what an earlier version stored
+        Duration storable = Duration.ofMillis(Long.MAX_VALUE);
+        RetryPolicy policy = RetryPolicy.exponential(Duration.ofDays(40_000), storable).giveUpAfter(Duration.ofDays(365_000));
+        assertThat(policy.initialDelay()).isEqualTo(Duration.ofDays(40_000));
+        assertThat(policy.maxDelay()).isEqualTo(storable);
+        assertThat(policy.budget()).isEqualTo(Duration.ofDays(365_000));
+        assertThat(policy.withBackoff(Duration.ZERO, Duration.ofSeconds(Long.MAX_VALUE)).maxDelay()).isEqualTo(storable);
+    }
+
+    @Test
     void classifiesExceptionsAcrossCauseChainWithDeadLetterPrecedence() {
         RetryPolicy policy = RetryPolicy.standard()
             .deadLetterAt(IllegalArgumentException.class)

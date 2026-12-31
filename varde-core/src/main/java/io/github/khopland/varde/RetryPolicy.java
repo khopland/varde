@@ -35,6 +35,9 @@ public final class RetryPolicy {
         DEAD_LETTER
     }
 
+    /** The longest that can be stored. Shorter ones stay as they are, since nodes compare them with what is stored. */
+    private static final Duration LONGEST = Duration.ofMillis(Long.MAX_VALUE);
+
     private final Duration initialDelay;
     private final double multiplier;
     private final Duration maxDelay;
@@ -54,8 +57,8 @@ public final class RetryPolicy {
         List<Predicate<? super Throwable>> notCounting,
         List<Predicate<? super Throwable>> deadLetter
     ) {
-        this.initialDelay = Checks.notNegative(initialDelay, "initialDelay");
-        this.maxDelay = Checks.notNegative(maxDelay, "maxDelay");
+        this.initialDelay = storable(initialDelay, "initialDelay");
+        this.maxDelay = storable(maxDelay, "maxDelay");
         if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
         }
@@ -69,9 +72,14 @@ public final class RetryPolicy {
         this.multiplier = multiplier;
         this.jitter = jitter;
         this.maxAttempts = maxAttempts;
-        this.budget = budget == null ? null : Checks.notNegative(budget, "budget");
+        this.budget = budget == null ? null : storable(budget, "budget");
         this.notCounting = List.copyOf(notCounting);
         this.deadLetter = List.copyOf(deadLetter);
+    }
+
+    private static Duration storable(Duration value, String name) {
+        Checks.notNegative(value, name);
+        return value.compareTo(LONGEST) > 0 ? LONGEST : value;
     }
 
     RetryPolicy(
@@ -168,8 +176,8 @@ public final class RetryPolicy {
      * Repeated node crashes without cursor/{@code task.once} progress are still capped at 100 lease requeues.
      */
     public RetryPolicy giveUpAfter(Duration budget) {
-        return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, FOREVER, Checks.positive(budget, "budget"),
-            notCounting, deadLetter);
+        Checks.positive(budget, "budget");
+        return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, FOREVER, budget, notCounting, deadLetter);
     }
 
     /**
@@ -353,8 +361,9 @@ public final class RetryPolicy {
          * {@link RetryPolicy#giveUpAfter(Duration)}).
          */
         public Builder giveUpAfter(Duration budget) {
+            Checks.positive(budget, "budget");
             this.maxAttempts = FOREVER;
-            this.budget = Checks.positive(budget, "budget");
+            this.budget = budget;
             return this;
         }
 

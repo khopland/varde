@@ -167,6 +167,9 @@ public final class Retention {
 
     private static void requireDays(Duration retention, int min, String name) {
         Checks.atLeast(min, Objects.requireNonNull(retention, name).toDays(), name + " retention in days");
+        if (retention.toDays() > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(name + " retention must be at most " + Integer.MAX_VALUE + " days, was " + retention);
+        }
         if (!retention.equals(Duration.ofDays(retention.toDays()))) {
             throw new IllegalArgumentException(name + " retention must be whole days, was " + retention);
         }

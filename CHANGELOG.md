@@ -12,6 +12,8 @@ schema; the release's section says what changed and what to do about it.
 - A duration too long to count, such as `Duration.ofSeconds(Long.MAX_VALUE)`, means "no limit" in the options of `Varde`, topics and
   retries. As `executionTimeout` it kept a topic's tasks from running, as `shutdownDrainTimeout` it made the shutdown stop at once
   and halfway, and others kept the node from starting.
+- A `Retention` of millions of days, as a way to keep finished tasks for ever, kept every topic from being purged. More days than
+  the database can store are refused with a message that says so.
 - `varde-core`: tasks claimed while a batch cancellation is in flight now expose `task.isCancelRequested()` immediately
   from the claim instead of waiting for the next heartbeat, and housekeeping now finishes cancelling waiting members of
   cancelled batches if the cancelling node crashed before `finishCancel()` drained them.

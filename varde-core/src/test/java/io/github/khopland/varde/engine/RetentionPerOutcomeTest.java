@@ -75,6 +75,25 @@ class RetentionPerOutcomeTest {
     }
 
     @Test
+    void anEndlessRetentionKeepsNoOtherTopicFromBeingPurged() throws Exception {
+        Retention endless = Retention.allOutcomes(Duration.ofDays(Integer.MAX_VALUE)).withDeadLetters(Duration.ofDays(Integer.MAX_VALUE));
+        try (HikariDataSource ds = TestDb.create(4)) {
+            VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
+            try (Connection conn = ds.getConnection()) {
+                int kept = engine.topicStore.ensure(conn, "kept", options(endless));
+                int purged = engine.topicStore.ensure(conn, "purged", options(Retention.allOutcomes(Duration.ofDays(1))));
+                finished(ds, 1, kept, Codes.of(Outcome.SUCCEEDED), 5);
+                finished(ds, 2, kept, TaskStore.DEAD, 5);
+                finished(ds, 3, purged, Codes.of(Outcome.SUCCEEDED), 5);
+            }
+            assertThat(engine.purgeOnce()).isEqualTo(1);
+            assertThat(TestDb.query(ds, "SELECT sum(task_id) FROM varde.task_outcome")).isEqualTo(3);
+        }
+        assertThatThrownBy(() -> Retention.allOutcomes(Duration.ofDays(Integer.MAX_VALUE + 1L)))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 2147483647 days");
+    }
+
+    @Test
     void theDatabaseKnowsAllOfThem() throws Exception {
         Retention retention = Retention.defaults()
             .withSucceeded(Duration.ofDays(1))

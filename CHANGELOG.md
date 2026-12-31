@@ -40,6 +40,7 @@ schema; the release's section says what changed and what to do about it.
   of a task and export it, show the size of the indexes of the queue, and list, pause, resume and run schedules. Actions on dead
   letters take `errorSignature`, `deadAfter` and `deadBefore`, and reviving takes `ratePerSecond`, `burst` and `startAt`.
   `docs/admin-openapi.yaml` is now tested against the Java types of the requests and answers.
+- `varde.task.commit.duration`, the time of the transaction that saves the outcome of a task, also on the Grafana dashboard.
 - `varde-core`: added `RetryPolicy.Builder.giveUpAfter(Duration)` and `RetryPolicy.Builder.forever()` so builder-based
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
@@ -92,6 +93,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- Hooks given to `task.onCommit` have the MDC, the trace and the headers of `TopicScope` from where they were registered. Their
+  logs and statements belonged to no trace.
+- What `TopicScope.capture()` captured without headers runs without headers. It had those of the thread that ran it.
+- The alert `VardeDeadLetters` also sees the first dead letters of a new topic. It missed them if there was no sample of the
+  topic from 15 minutes before.
 - A schema script that has to wait for a table gives up after two seconds (twice the server's `deadlock_timeout`) and tries again
   after a second, for a minute and a half. Pushes and claims that came after it waited behind it, for as long as the other
   transaction took. Only one node tries at a time.

@@ -39,7 +39,7 @@ class VardeActuatorEndpointTest {
 
         @Override
         public Decision handle(Task<String> task) {
-            return Decision.deadLetter(new IllegalStateException("never works"));
+            return Decision.deadLetter(new IllegalStateException("never works: secret-error-pii"));
         }
     }
 
@@ -56,7 +56,10 @@ class VardeActuatorEndpointTest {
                     Varde varde = ctx.getBean(Varde.class);
                     TopicAdmin topic = varde.admin().topic("doomed");
                     for (int i = 0; i < 4; i++) {
-                        varde.push(TaskDraft.of(DOOMED_HANDLER_TOPIC, "d" + i, "p"));
+                        varde.push(TaskDraft.builder(DOOMED_HANDLER_TOPIC, "d" + i)
+                            .payload("secret-payload-pii-" + i)
+                            .header("authorization", "Bearer s3cret")
+                            .build());
                     }
                     long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     while (topic.stats().deadLetter() < 4) {
@@ -64,14 +67,24 @@ class VardeActuatorEndpointTest {
                         Thread.sleep(10);
                     }
 
-                    // Topic detail must expose TaskSummary for deadLetters, never raw payload/headers (PII)
+                    // Topic detail must expose redacted DeadLetterSummary only — never raw payload, headers, or error text
                     Map<String, Object> topicView = endpoint.topic("doomed");
                     assertThat(topicView).isNotNull();
                     @SuppressWarnings("unchecked")
-                    java.util.List<io.github.khopland.varde.VardeAdmin.TaskSummary> dlSummaries =
-                        (java.util.List<io.github.khopland.varde.VardeAdmin.TaskSummary>) topicView.get("deadLetters");
+                    java.util.List<VardeActuatorEndpoint.DeadLetterSummary> dlSummaries =
+                        (java.util.List<VardeActuatorEndpoint.DeadLetterSummary>) topicView.get("deadLetters");
                     assertThat(dlSummaries).hasSize(4)
-                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(io.github.khopland.varde.VardeAdmin.TaskSummary.class));
+                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(VardeActuatorEndpoint.DeadLetterSummary.class));
+                    String serialized = tools.jackson.databind.json.JsonMapper.shared().writeValueAsString(topicView);
+                    assertThat(serialized)
+                        .contains("\"identifier\":\"d0\"")
+                        .doesNotContain("secret-payload-pii")
+                        .doesNotContain("authorization")
+                        .doesNotContain("Bearer s3cret")
+                        .doesNotContain("secret-error-pii")
+                        .doesNotContain("\"headers\"")
+                        .doesNotContain("\"payload\"")
+                        .doesNotContain("\"lastError\"");
 
                     // Paused, so that a revived task stays where the test can see it
                     assertThat(act(endpoint, "pause", null)).isEqualTo(Map.of("paused", true));

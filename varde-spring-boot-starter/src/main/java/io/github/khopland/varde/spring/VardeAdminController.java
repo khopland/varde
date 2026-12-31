@@ -420,10 +420,10 @@ public class VardeAdminController {
     }
 
     private static int clampLimit(int limit, int max) {
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
+        if (limit < 1 || limit > max) {
+            throw new IllegalArgumentException("limit must be between 1 and " + max);
         }
-        return Math.min(limit, max);
+        return limit;
     }
 
     /** The tasks with these ids, none if the list is empty, or those that match the filters if there is no list. */

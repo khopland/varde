@@ -80,9 +80,9 @@ public class VardeHeartbeatPoolAutoConfiguration {
             if (primary.getConnectionTestQuery() != null) {
                 cfg.setConnectionTestQuery(primary.getConnectionTestQuery());
             }
-            if (primary.getTransactionIsolation() != null) {
-                cfg.setTransactionIsolation(primary.getTransactionIsolation());
-            }
+            cfg.setTransactionIsolation(primary.getTransactionIsolation() != null
+                ? primary.getTransactionIsolation()
+                : "TRANSACTION_READ_COMMITTED");
             if (primary.getExceptionOverride() != null) {
                 cfg.setExceptionOverride(primary.getExceptionOverride());
             } else if (primary.getExceptionOverrideClassName() != null) {

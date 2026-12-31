@@ -430,7 +430,8 @@ With the Spring starter:
 - `/actuator/varde` is an Actuator endpoint with an overview (`schema`, `mode`, `health`, aggregated `totals`, `topics`,
   `nodes`, `snapshots`, `rateLimits`, `concurrencies`, plus optional `ui` and `schedules`
   sections), per-topic details at `/actuator/varde/{topic}` (`404` for unknown topics; dead letters are returned as
-  payload-free `TaskSummary` entries), and simple topic actions. Expose it like any other.
+  redacted `DeadLetterSummary` entries without payloads, headers, or error messages), and simple topic actions. Expose
+  it like any other.
 - `/actuator/info` includes a zero-DB-query `varde` section (`version`, `schema`, `mode`, `running`, `healthy`,
   registered `topics`, and active `modules`), controlled by `management.info.varde.enabled`.
 - When `varde-ui` is enabled, Varde logs a single clickable `Varde UI available at http://...` line on

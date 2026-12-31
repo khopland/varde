@@ -2,7 +2,6 @@ package io.github.khopland.varde.spring;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
@@ -100,11 +99,11 @@ public class VardeUiController {
         String html = new String(response.body(), StandardCharsets.UTF_8);
         if (!contextPath.isEmpty()) {
             String base = ui.basePath();
-            String fullBase = contextPath + base;
-            html = html.replace("src=\"" + base + "/assets/", "src=\"" + fullBase + "/assets/")
-                .replace("href=\"" + base + "/assets/", "href=\"" + fullBase + "/assets/");
+            String escapedFullBase = escapeHtmlAttr(contextPath + base);
+            html = html.replace("src=\"" + base + "/assets/", "src=\"" + escapedFullBase + "/assets/")
+                .replace("href=\"" + base + "/assets/", "href=\"" + escapedFullBase + "/assets/");
             String oldMeta = "<meta name=\"varde-base-path\" content=\"" + base + "\" />";
-            String newMeta = "<meta name=\"varde-base-path\" content=\"" + escapeHtmlAttr(fullBase) + "\" />";
+            String newMeta = "<meta name=\"varde-base-path\" content=\"" + escapedFullBase + "\" />";
             if (!base.isEmpty() && html.contains(oldMeta)) {
                 html = html.replace(oldMeta, newMeta);
             } else {
@@ -134,13 +133,16 @@ public class VardeUiController {
             return "";
         }
         String normalized = raw.strip();
+        if (normalized.startsWith("//") || normalized.contains("..") || normalized.contains("\\")) {
+            return "";
+        }
         if (!normalized.startsWith("/")) {
             normalized = "/" + normalized;
         }
         while (normalized.endsWith("/") && normalized.length() > 1) {
             normalized = normalized.substring(0, normalized.length() - 1);
         }
-        return "/".equals(normalized) ? "" : normalized;
+        return "/".equals(normalized) || normalized.startsWith("//") ? "" : normalized;
     }
 
     private record CsrfMeta(String headerName, String token) {}
@@ -205,6 +207,8 @@ public class VardeUiController {
         return sb.toString();
     }
 
+    private record HostPort(String host, int port) {}
+
     /** Blocks cross-site POST requests based on {@code Sec-Fetch-Site} and {@code Origin}. */
     static boolean isAllowedOrigin(HttpServletRequest request) {
         String fetchSite = request.getHeader("Sec-Fetch-Site");
@@ -218,42 +222,109 @@ public class VardeUiController {
         if (origin == null || origin.isBlank()) {
             return true;
         }
-        URI uri;
-        try {
-            uri = URI.create(origin.strip());
-        } catch (IllegalArgumentException e) {
+        String trimmed = origin.strip();
+        int sep = trimmed.indexOf("://");
+        if (sep <= 0) {
             return false;
         }
-        String scheme = uri.getScheme();
-        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+        String scheme = trimmed.substring(0, sep).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
             return false;
         }
-        if (request.isSecure() && !"https".equalsIgnoreCase(scheme)) {
+        if (request.isSecure() && !"https".equals(scheme)) {
             return false;
         }
-        String originHost = uri.getHost();
-        if (originHost == null || originHost.isBlank()) {
+        String authority = trimmed.substring(sep + 3);
+        if (authority.indexOf('/') >= 0 || authority.indexOf('?') >= 0 || authority.indexOf('#') >= 0 || authority.indexOf('@') >= 0) {
             return false;
         }
-        int originPort = uri.getPort() > 0 ? uri.getPort() : defaultPort(scheme);
+        HostPort originHostPort = parseHostPort(authority, defaultPort(scheme));
+        if (originHostPort == null) {
+            return false;
+        }
 
-        String hostHeader = request.getHeader("Host");
-        if (hostHeader != null && !hostHeader.isBlank()) {
-            try {
-                URI hostUri = URI.create(scheme + "://" + hostHeader.strip());
-                String expectedHost = hostUri.getHost();
-                if (expectedHost == null || expectedHost.isBlank()) {
-                    return false;
-                }
-                int expectedPort = hostUri.getPort() > 0 ? hostUri.getPort() : defaultPort(scheme);
-                return originHost.equalsIgnoreCase(expectedHost) && originPort == expectedPort;
-            } catch (IllegalArgumentException e) {
-                return false;
+        // First compare against the servlet's effective scheme/serverName/serverPort (updated by ForwardedHeaderFilter).
+        String serverScheme = request.getScheme() != null ? request.getScheme().toLowerCase(Locale.ROOT) : "http";
+        String serverName = request.getServerName();
+        if (serverName != null && !serverName.isBlank()) {
+            HostPort serverHostPort = parseHostPort(serverName, request.getServerPort() > 0 ? request.getServerPort() : defaultPort(serverScheme));
+            if (serverHostPort != null
+                    && scheme.equals(serverScheme)
+                    && originHostPort.host().equalsIgnoreCase(serverHostPort.host())
+                    && originHostPort.port() == serverHostPort.port()) {
+                return true;
             }
         }
-        String serverName = request.getServerName();
-        int serverPort = request.getServerPort() > 0 ? request.getServerPort() : defaultPort(request.getScheme());
-        return originHost.equalsIgnoreCase(serverName) && originPort == serverPort;
+
+        // Also accept a match against the raw Host header (for TLS-terminating proxies that preserve Host without ForwardedHeaderFilter).
+        String hostHeader = request.getHeader("Host");
+        if (hostHeader != null && !hostHeader.isBlank()) {
+            HostPort expected = parseHostPort(hostHeader.strip(), defaultPort(scheme));
+            if (expected != null
+                    && originHostPort.host().equalsIgnoreCase(expected.host())
+                    && originHostPort.port() == expected.port()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Parses {@code host[:port]} or {@code [ipv6][:port]}, allowing RFC 952/1123 and underscore hostnames. */
+    private static @Nullable HostPort parseHostPort(String raw, int defaultPort) {
+        if (raw.isEmpty()) {
+            return null;
+        }
+        String host;
+        String portStr = null;
+        if (raw.startsWith("[")) {
+            int close = raw.indexOf(']');
+            if (close < 2) {
+                return null;
+            }
+            host = raw.substring(0, close + 1);
+            if (close + 1 < raw.length()) {
+                if (raw.charAt(close + 1) != ':') {
+                    return null;
+                }
+                portStr = raw.substring(close + 2);
+            }
+        } else {
+            int colon = raw.indexOf(':');
+            if (colon >= 0) {
+                if (raw.indexOf(':', colon + 1) >= 0) {
+                    return null; // unbracketed IPv6 with colons is invalid in Host/Origin
+                }
+                host = raw.substring(0, colon);
+                portStr = raw.substring(colon + 1);
+            } else {
+                host = raw;
+            }
+        }
+        if (host.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c <= 0x20 || c >= 0x7F) {
+                return null;
+            }
+        }
+        int port = defaultPort;
+        if (portStr != null) {
+            if (portStr.isEmpty() || portStr.length() > 5) {
+                return null;
+            }
+            for (int i = 0; i < portStr.length(); i++) {
+                if (!Character.isDigit(portStr.charAt(i))) {
+                    return null;
+                }
+            }
+            port = Integer.parseInt(portStr);
+            if (port < 1 || port > 65_535) {
+                return null;
+            }
+        }
+        return new HostPort(host, port);
     }
 
     private static int defaultPort(@Nullable String scheme) {

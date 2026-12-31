@@ -30,6 +30,7 @@ import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
 import org.springframework.aot.hint.TypeReference;
 import org.springframework.aot.hint.predicate.RuntimeHintsPredicates;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import tools.jackson.databind.JsonNode;
@@ -109,6 +110,25 @@ class VardeRuntimeHintsTest {
             .onType(TypeReference.of("com.zaxxer.hikari.HikariDataSource"))
             .withMemberCategory(MemberCategory.INVOKE_PUBLIC_METHODS))
             .accepts(hints);
+    }
+
+    @Test
+    void registersTheDeadLettersOfTheActuator() {
+        assertThat(RuntimeHintsPredicates.reflection()
+            .onType(VardeActuatorEndpoint.DeadLetterSummary.class)
+            .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
+            .accepts(registerHints());
+    }
+
+    @Test
+    void registersTheCsrfTokenOfSpringSecurityOnlyWhenItIsThere() {
+        TypeReference token = TypeReference.of("org.springframework.security.web.csrf.CsrfToken");
+        assertThat(RuntimeHintsPredicates.reflection().onType(token).withMemberCategory(MemberCategory.INVOKE_PUBLIC_METHODS))
+            .accepts(registerHints());
+
+        RuntimeHints without = new RuntimeHints();
+        new VardeRuntimeHints().registerHints(without, new FilteredClassLoader("org.springframework.security"));
+        assertThat(without.reflection().getTypeHint(token)).isNull();
     }
 
     @Test

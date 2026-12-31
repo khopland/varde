@@ -24,6 +24,7 @@ import {
   ApiError,
   getBasePath,
   getCsrfToken,
+  getMetaCsrfToken,
   mapBackendState,
   QUEUE_STATES,
   rateToPermitsPerMs,
@@ -40,36 +41,71 @@ const OUTCOMES_BY_STATE = {
   CANCELED: ['CANCELLED', 'EXPIRED', 'DISCARDED'],
 } as const;
 
+const VARDE_FORBIDDEN_ERRORS = new Set(['forbidden', 'forbidden_origin', 'missing_csrf_header']);
+
+/** Remembers when a CookieCsrfTokenRepository uses the default XOR handler (accepting the meta token, not the raw cookie). */
+let preferMetaCsrf = false;
+
+/** @internal test hook */
+export function resetCsrfPreference(): void {
+  preferMetaCsrf = false;
+}
+
 /** The dashboard's API over HTTP, adapting the server's JSON to the shapes the pages use. */
 async function request<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: string): Promise<T> {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (method === 'POST') {
-    headers['X-Varde-Csrf'] = '1';
-    const csrf = getCsrfToken();
-    if (csrf) {
-      headers[csrf.header] = csrf.token;
-    }
-  }
-  if (body !== undefined) {
-    headers['Content-Type'] = 'text/plain; charset=utf-8';
-  }
   const url = `${getBasePath()}${path}`;
-  const init: RequestInit =
-    body === undefined
-      ? { method, headers, credentials: 'same-origin' }
-      : { method, headers, body, credentials: 'same-origin' };
-  const response = await fetch(url, init);
-  const text = await response.text();
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = { error: text };
+  const send = async (csrfOverride?: { header: string; token: string } | null) => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (method === 'POST') {
+      headers['X-Varde-Csrf'] = '1';
+      const csrf = csrfOverride !== undefined ? csrfOverride : getCsrfToken(preferMetaCsrf);
+      if (csrf) {
+        headers[csrf.header] = csrf.token;
+      }
+    }
+    if (body !== undefined) {
+      headers['Content-Type'] = 'text/plain; charset=utf-8';
+    }
+    const init: RequestInit =
+      body === undefined
+        ? { method, headers, credentials: 'same-origin' }
+        : { method, headers, body, credentials: 'same-origin' };
+    const response = await fetch(url, init);
+    const text = await response.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    return { response, parsed };
+  };
+
+  const initialCsrf = method === 'POST' ? getCsrfToken(preferMetaCsrf) : null;
+  let { response, parsed } = await send(initialCsrf);
+
+  // If Spring Security rejected a raw XSRF-TOKEN cookie (non-SPA CookieCsrfTokenRepository with default XOR handler),
+  // retry once with the XOR-masked <meta name="_csrf"> token before surfacing 403.
+  if (method === 'POST' && response.status === 403 && !preferMetaCsrf) {
+    const errCode =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : null;
+    const meta = getMetaCsrfToken();
+    if (meta && (!errCode || !VARDE_FORBIDDEN_ERRORS.has(errCode)) && initialCsrf?.token !== meta.token) {
+      const retried = await send(meta);
+      if (retried.response.ok) {
+        preferMetaCsrf = true;
+      }
+      response = retried.response;
+      parsed = retried.parsed;
     }
   }
+
   if (!response.ok) {
     const errMsg =
       typeof parsed === 'object' && parsed !== null && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'

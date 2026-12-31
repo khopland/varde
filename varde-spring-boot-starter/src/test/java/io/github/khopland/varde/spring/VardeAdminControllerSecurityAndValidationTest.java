@@ -235,7 +235,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                         .andExpect(status().isBadRequest())
                         .andExpect(jsonPath("$.error").exists());
 
-                    // Non-positive limit -> 400; oversized limit clamped safely -> 200
+                    // Non-positive or oversized limit -> 400; max allowed limit -> 200
                     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=0"))
                         .andExpect(status().isBadRequest());
                     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/topics/sec.alpha/dead-letters?limit=-5"))
@@ -244,7 +244,11 @@ class VardeAdminControllerSecurityAndValidationTest {
                         .andExpect(status().isBadRequest());
                     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/tasks/1/lineage?limit=0"))
                         .andExpect(status().isBadRequest());
-                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=1000000"))
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=501"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/tasks/1/lineage?limit=1001"))
+                        .andExpect(status().isBadRequest());
+                    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/varde/admin/history?limit=500"))
                         .andExpect(status().isOk());
 
                     // Oversized taskIds and pushRaw batches -> 400

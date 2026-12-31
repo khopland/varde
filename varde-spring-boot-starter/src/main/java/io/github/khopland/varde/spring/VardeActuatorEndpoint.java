@@ -2,6 +2,7 @@ package io.github.khopland.varde.spring;
 
 import java.security.Principal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,34 @@ public class VardeActuatorEndpoint {
 
     /** Aggregated queue counts summed across all topic snapshots (computed in memory, no extra SQL). */
     public record QueueTotals(long ready, long active, long scheduled, long suspended, long deadLetters) {}
+
+    /**
+     * Redacted dead-letter metadata exposed by {@code /actuator/varde/{topic}}. Intentionally omits raw payloads,
+     * task headers, and exception messages so PII or credentials are never leaked through Actuator.
+     */
+    public record DeadLetterSummary(
+        long taskId,
+        String identifier,
+        int claims,
+        int failures,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Instant createdAt,
+        @Nullable Instant completedAt
+    ) {
+        static DeadLetterSummary from(VardeAdmin.TaskSummary summary) {
+            return new DeadLetterSummary(
+                summary.taskId(),
+                summary.identifier(),
+                summary.claims(),
+                summary.failures(),
+                summary.parentId(),
+                summary.rootId(),
+                summary.createdAt(),
+                summary.completedAt()
+            );
+        }
+    }
 
     private final Varde varde;
     private final VardeAdmin admin;
@@ -89,11 +118,14 @@ public class VardeActuatorEndpoint {
         out.put("topic", topic);
         out.put("info", info);
         out.put("stats", topicAdmin.stats());
-        // Summaries only: never expose raw payloads or headers (which may carry PII or credentials) via Actuator.
+        // Redacted summaries only: never expose raw payloads, headers, or exception text (PII) via Actuator.
         out.put("deadLetters", admin.query(
-            VardeAdmin.SelectorScope.DEAD_LETTER,
-            TaskSelector.builder(topic).limit(50).build(),
-            true));
+                VardeAdmin.SelectorScope.DEAD_LETTER,
+                TaskSelector.builder(topic).limit(50).build(),
+                true)
+            .stream()
+            .map(DeadLetterSummary::from)
+            .toList());
         out.put("activeTasks", topicAdmin.activeTasks(50));
         topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
         return out;

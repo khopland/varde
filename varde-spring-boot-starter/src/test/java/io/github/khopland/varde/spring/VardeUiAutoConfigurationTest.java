@@ -14,9 +14,11 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.web.csrf.DefaultCsrfToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
@@ -115,6 +117,7 @@ class VardeUiAutoConfigurationTest {
     @Test
     void protectedModeFailsFastWithoutAuthPackageOrResolver() {
         webRunner()
+            .withClassLoader(new FilteredClassLoader("org.springframework.security"))
             .withPropertyValues("varde.ui.enabled=true")
             .run(ctx -> {
                 assertThat(ctx).hasFailed();
@@ -244,18 +247,9 @@ class VardeUiAutoConfigurationTest {
                 assertThat(controller.handle(apiReq).getStatusCode().value()).isEqualTo(200);
 
                 // Spring Security CsrfToken attribute injects _csrf and _csrf_header meta tags with Cache-Control: no-store
-                Class<?> csrfIface = defineCsrfTokenInterface();
-                Object csrfProxy = java.lang.reflect.Proxy.newProxyInstance(
-                    csrfIface.getClassLoader(),
-                    new Class<?>[] { csrfIface },
-                    (_, method, _) -> switch (method.getName()) {
-                        case "getToken" -> "tok-\"123\"";
-                        case "getHeaderName" -> "X-CSRF-TOKEN";
-                        default -> null;
-                    });
                 MockHttpServletRequest csrfReq = new MockHttpServletRequest("GET", "/app/varde");
                 csrfReq.setContextPath("/app");
-                csrfReq.setAttribute("_csrf", csrfProxy);
+                csrfReq.setAttribute("_csrf", new DefaultCsrfToken("X-CSRF-TOKEN", "_csrf", "tok-\"123\""));
                 ResponseEntity<byte[]> csrfHtml = controller.handle(csrfReq);
                 assertThat(csrfHtml.getStatusCode().value()).isEqualTo(200);
                 assertThat(csrfHtml.getHeaders().getCacheControl()).isEqualTo("no-store");
@@ -263,6 +257,17 @@ class VardeUiAutoConfigurationTest {
                 assertThat(csrfBody)
                     .contains("<meta name=\"_csrf\" content=\"tok-&quot;123&quot;\" />")
                     .contains("<meta name=\"_csrf_header\" content=\"X-CSRF-TOKEN\" />");
+
+                // Malicious contextPath / X-Forwarded-Prefix is escaped in src/href/meta and protocol-relative // is ignored
+                MockHttpServletRequest xssReq = new MockHttpServletRequest("GET", "/x\"><script>alert(1)</script>/varde");
+                xssReq.setContextPath("/x\"><script>alert(1)</script>");
+                String xssBody = new String(controller.handle(xssReq).getBody(), StandardCharsets.UTF_8);
+                assertThat(xssBody).doesNotContain("<script>alert(1)</script>");
+
+                MockHttpServletRequest protoRelReq = new MockHttpServletRequest("GET", "//evil.example/varde");
+                protoRelReq.setContextPath("//evil.example");
+                String protoRelBody = new String(controller.handle(protoRelReq).getBody(), StandardCharsets.UTF_8);
+                assertThat(protoRelBody).doesNotContain("//evil.example");
             });
     }
 
@@ -298,24 +303,14 @@ class VardeUiAutoConfigurationTest {
                 sameOrigin.addHeader("Origin", "https://app.example");
                 sameOrigin.addHeader("Sec-Fetch-Site", "same-origin");
                 assertThat(controller.handle(sameOrigin).getStatusCode().value()).isEqualTo(200);
-            });
-    }
 
-    private static Class<?> defineCsrfTokenInterface() throws ClassNotFoundException {
-        String name = "org.springframework.security.web.csrf.CsrfToken";
-        byte[] bytes = ClassFile.of().build(ClassDesc.of(name), cb -> cb
-            .withFlags(java.lang.reflect.AccessFlag.PUBLIC, java.lang.reflect.AccessFlag.INTERFACE, java.lang.reflect.AccessFlag.ABSTRACT)
-            .withMethod("getToken", java.lang.constant.MethodTypeDesc.of(ClassDesc.of("java.lang.String")),
-                ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, _ -> {})
-            .withMethod("getHeaderName", java.lang.constant.MethodTypeDesc.of(ClassDesc.of("java.lang.String")),
-                ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, _ -> {}));
-        ClassLoader cl = new ClassLoader(VardeUiAutoConfigurationTest.class.getClassLoader()) {
-            @Override
-            protected Class<?> findClass(String className) throws ClassNotFoundException {
-                return name.equals(className) ? defineClass(className, bytes, 0, bytes.length) : super.findClass(className);
-            }
-        };
-        return cl.loadClass(name);
+                // Underscore hostnames (e.g. Docker Compose service names) are accepted
+                MockHttpServletRequest underscoreHost = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                underscoreHost.addHeader(VardeUi.CSRF_HEADER, "1");
+                underscoreHost.addHeader("Host", "my_app:8080");
+                underscoreHost.addHeader("Origin", "http://my_app:8080");
+                assertThat(controller.handle(underscoreHost).getStatusCode().value()).isEqualTo(200);
+            });
     }
 
     /** ClassLoader that defines an empty class named {@code presentClassName} for {@code ClassUtils.isPresent} checks. */

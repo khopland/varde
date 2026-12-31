@@ -276,7 +276,7 @@ public final class VardeUi implements AutoCloseable {
         StringBuilder out = null;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (c < 0x20 || c == 0x7F) {
+            if (c < 0x20 || c == 0x7F || c == '\u0085' || c == '\u2028' || c == '\u2029') {
                 if (out == null) {
                     out = new StringBuilder(value.length());
                     out.append(value, 0, i);

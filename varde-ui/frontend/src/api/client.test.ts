@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, mapBackendState, rateToPermitsPerMs, resolveBulkTarget, toQueueStateParam } from './client';
+import { resetCsrfPreference } from './http-client';
 import { concurrencyText } from '@/components/varde/ConcurrencyDialog';
 import { countProblems } from '@/lib/use-diagnosis';
 
@@ -292,6 +293,7 @@ describe('nodes', () => {
 describe('embedded base path and XSRF forwarding', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    resetCsrfPreference();
     document.head
       .querySelectorAll('meta[name="varde-base-path"], meta[name="_csrf"], meta[name="_csrf_header"]')
       .forEach((el) => el.remove());
@@ -333,7 +335,7 @@ describe('embedded base path and XSRF forwarding', () => {
     ]);
   });
 
-  it('forwards Spring Security _csrf and _csrf_header meta tags on POST', async () => {
+  it('forwards Spring Security _csrf and _csrf_header meta tags on POST for session CSRF', async () => {
     const base = document.createElement('meta');
     base.name = 'varde-base-path';
     base.content = '/app/varde';
@@ -366,6 +368,74 @@ describe('embedded base path and XSRF forwarding', () => {
         },
       },
     ]);
+  });
+
+  it('prefers raw XSRF-TOKEN cookie over masked meta token when header is X-XSRF-TOKEN (csrf.spa())', async () => {
+    const token = document.createElement('meta');
+    token.name = '_csrf';
+    token.content = 'masked-xor-token';
+    const header = document.createElement('meta');
+    header.name = '_csrf_header';
+    header.content = 'X-XSRF-TOKEN';
+    document.head.append(token, header);
+    document.cookie = 'XSRF-TOKEN=raw-cookie-token; path=/';
+
+    const sentTokens: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sentTokens.push((init.headers as Record<string, string>)['X-XSRF-TOKEN']);
+        return new Response(JSON.stringify({ resumed: 1 }), { status: 200 });
+      }),
+    );
+
+    await api.resumeTask(9);
+    expect(sentTokens).toEqual(['raw-cookie-token']);
+  });
+
+  it('retries once with masked meta token when CookieCsrfTokenRepository uses default XOR handler', async () => {
+    const token = document.createElement('meta');
+    token.name = '_csrf';
+    token.content = 'masked-xor-token';
+    const header = document.createElement('meta');
+    header.name = '_csrf_header';
+    header.content = 'X-XSRF-TOKEN';
+    document.head.append(token, header);
+    document.cookie = 'XSRF-TOKEN=raw-cookie-token; path=/';
+
+    const sentTokens: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const sent = (init.headers as Record<string, string>)['X-XSRF-TOKEN'];
+        sentTokens.push(sent);
+        if (sent === 'raw-cookie-token') {
+          return new Response('Invalid CSRF Token', { status: 403 });
+        }
+        return new Response(JSON.stringify({ resumed: 1 }), { status: 200 });
+      }),
+    );
+
+    await api.resumeTask(10);
+    await api.resumeTask(11);
+    expect(sentTokens).toEqual(['raw-cookie-token', 'masked-xor-token', 'masked-xor-token']);
+  });
+
+  it('does not retry Varde authorization 403 responses', async () => {
+    const token = document.createElement('meta');
+    token.name = '_csrf';
+    token.content = 'masked-xor-token';
+    const header = document.createElement('meta');
+    header.name = '_csrf_header';
+    header.content = 'X-XSRF-TOKEN';
+    document.head.append(token, header);
+    document.cookie = 'XSRF-TOKEN=raw-cookie-token; path=/';
+
+    const calls = vi.fn(async () => new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 }));
+    vi.stubGlobal('fetch', calls);
+
+    await expect(api.resumeTask(12)).rejects.toThrow('forbidden');
+    expect(calls).toHaveBeenCalledTimes(1);
   });
 });
 

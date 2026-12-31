@@ -429,8 +429,8 @@ class NodeLeaseTest {
         AtomicInteger interrupts = new AtomicInteger();
         VardeEngine varde = node(true);
         try {
-            handler = task -> {
-                while (!task.isShuttingDown()) {
+            handler = _ -> {
+                while (interrupts.get() < 2) {
                     try {
                         new CountDownLatch(1).await();
                     } catch (InterruptedException _) {

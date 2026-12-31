@@ -2,6 +2,15 @@
 
 ## Pipelines
 
+Pipelines are in a module of their own, `varde-pipeline`:
+
+```xml
+<dependency>
+  <groupId>io.github.khopland.varde</groupId>
+  <artifactId>varde-pipeline</artifactId>
+</dependency>
+```
+
 Use a `PipelineHandler<T>` when a handler runs a sequence of steps and some steps should run once for the whole claimed
 batch. Every step receives a per-batch `Pipeline.Context` to pass values to later steps (`register`, `require`, `probe`)
 and read registered [`ClaimContext`](#batch-contexts) helpers.

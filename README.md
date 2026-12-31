@@ -43,6 +43,13 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 </dependencies>
 ```
 
+Or with Gradle:
+
+```kotlin
+implementation(platform("io.github.khopland.varde:varde-bom:0.4.0"))
+implementation("io.github.khopland.varde:varde-spring-boot-starter")
+```
+
 Define a `TopicRef<T>` and a handler:
 
 ```java
@@ -82,7 +89,8 @@ public void placeOrder(OrderPlaced order) {
 }
 ```
 
-Varde creates its tables in the `varde` schema on startup.
+Varde creates its tables in the `varde` schema on startup. The [quickstart](examples/quickstart) is this application, ready to run
+with Docker. Before real work depends on it, go through [the checklist](docs/production.md).
 
 ### Without Spring
 
@@ -106,7 +114,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 
 | Example | What it shows |
 |---|---|
-| [`quickstart`](examples/quickstart) | The application above, with tests |
+| [`quickstart`](examples/quickstart) | The application above, with a database in Docker, the dashboard, a daily schedule and tests |
 | [`shop`](examples/shop) | A larger one to run and break: orders that go through several topics, with the dashboard, Prometheus and Grafana |
 | [`fair-queue`](examples/fair-queue) | Many customers, of which one orders hundreds of reports and the others don't wait |
 | [`import`](examples/import) | A file with 100,000 lines as a batch, and one task when all of them have finished |
@@ -126,6 +134,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, claim contexts) |
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
+| [Before production](docs/production.md) | A checklist: security, shutdown, probes, alerts, the database |
 | [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
 | [Admin HTTP API](docs/admin-api.md) | REST endpoints under `/varde/admin`, examples and OpenAPI 3.1 spec |
 | [Architecture](docs/architecture.md) | How it works, and deliberate limits |

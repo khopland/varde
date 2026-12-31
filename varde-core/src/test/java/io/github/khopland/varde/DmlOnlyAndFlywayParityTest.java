@@ -73,7 +73,7 @@ class DmlOnlyAndFlywayParityTest {
             try (Connection conn = adminDs.getConnection(); Statement st = conn.createStatement()) {
                 st.execute("GRANT USAGE ON SCHEMA varde TO varde_dml_only");
                 st.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA varde TO varde_dml_only");
-                st.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA varde TO varde_dml_only");
+                st.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA varde TO varde_dml_only");
             }
         }
 
@@ -163,6 +163,14 @@ class DmlOnlyAndFlywayParityTest {
                 ((VardeEngine) varde).runHousekeepingOnce();
                 assertThat(varde.isHealthy()).isTrue();
                 assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
+
+                // A batch with a dead letter completes once that is discarded
+                failOnce.set(true);
+                long batch = varde.batches().pushAll("dml-batch",
+                    List.of(TaskDraft.of(dmlTopic, "entity-2", "bad")), TaskDraft.of(dmlTopic, "entity-3", "batch-done")).batchId();
+                TestDb.await(() -> varde.admin().topic(dmlTopic).deadLetters(10).size() == 1);
+                assertThat(varde.admin().tasks(TaskSelector.builder(dmlTopic).limit(10).build()).discard()).isEqualTo(1);
+                TestDb.await(() -> varde.admin().batches().get(batch).orElseThrow().state() == BatchInfo.State.COMPLETED);
 
                 // Admin inspection, indexStats, explain, history and diagnose all work under a
                 // non-superuser DML-only role (as on managed Postgres without pg_read_all_stats).

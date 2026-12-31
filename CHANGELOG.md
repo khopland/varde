@@ -28,6 +28,7 @@ schema; the release's section says what changed and what to do about it.
 
 - Hooks given to `task.onCommit` have the MDC, the trace and the headers of `TopicScope` from where they were registered. Their
   logs and statements belonged to no trace.
+- What `TopicScope.capture()` captured without headers runs without headers. It had those of the thread that ran it.
 - The alert `VardeDeadLetters` also sees the first dead letters of a new topic. It missed them if there was no sample of the
   topic from 15 minutes before.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated

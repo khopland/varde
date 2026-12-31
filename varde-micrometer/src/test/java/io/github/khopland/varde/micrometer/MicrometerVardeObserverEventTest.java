@@ -46,7 +46,7 @@ class MicrometerVardeObserverEventTest {
         assertThat(handled(registry, topic, "succeeded")).isEqualTo(1);
         assertThat(handled(registry, topic, "dead_letter")).isEqualTo(1);
         assertThat(handled(registry, topic, "lost_claim")).isEqualTo(1);
-        assertThat(registry.get("varde.task.commit.duration").tag("topic", topic).timer().totalTime(TimeUnit.MILLISECONDS)).isEqualTo(3);
+        assertThat(registry.get("varde.task.commit.duration").tag("topic", topic).timer().totalTime(TimeUnit.MILLISECONDS)).as("The lost one saved nothing").isEqualTo(2);
     }
 
     @Test

@@ -137,7 +137,9 @@ public final class MicrometerVardeObserver implements VardeObserver {
             }
             case TaskEvent.Outcome outcome -> {
                 recordOutcome(outcome.topic(), ObserverSupport.outcomeTag(outcome), outcome.handlerDuration());
-                recordCommit(outcome.topic(), outcome.commitDuration());
+                if (!(outcome instanceof TaskEvent.LostClaim)) { // which saved nothing
+                    recordCommit(outcome.topic(), outcome.commitDuration());
+                }
             }
         }
     }

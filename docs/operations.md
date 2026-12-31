@@ -545,7 +545,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.queue.oldest.failing.seconds`, `varde.queue.failing` | Tasks that keep failing. Dead letters are in `varde.queue.tasks` with `state=dead_letter` |
 | `varde.queue.tasks` | Queue depth |
 | `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
-| `varde.task.commit.duration` | Time of the transaction that saved the outcome, with what `task.onCommit` hooks do in it. Tasks that commit together each count the whole time. An attempt whose hook failed counts only the transaction that saved the failure |
+| `varde.task.commit.duration` | Time of the transaction that saved the outcome, with what `task.onCommit` hooks do in it. Tasks that commit together each count the whole time. An attempt whose hook failed counts only the transaction that saved the failure, and one that lost its task counts nothing. With `task.complete()`, the commit of your own transaction is not in it |
 | `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |
 | `varde.pipeline.step.duration` | Time of each step of a [pipeline](pipelines.md) |
 | `varde.housekeep.promoted`, `varde.housekeep.requeued`, `varde.housekeep.expired_ttl` | Delayed tasks that came due, tasks taken back from lost nodes, and tasks that expired |

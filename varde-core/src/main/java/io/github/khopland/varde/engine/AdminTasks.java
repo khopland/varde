@@ -264,7 +264,9 @@ final class AdminTasks {
         if (topic.isEmpty()) {
             return Optional.empty();
         }
-        PayloadCodec<?> codec = localCodec(topic.get());
+        InternalTopic<?> registered = admin.engine.topics.get(topic.get());
+        // A producer may know the topic by a looser type than its handler does
+        PayloadCodec<?> codec = registered != null && registered.hasWorker() ? codecOf(registered) : null;
         if (codec != null && newPayload != null) {
             String error = decodeError(codec, newPayload, contentType);
             if (error != null) {
@@ -289,10 +291,12 @@ final class AdminTasks {
 
     List<DecodeCheck> checkDecode(SelectorScope scope, TaskSelector selector) {
         Objects.requireNonNull(scope, "scope");
-        PayloadCodec<?> codec = localCodec(Objects.requireNonNull(selector, "selector").topic());
+        InternalTopic<?> registered = admin.engine.topics.get(Objects.requireNonNull(selector, "selector").topic());
+        PayloadCodec<?> codec = registered != null ? codecOf(registered) : null;
         if (codec == null) {
-            throw new IllegalStateException("This node has no handler for topic '" + selector.topic()
-                + "', so it does not know how to read its payloads");
+            throw new IllegalStateException(registered == null
+                ? "This node does not know topic '" + selector.topic() + "', so it cannot tell how to read its payloads"
+                : "This node has no codec for the payloads of topic '" + selector.topic() + "'");
         }
         return admin.list(AdminTarget.of(scope, selector).bind(admin.db.sql(EngineAdmin.payloadsSql(scope))), rs -> {
             byte[] payload = rs.getBytes("payload");
@@ -301,10 +305,8 @@ final class AdminTasks {
         });
     }
 
-    /** The codec that this node's handler for the topic reads payloads with, also if it does not run it, or null without one. */
-    private @Nullable PayloadCodec<?> localCodec(String topic) {
-        InternalTopic<?> registered = admin.engine.topics.get(topic);
-        return registered != null && registered.hasWorker() ? admin.engine.pushes.codec(topic, registered.payloadType()) : null;
+    private @Nullable PayloadCodec<?> codecOf(InternalTopic<?> topic) {
+        return admin.engine.config.codecs().codecFor(topic.name(), topic.payloadType());
     }
 
     private static @Nullable String decodeError(PayloadCodec<?> codec, byte[] payload, String contentType) {

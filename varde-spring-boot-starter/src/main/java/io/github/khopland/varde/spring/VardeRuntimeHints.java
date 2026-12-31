@@ -18,7 +18,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
     /** By name, since the controllers need jars that are optional. */
     private static final String[] JSON_TYPES = {
         "io.github.khopland.varde.spring.VardeActuatorEndpoint$QueueTotals",
-        "io.github.khopland.varde.spring.VardeActuatorEndpoint$DeadLetterSummary",
+        "io.github.khopland.varde.spring.VardeActuatorEndpoint$RedactedTask",
         "io.github.khopland.varde.spring.VardeAdminRequests$PauseRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$DiscardDeadLettersRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$RevivePayloadRequest",

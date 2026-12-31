@@ -39,11 +39,12 @@ public class VardeActuatorEndpoint {
     public record QueueTotals(long ready, long active, long scheduled, long suspended, long deadLetters) {}
 
     /**
-     * Redacted dead-letter metadata exposed by {@code /actuator/varde/{topic}}. Intentionally omits raw payloads,
-     * task headers, and exception messages so PII or credentials are never leaked through Actuator.
+     * A task as Actuator shows it, among a topic's dead letters and in the preview of a {@code dry-run}. It leaves out the
+     * payload, the headers and the error, which can hold personal data or credentials.
      */
-    public record DeadLetterSummary(
+    public record RedactedTask(
         long taskId,
+        String state,
         String identifier,
         int claims,
         int failures,
@@ -52,9 +53,10 @@ public class VardeActuatorEndpoint {
         Instant createdAt,
         @Nullable Instant completedAt
     ) {
-        static DeadLetterSummary from(VardeAdmin.TaskSummary summary) {
-            return new DeadLetterSummary(
+        static RedactedTask from(VardeAdmin.TaskSummary summary) {
+            return new RedactedTask(
                 summary.taskId(),
+                summary.state(),
                 summary.identifier(),
                 summary.claims(),
                 summary.failures(),
@@ -124,7 +126,7 @@ public class VardeActuatorEndpoint {
                 TaskSelector.builder(topic).limit(50).build(),
                 true)
             .stream()
-            .map(DeadLetterSummary::from)
+            .map(RedactedTask::from)
             .toList());
         out.put("activeTasks", topicAdmin.activeTasks(50));
         topicAdmin.concurrency().ifPresent(concurrency -> out.put("concurrency", concurrency));
@@ -157,7 +159,7 @@ public class VardeActuatorEndpoint {
                 TaskSelector selector = TaskSelector.builder(topic).limit(effectiveLimit).build();
                 yield Map.of(
                     "count", admin.count(effectiveScope, selector),
-                    "preview", admin.preview(effectiveScope, selector));
+                    "preview", admin.preview(effectiveScope, selector).stream().map(RedactedTask::from).toList());
             }
             case "concurrency" -> {
                 VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()

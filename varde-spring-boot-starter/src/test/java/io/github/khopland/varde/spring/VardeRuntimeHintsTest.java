@@ -115,7 +115,7 @@ class VardeRuntimeHintsTest {
     @Test
     void registersTheDeadLettersOfTheActuator() {
         assertThat(RuntimeHintsPredicates.reflection()
-            .onType(VardeActuatorEndpoint.DeadLetterSummary.class)
+            .onType(VardeActuatorEndpoint.RedactedTask.class)
             .withMemberCategories(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.INVOKE_PUBLIC_METHODS))
             .accepts(registerHints());
     }

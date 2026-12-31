@@ -67,17 +67,18 @@ class VardeActuatorEndpointTest {
                         Thread.sleep(10);
                     }
 
-                    // Topic detail must expose redacted DeadLetterSummary only — never raw payload, headers, or error text
+                    // Topic detail must expose redacted RedactedTask only — never raw payload, headers, or error text
                     Map<String, Object> topicView = endpoint.topic("doomed");
                     assertThat(topicView).isNotNull();
                     @SuppressWarnings("unchecked")
-                    java.util.List<VardeActuatorEndpoint.DeadLetterSummary> dlSummaries =
-                        (java.util.List<VardeActuatorEndpoint.DeadLetterSummary>) topicView.get("deadLetters");
+                    java.util.List<VardeActuatorEndpoint.RedactedTask> dlSummaries =
+                        (java.util.List<VardeActuatorEndpoint.RedactedTask>) topicView.get("deadLetters");
                     assertThat(dlSummaries).hasSize(4)
-                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(VardeActuatorEndpoint.DeadLetterSummary.class));
-                    String serialized = tools.jackson.databind.json.JsonMapper.shared().writeValueAsString(topicView);
+                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(VardeActuatorEndpoint.RedactedTask.class));
+                    String serialized = tools.jackson.databind.json.JsonMapper.shared()
+                        .writeValueAsString(java.util.List.of(topicView, act(endpoint, "dry-run", null)));
                     assertThat(serialized)
-                        .contains("\"identifier\":\"d0\"")
+                        .contains("\"identifier\":\"d0\"", "\"preview\":[{\"taskId\"")
                         .doesNotContain("secret-payload-pii")
                         .doesNotContain("authorization")
                         .doesNotContain("Bearer s3cret")

@@ -77,7 +77,11 @@ class VardeHeartbeatPoolTest {
     void findsThePoolInsideAWrapper() {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             poolFor(() -> new DelegatingDataSource(db.dataSource()),
-                pool -> assertThat(pool).isNotNull().isNotSameAs(db.dataSource()));
+                pool -> {
+                    assertThat(pool).isNotNull().isNotSameAs(db.dataSource());
+                    assertThat(db.dataSource().getTransactionIsolation()).isNull();
+                    assertThat(pool.getTransactionIsolation()).as("One that was not set").isEqualTo("TRANSACTION_READ_COMMITTED");
+                });
         }
     }
 

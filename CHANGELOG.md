@@ -22,8 +22,8 @@ schema; the release's section says what changed and what to do about it.
   against this version; blocks that called `.push()` explicitly or declared lambdas typed as `Topic.DraftBuilder` must
   drop `.push()` / update their receiver type.
 - **Breaking:** `varde-spring-boot-starter`: `GET /actuator/varde/{topic}` now returns
-  `VardeActuatorEndpoint.DeadLetterSummary` items under `deadLetters` without raw payloads, task headers, or exception
-  messages so sensitive data is never exposed through Actuator. Use the Admin REST API or dashboard for payload and
+  `VardeActuatorEndpoint.RedactedTask` items under `deadLetters` without raw payloads, task headers, or exception
+  messages, and the `preview` of its `dry-run` action has the same type. Use the Admin REST API or dashboard for payload and
   header inspection.
 - **Breaking:** `varde-spring-boot-starter`: `VardeAdminController` now rejects non-positive `limit`, `limit > 500`
   (`> 1000` for `/tasks/{taskId}/lineage`), and `taskIds` / `pushRaw` batches exceeding `TaskSelector.MAX_LIMIT`

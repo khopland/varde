@@ -9,6 +9,7 @@ import io.github.khopland.varde.ui.VardeUi;
 
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.Cookie;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -106,9 +107,22 @@ class VardeUiSpringSecurityTest {
         runner().run(ctx -> {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup(ctx).addFilters(new ForwardedHeaderFilter()).build();
 
-            assertThat(forwarded(mvc, "https://app.example")).isEqualTo(200);
-            assertThat(forwarded(mvc, "https://evil.example")).isEqualTo(403);
-            assertThat(forwarded(mvc, "http://app.example")).isEqualTo(403);
+            assertThat(forwarded(mvc, "https://app.example", null)).isEqualTo(200);
+            assertThat(forwarded(mvc, "https://evil.example", null)).isEqualTo(403);
+            assertThat(forwarded(mvc, "http://app.example", null)).isEqualTo(403);
+        });
+    }
+
+    /** What an application does by default: it doesn't read the forwarded headers. */
+    @Test
+    void behindAProxyThatHidesTheHostTheBrowserSaysThatTheRequestIsItsOwn() {
+        runner().run(ctx -> {
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup(ctx).build();
+
+            assertThat(forwarded(mvc, "https://app.example", "same-origin")).isEqualTo(200);
+            assertThat(forwarded(mvc, "https://app.example", "same-site")).isEqualTo(403);
+            assertThat(forwarded(mvc, "https://evil.example", "cross-site")).isEqualTo(403);
+            assertThat(forwarded(mvc, "https://app.example", null)).as("nothing tells the hosts apart").isEqualTo(403);
         });
     }
 
@@ -155,10 +169,13 @@ class VardeUiSpringSecurityTest {
         return mvc.perform(request).andReturn().getResponse().getStatus();
     }
 
-    private static int forwarded(MockMvc mvc, String origin) throws Exception {
-        return mvc.perform(post(CHANGE).header(VardeUi.CSRF_HEADER, "1").header("Host", "backend:8080")
-            .header("X-Forwarded-Host", "app.example").header("X-Forwarded-Proto", "https")
-            .header("Origin", origin).header("Sec-Fetch-Site", "same-origin")).andReturn().getResponse().getStatus();
+    private static int forwarded(MockMvc mvc, String origin, @Nullable String fetchSite) throws Exception {
+        MockHttpServletRequestBuilder request = post(CHANGE).header(VardeUi.CSRF_HEADER, "1").header("Host", "backend:8080")
+            .header("X-Forwarded-Host", "app.example").header("X-Forwarded-Proto", "https").header("Origin", origin);
+        if (fetchSite != null) {
+            request.header("Sec-Fetch-Site", fetchSite);
+        }
+        return mvc.perform(request).andReturn().getResponse().getStatus();
     }
 
     // None of these has @Configuration, or the applications of other tests would find it

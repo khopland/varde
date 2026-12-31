@@ -209,12 +209,19 @@ public class VardeUiController {
 
     private record HostPort(String host, int port) {}
 
-    /** Blocks cross-site POST requests based on {@code Sec-Fetch-Site} and {@code Origin}. */
+    /**
+     * Blocks {@code POST} requests from other sites. {@code Sec-Fetch-Site} is the browser's own answer and no page can set it,
+     * so it decides if it is there, also behind a proxy that hides the host the browser asked for. Browsers leave it out over
+     * plain HTTP; then {@code Origin} has to match the host.
+     */
     static boolean isAllowedOrigin(HttpServletRequest request) {
         String fetchSite = request.getHeader("Sec-Fetch-Site");
         if (fetchSite != null && !fetchSite.isBlank()) {
             String normalized = fetchSite.strip().toLowerCase(Locale.ROOT);
-            if (!"same-origin".equals(normalized) && !"none".equals(normalized)) {
+            if ("same-origin".equals(normalized)) {
+                return true;
+            }
+            if (!"none".equals(normalized)) {
                 return false;
             }
         }

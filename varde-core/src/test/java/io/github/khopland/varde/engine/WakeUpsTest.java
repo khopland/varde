@@ -2,15 +2,22 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.Signal;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeAdmin.ReviveOptions;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -18,8 +25,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +37,7 @@ import org.postgresql.PGConnection;
 import org.postgresql.PGNotification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Which nodes look for a new task. Polls are an hour apart, so a task that nobody was told of would not run. */
 class WakeUpsTest {
@@ -83,7 +94,7 @@ class WakeUpsTest {
         return web(TopicOptions.defaults());
     }
 
-    private VardeEngine web(TopicOptions options) {
+    private VardeEngine web(@Nullable TopicOptions options) {
         return start(Varde.builder(ds).nodeName("web").producerOnly()
             .internalTopic(InternalTopic.producerOnly("mail", TestDb.STRING, options)));
     }
@@ -223,6 +234,31 @@ class WakeUpsTest {
             }
         }
         assertThat(heard).containsExactly("last");
+    }
+
+    @Test
+    void aNodeThatRunsItsOwnTaskTellsNobody() throws Exception {
+        TopicOptions options = TopicOptions.builder().concurrency(16).pollInterval(Duration.ofHours(1)).build();
+        List<VardeEngine> workers = IntStream.range(0, 2).mapToObj(i -> start(Varde.builder(ds).nodeName("w" + i)
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload())))
+            .internalTopic(InternalTopic.producerOnly("away", TestDb.STRING, null)))).toList();
+        awaitIdle(workers);
+        VardeEngine first = workers.getFirst();
+        List<String> heard = new ArrayList<>();
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("LISTEN " + first.config.schema().notifyChannel());
+            push(first, "own");
+            first.push(TaskDraft.ofInternal("away", TestDb.STRING, "k", "v")); // of this it has to tell
+            TestDb.await(() -> first.topicIds.get("away") != null);
+            String away = ":" + first.topicIds.get("away");
+            while (heard.stream().noneMatch(note -> note.endsWith(away))) {
+                for (PGNotification each : conn.unwrap(PGConnection.class).getNotifications(1_000)) {
+                    heard.add(each.getParameter());
+                }
+            }
+        }
+        assertThat(heard).hasSize(1);
+        TestDb.await(() -> ran.contains("own"));
     }
 
     /** A pod that was killed is picked until its lease ends. */
@@ -379,5 +415,150 @@ class WakeUpsTest {
 
     private static TopicOptions gathering(Duration wait) {
         return TopicOptions.builder().batchSize(5).batchWait(wait).build();
+    }
+
+    /** Two topics whose slots look only when they are told, as those of a FIFO topic look again by themselves after a claim. */
+    private VardeEngine twoTopics(TopicOptions.Builder mail, TaskHandler<String> handler) {
+        TopicOptions other = TopicOptions.builder().ordering(Ordering.SINGULAR).pollInterval(Duration.ofHours(1)).build();
+        return start(Varde.builder(ds).nodeName("worker")
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING,
+                mail.ordering(Ordering.SINGULAR).pollInterval(Duration.ofHours(1)).build(), handler))
+            .internalTopic(InternalTopic.of("other", TestDb.STRING, other, task -> run(task.payload()))));
+    }
+
+    @Test
+    void nobodyLooksWhileTasksGather() throws Exception {
+        TopicOptions.Builder gathers = TopicOptions.builder().batchSize(5).batchWait(Duration.ofSeconds(30));
+        VardeEngine worker = twoTopics(gathers, task -> run(task.payload()));
+        VardeEngine web = web(gathers.build());
+        awaitHeard(worker, web, "before");
+        push(web, "of another node");
+        push(worker, "its own");
+        awaitHeard(worker, web, "after");
+        assertThat(ran).containsOnly("before", "after");
+    }
+
+    @Test
+    void tasksGatherAgainAfterARestart() throws Exception {
+        VardeEngine worker = worker(16, task -> run(task.payload()));
+        VardeEngine web = web(gathering(Duration.ofSeconds(1)));
+        awaitIdle(List.of(worker));
+        push(web, "before");
+        web.close();
+        TestDb.await(() -> ran.contains("before"));
+        web.start();
+        push(web, "after");
+        TestDb.await(() -> ran.contains("after"));
+    }
+
+    /** The database picks a node by the topics that it had when it started. */
+    @Test
+    void aNodeThatWasToldOfATopicThatItDoesNotRunPassesItOn() throws Exception {
+        VardeEngine worker = worker(1, task -> run(task.identifier()));
+        VardeEngine web = web(null);
+        awaitIdle(List.of(worker));
+        TestDb.update(ds, "INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, content_type, payload)"
+            + " SELECT nextval('varde.task_id_seq'), id, now(), now(), 'k', 'json', '\"sql\"' FROM varde.topic WHERE name = 'mail'");
+        web.wakeUps.wakeAlone(worker.topicIds.get("mail"));
+        TestDb.await(() -> ran.contains("k"));
+    }
+
+    @Test
+    void aNodeLooksAWhileAfterAnotherOneWasTold() throws Exception {
+        VardeEngine worker = twoTopics(TopicOptions.builder(), task -> run(task.payload()));
+        awaitIdle(List.of(worker));
+        TopicWorker<?> mail = worker.workers.get(worker.topicIds.get("mail"));
+        long before = System.nanoTime();
+        worker.wakeUps.toldAnother(mail.topicId);
+        assertThat(mail.nextPoll().orElseThrow() - before)
+            .isBetween(WakeUps.STANDBY_NANOS, 2 * WakeUps.STANDBY_NANOS + TimeUnit.SECONDS.toNanos(10));
+    }
+
+    @Test
+    void aSlotThatWasBusyWhenAnotherNodeWasToldLooksJustAsSoon() throws Exception {
+        AtomicReference<VardeEngine> node = new AtomicReference<>();
+        JdbcProbe probe = new JdbcProbe();
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        VardeEngine worker = start(Varde.builder(probe.wrap(ds)).nodeName("worker")
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload()))));
+        awaitIdle(List.of(worker));
+        TopicWorker<?> mail = worker.workers.get(worker.topicIds.get("mail"));
+        probe.before = sql -> {
+            VardeEngine told = node.get();
+            if (told != null && sql.contains("max_concurrency_per_key AS cap")) {
+                told.wakeUps.toldAnother(mail.topicId);
+            }
+        };
+        node.set(worker);
+        push(worker, "t");
+        TestDb.await(() -> ran.contains("t") && !mail.isBusy() && mail.nextPoll().isPresent());
+        assertThat(mail.nextPoll().orElseThrow() - System.nanoTime()).isLessThan(TimeUnit.MINUTES.toNanos(1));
+    }
+
+    // ---- what makes a task ready is told, whatever it is ----
+
+    private static TaskDraft<String> delayed(String key) {
+        return TaskDraft.ofInternal("mail", TestDb.STRING, key, key).toBuilder().delay(Duration.ofDays(1)).build();
+    }
+
+    @Test
+    void theLastTaskOfABatchCanBeCancelledOrReplaced() throws Exception {
+        VardeEngine worker = twoTopics(TopicOptions.builder().replaceable(true), task -> run(task.payload()));
+        VardeEngine web = web(null);
+        awaitHeard(worker, web, "before");
+        web.batches().pushAll("cancelled", List.of(delayed("c")), TaskDraft.ofInternal("mail", TestDb.STRING, "done", "all cancelled"));
+        assertThat(web.cancelPending("mail", "c")).isEqualTo(1);
+        TestDb.await(() -> ran.contains("all cancelled"));
+        awaitHeard(worker, web, "between");
+
+        web.batches().pushAll("replaced", List.of(delayed("r")), TaskDraft.ofInternal("mail", TestDb.STRING, "done", "all replaced"));
+        web.push(delayed("r").toBuilder().insertion(Insertion.REPLACE_WAITING).build());
+        TestDb.await(() -> ran.contains("all replaced"));
+    }
+
+    @Test
+    void aTaskRunsOnceItsSignalComes() throws Exception {
+        SignalRef<String> paid = SignalRef.of(TopicRef.of("mail", String.class), "paid", String.class);
+        VardeEngine worker = twoTopics(TopicOptions.builder().replaceable(true), task -> {
+            ran.add(task.payload() + " " + (task.signal(paid) instanceof Signal.Received<String>(String how) ? how : "waits"));
+            return ran.contains("order by card") ? Decision.success() : Decision.waitFor(paid, Duration.ofDays(1));
+        });
+        VardeEngine web = web(null);
+        awaitIdle(List.of(worker));
+        push(web, "order");
+        TestDb.await(() -> ran.contains("order waits"));
+        awaitHeard(worker, web, "between");
+        assertThat(web.signal(paid, "order", "by card")).isEqualTo(1);
+        TestDb.await(() -> ran.contains("order by card"));
+        assertThatThrownBy(() -> web.signal(paid, "a\0b", "by card")).isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("identifier must not contain NUL characters");
+    }
+
+    @Test
+    void aTaskThatIsMergedOrWasDueLongAgoRunsAtOnce() throws Exception {
+        VardeEngine worker = twoTopics(TopicOptions.builder(), task -> run(task.payload()));
+        VardeEngine web = web(null);
+        awaitHeard(worker, web, "before");
+        web.push(TaskDraft.ofInternal("mail", TestDb.STRING, "m", "merged").toBuilder().coalesce((a, b) -> a + b).build());
+        TestDb.await(() -> ran.contains("merged"));
+        awaitHeard(worker, web, "between");
+        web.push(TaskDraft.ofInternal("mail", TestDb.STRING, "p", "past").toBuilder().runAt(Instant.now().minusSeconds(60)).build());
+        TestDb.await(() -> ran.contains("past"));
+    }
+
+    /** The housekeeper has just looked, and would look again half a minute later. */
+    @Test
+    void tasksThatAreRevivedAtARateStartInTime() throws Exception {
+        AtomicBoolean fails = new AtomicBoolean(true);
+        VardeEngine worker = twoTopics(TopicOptions.builder(), task -> fails.get()
+            ? Decision.deadLetter(new IllegalStateException("simulated")) : run(task.payload()));
+        push(worker, "t");
+        TestDb.await(() -> worker.admin().topic("mail").deadLetters(10).size() == 1);
+        awaitIdle(List.of(worker));
+        fails.set(false);
+        assertThat(worker.admin().tasks(TaskSelector.builder("mail").limit(10).build())
+            .revive(ReviveOptions.atRate(2).withStartAt(Instant.now().plusMillis(500))).revived()).isEqualTo(1);
+        TestDb.await(() -> ran.contains("t"));
+        assertThat(worker.admin().history().ofTopic("mail", null, 1).getFirst().detail()).isEqualTo("at 2.00/s (burst 1)");
     }
 }

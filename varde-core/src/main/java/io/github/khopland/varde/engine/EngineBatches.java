@@ -254,8 +254,7 @@ final class EngineBatches implements Batches {
             topicId = engine.topicStore.idOf(conn, callback.topic(), null);
             callbackItem = callback.items().getFirst();
         }
-        int attempts = orGet ? OPEN_OR_GET_ATTEMPTS : 1;
-        for (int i = 0; i < attempts; i++) {
+        for (int i = 0; i < OPEN_OR_GET_ATTEMPTS; i++) {
             Optional<Long> created = engine.batchStore.createIfAbsent(conn, name, key, topicId, callbackItem);
             if (created.isPresent()) {
                 return created.get();

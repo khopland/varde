@@ -467,10 +467,7 @@ final class EngineLifecycle {
         for (BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener : overrideListeners) {
             try {
                 listener.accept(topic, override);
-            } catch (Throwable t) {
-                if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                    throw t;
-                }
+            } catch (Throwable t) { // the heartbeat calls this, and its timer would not run it again
                 VardeEngine.log.warn("Concurrency override listener failed for topic {}: {}", topic, t.toString());
             }
         }

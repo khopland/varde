@@ -696,8 +696,7 @@ final class TopicWorker<T> {
                         changed.awaitNanos(left);
                     }
                 }
-            } catch (InterruptedException e) {
-                running.forEach(ActiveTaskHandle::interruptForForcedStop); // a forced shutdown
+            } catch (InterruptedException e) { // a forced shutdown, which interrupts the handlers too
             } finally {
                 parked = false;
                 stuck = false;

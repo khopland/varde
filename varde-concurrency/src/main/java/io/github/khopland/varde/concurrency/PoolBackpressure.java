@@ -131,10 +131,7 @@ public final class PoolBackpressure implements TopicExtension {
         }
         try {
             refresh();
-        } catch (Throwable t) {
-            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                throw t;
-            }
+        } catch (Throwable t) { // the timer would not run it again
             log.warn("Pool backpressure probe failed for '{}': {}", name, t.toString());
         }
     }

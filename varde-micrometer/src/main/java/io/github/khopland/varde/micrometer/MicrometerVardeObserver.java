@@ -135,8 +135,10 @@ public final class MicrometerVardeObserver implements VardeObserver {
                 recordQueueWait(claimed);
                 recordClaim(claimed.topic(), claimed.runs().size());
             }
-            case TaskEvent.Outcome outcome ->
+            case TaskEvent.Outcome outcome -> {
                 recordOutcome(outcome.topic(), ObserverSupport.outcomeTag(outcome), outcome.handlerDuration());
+                recordCommit(outcome.topic(), outcome.commitDuration());
+            }
         }
     }
 
@@ -206,6 +208,15 @@ public final class MicrometerVardeObserver implements VardeObserver {
             Timer.builder("varde.task.duration")
                 .tag(ObserverSupport.TAG_TOPIC, topic)
                 .tag(ObserverSupport.TAG_OUTCOME, outcome)
+                .register(registry)
+        ).record(duration);
+    }
+
+    /** How long each task waited for its outcome to be saved, with the commit hooks and follow-up pushes. */
+    private void recordCommit(String topic, Duration duration) {
+        timers.computeIfAbsent("commit:" + topic, _ ->
+            Timer.builder("varde.task.commit.duration")
+                .tag(ObserverSupport.TAG_TOPIC, topic)
                 .register(registry)
         ).record(duration);
     }

@@ -181,7 +181,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (topic) (varde_queue_failing{job=~\"$job\", topic=~\"$topic\"}))",
+          "expr": "sum(max by (job, topic) (varde_queue_failing{job=~\"$job\", topic=~\"$topic\"}))",
           "instant": true,
           "range": false
         }
@@ -246,7 +246,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (topic) (varde_queue_tasks{job=~\"$job\", topic=~\"$topic\", state=\"dead_letter\"}))",
+          "expr": "sum(max by (job, topic) (varde_queue_tasks{job=~\"$job\", topic=~\"$topic\", state=\"dead_letter\"}))",
           "instant": true,
           "range": false
         }
@@ -879,7 +879,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (state) (max by (topic, state) (varde_queue_tasks{job=~\"$job\", topic=~\"$topic\"}))",
+          "expr": "sum by (state) (max by (job, topic, state) (varde_queue_tasks{job=~\"$job\", topic=~\"$topic\"}))",
           "legendFormat": "{{state}}",
           "range": true
         }
@@ -1016,7 +1016,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(10, max by (topic) (varde_queue_oldest_ready_seconds{job=~\"$job\", topic=~\"$topic\"}))",
+          "expr": "topk(10, max by (job, topic) (varde_queue_oldest_ready_seconds{job=~\"$job\", topic=~\"$topic\"}))",
           "legendFormat": "{{topic}}",
           "range": true
         }
@@ -1133,7 +1133,68 @@
       "gridPos": {
         "x": 0,
         "y": 34,
-        "w": 8,
+        "w": 6,
+        "h": 8
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "Time to commit, average",
+      "description": "How long tasks wait for their outcome to be saved, with what their onCommit hooks do.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (topic) (rate(varde_task_commit_duration_seconds_sum{job=~\"$job\", topic=~\"$topic\"}[$__rate_interval])) / (sum by (topic) (rate(varde_task_commit_duration_seconds_count{job=~\"$job\", topic=~\"$topic\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{topic}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1.5,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 34,
+        "w": 6,
         "h": 8
       }
     },
@@ -1153,7 +1214,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(5, max by (index) (varde_index_size_bytes{job=~\"$job\"}))",
+          "expr": "topk(5, max by (job, index) (varde_index_size_bytes{job=~\"$job\"}))",
           "legendFormat": "{{index}}",
           "range": true
         }
@@ -1192,9 +1253,9 @@
         }
       },
       "gridPos": {
-        "x": 8,
+        "x": 12,
         "y": 34,
-        "w": 8,
+        "w": 6,
         "h": 8
       }
     },
@@ -1294,9 +1355,9 @@
         }
       },
       "gridPos": {
-        "x": 16,
+        "x": 18,
         "y": 34,
-        "w": 8,
+        "w": 6,
         "h": 8
       }
     },

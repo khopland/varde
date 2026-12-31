@@ -46,6 +46,29 @@ tests:
         alertname: VardeDeadLetters
         exp_alerts: []
 
+  - name: the first dead letter of a new topic gives an alert, but not those that an application finds when it starts
+    interval: 1m
+    input_series:
+      - series: 'varde_queue_topics{job="shop", instance="a"}'
+        values: '1x60'
+      - series: 'varde_queue_tasks{job="shop", instance="a", topic="new", state="dead_letter"}'
+        values: '_x30 2x30'
+      - series: 'varde_queue_topics{job="started", instance="b"}'
+        values: '_x30 1x30'
+      - series: 'varde_queue_tasks{job="started", instance="b", topic="old", state="dead_letter"}'
+        values: '_x30 7x30'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: VardeDeadLetters
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, topic: new}
+            exp_annotations:
+              summary: New dead letters in new, now 2
+              description: These tasks won't run again until someone revives them, and are deleted when their retention ends.
+      - eval_time: 50m
+        alertname: VardeDeadLetters
+        exp_alerts: []
+
   - name: heartbeats that stop, and a node that lost its lease
     interval: 1m
     input_series:

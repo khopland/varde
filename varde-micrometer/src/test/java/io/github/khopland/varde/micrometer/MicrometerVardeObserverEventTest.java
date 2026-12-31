@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PushResult;
@@ -45,6 +46,7 @@ class MicrometerVardeObserverEventTest {
         assertThat(handled(registry, topic, "succeeded")).isEqualTo(1);
         assertThat(handled(registry, topic, "dead_letter")).isEqualTo(1);
         assertThat(handled(registry, topic, "lost_claim")).isEqualTo(1);
+        assertThat(registry.get("varde.task.commit.duration").tag("topic", topic).timer().totalTime(TimeUnit.MILLISECONDS)).isEqualTo(3);
     }
 
     @Test

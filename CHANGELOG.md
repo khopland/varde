@@ -9,6 +9,7 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde.task.commit.duration`, the time that tasks wait for their outcome to be saved, also on the Grafana dashboard.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
 
 ### Changed
@@ -25,6 +26,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- Hooks given to `task.onCommit` have the MDC, the trace and the headers of `TopicScope` from where they were registered. Their
+  logs and statements belonged to no trace.
+- The alert `VardeDeadLetters` also sees the first dead letters of a new topic. It missed them if there was no sample of the
+  topic from 15 minutes before.
+- The Grafana dashboard adds up the queues of several jobs. A topic that two jobs had was counted once.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated
   columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from corrupting `stage`
   or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters without colliding on

@@ -9,6 +9,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -228,7 +229,12 @@ final class TaskStaging<T> {
         if (refusal != null) {
             throw new IllegalStateException("task.onCommit can't be called " + refusal);
         }
-        stage("onCommit", () -> hooks.add(hook));
+        // It runs once the handler is done, whose MDC and span are gone from the thread by then
+        TopicScope.Context context = TopicScope.capture();
+        stage("onCommit", () -> hooks.add(conn -> context.<@Nullable Void, SQLException>call(() -> {
+            hook.onCommit(conn);
+            return null;
+        })));
     }
 
     <C> void pushAll(List<TaskDraft<C>> drafts) {

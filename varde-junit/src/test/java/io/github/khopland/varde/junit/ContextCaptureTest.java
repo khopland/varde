@@ -120,6 +120,20 @@ class ContextCaptureTest {
         assertThat(traces).hasSize(20).containsOnly("p");
     }
 
+    /** The handler is done by then, and its thread may already have gone on. */
+    @Test
+    void aCommitHookHasTheContextOfItsHandler() {
+        List<String> inHook = new CopyOnWriteArrayList<>();
+        body.set(task -> {
+            TopicScope.runWithHeader(HeaderKey.TENANT_ID, "acme", () -> task.onCommit(_ ->
+                inHook.addAll(List.of(TRACE.get(), String.valueOf(TopicScope.headers().get("tenant-id"))))));
+            return Decision.success();
+        });
+        run();
+        VardeAssertions.assertThat(ext).task(PARENT_TOPIC, "p").succeeded();
+        assertThat(inHook).containsExactly("p", "acme");
+    }
+
     @Test
     void aThreadGetsBackWhatItHad() throws Exception {
         TopicScope.Context empty = TopicScope.capture();

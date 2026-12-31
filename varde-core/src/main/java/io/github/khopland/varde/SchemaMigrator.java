@@ -6,6 +6,7 @@ import io.github.khopland.varde.engine.SqlSchema;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,9 +55,8 @@ public final class SchemaMigrator {
 
     private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__([a-z0-9_]+)\\.sql");
     private static final int MIN_POSTGRES_MAJOR = 15;
-    private static final Duration LOCK_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration LOCK_PAUSE = Duration.ofSeconds(1);
-    private static final int LOCK_ATTEMPTS = 30;
+    private static final Duration LOCK_PATIENCE = Duration.ofSeconds(90);
 
     private static final Logger log = LoggerFactory.getLogger(SchemaMigrator.class);
 
@@ -96,53 +96,34 @@ public final class SchemaMigrator {
      * Applies the scripts to {@code schema} (created if missing).
      *
      * <p>A script that has to wait for a table, because some other transaction uses it, holds up everyone who comes after it.
-     * So it gives up after two seconds and tries again a little later, for about a minute and a half before this fails.
+     * So it gives up after twice the server's {@code deadlock_timeout}, which is two seconds unless you change it, and tries again
+     * a little later. This fails if that has not helped for a minute and a half. Other nodes that start meanwhile wait for their
+     * turn, and try only once if they have waited that long too.
      */
     public static void migrate(DataSource dataSource, String schema) {
-        migrate(dataSource, schema, LOCK_TIMEOUT, LOCK_ATTEMPTS, () -> LockSupport.parkNanos(LOCK_PAUSE.toNanos()));
+        migrate(dataSource, schema, LOCK_PATIENCE, () -> LockSupport.parkNanos(LOCK_PAUSE.toNanos()));
     }
 
-    static void migrate(DataSource dataSource, String schema, Duration lockTimeout, int attempts, Runnable pause) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                migrateOnce(dataSource, schema, lockTimeout);
-                return;
-            } catch (SQLException e) {
-                if ("42501".equals(e.getSQLState())) {
-                    throw insufficientPrivileges(schema, e);
-                }
-                // 55P03 is the lock timeout. A deadlock (40P01) is with a transaction that has a table and waits for another
-                if (!"55P03".equals(e.getSQLState()) && !"40P01".equals(e.getSQLState())) {
-                    throw new VardeException("Failed to migrate Varde schema", e);
-                }
-                if (attempt >= attempts || Thread.currentThread().isInterrupted()) {
-                    throw new VardeException("Failed to migrate Varde schema \"" + schema + "\": another transaction kept using its tables in "
-                        + attempt + " attempts. Look for a long one in pg_stat_activity (xact_start), and start again", e);
-                }
-                log.warn("Varde's schema \"{}\" waits to be migrated, as another transaction uses its tables (attempt {} of {})",
-                    schema, attempt, attempts);
-                pause.run();
-            }
-        }
-    }
-
-    private static void migrateOnce(DataSource dataSource, String schema, Duration lockTimeout) throws SQLException {
+    static void migrate(DataSource dataSource, String schema, Duration patience, Runnable pause) {
+        long start = System.nanoTime();
         try (Connection conn = SqlSchema.of(schema).wrap(dataSource).getConnection()) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             boolean completed = false;
             try (Statement stmt = conn.createStatement()) {
                 checkPostgresVersion(stmt);
-                // Serialize concurrent node startups migrating the same DB
+                // Serialize concurrent node startups migrating the same DB, for as long as it takes
+                stmt.execute("SET LOCAL lock_timeout = 0");
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 Set<Integer> applied = appliedVersions(stmt);
                 refuseOldSchema(stmt, schema);
-                // Not before the lock above, for which a node may wait as long as another one migrates
-                stmt.execute("SET LOCAL lock_timeout = " + lockTimeout.toMillis());
-                for (Versioned v : scripts()) {
-                    if (!applied.contains(v.version())) {
-                        stmt.execute(v.load());
-                    }
+                List<Versioned> missing = scripts().stream().filter(script -> !applied.contains(script.version())).toList();
+                // Longer than deadlock_timeout, after which Postgres cancels an autovacuum that is in the way
+                stmt.execute("""
+                    SELECT set_config('lock_timeout', (2 * setting::bigint)::text, true)
+                    FROM pg_settings WHERE name = 'deadlock_timeout'""");
+                while (!applied(conn, stmt, missing, schema, start, patience)) {
+                    pause.run();
                 }
                 conn.commit();
                 completed = true;
@@ -162,6 +143,38 @@ public final class SchemaMigrator {
                     }
                 }
             }
+        } catch (SQLException e) {
+            if ("42501".equals(e.getSQLState())) {
+                throw insufficientPrivileges(schema, e);
+            }
+            throw new VardeException("Failed to migrate Varde schema", e);
+        }
+    }
+
+    /**
+     * Runs the scripts, or none of them if a table is in use. Then it lets go of the tables, but not of the lock that keeps other
+     * nodes out: they would try right after it, and one of them would always be in the way of pushes and claims.
+     */
+    private static boolean applied(Connection conn, Statement stmt, List<Versioned> scripts, String schema, long start, Duration patience)
+            throws SQLException {
+        Savepoint before = conn.setSavepoint();
+        try {
+            for (Versioned script : scripts) {
+                stmt.execute(script.load());
+            }
+            return true;
+        } catch (SQLException e) {
+            // 55P03 is the lock timeout. A deadlock (40P01) is with a transaction that has a table and waits for another
+            if (!"55P03".equals(e.getSQLState()) && !"40P01".equals(e.getSQLState())) {
+                throw e;
+            }
+            conn.rollback(before);
+            if (System.nanoTime() - start >= patience.toNanos() || Thread.currentThread().isInterrupted()) {
+                throw new VardeException("Failed to migrate Varde schema \"" + schema + "\": another transaction kept using its tables. "
+                    + "Look for a long one in pg_stat_activity (xact_start), and start again", e);
+            }
+            log.warn("Varde's schema \"{}\" waits to be migrated, as another transaction uses its tables", schema);
+            return false;
         }
     }
 

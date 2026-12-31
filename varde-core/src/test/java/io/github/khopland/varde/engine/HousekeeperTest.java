@@ -120,6 +120,19 @@ class HousekeeperTest {
         assertThat(count("task_outcome")).isZero();
     }
 
+    /** Only a node's first sweep removes what is left of deleted topics, so nothing else should end it. */
+    @Test
+    void aLongPurgeGoesOnWhenWhatIsDueFails() throws Exception {
+        finished(10_001, 1, "1 day");
+        queue(1, "stage", "2");
+        TestDb.update(ds, """
+            CREATE FUNCTION varde.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$""");
+        TestDb.update(ds, "CREATE TRIGGER refuse BEFORE UPDATE ON varde.run_queue FOR EACH ROW EXECUTE FUNCTION varde.refuse()");
+        varde.housekeeper.sweep();
+        assertThat(count("run_queue WHERE stage = 0")).as("what became ready").isZero();
+        assertThat(count("task_outcome")).isZero();
+    }
+
     @Test
     void itPrunesWhatNobodyLooksUpAnyMore() throws Exception {
         long busy = goneNode("1 year", "NULL");

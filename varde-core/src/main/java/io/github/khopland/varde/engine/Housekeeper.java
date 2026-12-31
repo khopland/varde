@@ -205,12 +205,17 @@ final class Housekeeper {
 
     /** Between two batches of a long sweep, which would otherwise hold up retries and scheduled tasks until it is done. */
     private boolean goOnAfterWhatIsDue() {
-        while (!engine.isStopping()) {
-            if (!tick().isFull()) {
-                return true;
+        try {
+            while (!engine.isStopping()) {
+                if (!tick().isFull()) {
+                    return true;
+                }
             }
+        } catch (RuntimeException e) {
+            // The loop tries again. What is left of deleted topics would wait for another node to start
+            VardeEngine.log.warn("Looking for what is due failed: {}", e.toString());
         }
-        return false;
+        return !engine.isStopping();
     }
 
     private void attempt(String what, Runnable work) {

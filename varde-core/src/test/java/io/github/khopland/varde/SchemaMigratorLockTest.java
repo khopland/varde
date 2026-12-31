@@ -3,6 +3,7 @@ package io.github.khopland.varde;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.engine.TestDb;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -16,8 +17,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** A script that has to wait for a table lets the others through, who would otherwise wait behind it. */
 class SchemaMigratorLockTest {
-
-    private static final Duration SHORT = Duration.ofMillis(20);
 
     private HikariDataSource ds;
     private Connection other;
@@ -38,12 +37,24 @@ class SchemaMigratorLockTest {
         ds.close();
     }
 
+    /** Pushes go on while it pauses, but no other node tries to migrate. */
     @Test
     void itTriesAgainUntilTheTableIsFree() {
         AtomicInteger pauses = new AtomicInteger();
-        SchemaMigrator.migrate(ds, "varde", SHORT, 5, () -> {
-            if (pauses.incrementAndGet() == 2) {
-                commitOther();
+        SchemaMigrator.migrate(ds, "varde", Duration.ofMinutes(1), () -> {
+            try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+                conn.setAutoCommit(false);
+                st.execute("LOCK TABLE varde.run_queue IN ROW EXCLUSIVE MODE NOWAIT");
+                try (ResultSet rs = st.executeQuery("SELECT pg_try_advisory_xact_lock(1003, 0)")) {
+                    rs.next();
+                    assertThat(rs.getBoolean(1)).isFalse();
+                }
+                conn.rollback();
+                if (pauses.incrementAndGet() == 2) {
+                    other.commit();
+                }
+            } catch (SQLException e) {
+                throw new AssertionError(e);
             }
         });
         assertThat(pauses).hasValue(2);
@@ -52,18 +63,8 @@ class SchemaMigratorLockTest {
 
     @Test
     void itGivesUpAndSaysWhereToLook() {
-        AtomicInteger pauses = new AtomicInteger();
-        assertThatThrownBy(() -> SchemaMigrator.migrate(ds, "varde", SHORT, 3, pauses::incrementAndGet))
-            .isInstanceOf(VardeException.class).hasMessageContainingAll("\"varde\"", "3 attempts", "pg_stat_activity");
-        assertThat(pauses).hasValue(2);
-    }
-
-    private void commitOther() {
-        try {
-            other.commit();
-        } catch (SQLException e) {
-            throw new AssertionError(e);
-        }
+        assertThatThrownBy(() -> SchemaMigrator.migrate(ds, "varde", Duration.ZERO, () -> {}))
+            .isInstanceOf(VardeException.class).hasMessageContainingAll("\"varde\"", "pg_stat_activity");
     }
 
     private void run(String sql) throws SQLException {

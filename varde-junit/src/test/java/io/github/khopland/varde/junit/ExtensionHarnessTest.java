@@ -2,6 +2,7 @@ package io.github.khopland.varde.junit;
 
 
 import io.github.khopland.varde.TopicRef;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +13,7 @@ import io.github.khopland.varde.ForwardingTask;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TaskInterceptor;
@@ -246,6 +248,47 @@ class ExtensionHarnessTest {
             Map<Long, Decision> res = h.runBatch("orders", List.of(t1, t2), batch -> Map.of());
             assertThat(res.get(1L)).isInstanceOf(Decision.Retry.class);
             assertThat(((Decision.Retry) res.get(1L)).cause()).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void runHasTheTaskInScopeForInterceptorsAndTheHandler() {
+        List<@Nullable Task<?>> current = new ArrayList<>();
+        TopicExtension watching = new TopicExtension() {
+            @Override
+            public String name() {
+                return "watching";
+            }
+
+            @Override
+            public TaskInterceptor taskInterceptor(String topic, TopicOptions options) {
+                return (_, next) -> {
+                    current.add(TopicScope.current());
+                    return next.proceed();
+                };
+            }
+        };
+        try (ExtensionHarness h = ExtensionHarness.of(watching).topic("orders").start()) {
+            TestTask<String> task = TestTask.of(ORDERS_TOPIC, "k-1", "p1");
+            Decision decision = h.run("orders", task, _ -> {
+                current.add(TopicScope.current());
+                return Decision.next(AUDIT_TOPIC, "done");
+            });
+            assertThat(decision).isEqualTo(Decision.success());
+            assertThat(current).containsExactly(task, task);
+            assertThat(task.stagedPushes(AUDIT_TOPIC)).hasSize(1);
+        }
+    }
+
+    /** As in the engine, where the task that the decision was meant for would otherwise succeed. */
+    @Test
+    void runBatchRetriesAllWhenADecisionIsForNoneOfThem() {
+        TopicExtension none = () -> "none";
+        try (ExtensionHarness h = ExtensionHarness.of(none).topic("orders").start()) {
+            Task<String> task = TestTask.of(ORDERS_TOPIC, "k-1", "p1").withId(1L);
+            assertThat(h.runBatch("orders", List.of(task), _ -> Map.of(2L, Decision.success())).get(1L))
+                .isInstanceOf(Decision.Retry.class);
+            assertThat(h.runBatch("orders", List.of(task), _ -> Map.of()).get(1L)).isEqualTo(Decision.success());
         }
     }
 }

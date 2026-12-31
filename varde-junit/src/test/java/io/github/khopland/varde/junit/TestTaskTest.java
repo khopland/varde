@@ -14,12 +14,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Signal;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 
+import org.assertj.core.api.ThrowingConsumer;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for {@link TestTask#run} and {@link TestTask#runCommitHooks} {@link TopicScope} binding. */
@@ -159,5 +162,29 @@ class TestTaskTest {
 
         assertThat(TopicScope.isBound()).isFalse();
         assertThat(results).containsExactly(false, false);
+    }
+
+    /** The transaction that runs a hook has the task locked, so the engine refuses all of these there. */
+    @Test
+    void nothingIsSavedInACommitHook() throws Exception {
+        for (ThrowingConsumer<TestTask<String>> save : List.<ThrowingConsumer<TestTask<String>>>of(
+                task -> task.saveCursor("c"), task -> task.once("step", String.class, () -> "x"), TestTask::complete,
+                task -> task.onCommit(_ -> {}))) {
+            TestTask<String> task = TestTask.of("a", "x");
+            task.onCommit(_ -> save.accept(task));
+            assertThatThrownBy(() -> task.runCommitHooks(dummyConnection())).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("while a commit hook runs");
+            save.accept(TestTask.of("a", "x"));
+        }
+    }
+
+    @Test
+    void aSignalOfAnotherTopicIsRefused() {
+        SignalRef<String> approved = SignalRef.of(TopicRef.of("orders", String.class), "approved", String.class);
+        assertThat(TestTask.of(TopicRef.of("orders", String.class), "a", "x").withSignal(approved, "yes").signal(approved))
+            .isEqualTo(new Signal.Received<>("yes"));
+        assertThatThrownBy(() -> TestTask.of(TopicRef.of("invoices", String.class), "a", "x").signal(approved))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContainingAll("approved", "orders", "invoices");
+        assertThat(TestTask.of("a", "x").signal(approved)).as("Made without a topic").isInstanceOf(Signal.NotYet.class);
     }
 }

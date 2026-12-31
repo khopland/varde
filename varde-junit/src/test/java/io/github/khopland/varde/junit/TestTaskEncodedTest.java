@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Decision;
@@ -17,6 +18,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -131,5 +133,38 @@ class TestTaskEncodedTest {
         assertThat(task.parentId()).isEqualTo(1);
         assertThat(task.rootId()).isEqualTo(2);
         assertThat(TestTask.of("other", "x").batchSummary()).isNull();
+    }
+
+    /** A codec that knows only one topic, as for a topic whose payloads are encrypted. */
+    @Test
+    void usesTheCodecOfTheTopic() {
+        PayloadCodecs codecs = new PayloadCodecs() {
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+                return null;
+            }
+
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+                return topic.equals("orders") ? JSON.codecFor(type) : null;
+            }
+        };
+        assertThat(TestTask.encoded(ORDERS, codecs, "o-1", new Order("a", 5)).payload()).isEqualTo(new Order("a", 5));
+        assertThatIllegalStateException().isThrownBy(() -> TestTask.encoded(BATCH_ORDERS, codecs, "o-1", List.of()));
+    }
+
+    @Test
+    void aStepGivesWhatItsCodecReadsBack() throws Exception {
+        TestTask<Order> task = TestTask.of(ORDERS, "o-1", new Order("a", 5)).withCodecs(JSON);
+        assertThat(task.once("price", Order.class, () -> new Order("b", 7))).isEqualTo(new Order("b", 7));
+        assertThat(task.once("price", Order.class, () -> new Order("c", 9))).isEqualTo(new Order("b", 7));
+        assertThatThrownBy(() -> task.once("broken", Unserializable.class, () -> new Unserializable("x")))
+            .as("The engine could not store it or read it back").isInstanceOf(RuntimeException.class);
+        assertThat(task.onceResults()).containsOnlyKeys("price");
+
+        TestTask<Order> plain = TestTask.of(ORDERS, "o-1", new Order("a", 5));
+        Unserializable kept = new Unserializable("x");
+        assertThat(plain.once("step", Unserializable.class, () -> kept)).isSameAs(kept);
+        assertThat(plain.onceResults()).as("No codec to try").containsEntry("step", Optional.of(kept));
     }
 }

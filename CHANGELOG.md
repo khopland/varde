@@ -40,6 +40,12 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
+  in a commit hook, `signal` throws for a signal of another topic (unless the task was made without a topic), and `once` throws
+  for a blank step name. The result of a step is written and read back with the codecs of `withCodecs`, if they know its type.
+- `varde-junit`: `TestTask.encoded(topic, codecs, ...)` uses the codec of the topic, and keeps the codecs for `once` and
+  `signal`. `ExtensionHarness.run` has the task in `TopicScope`, and `runBatch` retries the batch when the handler gives no
+  decisions or one for another task.
 - **Breaking:** `varde-kotlin`: `Varde.draft`, `Varde.Pusher.draft`, `Topic.draft`, and `Topic.ConnectionPusher.draft`
   now use `TaskDraft.Builder<T>` as their DSL receiver instead of `Topic.DraftBuilder<T, R>`, fixing double-pushing (and
   self-merging) when calling `replace()`, `coalesce()`, or `coalesce(merge)` inside the block. Recompile Kotlin callers

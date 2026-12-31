@@ -203,8 +203,11 @@ Without Spring, register all of these with your framework, or in
 
 With `varde.migrate-schema=true` Varde creates its schema and tables when it starts: the core's, and those of
 `varde-recurring` and `varde-ratelimit` when they are on the class path. Each script runs once, and its
-version is recorded in `varde.schema_version`. To do it yourself, set `varde.migrate-schema=false` (or
-`Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers every Varde module on the class path:
+version is recorded in `varde.schema_version`. A script that has to wait for a table for two seconds steps back and tries again,
+so that pushes and claims don't queue up behind it. After about a minute and a half, the start fails.
+
+To do it yourself, set `varde.migrate-schema=false` (or `Varde.builder(ds).migrateSchema(false)`) and use one of these. Each covers
+every Varde module on the class path:
 
 - **Flyway:** for the default `varde` schema, add `SchemaMigrator.FLYWAY_LOCATION`
   (`classpath:io/github/khopland/varde/db`) to the locations. Every module's scripts are in that location, numbered

@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -17,9 +18,12 @@ import java.util.OptionalInt;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Applies Varde's versioned DDL schema scripts (each at most once, tracked in {@code varde.schema_version}): the
@@ -50,6 +54,11 @@ public final class SchemaMigrator {
 
     private static final Pattern SCRIPT_NAME = Pattern.compile("V(\\d+)__([a-z0-9_]+)\\.sql");
     private static final int MIN_POSTGRES_MAJOR = 15;
+    private static final Duration LOCK_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration LOCK_PAUSE = Duration.ofSeconds(1);
+    private static final int LOCK_ATTEMPTS = 30;
+
+    private static final Logger log = LoggerFactory.getLogger(SchemaMigrator.class);
 
     /**
      * One versioned DDL script rendered for a target PostgreSQL schema, for use with external migration tools such as
@@ -83,8 +92,41 @@ public final class SchemaMigrator {
         migrate(dataSource, SqlSchema.DEFAULT_NAME);
     }
 
-    /** Applies the scripts to {@code schema} (created if missing). */
+    /**
+     * Applies the scripts to {@code schema} (created if missing).
+     *
+     * <p>A script that has to wait for a table, because some other transaction uses it, holds up everyone who comes after it.
+     * So it gives up after two seconds and tries again a little later, for about a minute and a half before this fails.
+     */
     public static void migrate(DataSource dataSource, String schema) {
+        migrate(dataSource, schema, LOCK_TIMEOUT, LOCK_ATTEMPTS, () -> LockSupport.parkNanos(LOCK_PAUSE.toNanos()));
+    }
+
+    static void migrate(DataSource dataSource, String schema, Duration lockTimeout, int attempts, Runnable pause) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                migrateOnce(dataSource, schema, lockTimeout);
+                return;
+            } catch (SQLException e) {
+                if ("42501".equals(e.getSQLState())) {
+                    throw insufficientPrivileges(schema, e);
+                }
+                // 55P03 is the lock timeout. A deadlock (40P01) is with a transaction that has a table and waits for another
+                if (!"55P03".equals(e.getSQLState()) && !"40P01".equals(e.getSQLState())) {
+                    throw new VardeException("Failed to migrate Varde schema", e);
+                }
+                if (attempt >= attempts || Thread.currentThread().isInterrupted()) {
+                    throw new VardeException("Failed to migrate Varde schema \"" + schema + "\": another transaction kept using its tables in "
+                        + attempt + " attempts. Look for a long one in pg_stat_activity (xact_start), and start again", e);
+                }
+                log.warn("Varde's schema \"{}\" waits to be migrated, as another transaction uses its tables (attempt {} of {})",
+                    schema, attempt, attempts);
+                pause.run();
+            }
+        }
+    }
+
+    private static void migrateOnce(DataSource dataSource, String schema, Duration lockTimeout) throws SQLException {
         try (Connection conn = SqlSchema.of(schema).wrap(dataSource).getConnection()) {
             boolean previousAutoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -95,6 +137,8 @@ public final class SchemaMigrator {
                 stmt.execute("SELECT pg_advisory_xact_lock(1003, 0)");
                 Set<Integer> applied = appliedVersions(stmt);
                 refuseOldSchema(stmt, schema);
+                // Not before the lock above, for which a node may wait as long as another one migrates
+                stmt.execute("SET LOCAL lock_timeout = " + lockTimeout.toMillis());
                 for (Versioned v : scripts()) {
                     if (!applied.contains(v.version())) {
                         stmt.execute(v.load());
@@ -118,11 +162,6 @@ public final class SchemaMigrator {
                     }
                 }
             }
-        } catch (SQLException e) {
-            if ("42501".equals(e.getSQLState())) {
-                throw insufficientPrivileges(schema, e);
-            }
-            throw new VardeException("Failed to migrate Varde schema", e);
         }
     }
 

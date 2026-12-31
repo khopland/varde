@@ -14,6 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
@@ -191,15 +192,25 @@ final class Housekeeper {
                 long cursor = after;
                 batch = engine.tx.tx(conn -> engine.topicStore.realignBatch(conn, cursor, TopicStore.REALIGN_BATCH_SIZE));
                 after = batch.lastId();
-            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && !engine.isStopping());
+            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && goOnAfterWhatIsDue());
         });
         attempt("Completing batches", this::completeBatches);
-        attempt("Purging finished tasks", this::purge);
+        attempt("Purging finished tasks", () -> purge(this::goOnAfterWhatIsDue));
         if (first) {
             attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
         }
         attempt("Pruning nodes and batches", this::prune);
         attempt("Looking for unhandled topics", () -> engine.unhandled.warn(true));
+    }
+
+    /** Between two batches of a long sweep, which would otherwise hold up retries and scheduled tasks until it is done. */
+    private boolean goOnAfterWhatIsDue() {
+        while (!engine.isStopping()) {
+            if (!tick().isFull()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void attempt(String what, Runnable work) {
@@ -221,12 +232,16 @@ final class Housekeeper {
 
     /** Removes finished tasks that outlived their topic's retention, in batches; returns how many. */
     int purge() {
+        return purge(() -> !engine.isStopping());
+    }
+
+    private int purge(BooleanSupplier goOn) {
         int total = 0;
         int removed;
         do {
             removed = engine.tx.tx(this::purgeBatch);
             total += removed;
-        } while (removed >= PURGE_BATCH && !engine.isStopping());
+        } while (removed >= PURGE_BATCH && goOn.getAsBoolean());
         return total;
     }
 
@@ -264,7 +279,7 @@ final class Housekeeper {
             do {
                 removed = engine.tx.auto(conn -> engine.db.sql(EngineAdmin.DELETE_HISTORY)
                     .set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();
-            } while (removed == PURGE_BATCH && !engine.isStopping());
+            } while (removed == PURGE_BATCH && goOnAfterWhatIsDue());
         }
     }
 

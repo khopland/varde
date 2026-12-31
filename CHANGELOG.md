@@ -25,6 +25,12 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- A schema script that has to wait for a table gives up after two seconds and tries again, for about a minute and a half. Pushes
+  and claims that came after it waited behind it, for as long as the other transaction took.
+- Retries and scheduled tasks no longer wait until housekeeping has purged everything there is to purge.
+- `deadLetterGroups()` no longer sorts all dead letters: 0.1 instead of 0.7 seconds for a million. The sample of a group is the
+  task that was pushed last, not the one that died last.
+- `varde-ratelimit`: deleting topic `mail` no longer refills the bucket of a topic such as `eu:mail`.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated
   columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from corrupting `stage`
   or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters without colliding on

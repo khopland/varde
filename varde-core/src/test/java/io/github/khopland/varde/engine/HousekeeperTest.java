@@ -96,6 +96,30 @@ class HousekeeperTest {
         assertThat(count("task_outcome")).as("cancelled tasks are kept for a week").isEqualTo(1);
     }
 
+    /** Retries and scheduled tasks don't wait until it has removed millions. */
+    @Test
+    void aLongPurgeLetsWhatIsDueGoFirst() throws Exception {
+        finished(10_001, 1, "1 day");
+        queue(1, "stage", "2");
+        List<Long> leftToPurge = new CopyOnWriteArrayList<>();
+        VardeObserver observer = new VardeObserver() {
+            @Override
+            public void onHousekeep(int promoted, int expired, int requeued) {
+                try {
+                    leftToPurge.add(count("task_outcome"));
+                } catch (SQLException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        try (VardeEngine sweeper = (VardeEngine) node().nodeName("sweeper").observer(observer).build()) {
+            sweeper.housekeeper.sweep();
+        }
+        assertThat(leftToPurge).as("when it made the task ready").containsExactly(5_001L);
+        assertThat(count("run_queue WHERE stage = 0")).isEqualTo(1);
+        assertThat(count("task_outcome")).isZero();
+    }
+
     @Test
     void itPrunesWhatNobodyLooksUpAnyMore() throws Exception {
         long busy = goneNode("1 year", "NULL");

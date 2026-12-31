@@ -756,6 +756,24 @@ class RateLimitTest {
             assertThat(here.available("bucket")).isEqualTo(10);
         }
 
+        /** A name may have colons, which are also what comes before the topic in the key of a bucket. */
+        @Test
+        void aDeletedTopicTakesOnlyItsOwnBuckets() throws Exception {
+            RateLimit first = RateLimit.builder(1, Duration.ofDays(1)).name("first").build();
+            for (String topic : List.of("mail", "eu:mail")) {
+                ext.varde().push(TaskDraft.of(TopicRef.of(topic, String.class), "k", "x"));
+                for (String limit : List.of("first", "second")) {
+                    assertThat(node(limit, Rate.of(1, Duration.ofDays(1))).take(topic, topic, 1)).isEqualTo(ClaimPermit.allow(1));
+                }
+            }
+            try (Connection conn = ext.dataSource().getConnection()) {
+                first.onTopicDeleted(conn, "mail");
+            }
+            Rate rate = Rate.of(1, Duration.ofDays(1));
+            assertThat(List.of(node("first", rate).available("mail"), node("second", rate).available("mail"))).containsExactly(1, 1);
+            assertThat(List.of(node("first", rate).available("eu:mail"), node("second", rate).available("eu:mail"))).containsExactly(0, 0);
+        }
+
         private void setTokens(String key, int tokens) throws Exception {
             try (Connection conn = ext.dataSource().getConnection();
                  PreparedStatement ps = conn.prepareStatement("UPDATE varde.rate_limit_bucket SET tokens = ? WHERE bucket_key = ?")) {

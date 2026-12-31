@@ -284,4 +284,54 @@ class NodeLeaseTest {
             release.countDown();
         }
     }
+
+    /** If a worker thread fences the node while a successful heartbeat DB round trip is in flight, renewal still unfences it. */
+    @Test
+    void heartbeatRenewalUnfencesWhenFencedConcurrentlyDuringRoundTrip() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        java.util.concurrent.atomic.AtomicReference<VardeEngine> ref = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean triggerMidHeartbeat = new java.util.concurrent.atomic.AtomicBoolean();
+        probe.before = sql -> {
+            if (sql.contains("UPDATE varde.node") && triggerMidHeartbeat.getAndSet(false)) {
+                VardeEngine eng = ref.get();
+                silent(eng, LEASE);
+                assertThat(eng.lease.isFenced()).isTrue();
+            }
+        };
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("race-fence").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, _ -> Decision.success())).build()) {
+            ref.set(varde);
+            varde.start();
+            triggerMidHeartbeat.set(true);
+
+            varde.lease.heartbeat();
+
+            assertThat(triggerMidHeartbeat).as("mid-heartbeat fence was injected").isFalse();
+            assertThat(varde.lease.fenced).isFalse();
+            assertThat(varde.lease.healthy).isTrue();
+            assertThat(varde.isHealthy()).isTrue();
+        }
+    }
+
+    /** A duplicate random node id on registration (SQLSTATE 23505) retries transparently instead of failing startup. */
+    @Test
+    void nodeRegistrationRetriesOnRandomIdCollision() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        java.util.concurrent.atomic.AtomicInteger collisionsLeft = new java.util.concurrent.atomic.AtomicInteger(2);
+        probe.before = sql -> {
+            if (sql.contains("INSERT INTO varde.node") && collisionsLeft.getAndDecrement() > 0) {
+                throw new SQLException("duplicate key value violates unique constraint \"node_pkey\"", "23505");
+            }
+        };
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("collide").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, _ -> Decision.success())).build()) {
+            varde.start();
+            assertThat(varde.nodeId()).isPositive();
+            assertThat(collisionsLeft.get()).isLessThanOrEqualTo(0);
+        }
+    }
 }

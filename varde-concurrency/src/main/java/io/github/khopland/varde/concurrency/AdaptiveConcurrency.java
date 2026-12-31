@@ -10,6 +10,7 @@ import java.net.UnknownHostException;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.ClosedChannelException;
+import java.sql.SQLException;
 import java.sql.SQLTransientException;
 import java.time.Duration;
 import java.time.Instant;
@@ -149,7 +150,10 @@ public final class AdaptiveConcurrency implements TopicExtension {
      * {@link SocketTimeoutException}, {@link ConnectException}, {@link SocketException},
      * {@link UnknownHostException}, {@link NoRouteToHostException}, {@link HttpTimeoutException},
      * {@link EOFException}, {@link InterruptedIOException}, {@link ClosedChannelException},
-     * {@link SQLTransientException}, and {@link RejectedExecutionException}) anywhere in the cause
+     * {@link SQLTransientException}, transient PostgreSQL/JDBC SQLStates ({@code 08*}, {@code 40001},
+     * {@code 40P01}, {@code 53200}, {@code 53300}, {@code 53400}, {@code 55P03}, {@code 57014},
+     * {@code 57P01}, {@code 57P02}, {@code 57P03}), and
+     * {@link RejectedExecutionException}) anywhere in the cause
      * chain, while ignoring ordinary bugs and local I/O errors such as {@link NullPointerException},
      * {@link java.io.FileNotFoundException}, or JSON parse errors.
      *
@@ -173,12 +177,34 @@ public final class AdaptiveConcurrency implements TopicExtension {
                     || current instanceof InterruptedIOException
                     || current instanceof ClosedChannelException
                     || current instanceof SQLTransientException
-                    || current instanceof RejectedExecutionException) {
+                    || current instanceof RejectedExecutionException
+                    || isTransientSqlState(current)) {
                 return true;
             }
             current = current.getCause();
         }
         return false;
+    }
+
+    private static boolean isTransientSqlState(Throwable cause) {
+        if (!(cause instanceof SQLException sql)) {
+            return false;
+        }
+        String state = sql.getSQLState();
+        if (state == null || state.length() < 2) {
+            return false;
+        }
+        return state.startsWith("08")
+            || "40001".equals(state)
+            || "40P01".equals(state)
+            || "53200".equals(state)
+            || "53300".equals(state)
+            || "53400".equals(state)
+            || "55P03".equals(state)
+            || "57014".equals(state)
+            || "57P01".equals(state)
+            || "57P02".equals(state)
+            || "57P03".equals(state);
     }
 
     @Override
@@ -252,6 +278,26 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
     }
 
+    private void stopClusterRefreshIfUnused() {
+        synchronized (clusterRefreshLock) {
+            if (globalMaxConcurrency != null) {
+                return;
+            }
+            for (AimdLimiter each : limiters.values()) {
+                if (each.hasGlobalMax()) {
+                    return;
+                }
+            }
+            stopClusterRefresh();
+        }
+    }
+
+    boolean isClusterRefreshRunning() {
+        synchronized (clusterRefreshLock) {
+            return clusterRefreshExecutor != null;
+        }
+    }
+
     private void onConcurrencyOverrideChanged(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
         ExtensionContext active = context;
         if (active == null || shared) {
@@ -264,12 +310,12 @@ public final class AdaptiveConcurrency implements TopicExtension {
         Integer perNode = override != null ? override.perNode() : null;
         Integer globalMax = override != null ? override.globalMax() : null;
         boolean needsGlobal = globalMax != null;
-        if (needsGlobal) {
-            ensureClusterRefreshStarted();
-        }
         limiter.applyRuntimeOverride(perNode, globalMax, lastClusterNodes, active);
         if (needsGlobal) {
+            ensureClusterRefreshStarted();
             refreshClusterInternal(active);
+        } else {
+            stopClusterRefreshIfUnused();
         }
     }
 
@@ -284,7 +330,9 @@ public final class AdaptiveConcurrency implements TopicExtension {
             if (t instanceof VirtualMachineError || t instanceof LinkageError) {
                 throw t;
             }
-            log.warn("Cluster membership refresh failed for '{}': {}", name, t.toString());
+            if (context != null && !Thread.currentThread().isInterrupted()) {
+                log.warn("Cluster membership refresh failed for '{}': {}", name, t.toString());
+            }
         }
     }
 

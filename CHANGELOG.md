@@ -7,6 +7,33 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `varde-core`: tasks claimed while a batch cancellation is in flight now expose `task.isCancelRequested()` immediately
+  from the claim instead of waiting for the next heartbeat, and housekeeping now finishes cancelling waiting members of
+  cancelled batches if the cancelling node crashed before `finishCancel()` drained them.
+- `varde-core`: `NodeLease.heartbeat()` and `isFenced()` now synchronize lease-renewal and silence-fencing transitions
+  atomically so a concurrent worker check cannot leave a freshly renewed node fenced or unhealthy, and
+  `NodeLease.register()` retries on `23505` if a random node ID collides.
+- `varde-core`: batch pushes now undo their `task_batch` increment before retrying when a topic is deleted between
+  `BATCH_JOIN` and `PUSH`, preventing double-counted `total_count`/`pending_count` in both standalone and caller-owned
+  transactions without adding round trips to the hot path.
+- `varde-core`: `task.once(...)` now merges committed steps plus the current step atomically in Postgres, isolates
+  uncommitted caller-transaction steps per thread (refusing concurrent execution of the same uncommitted step on another
+  thread), and respects partial savepoint rollbacks.
+- `varde-core`: capped crash-loop `lease_requeues` dead-lettering at 100 so `RetryPolicy.FOREVER` (or high
+  `maxAttempts`) still dead-letters crash loops instead of overflowing `smallint`; ordered `task/copy.sql`'s batch
+  rejoin updates by `batch_id`; and forced shutdown now interrupts per-task virtual threads at most once without
+  double-interrupting slot-thread handlers or interrupting post-handler `ClaimContext` work.
+- `varde-concurrency`: `AdaptiveConcurrency.isDefaultBackpressureCause` now recognizes transient PostgreSQL/JDBC
+  SQLStates (`08*`, `40001`, `40P01`, `53200`, `53300`, `53400`, `55P03`, `57014`, `57P01`, `57P02`, `57P03`), and
+  clearing a runtime `globalMax` override now stops the background cluster-refresh executor when no topic needs it.
+
+### Schema
+
+- `V006__varde_batch_cancelled_idx.sql` (`varde-core`, `needs = 1`): adds partial index `task_batch_cancelled_idx` on
+  `varde.task_batch (batch_id) WHERE state = 3` so housekeeping finds cancelled batches without scanning completed ones.
+  Compatible with 0.4.0 nodes running side by side.
 ### Added
 
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.

@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
@@ -164,12 +165,13 @@ class WakeUpsTest {
 
     @Test
     void aPushOnTheCallersConnectionWakesNobodyBeforeItIsToldOfTheCommit() throws Exception {
-        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        // SINGULAR, as a slot of a FIFO topic looks again by itself soon after a claim
+        TopicOptions options = TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(1).pollInterval(Duration.ofHours(1)).build();
         VardeEngine worker = start(Varde.builder(ds).nodeName("worker")
             .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload())))
             .internalTopic(InternalTopic.of("other", TestDb.STRING, options, task -> run(task.payload()))));
         VardeEngine web = start(Varde.builder(ds).nodeName("web").producerOnly()
-            .internalTopic(InternalTopic.producerOnly("other", TestDb.STRING, TopicOptions.defaults())));
+            .internalTopic(InternalTopic.producerOnly("other", TestDb.STRING, options)));
         awaitHeard(worker, web, "before");
         try (Connection conn = ds.getConnection()) {
             conn.setAutoCommit(false);
@@ -181,6 +183,7 @@ class WakeUpsTest {
 
             pusher.afterCommit();
             TestDb.await(() -> ran.contains("in-tx"));
+            awaitIdle(List.of(worker));
 
             conn.setAutoCommit(true);
             worker.on(conn).push(TaskDraft.ofInternal("mail", TestDb.STRING, "auto-commit", "auto-commit"));

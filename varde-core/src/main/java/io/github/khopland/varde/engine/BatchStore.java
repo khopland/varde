@@ -18,9 +18,11 @@ final class BatchStore {
     private static final Sql FIND_BY_KEY = Sql.load("batch/find_by_key");
     private static final Sql SEAL = Sql.load("batch/seal");
     private static final Sql CANCEL = Sql.load("batch/cancel");
+    private static final Sql CANCEL_WAITING = Sql.load("batch/cancel_waiting");
     private static final Sql COMPLETE = Sql.load("batch/complete");
     private static final Sql LIST = Sql.load("batch/list");
     private static final Sql PRUNE = Sql.load("batch/prune");
+    static final int CANCEL_LIMIT = 1_000;
     private static final int COMPLETE_LIMIT = 1_000;
 
     private final Db db;
@@ -64,6 +66,11 @@ final class BatchStore {
 
     boolean cancel(Connection conn, long batchId) throws SQLException {
         return db.sql(CANCEL).set("batch", batchId).update(conn) > 0;
+    }
+
+    /** Cancels up to {@code limit} waiting tasks belonging to already-cancelled batches. */
+    TaskStore.Effect cancelWaiting(Connection conn, int limit) throws SQLException {
+        return TaskStore.Effect.of(db.sql(CANCEL_WAITING).set("limit", limit).list(conn, TaskStore.Effect::read));
     }
 
     /** Completes those of the batches, or of all, that are sealed and have nothing pending. */

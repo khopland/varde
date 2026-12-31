@@ -40,6 +40,7 @@ counted AS (
           WHERE g.outcome IS NOT NULL AND g.batch_id IS NOT NULL
           GROUP BY g.batch_id
           ORDER BY g.batch_id) c
-    WHERE b.batch_id = c.batch_id
+    WHERE b.batch_id = ANY (ARRAY(SELECT x.batch_id FROM done x WHERE x.outcome IS NOT NULL AND x.batch_id IS NOT NULL))
+      AND b.batch_id = c.batch_id
     RETURNING b.batch_id, b.state = 1 AND b.pending_count = 0 AS ready
 )

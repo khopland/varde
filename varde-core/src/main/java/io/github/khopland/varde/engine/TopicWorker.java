@@ -697,7 +697,7 @@ final class TopicWorker<T> {
                     }
                 }
             } catch (InterruptedException e) {
-                running.forEach(ActiveTaskHandle::interrupt); // a forced shutdown
+                running.forEach(ActiveTaskHandle::interruptForForcedStop); // a forced shutdown
             } finally {
                 parked = false;
                 stuck = false;

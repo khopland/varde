@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Partial index on cancelled batches for housekeeping recovery. -->
+
+    <changeSet id="varde-006-varde-batch-cancelled-idx" author="varde" dbms="postgresql">
+        <sqlFile path="../../V006__varde_batch_cancelled_idx.sql"
+                 relativeToChangelogFile="true"
+                 splitStatements="false"
+                 stripComments="false"/>
+        <modifySql dbms="postgresql">
+            <replace replace="varde." with="${varde.schema}."/>
+        </modifySql>
+    </changeSet>
+
+</databaseChangeLog>

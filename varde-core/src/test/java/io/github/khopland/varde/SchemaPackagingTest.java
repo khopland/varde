@@ -26,13 +26,15 @@ class SchemaPackagingTest {
             assertThat(includeAll.getAttribute("relativeToChangelogFile")).isEqualTo("true");
         }
         // Only the core is on this module's class path; the starter's VardeSchemaMigrationTest covers every module
-        assertThat(SchemaMigrator.scriptNames()).containsExactly("V001__varde_schema.sql");
+        assertThat(SchemaMigrator.scriptNames()).containsExactly(
+            "V001__varde_schema.sql",
+            "V006__varde_batch_cancelled_idx.sql");
     }
 
     @Test
     void scriptsReturnsVersionedMetadataRenderedForCustomSchema() {
         List<SchemaMigrator.SchemaScript> scripts = SchemaMigrator.scripts("orders_q");
-        assertThat(scripts).hasSize(1);
+        assertThat(scripts).hasSize(2);
         SchemaMigrator.SchemaScript core = scripts.getFirst();
         assertThat(core.version()).isEqualTo(1);
         assertThat(core.module()).isEqualTo("varde-core");

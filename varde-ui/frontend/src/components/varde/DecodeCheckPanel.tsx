@@ -5,8 +5,8 @@ import { summarizeDecodeChecks } from '@/lib/task-actions';
 import { Button } from '@/components/ui/button';
 
 /**
- * Tries whether the payloads of a topic's dead letters decode with their handler's codec, without changing anything, so
- * that an operator sees before a bulk revive which would only fail again.
+ * Tries whether the payloads of a topic's dead letters decode as the type that this node knows the topic by, without
+ * changing anything, so that an operator sees before a bulk revive which would only fail again.
  */
 export function DecodeCheckPanel({
   topic,
@@ -32,7 +32,7 @@ export function DecodeCheckPanel({
       {check.error && (
         <p className="text-red-600 dark:text-red-400">
           {check.error.message === 'unknown_codec'
-            ? 'This node does not run the handler of this topic, so it cannot tell.'
+            ? 'This node does not know this topic, so it cannot tell.'
             : check.error.message}
         </p>
       )}

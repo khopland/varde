@@ -185,8 +185,8 @@ among the dead letters, and in a rolling deploy older nodes still push them. Eit
 - use a `PayloadCodec` of your own that reads both forms, or
 - give the new type a topic of its own, and keep the old handler until its topic is empty.
 
-An old node that can't read a new payload [puts the task back](#decisions) for a newer one. Before you revive old dead letters,
-check which of them can [still be read](operations.md#fix-a-dead-letters-payload).
+Before the deploy, [check that the new release can read](operations.md#check-payloads-before-a-deploy) what is in the queue. An
+old node that can't read a new payload [puts the task back](#decisions) for a newer one.
 
 ## Follow-up tasks
 

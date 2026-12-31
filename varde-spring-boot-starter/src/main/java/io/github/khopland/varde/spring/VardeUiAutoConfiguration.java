@@ -303,7 +303,7 @@ public class VardeUiAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean(name = "vardeUiLifecycle")
         public SmartLifecycle vardeUiLifecycle(VardeUiServer server, VardeProperties properties) {
-            return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 80, server::start, server::close);
+            return new ManagedLifecycle(properties.isAutoStart(), VardeLifecycle.PHASE + 20, server::start, server::close);
         }
 
         @Bean

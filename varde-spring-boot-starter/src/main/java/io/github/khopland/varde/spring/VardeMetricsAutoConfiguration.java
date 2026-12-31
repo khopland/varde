@@ -34,10 +34,10 @@ import org.springframework.context.annotation.Bean;
 )
 @ConditionalOnClass({MeterRegistry.class, VardeQueueMetrics.class})
 @ConditionalOnBean(MeterRegistry.class)
-@ConditionalOnProperty(prefix = "varde.metrics", name = "queue-gauges-enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(VardeMetricsProperties.class)
 public class VardeMetricsAutoConfiguration {
 
+    @ConditionalOnProperty(prefix = "varde.metrics", name = "queue-gauges-enabled", havingValue = "true", matchIfMissing = true)
     static class Queues {
         @Bean
         @ConditionalOnBean(Varde.class)
@@ -61,6 +61,7 @@ public class VardeMetricsAutoConfiguration {
     @ConditionalOnClass({RateLimit.class, VardeRateLimitMetrics.class})
     static class RateLimits {
         @Bean
+        @ConditionalOnBean(Varde.class)
         @ConditionalOnMissingBean(VardeRateLimitMetrics.class)
         VardeRateLimitMetrics vardeRateLimitMetrics(
             ObjectProvider<RateLimit> rateLimits,
@@ -75,6 +76,7 @@ public class VardeMetricsAutoConfiguration {
     @ConditionalOnClass({AdaptiveConcurrency.class, PoolBackpressure.class, VardeConcurrencyMetrics.class})
     static class Concurrency {
         @Bean
+        @ConditionalOnBean(Varde.class)
         @ConditionalOnMissingBean(VardeConcurrencyMetrics.class)
         VardeConcurrencyMetrics vardeConcurrencyMetrics(
             ObjectProvider<AdaptiveConcurrency> adaptiveLimiters,

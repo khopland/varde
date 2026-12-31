@@ -74,12 +74,39 @@ final class PostgresBuckets {
     /** Whole tokens available now. */
     int available(String key) {
         Rate rate = rates.apply(key);
+        Instant now = context.clock().instant();
         Double tokens = run("read", key, conn -> {
             try (PreparedStatement ps = prepare(conn, PEEK, key, rate); ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getDouble(1) : rate.burst();
             }
         });
-        return tokens != null ? (int) (double) tokens : 0;
+        if (tokens == null) {
+            return 0;
+        }
+        Bucket bucket = buckets.get(key);
+        if (bucket != null) {
+            bucket.recordSeen(tokens, now);
+        }
+        return (int) (double) tokens;
+    }
+
+    /** Whether the last database operation against {@code varde.rate_limit_bucket} failed. */
+    boolean isFailing() {
+        return failing;
+    }
+
+    /**
+     * Last observed token count for {@code key}, projected forward by the local clock without hitting Postgres,
+     * or {@code null} when Postgres is unreachable or no snapshot has been observed yet.
+     * Used by health diagnostics so health checks never block on database connections.
+     */
+    @Nullable Integer estimatedAvailable(String key) {
+        if (failing) {
+            return null;
+        }
+        Rate rate = rates.apply(key);
+        Bucket bucket = buckets.get(key);
+        return bucket != null ? bucket.estimatedAvailable(rate) : null;
     }
 
     /** The keys this node has used, sorted. */
@@ -92,15 +119,33 @@ final class PostgresBuckets {
         buckets.forEach((key, bucket) -> bucket.refund("", 0, false));
     }
 
+    private record Snapshot(double tokens, Instant at) {}
+
     private final class Bucket {
         private final String key;
         private final ReentrantLock lock = new ReentrantLock();
         // Guarded by lock
         private final Set<String> waiting = new HashSet<>();
         private @Nullable Instant emptyUntil;
+        private volatile @Nullable Snapshot lastSeen;
 
         Bucket(String key) {
             this.key = key;
+        }
+
+        void recordSeen(double tokens, Instant at) {
+            lastSeen = new Snapshot(tokens, at);
+        }
+
+        @Nullable Integer estimatedAvailable(Rate rate) {
+            Snapshot snap = lastSeen;
+            if (snap == null) {
+                return null;
+            }
+            double elapsedSeconds = Math.max(0.0,
+                Duration.between(snap.at, context.clock().instant()).toNanos() / 1_000_000_000.0);
+            double projected = Math.min(rate.burst(), snap.tokens + elapsedSeconds * rate.perSecond());
+            return (int) Math.floor(Math.max(0.0, projected));
         }
 
         ClaimPermit take(String topic, int maxTasks) {
@@ -123,6 +168,9 @@ final class PostgresBuckets {
                     }
                     return take(conn, rate, maxTasks);
                 });
+                if (taken != null) {
+                    recordSeen(taken.left, now);
+                }
                 if (taken != null && taken.granted > 0) {
                     emptyUntil = null;
                     return ClaimPermit.allow(taken.granted);
@@ -149,13 +197,19 @@ final class PostgresBuckets {
         Set<String> refund(String topic, int unused, boolean claimedNothing) {
             lock.lock();
             try {
+                Instant now = context.clock().instant();
                 Rate rate = rates.apply(key);
-                run("give tokens back to", key, conn -> {
+                Double remaining = run("give tokens back to", key, conn -> {
                     try (PreparedStatement ps = prepare(conn, REFUND, key, rate)) {
                         ps.setInt(5, unused);
-                        return ps.executeUpdate();
+                        try (ResultSet rs = ps.executeQuery()) {
+                            return rs.next() ? rs.getDouble(1) : null;
+                        }
                     }
                 });
+                if (remaining != null) {
+                    recordSeen(remaining, now);
+                }
                 emptyUntil = null;
                 return wake(waiting, topic, claimedNothing);
             } finally {

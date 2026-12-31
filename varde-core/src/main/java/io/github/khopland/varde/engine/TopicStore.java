@@ -21,11 +21,14 @@ import org.jspecify.annotations.Nullable;
 /** Topics and the options stored with them. */
 final class TopicStore {
 
+    static final int REALIGN_BATCH_SIZE = 5_000;
+
     private static final Sql CREATE = Sql.load("topic/create");
     private static final Sql FIND = Sql.load("topic/find", "lock", "");
     private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE");
     private static final Sql UPDATE = Sql.load("topic/update");
-    private static final Sql REALIGN = Sql.load("topic/realign");
+    private static final Sql REALIGN = Sql.load("topic/realign", "wait", "");
+    private static final Sql REALIGN_BATCH = Sql.load("topic/realign", "wait", "SKIP LOCKED");
 
     private final Db db;
     private final boolean startPaused;
@@ -110,9 +113,18 @@ final class TopicStore {
         return topic.id;
     }
 
-    /** Gives queued tasks the columns that their topic's options need, where those changed lately. */
+    /** How many rows a bounded realign batch updated, and the highest task id it reached. */
+    record RealignBatch(int updated, long lastId) {}
+
+    /** Gives all queued tasks the columns that their topic's options need, waiting for locked rows. */
     void realign(Connection conn) throws SQLException {
-        db.sql(REALIGN).update(conn);
+        db.sql(REALIGN).set("after", 0L).set("limit", null).list(conn, rs -> rs.getInt("updated"));
+    }
+
+    /** Realigns up to {@code limit} unlocked tasks after {@code after} in one bounded statement. */
+    RealignBatch realignBatch(Connection conn, long after, int limit) throws SQLException {
+        return db.sql(REALIGN_BATCH).set("after", after).set("limit", limit)
+            .list(conn, rs -> new RealignBatch(rs.getInt("updated"), rs.getLong("last_id"))).getFirst();
     }
 
     /** Reads topics, as {@link Stored}. */

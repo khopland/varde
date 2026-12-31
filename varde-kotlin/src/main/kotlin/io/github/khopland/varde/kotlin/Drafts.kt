@@ -6,6 +6,7 @@ import io.github.khopland.varde.Task
 import io.github.khopland.varde.TaskDraft
 import io.github.khopland.varde.Topic
 import io.github.khopland.varde.TopicRef
+import io.github.khopland.varde.TopicScope
 import io.github.khopland.varde.Varde
 
 /**
@@ -21,15 +22,14 @@ public fun <T : Any> taskDraft(
 /**
  * Configures and pushes a task draft on [topic] via this [Varde] instance.
  *
- * Automatically stages onto the active [io.github.khopland.varde.TopicScope] task when called
- * inside a handler (returning `null`).
+ * Automatically stages onto the active [TopicScope] task when called inside a handler (returning `null`).
  */
 public fun <T : Any> Varde.draft(
     topic: TopicRef<T>,
     identifier: String,
     payload: T? = null,
-    block: (@VardeDsl Topic.DraftBuilder<T, PushResult?>).() -> Unit,
-): PushResult? = draft(topic, identifier, payload).apply(block).push()
+    block: (@VardeDsl TaskDraft.Builder<T>).() -> Unit,
+): PushResult? = topic(topic).draft(identifier, payload, block)
 
 /**
  * Configures and pushes a task draft on [topic] via this explicit-connection [Varde.Pusher].
@@ -38,17 +38,33 @@ public fun <T : Any> Varde.Pusher.draft(
     topic: TopicRef<T>,
     identifier: String,
     payload: T? = null,
-    block: (@VardeDsl Topic.DraftBuilder<T, PushResult>).() -> Unit,
-): PushResult = draft(topic, identifier, payload).apply(block).push()
+    block: (@VardeDsl TaskDraft.Builder<T>).() -> Unit,
+): PushResult = push(taskDraft(topic, identifier, payload, block))
 
 /**
  * Configures and pushes a task draft via this [Topic] handle.
+ *
+ * Automatically stages onto the active [TopicScope] task when called inside a handler for the same
+ * [Varde] instance (returning `null`).
  */
 public fun <T : Any> Topic<T>.draft(
     identifier: String,
     payload: T? = null,
-    block: (@VardeDsl Topic.DraftBuilder<T, PushResult?>).() -> Unit,
-): PushResult? = draft(identifier, payload).apply(block).push()
+    block: (@VardeDsl TaskDraft.Builder<T>).() -> Unit,
+): PushResult? {
+    val draft = TaskDraft.builderInternal(name(), payloadType(), identifier)
+        .payload(payload)
+        .apply(block)
+        .build()
+    val owner = TopicScope.currentOwner()
+    val current = if (owner == null || owner === varde()) TopicScope.current() else null
+    return if (current != null) {
+        current.push(draft)
+        null
+    } else {
+        varde().push(draft)
+    }
+}
 
 /**
  * Configures and pushes a task draft via this explicit-connection [Topic.ConnectionPusher].
@@ -56,8 +72,23 @@ public fun <T : Any> Topic<T>.draft(
 public fun <T : Any> Topic.ConnectionPusher<T>.draft(
     identifier: String,
     payload: T? = null,
-    block: (@VardeDsl Topic.DraftBuilder<T, PushResult>).() -> Unit,
-): PushResult = draft(identifier, payload).apply(block).push()
+    block: (@VardeDsl TaskDraft.Builder<T>).() -> Unit,
+): PushResult {
+    val built = draft(identifier, payload).build().toBuilder().apply(block).build()
+    return pushDraft(draft(built.identifier(), built.payload()), built)
+}
+
+/**
+ * Configures and stages a downstream task draft via this [Topic.TaskPusher].
+ */
+public fun <T : Any> Topic.TaskPusher<T>.draft(
+    identifier: String,
+    payload: T? = null,
+    block: (@VardeDsl TaskDraft.Builder<T>).() -> Unit,
+) {
+    val built = draft(identifier, payload).build().toBuilder().apply(block).build()
+    pushDraft(draft(built.identifier(), built.payload()), built)
+}
 
 /**
  * Configures and stages a downstream task draft directly on this [Task].
@@ -69,6 +100,39 @@ public fun <C : Any> Task<*>.draft(
     block: (@VardeDsl TaskDraft.Builder<C>).() -> Unit,
 ) {
     push(taskDraft(topic, identifier, payload, block))
+}
+
+private fun <T : Any, R> pushDraft(target: Topic.DraftBuilder<T, R>, draft: TaskDraft<T>): R {
+    target.priority(draft.priority().toInt())
+    val dedupKey = draft.dedupKey()
+    val dedupWindow = draft.dedupWindow()
+    if (dedupKey != null && dedupWindow != null) {
+        target.dedupKey(dedupKey, dedupWindow)
+    } else if (dedupKey != null) {
+        target.dedupKey(dedupKey)
+    }
+    draft.delay()?.let { target.delay(it) }
+    draft.runAt()?.let { target.runAt(it) }
+    val quiet = draft.debounceQuietPeriod()
+    val maxWait = draft.debounceMaxWait()
+    if (quiet != null && maxWait != null) {
+        target.debounce(quiet, maxWait)
+    }
+    draft.ttl()?.let { target.ttl(it) }
+    if (draft.headers().isNotEmpty()) {
+        target.headers(draft.headers())
+    }
+    if (draft.suspended()) {
+        target.suspended(true, draft.suspendReason())
+    }
+    draft.batchId()?.let { target.batch(it) }
+    draft.fairnessKey()?.let { target.fairnessKey(it) }
+    val merge = draft.coalesceMerge()
+    return if (merge != null) {
+        target.coalesce(merge)
+    } else {
+        target.insertion(draft.insertion()).push()
+    }
 }
 
 /**

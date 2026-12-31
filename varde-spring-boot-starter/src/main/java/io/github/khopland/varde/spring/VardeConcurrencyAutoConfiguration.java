@@ -19,6 +19,7 @@ import org.springframework.core.annotation.Order;
  */
 @AutoConfiguration(before = VardeAutoConfiguration.class)
 @ConditionalOnClass({AdaptiveConcurrency.class, PoolBackpressure.class})
+@ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties({VardeConcurrencyProperties.class, VardePoolBackpressureProperties.class})
 public class VardeConcurrencyAutoConfiguration {
 

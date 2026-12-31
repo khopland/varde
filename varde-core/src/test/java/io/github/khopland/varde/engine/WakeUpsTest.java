@@ -471,14 +471,34 @@ class WakeUpsTest {
         VardeEngine worker = twoTopics(TopicOptions.builder(), task -> run(task.payload()));
         awaitIdle(List.of(worker));
         TopicWorker<?> mail = worker.workers.get(worker.topicIds.get("mail"));
+        long minute = TimeUnit.MINUTES.toNanos(1);
         long before;
+        long after;
         long next;
         do { // the poll may have come and gone if this thread was held up
             before = System.nanoTime();
             worker.wakeUps.toldAnother(mail.topicId);
+            after = System.nanoTime();
             next = mail.nextPoll().orElseThrow();
-        } while (System.nanoTime() - before > WakeUps.STANDBY_NANOS / 2);
-        assertThat(next - before).isBetween(WakeUps.STANDBY_NANOS, 3 * WakeUps.STANDBY_NANOS);
+        } while (next - after > minute);
+        assertThat(next - before).isGreaterThanOrEqualTo(WakeUps.STANDBY_NANOS);
+        assertThat(next - after).isLessThanOrEqualTo(2 * WakeUps.STANDBY_NANOS);
+    }
+
+    @Test
+    void nobodyLooksForATaskThatIsNotDueYet() throws Exception {
+        AtomicInteger claims = new AtomicInteger();
+        JdbcProbe probe = new JdbcProbe();
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        VardeEngine worker = start(Varde.builder(probe.wrap(ds)).nodeName("worker")
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload()))));
+        awaitIdle(List.of(worker));
+        probe.before = sql -> claims.addAndGet(HotPathTest.isClaim(sql) ? 1 : 0);
+        TaskDraft.Builder<String> draft = TaskDraft.ofInternal("mail", TestDb.STRING, "k", "k").toBuilder();
+        worker.push(draft.delay(Duration.ofHours(1)).build());
+        worker.push(draft.runAt(Instant.now().plus(Duration.ofHours(1))).build());
+        awaitIdle(List.of(worker));
+        assertThat(claims).hasValue(0);
     }
 
     @Test

@@ -117,6 +117,20 @@ class WrappedJdbcTest {
     }
 
     @Test
+    void aPoolWithoutASizeIsNotOneThatIsFull() {
+        for (int none : new int[] {-1, 0}) {
+            try (HikariDataSource pool = new HikariDataSource() {
+                @Override
+                public int getMaximumPoolSize() {
+                    return none;
+                }
+            }) {
+                assertThat(PoolInfo.maximumSize(pool)).isEmpty();
+            }
+        }
+    }
+
+    @Test
     void knowsAPoolAlsoInsideAWrapper() {
         try (HikariDataSource pool = new HikariDataSource()) {
             pool.setMaximumPoolSize(7);

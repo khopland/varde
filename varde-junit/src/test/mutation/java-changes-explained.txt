@@ -240,6 +240,7 @@ Signals.read: changed conditional boundary [if (type < 0) {]
     What is stored begins with a mark, so there is never a space at 0.
 
 NodeLease.isFenced: changed conditional boundary [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {]
+NodeLease.isFenced: changed conditional boundary [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {] #2
 NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {]
 NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {] #2
     isFenced asks without the lock, and fenceIfSilent asks the same again with it. What only one of them gets wrong counts only
@@ -265,6 +266,3 @@ VardeEngine.setTopics: removed call to PushPath::forgetInterceptors [pushes.forg
 
 VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.processingEnabled() && housekeeper.until(runAt).toMillis() <= Housekeeper.MAX_SLEEP_MS) {]
     Of a task that is due in exactly that time, the others may learn either way.
-
-PushPath.announce: negated conditional [int ready = pushed.wake.ready ? 1 : 0;]
-    What is ready also has a time that has passed, which counts below, unless the clock of this node is behind.

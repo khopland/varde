@@ -75,6 +75,7 @@ final class TaskStore {
         "after", ") SELECT set_config('varde.pushed', COALESCE(array_agg(p.task_id), '{}')::text, true) FROM pushed p");
     private static final Sql DEDUP_RESOLVE = Sql.load("task/push_dedup_resolve");
     private static final Sql BATCH_JOIN = Sql.load("batch/join");
+    private static final Sql BATCH_UNJOIN = Sql.load("batch/unjoin");
     private static final Sql CLEAR_DEAD_LETTERS = Sql.load("task/clear_dead_letters");
     private static final Sql SUPERSEDE = supersede("0, 2, 3");
     private static final Sql SUPERSEDE_WAITING = supersede("0, 2");
@@ -290,11 +291,11 @@ final class TaskStore {
         if (kind.insertion == Insertion.REPLACE) {
             calls.add(db.sql(CLEAR_DEAD_LETTERS).set("topic", topicId).column("identifiers", rows, EncodedPush::identifier));
         }
+        int skipBeforeBatch = calls.size();
         if (kind.batchId != null) {
             calls.add(db.sql(BATCH_JOIN).set("tasks", rows.size()).set("batch", kind.batchId)
                 .set("batch_member", kind.batchMember).set("topic", topicId));
         }
-        int skip = calls.size();
         if (kind.replaces()) {
             calls.add(db.sql(kind.insertion == Insertion.REPLACE ? SUPERSEDE : SUPERSEDE_WAITING).set("topic", topicId)
                 .column("identifiers", rows, EncodedPush::identifier).set("limit", null));
@@ -306,10 +307,18 @@ final class TaskStore {
                 : kind.insertion == Insertion.COALESCE ? PUSH_COALESCE : PUSH;
             calls.add(insert(sql, topicId, kind, rows));
         }
+        if (kind.dedup) {
+            calls.add(db.sql(DEDUP_RESOLVE).set("topic", topicId).column("dedup_keys", rows, EncodedPush::dedupKey)
+                .column("window_keys", rows, e -> e.dedupWindowMicros() != null ? e.dedupKey() : null));
+        }
+        boolean joinedBatch = false;
         List<Pushed> pushed;
         try (Db.Results rs = db.run(conn, calls)) {
-            for (int i = 0; i < skip; i++) {
+            for (int i = 0; i < skipBeforeBatch; i++) {
                 rs.skip();
+            }
+            if (kind.batchId != null) {
+                joinedBatch = rs.count() > 0;
             }
             if (kind.replaces()) {
                 readyBatches.addAll(Effect.of(rs.list(Effect::read)).readyBatches);
@@ -321,8 +330,8 @@ final class TaskStore {
                 pushed = rs.list(r -> new Pushed(r.getLong("task_id"), r.getString("identifier"), r.getBoolean("inserted"), false, null));
             }
         }
-        if (pushed.isEmpty()) {
-            throw refused(conn, topicId, kind);
+        if (pushed.isEmpty() || (kind.dedup && pushed.stream().allMatch(p -> p.taskId == 0L))) {
+            throw refused(conn, topicId, kind, joinedBatch, rows.size());
         }
         if (kind.debounce && wake != null) {
             for (Pushed p : pushed) {
@@ -554,8 +563,9 @@ final class TaskStore {
             .column("suspend_reasons", rows, EncodedPush::suspendReason);
     }
 
-    /** Why a push inserted nothing. */
-    private static SQLException refused(Connection conn, int topicId, Kind kind) throws SQLException {
+    /** Why a push inserted nothing. Undoes a committed/in-tx {@code BATCH_JOIN} if the topic disappeared before {@code PUSH}. */
+    private SQLException refused(Connection conn, int topicId, Kind kind, boolean joinedBatch, int joinedTasks)
+            throws SQLException {
         boolean topicExists;
         Short batchState = null;
         try (var ps = conn.prepareStatement("SELECT b.state FROM varde.topic t "
@@ -569,7 +579,10 @@ final class TaskStore {
                 }
             }
         }
-        if (!topicExists) {
+        if (joinedBatch && kind.batchId != null) {
+            db.sql(BATCH_UNJOIN).set("tasks", joinedTasks).set("batch", kind.batchId).update(conn);
+        }
+        if (!topicExists || kind.dedup) {
             return new MissingTopicException(topicId);
         }
         if (kind.batchId == null) {

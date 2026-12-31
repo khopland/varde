@@ -1,5 +1,6 @@
 package io.github.khopland.varde.spring;
 
+import java.util.List;
 import javax.sql.DataSource;
 
 import org.springframework.beans.factory.BeanFactory;
@@ -24,9 +25,13 @@ final class VardeDataSources {
         if (configuredName != null && !configuredName.isBlank()) {
             return beanFactory.getBean(configuredName.trim(), DataSource.class);
         }
-        DataSource qualified = qualifiedDataSource.getIfUnique();
-        if (qualified != null) {
-            return qualified;
+        List<DataSource> qualified = qualifiedDataSource.orderedStream().toList();
+        if (qualified.size() == 1) {
+            return qualified.getFirst();
+        }
+        if (qualified.size() > 1) {
+            throw new IllegalStateException("Multiple @VardeDataSource beans found (" + qualified.size()
+                + "); keep only one @VardeDataSource bean or set varde.data-source=<bean-name>");
         }
         return defaultDataSource.getObject();
     }

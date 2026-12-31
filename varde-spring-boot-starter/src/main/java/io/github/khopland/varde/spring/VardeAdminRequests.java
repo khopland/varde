@@ -23,6 +23,9 @@ final class VardeAdminRequests {
         if (body == null || body.isEmpty()) {
             throw new IllegalArgumentException("At least one task is required");
         }
+        if (body.size() > TaskSelector.MAX_LIMIT) {
+            throw new IllegalArgumentException("At most " + TaskSelector.MAX_LIMIT + " tasks may be pushed per request");
+        }
         List<VardeAdmin.ManualTask> tasks = new ArrayList<>(body.size());
         for (ManualTaskRequest req : body) {
             if (req == null) {
@@ -45,6 +48,9 @@ final class VardeAdminRequests {
     }
 
     static long[] toLongArray(List<@Nullable Long> ids) {
+        if (ids.size() > TaskSelector.MAX_LIMIT) {
+            throw new IllegalArgumentException("taskIds may contain at most " + TaskSelector.MAX_LIMIT + " entries");
+        }
         long[] out = new long[ids.size()];
         for (int i = 0; i < ids.size(); i++) {
             Long id = ids.get(i);

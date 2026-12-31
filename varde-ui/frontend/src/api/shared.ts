@@ -21,6 +21,39 @@ export function getBasePath(): string {
   return withLead.endsWith('/') ? withLead.slice(0, -1) : withLead;
 }
 
+/** Reads Spring Security CSRF metadata injected into `<head>` by `VardeUiController`. */
+export function getMetaCsrfToken(): { header: string; token: string } | null {
+  if (typeof document === 'undefined') return null;
+  const metaToken = document.querySelector('meta[name="_csrf"]')?.getAttribute('content')?.trim() ?? '';
+  if (!metaToken) return null;
+  const metaHeader =
+    document.querySelector('meta[name="_csrf_header"]')?.getAttribute('content')?.trim() || 'X-CSRF-TOKEN';
+  return { header: metaHeader, token: metaToken };
+}
+
+/**
+ * Resolves the CSRF header + token for `POST` requests.
+ *
+ * When Spring Security's `csrf.spa()` is active, the `XSRF-TOKEN` cookie holds the raw token expected in
+ * `X-XSRF-TOKEN`, while `<meta name="_csrf">` holds the XOR-masked token — so the cookie is preferred when
+ * `metaHeader === 'X-XSRF-TOKEN'` unless `preferMeta` is set. For default session CSRF (`X-CSRF-TOKEN`),
+ * `<meta name="_csrf">` is used directly.
+ */
+export function getCsrfToken(preferMeta = false): { header: string; token: string } | null {
+  const meta = getMetaCsrfToken();
+  const xsrf = getXsrfCookie();
+  if (!preferMeta && xsrf && (!meta || meta.header.toUpperCase() === 'X-XSRF-TOKEN')) {
+    return { header: 'X-XSRF-TOKEN', token: xsrf };
+  }
+  if (meta) {
+    return meta;
+  }
+  if (xsrf) {
+    return { header: 'X-XSRF-TOKEN', token: xsrf };
+  }
+  return null;
+}
+
 /** Reads the standard `XSRF-TOKEN` cookie (used by Spring Security's `CookieCsrfTokenRepository`), if present. */
 export function getXsrfCookie(): string {
   if (typeof document === 'undefined' || !document.cookie) return '';

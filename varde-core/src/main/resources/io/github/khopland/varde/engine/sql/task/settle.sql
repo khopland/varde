@@ -56,7 +56,7 @@ done AS MATERIALIZED (
                     WHEN q.cancel_requested_at IS NOT NULL THEN 2
                     WHEN p.kind = 0 AND (f.failures >= r.attempts
                          OR f.first_failed_at + interval '1 millisecond' * r.budget_ms <= :now) THEN 6
-                    WHEN p.kind = -4 AND q.lease_requeues >= GREATEST(5, r.attempts) THEN 6 END AS outcome
+                    WHEN p.kind = -4 AND q.lease_requeues >= LEAST(GREATEST(5, r.attempts), 100) THEN 6 END AS outcome
     ) x
 ),
 back AS (

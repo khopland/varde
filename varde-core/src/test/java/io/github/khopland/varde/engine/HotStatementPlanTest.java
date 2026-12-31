@@ -112,6 +112,7 @@ class HotStatementPlanTest {
                 for (Map.Entry<String, Work> sweep : sweeps(engine).entrySet()) {
                     Cost cost = cost(engine, conn, false, sweep.getValue());
                     soft.assertThat(cost.scans).as("%s scans the queue when there is nothing to do", sweep.getKey()).isZero();
+                    soft.assertThat(cost.batchScans).as("%s scans task_batch when there is nothing to do", sweep.getKey()).isZero();
                     soft.assertThat(cost.pages).as("pages that %s reads, most of them to plan it", sweep.getKey())
                         .isLessThanOrEqualTo(600);
                 }
@@ -302,6 +303,7 @@ class HotStatementPlanTest {
             "taking over from stopped nodes", c -> engine.tasks.settleNodeless(c, -1),
             "realigning topics", c -> engine.topicStore.realignBatch(c, 0L, TopicStore.REALIGN_BATCH_SIZE),
             "completing batches", c -> engine.batchStore.complete(c, null),
+            "finishing cancelled batches", c -> engine.batchStore.cancelWaiting(c, BatchStore.CANCEL_LIMIT),
             "looking for topics that nothing handles", c ->
                 engine.unhandled.find().list(c, UnhandledTopics.Unhandled::read),
             "looking for what is left of deleted topics", c -> engine.db.sql(Sql.load("topic/left_behind")).list(c, rs -> rs.getInt(1)),
@@ -359,6 +361,35 @@ class HotStatementPlanTest {
                 }
             }
             assertThat(String.join("\n", plan)).contains("task_batch_active_key_uq");
+        }
+    }
+
+    /** A cancelled batch whose only member is still running must not cause the sweep to scan run_queue or task_batch. */
+    @Test
+    void cancelWaitingSweepDoesNotScanQueueOrBatches() throws Exception {
+        try (HikariDataSource ds = TestDb.create(2)) {
+            VardeEngine engine = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).build();
+            TestDb.update(ds, "ALTER TABLE varde.run_queue SET (autovacuum_enabled = false)");
+            TestDb.update(ds, "ALTER TABLE varde.task_batch SET (autovacuum_enabled = false)");
+            try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+                int topic = engine.topicStore.ensure(conn, "fifo", TopicOptions.defaults());
+                long node = engine.db.sql(Sql.load("node/register")).set("name", "n").set("topics", null).set("lease_ms", 600_000L)
+                    .list(conn, rs -> rs.getLong(1)).getFirst();
+                fill(st, topic, 60_000, "'k' || i", "NULL", 0);
+                st.execute("INSERT INTO varde.task_batch (created_at, completed_at, state, name, batch_key)"
+                    + " SELECT now(), now(), 2, 'done-' || i, 'done-' || i FROM generate_series(1, 20000) i");
+                long cancelled = one(st, "INSERT INTO varde.task_batch (created_at, completed_at, state, total_count, pending_count, name)"
+                    + " VALUES (now() - interval '2 hours', now() - interval '2 hours', 3, 1, 1, 'cancelled-running') RETURNING batch_id");
+                st.execute("INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, identifier, stage, node_id, claims, batch_id, payload)"
+                    + " VALUES (nextval('varde.task_id_seq'), " + topic + ", now(), now(), 'running-member', 1, " + node + ", 1, " + cancelled + ", '\\x00')");
+                st.execute("ANALYZE varde.run_queue");
+                st.execute("ANALYZE varde.task_batch");
+
+                Cost cost = cost(engine, conn, false, c -> assertThat(engine.batchStore.cancelWaiting(c, BatchStore.CANCEL_LIMIT).tasks()).isZero());
+                assertThat(cost.scans).as("cancel_waiting must not seq-scan run_queue").isZero();
+                assertThat(cost.batchScans).as("cancel_waiting must not seq-scan task_batch").isZero();
+                assertThat(cost.pages).as("cancel_waiting pages with one cancelled running-only batch").isLessThanOrEqualTo(600);
+            }
         }
     }
 

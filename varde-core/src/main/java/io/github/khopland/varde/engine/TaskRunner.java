@@ -193,10 +193,10 @@ final class TaskRunner<T> {
         if (batchHandler != null) {
             runBatch(batchHandler, runnable, deadline, finisher);
         } else if (batchSize == 1 && runnable.size() == 1) { // or else a higher limit would have to wait for this handler
-            run(runnable.getFirst(), finisher);
+            run(runnable.getFirst(), finisher, false);
         } else {
             for (ActiveTaskHandle<T> task : runnable) {
-                taskThreads.newThread(() -> run(task, finisher)).start();
+                taskThreads.newThread(() -> run(task, finisher, true)).start();
             }
             return;
         }
@@ -210,9 +210,9 @@ final class TaskRunner<T> {
         }
     }
 
-    private void run(ActiveTaskHandle<T> task, Finisher<T> finisher) {
+    private void run(ActiveTaskHandle<T> task, Finisher<T> finisher, boolean separateThread) {
         long start = System.nanoTime();
-        task.attach(Thread.currentThread(), true);
+        task.attach(Thread.currentThread(), true, separateThread);
         VardeObserver.Scope scope = task.openScope();
         Decision decision;
         try {

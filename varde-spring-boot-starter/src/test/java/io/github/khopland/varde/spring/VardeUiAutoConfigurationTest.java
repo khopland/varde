@@ -14,9 +14,11 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.web.csrf.DefaultCsrfToken;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
@@ -115,6 +117,7 @@ class VardeUiAutoConfigurationTest {
     @Test
     void protectedModeFailsFastWithoutAuthPackageOrResolver() {
         webRunner()
+            .withClassLoader(new FilteredClassLoader("org.springframework.security"))
             .withPropertyValues("varde.ui.enabled=true")
             .run(ctx -> {
                 assertThat(ctx).hasFailed();
@@ -218,6 +221,95 @@ class VardeUiAutoConfigurationTest {
                 assertThat(ctx).hasNotFailed();
                 assertThat(ctx).hasSingleBean(VardeUiServer.class);
                 assertThat(ctx).doesNotHaveBean(VardeUiController.class);
+            });
+    }
+
+    @Test
+    void embeddedHtmlRewritesAssetsAndBasePathForServletContextPathAndInjectsCsrfMeta() throws Exception {
+        webRunner()
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.mode=dev", "varde.ui.path=/varde")
+            .run(ctx -> {
+                VardeUiController controller = ctx.getBean(VardeUiController.class);
+
+                // Non-empty servlet contextPath rewrites assets and varde-base-path meta without double-prefixing
+                MockHttpServletRequest req = new MockHttpServletRequest("GET", "/app/varde");
+                req.setContextPath("/app");
+                ResponseEntity<byte[]> html = controller.handle(req);
+                assertThat(html.getStatusCode().value()).isEqualTo(200);
+                String body = new String(html.getBody(), StandardCharsets.UTF_8);
+                assertThat(body).contains("<meta name=\"varde-base-path\" content=\"/app/varde\" />");
+                assertThat(body).contains("src=\"/app/varde/assets/");
+                assertThat(body).doesNotContain("/app/app/");
+
+                // API calls under the same contextPath still resolve cleanly
+                MockHttpServletRequest apiReq = new MockHttpServletRequest("GET", "/app/varde/api/capabilities");
+                apiReq.setContextPath("/app");
+                assertThat(controller.handle(apiReq).getStatusCode().value()).isEqualTo(200);
+
+                // Spring Security CsrfToken attribute injects _csrf and _csrf_header meta tags with Cache-Control: no-store
+                MockHttpServletRequest csrfReq = new MockHttpServletRequest("GET", "/app/varde");
+                csrfReq.setContextPath("/app");
+                csrfReq.setAttribute("_csrf", new DefaultCsrfToken("X-CSRF-TOKEN", "_csrf", "tok-\"123\""));
+                ResponseEntity<byte[]> csrfHtml = controller.handle(csrfReq);
+                assertThat(csrfHtml.getStatusCode().value()).isEqualTo(200);
+                assertThat(csrfHtml.getHeaders().getCacheControl()).isEqualTo("no-store");
+                String csrfBody = new String(csrfHtml.getBody(), StandardCharsets.UTF_8);
+                assertThat(csrfBody)
+                    .contains("<meta name=\"_csrf\" content=\"tok-&quot;123&quot;\" />")
+                    .contains("<meta name=\"_csrf_header\" content=\"X-CSRF-TOKEN\" />");
+
+                // Malicious contextPath / X-Forwarded-Prefix is escaped in src/href/meta and protocol-relative // is ignored
+                MockHttpServletRequest xssReq = new MockHttpServletRequest("GET", "/x\"><script>alert(1)</script>/varde");
+                xssReq.setContextPath("/x\"><script>alert(1)</script>");
+                String xssBody = new String(controller.handle(xssReq).getBody(), StandardCharsets.UTF_8);
+                assertThat(xssBody).doesNotContain("<script>alert(1)</script>");
+
+                MockHttpServletRequest protoRelReq = new MockHttpServletRequest("GET", "//evil.example/varde");
+                protoRelReq.setContextPath("//evil.example");
+                String protoRelBody = new String(controller.handle(protoRelReq).getBody(), StandardCharsets.UTF_8);
+                assertThat(protoRelBody).doesNotContain("//evil.example");
+            });
+    }
+
+    @Test
+    void embeddedPostRejectsCrossOriginAndCrossSiteFetchMetadata() {
+        webRunner()
+            .withPropertyValues("varde.ui.enabled=true", "varde.ui.mode=dev")
+            .run(ctx -> {
+                VardeUiController controller = ctx.getBean(VardeUiController.class);
+
+                MockHttpServletRequest crossSite = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                crossSite.addHeader(VardeUi.CSRF_HEADER, "1");
+                crossSite.addHeader("Sec-Fetch-Site", "cross-site");
+                assertThat(controller.handle(crossSite).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest evilOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                evilOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                evilOrigin.addHeader("Host", "app.example");
+                evilOrigin.addHeader("Origin", "https://evil.example");
+                assertThat(controller.handle(evilOrigin).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest downgradedOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                downgradedOrigin.setSecure(true);
+                downgradedOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                downgradedOrigin.addHeader("Host", "app.example");
+                downgradedOrigin.addHeader("Origin", "http://app.example");
+                assertThat(controller.handle(downgradedOrigin).getStatusCode().value()).isEqualTo(403);
+
+                MockHttpServletRequest sameOrigin = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                sameOrigin.setSecure(true);
+                sameOrigin.addHeader(VardeUi.CSRF_HEADER, "1");
+                sameOrigin.addHeader("Host", "app.example");
+                sameOrigin.addHeader("Origin", "https://app.example");
+                sameOrigin.addHeader("Sec-Fetch-Site", "same-origin");
+                assertThat(controller.handle(sameOrigin).getStatusCode().value()).isEqualTo(200);
+
+                // Underscore hostnames (e.g. Docker Compose service names) are accepted
+                MockHttpServletRequest underscoreHost = new MockHttpServletRequest("POST", "/varde/api/topics/none/pause");
+                underscoreHost.addHeader(VardeUi.CSRF_HEADER, "1");
+                underscoreHost.addHeader("Host", "my_app:8080");
+                underscoreHost.addHeader("Origin", "http://my_app:8080");
+                assertThat(controller.handle(underscoreHost).getStatusCode().value()).isEqualTo(200);
             });
     }
 

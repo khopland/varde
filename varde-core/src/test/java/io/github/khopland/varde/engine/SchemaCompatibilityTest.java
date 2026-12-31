@@ -47,11 +47,14 @@ class SchemaCompatibilityTest {
         SchemaMigrator.migrate(ds);
         run("INSERT INTO varde.schema_version (version, needs, module, description) VALUES (900, 900, 'varde-core', 'breaks')");
 
+        int latestCoreVersion = SchemaMigrator.scripts("varde").stream()
+            .filter(s -> s.module().equals("varde-core"))
+            .mapToInt(SchemaMigrator.SchemaScript::version).max().orElseThrow();
         try (Varde varde = varde(true)) {
             assertThatThrownBy(varde::start).isInstanceOfSatisfying(VardeSetupException.class, e -> {
                 assertThat(e.diagnostic()).isNotNull();
                 assertThat(e.diagnostic().code()).isEqualTo("VRD-E104");
-                assertThat(e.problem()).contains("varde-core", "script 900", "up to script 1");
+                assertThat(e.problem()).contains("varde-core", "script 900", "up to script " + latestCoreVersion);
                 assertThat(e.action()).contains("Upgrade");
             });
             assertThat(varde.isRunning()).isFalse();

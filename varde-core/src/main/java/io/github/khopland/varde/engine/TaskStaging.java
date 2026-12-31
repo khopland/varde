@@ -43,7 +43,7 @@ final class TaskStaging<T> {
 
     private final VardeEngine engine;
     private final ActiveTaskHandle<T> task;
-    /** Held while a cursor or the result of a step is saved. What other threads stage meanwhile has to wait. */
+    /** Held while a cursor or {@code task.complete()} is saved. What other threads stage meanwhile has to wait. */
     private final ReentrantLock saving = new ReentrantLock();
 
     // guarded by this
@@ -156,15 +156,10 @@ final class TaskStaging<T> {
             EngineTestHooks.reached("before the action of once(\"%s\")", step);
             R result = action.call();
             String encoded = OnceResults.encode(codec, result);
-            saving.lock();
-            try {
-                checkMaySave("once");
-                EngineTestHooks.reached("after the action of once(\"%s\"), before its result was saved", step);
-                Objects.requireNonNull(task.committer, "committer").saveOnce(task, results, step, encoded);
-                EngineTestHooks.reached("after the result of once(\"%s\") was saved", step);
-            } finally {
-                saving.unlock();
-            }
+            checkMaySave("once");
+            EngineTestHooks.reached("after the action of once(\"%s\"), before its result was saved", step);
+            Objects.requireNonNull(task.committer, "committer").saveOnce(task, results, step, encoded);
+            EngineTestHooks.reached("after the result of once(\"%s\") was saved", step);
             return result;
         } finally {
             results.end(step);

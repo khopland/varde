@@ -23,9 +23,11 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
   batches, or overrides, `409 Conflict` when an action does not apply (such as `decode-check` on a node without the
   topic's handler, or a rate-limit `expectedRevision` mismatch), and `412 Precondition Failed` when `If-Match` or
   `If-None-Match` does not match on rate-limit writes.
-- **Bulk actions:** `POST /topics/{topic}/...` actions accept either `taskIds` (which acts only on those ids; an empty
-  list changes nothing) or selector filters (`identifier`, `errorContains`, `headers`, `createdAfter`, `createdBefore`,
-  `limit`, default `100`, max `10000`).
+- **Bulk actions & limits:** `POST /topics/{topic}/...` actions accept either `taskIds` (at most `10000` entries; an
+  empty list changes nothing) or selector filters (`identifier`, `errorContains`, `headers`, `createdAfter`,
+  `createdBefore`, `limit`, default `100`, max `10000`). `POST /topics/{topic}/tasks` accepts at most `10000` tasks per
+  request. Paginated `GET` list endpoints reject `limit < 1` or `limit > 500` (`> 1000` for `/tasks/{taskId}/lineage`)
+  with `400 Bad Request`.
 - **Timestamps and durations:** JSON uses ISO-8601 strings (`2026-12-23T12:00:00Z`, `PT5S`).
 
 ## Endpoints

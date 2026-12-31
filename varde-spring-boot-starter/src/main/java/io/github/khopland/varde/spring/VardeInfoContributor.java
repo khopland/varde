@@ -51,8 +51,10 @@ public final class VardeInfoContributor implements InfoContributor {
         Map<String, Boolean> modules = new LinkedHashMap<>();
         modules.put("ui", ClassUtils.isPresent("io.github.khopland.varde.ui.VardeUi", cl));
         modules.put("recurring", ClassUtils.isPresent("io.github.khopland.varde.recurring.VardeScheduler", cl));
+        modules.put("ratelimit", ClassUtils.isPresent("io.github.khopland.varde.ratelimit.RateLimit", cl));
         modules.put("micrometer", ClassUtils.isPresent("io.github.khopland.varde.micrometer.MicrometerVardeObserver", cl));
         modules.put("concurrency", ClassUtils.isPresent("io.github.khopland.varde.concurrency.AdaptiveConcurrency", cl));
+        modules.put("pipeline", ClassUtils.isPresent("io.github.khopland.varde.pipeline.Pipeline", cl));
         return modules;
     }
 }

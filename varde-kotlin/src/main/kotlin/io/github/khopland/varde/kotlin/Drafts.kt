@@ -7,6 +7,7 @@ import io.github.khopland.varde.TaskDraft
 import io.github.khopland.varde.Topic
 import io.github.khopland.varde.TopicRef
 import io.github.khopland.varde.TopicScope
+import io.github.khopland.varde.TypeRef
 import io.github.khopland.varde.Varde
 
 /**
@@ -137,12 +138,21 @@ private fun <T : Any, R> pushDraft(target: Topic.DraftBuilder<T, R>, draft: Task
 
 /**
  * Runs [action] once for [step] and caches its typed result [R] with the task, preserving generic
- * type arguments via [typeRef].
+ * type arguments via [TypeRef]. Supports nullable result types (`R?`) as well as side-effect-only
+ * `Unit` actions without requiring a `PayloadCodec<Unit>`.
  */
-public inline fun <reified R : Any> Task<*>.once(
+@Suppress("UNCHECKED_CAST")
+public inline fun <reified R> Task<*>.once(
     step: String,
     crossinline action: () -> R,
-): R = once<R, RuntimeException>(step, typeRef<R>()) { action() }
+): R {
+    if (null !is R && R::class == Unit::class) {
+        once<RuntimeException>(step) { action() }
+        return Unit as R
+    }
+    val type: TypeRef<R> = object : TypeRef<R>() {}
+    return once<R, RuntimeException>(step, type) { action() }
+}
 
 /** Returns the [io.github.khopland.varde.extension.ClaimContext] bound to [C] for this task's batch. */
 public inline fun <reified C : Any> Task<*>.context(): C = context(C::class.java)

@@ -5,7 +5,7 @@ package io.github.khopland.varde;
  */
 public enum Ordering {
     /** Tasks run concurrently with no per-identifier restriction. */
-    FIFO((short) 0),
+    FIFO,
     /**
      * At most one task per identifier runs at a time, in order.
      *
@@ -31,7 +31,7 @@ public enum Ordering {
      *
      * <p>Different identifiers are claimed in parallel across workers and nodes.
      */
-    SINGULAR((short) 1),
+    SINGULAR,
     /**
      * Tasks are shared fairly between fairness keys, so a key with a large backlog cannot starve the others.
      *
@@ -47,19 +47,5 @@ public enum Ordering {
      *       and finish in any order: for one task per key at a time, use {@link #SINGULAR} (or a limit of 1).</li>
      * </ul>
      */
-    FAIR((short) 2);
-
-    private final short code;
-
-    Ordering(short code) {
-        this.code = code;
-    }
-
-    public short code() {
-        return code;
-    }
-
-    public static Ordering fromCode(short code) {
-        return Checks.ofCode(values(), Ordering::code, code);
-    }
+    FAIR
 }

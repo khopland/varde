@@ -257,8 +257,8 @@ them to a worker deployment, and heavy topics can have nodes of their own, so th
 | Deployment | Spring | `Varde.Builder` |
 |---|---|---|
 | Web tier: pushes, runs nothing | `varde.mode=producer-only` | `producerOnly()` |
-| Workers for heavy topics | `varde.worker.include-topics=reports.*` | `includeTopics(List.of("reports.*"))` |
-| Workers for the rest | `varde.worker.exclude-topics=reports.*` | `excludeTopics(List.of("reports.*"))` |
+| Workers for heavy topics | `varde.worker.include-topics=reports.*` | `includeTopics("reports.*")` |
+| Workers for the rest | `varde.worker.exclude-topics=reports.*` | `excludeTopics("reports.*")` |
 
 A pattern is a topic's name, where `*` stands for any characters, so `reports.*` matches every topic whose name starts with
 `reports.`. Exclude wins over include. Each pattern must match a topic of the application, or the node refuses to start.

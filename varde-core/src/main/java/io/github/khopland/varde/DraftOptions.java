@@ -108,6 +108,13 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         return self();
     }
 
+    /** Takes back {@link #delay} and {@link #runAt}, for example in a {@code PushInterceptor}: the task may run at once. */
+    public SELF noDelay() {
+        this.delay = null;
+        this.runAt = null;
+        return self();
+    }
+
     /**
      * Trailing-edge debounce: merges into an existing never-claimed coalescable task for the same identifier if present,
      * sliding its {@code runAt} forward by {@code quietPeriod} from each push, capped at {@code maxWait} from the first
@@ -138,8 +145,30 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         return self();
     }
 
+    /**
+     * Takes back {@link #debounce}, and the merge for it: the task is appended and may run at once. Without a debounce, this
+     * changes nothing. An {@link #insertion} that was set after the debounce stays.
+     */
+    public SELF noDebounce() {
+        if (debounceQuietPeriod != null) {
+            this.debounceQuietPeriod = null;
+            this.debounceMaxWait = null;
+            this.coalesceMerge = null;
+            if (insertion == Insertion.COALESCE) {
+                this.insertion = Insertion.APPEND;
+            }
+        }
+        return self();
+    }
+
     public SELF ttl(Duration ttl) {
         this.ttl = Checks.positive(ttl, "ttl");
+        return self();
+    }
+
+    /** Takes back {@link #ttl}: the task never expires. */
+    public SELF noTtl() {
+        this.ttl = null;
         return self();
     }
 

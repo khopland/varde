@@ -18,7 +18,7 @@ class MicrometerVardeObserverEventTest {
 
     private static TaskEvent.Run run(String topic) {
         Instant now = Instant.now();
-        return new TaskEvent.Run(topic, 1L, "k", 1, 0, now, now, null, null, Map.of(), Map.of());
+        return TaskEvent.Run.builder(topic, 1L, "k", now, now).build();
     }
 
     private static double handled(SimpleMeterRegistry registry, String topic, String outcome) {

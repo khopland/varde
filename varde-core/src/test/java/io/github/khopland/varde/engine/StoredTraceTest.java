@@ -1,11 +1,14 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.Decision;
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 class StoredTraceTest {
 
@@ -25,6 +28,21 @@ class StoredTraceTest {
             HANDLER));
         assertThat(StoredTrace.origin(e)).isEqualTo(frame("com.shop.Handler", "handle", 40));
         assertThat(StoredTrace.of(e)).endsWith("\t... 3 more\n\tat com.shop.Handler.handle(Handler.java:40)\n\t... 2 more");
+    }
+
+    /** Or all reasons that are given as text would be one group of dead letters. */
+    @Test
+    void aReasonWithoutAnExceptionComesFromTheHandler() {
+        Exception cause = (Exception) ((Decision.DeadLetter) Decision.deadLetter("no such customer")).cause();
+        StackTraceElement made = cause.getStackTrace()[0];
+        assertThat(StoredTrace.origin(thrown(cause, Stream.of(made, HANDLER)))).isEqualTo(HANDLER);
+    }
+
+    @Test
+    void anArgumentThatIsRefusedComesFromTheHandler() {
+        IllegalArgumentException refused = catchThrowableOfType(IllegalArgumentException.class, () -> Decision.later(Duration.ofSeconds(-1)));
+        Stream<StackTraceElement> own = Stream.of(refused.getStackTrace()).takeWhile(frame -> !frame.getClassName().equals(getClass().getName()));
+        assertThat(StoredTrace.origin(thrown(refused, Stream.concat(own, Stream.of(HANDLER))))).isEqualTo(HANDLER);
     }
 
     @Test

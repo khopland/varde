@@ -28,7 +28,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -163,11 +162,11 @@ final class AdminTopic implements TopicAdmin {
     ) {
         EngineAdmin.checkWindow(from, to);
         List<Short> outcomes =
-            outcome != null ? List.of(outcome.code()) : Arrays.stream(Outcome.values()).map(Outcome::code).toList();
-        return admin.history(topic, outcomes, from, to, before, limit, rs -> new CompletedTask(rs.getLong("task_id"), topic,
-            rs.getString("identifier"), Outcome.fromCode(rs.getShort("outcome")), rs.getInt("claims"), rs.getInt("failures"),
-            Db.time(rs, "created_at"), Db.time(rs, "completed_at"), rs.getString("last_error"),
-            rs.getString("discard_reason"), rs.getString("discarded_by")));
+            outcome != null ? List.of(Codes.of(outcome)) : Codes.allOutcomes();
+        return admin.history(topic, outcomes, from, to, before, limit, rs -> CompletedTask.builder(rs.getLong("task_id"), topic,
+                rs.getString("identifier"), Codes.outcome(rs.getShort("outcome")), Db.time(rs, "created_at"), Db.time(rs, "completed_at"))
+            .claims(rs.getInt("claims")).failures(rs.getInt("failures")).lastError(rs.getString("last_error"))
+            .discardReason(rs.getString("discard_reason")).discardedBy(rs.getString("discarded_by")).build());
     }
 
     @Override
@@ -317,9 +316,11 @@ final class AdminTopic implements TopicAdmin {
     }
 
     private static DeadLetterTask deadLetter(String topic, ResultSet rs) throws SQLException {
-        return new DeadLetterTask(rs.getLong("task_id"), topic, rs.getString("identifier"), rs.getInt("claims"),
-            rs.getInt("failures"), Db.time(rs, "created_at"), Db.time(rs, "completed_at"), rs.getString("content_type"),
-            rs.getBytes("payload"), HeadersJson.decode(rs.getString("headers")), rs.getString("last_error"));
+        return DeadLetterTask.builder(rs.getLong("task_id"), topic, rs.getString("identifier"),
+                Db.time(rs, "created_at"), Db.time(rs, "completed_at"))
+            .claims(rs.getInt("claims")).failures(rs.getInt("failures")).contentType(rs.getString("content_type"))
+            .payload(rs.getBytes("payload")).headers(HeadersJson.decode(rs.getString("headers")))
+            .lastError(rs.getString("last_error")).build();
     }
 
     private Db.Call deleteHistory(int topicId) {

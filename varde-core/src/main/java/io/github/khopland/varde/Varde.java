@@ -516,7 +516,7 @@ public interface Varde extends AutoCloseable {
          * manages batches and serves {@link VardeAdmin}, but starts no workers, opens no {@code LISTEN} connection, writes no
          * row in {@code varde.node} and leaves housekeeping to the nodes that run tasks. Its {@link Varde#health()} says
          * {@link VardeHealth#producerOnly()}, and topics that no node handles don't make it {@code DEGRADED}. It can't be
-         * combined with {@link #includeTopics} or {@link #excludeTopics}.
+         * combined with {@link #includeTopics(Collection)} or {@link #excludeTopics(Collection)}.
          */
         public Builder producerOnly() {
             this.processingEnabled = false;
@@ -545,13 +545,23 @@ public interface Varde extends AutoCloseable {
             return this;
         }
 
+        /** {@link #includeTopics(Collection)} for patterns that are written out. */
+        public Builder includeTopics(String... patterns) {
+            return includeTopics(List.of(patterns));
+        }
+
         /**
-         * Runs none of the topics that match one of the patterns, which are written as for {@link #includeTopics}; wins over
+         * Runs none of the topics that match one of the patterns, which are written as for {@link #includeTopics(Collection)}; wins over
          * that. Each pattern must match a registered topic, or {@link Varde#start()} fails.
          */
         public Builder excludeTopics(Collection<String> patterns) {
             patterns.forEach(pattern -> excludeTopics.add(Checks.notBlank(pattern, "excludeTopics pattern")));
             return this;
+        }
+
+        /** {@link #excludeTopics(Collection)} for patterns that are written out. */
+        public Builder excludeTopics(String... patterns) {
+            return excludeTopics(List.of(patterns));
         }
 
         /**

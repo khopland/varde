@@ -11,6 +11,7 @@ import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.PushInterceptor.PushContext;
 import java.sql.Connection;
@@ -137,36 +138,43 @@ final class PushPath {
         List<TaskDraft<T>> drafts, PushContext origin, @Nullable Long parentBatch, Map<String, String> systemMeta
     ) {
         String topic = drafts.getFirst().topicName();
+        InternalTopic<?> registered = engine.topics.get(topic);
         TypeRef<T> payloadType = drafts.getFirst().payloadType();
         PayloadCodec<T> codec = codec(topic, payloadType);
-        validatePayloadType(topic, payloadType, drafts);
         String metaJson = HeadersJson.encodeNullable(systemMeta);
         List<EncodedPush> items = new ArrayList<>(drafts.size());
         for (TaskDraft<T> draft : drafts) {
             if (!draft.topicName().equals(topic)) {
                 throw new IllegalArgumentException("pushAll requires all drafts to target the same topic");
             }
+            if (registered != null) {
+                validatePayloadType(topic, registered.payloadType(), draft);
+            }
+            if (!draft.payloadType().equals(payloadType)) { // a batch may have drafts with and without a payload
+                payloadType = draft.payloadType();
+                codec = codec(topic, payloadType);
+            }
             items.add(encode(topic, codec, draft, origin, parentBatch, metaJson));
         }
         return new Prepared(topic, List.copyOf(drafts), items);
     }
 
-    private <T> void validatePayloadType(String topic, TypeRef<T> draftType, List<TaskDraft<T>> drafts) {
-        var registered = engine.topics.get(topic);
-        if (registered == null || registered.payloadType().equals(draftType)) {
+    private static void validatePayloadType(String topic, TypeRef<?> expected, TaskDraft<?> draft) {
+        TypeRef<?> draftType = draft.payloadType();
+        if (expected.equals(draftType)) {
             return;
         }
-        if (registered.payloadType().type() instanceof Class<?> regClass
+        if (expected.type() instanceof Class<?> regClass
                 && draftType.type() instanceof Class<?> draftClass
                 && regClass.isAssignableFrom(draftClass)) {
             return;
         }
-        if (draftType.type().equals(Void.class) && drafts.stream().allMatch(d -> d.payload() == null)) {
+        if (draftType.type().equals(Void.class) && draft.payload() == null) {
             return;
         }
         throw new IllegalArgumentException(
             "Payload type mismatch for topic '" + topic + "': registered handler expects "
-                + registered.payloadType() + " but push used " + draftType);
+                + expected + " but push used " + draftType);
     }
 
     private <T> EncodedPush encode(

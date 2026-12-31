@@ -5,6 +5,7 @@ EngineSupport.micros: changed conditional boundary [Duration d = delay.compareTo
 EngineSupport.formatText: changed conditional boundary [return clean.length() > MAX_TEXT ? clean.substring(0, MAX_TEXT) : clean;]
 EncodedPush.coalesce: changed conditional boundary [delay != null && (nextDelay == null || delay < nextDelay) ? delay : nextDelay, next.ttlMicros,]
 FifoCursor.claimed: changed conditional boundary [last = position(row) > position(last) ? row : last;]
+FifoCursor.claimed: changed conditional boundary [if (from == START && rows.size() == limit && reached < position && reachedBand == positionBand) {]
     At the boundary, both sides give the same.
 
 HeadersJson.decode: changed conditional boundary [if (json == null || json.length() <= 2) {]
@@ -27,15 +28,9 @@ TransientSql.matches: changed conditional boundary [while (next != null && chain
 SqlSchema.hashCode: replaced int return with 0 [return name.hashCode();]
     Any number is right, if it is the same for equal schemas.
 
-FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
-    The position is the start anyway until the first claim has found something.
-
-EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [String[] all = Arrays.copyOf(slots, slots.length + 2);]
-EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [all[slots.length + 1] = wait;]
 Sql.include: replaced return value with "" [return m.find() ? include(owner, m.replaceAll(r -> Matcher.quoteReplacement(read(owner, r.group(1))))) : text;]
     Runs while the class is loaded, which has happened by the time PIT makes the change. Otherwise no statement would work.
 
-EngineAdmin.reschedule: changed conditional boundary [if (changed > 0) {]
 VardeEngine.announce: changed conditional boundary [if (id > 0) {]
     Only wakes a thread that finds nothing to do. No topic has the id 0.
 
@@ -204,14 +199,11 @@ WakeUpBus.close: removed call to Thread::interrupt [thread.interrupt();] #2
 TaskStore.groups: removed call to Map::clear [seen.clear();]
     Costs a statement more than needed. What each of them writes stays the same.
 
-EngineAdmin.counts: replaced Long return value with 0L [.merge(Outcome.fromCode(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
+EngineAdmin.counts: replaced Long return value with 0L [.merge(Codes.outcome(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
     Nobody looks at it: the rows are read into the map.
 
 EngineBatches.cancel: removed call to EngineBatches::requestCancel [requestCancel(conn, batchId);]
     The second call, once the batch takes no more members, asks the same tasks. The first only tells them a little sooner.
-
-EngineAdmin.OneTopic.queuedTasks: replaced boolean return with true [.filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());]
-    Then it asks about tasks that don't run as well. No node runs them, so it finds nothing about them.
 
 EngineDiagnosis.cleanup: changed conditional boundary [if (blocker.hidden && blocker.transactions < limits.manyTransactions) {]
     It makes no difference to anyone whether the last of 500,000 transactions counts.

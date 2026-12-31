@@ -197,6 +197,31 @@ class RateLimitTest {
         }
 
         @Test
+        void diagnosticsDoesNotAcquireDatabaseConnections() {
+            AtomicInteger connections = new AtomicInteger();
+            javax.sql.DataSource counting = (javax.sql.DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                javax.sql.DataSource.class.getClassLoader(),
+                new Class<?>[]{javax.sql.DataSource.class},
+                (_, method, args) -> {
+                    if ("getConnection".equals(method.getName())) {
+                        connections.incrementAndGet();
+                    }
+                    return method.invoke(db.dataSource(), args);
+                });
+            RateLimit limit = RateLimit.builder(10, Duration.ofSeconds(10)).build();
+            try (ExtensionHarness h = ExtensionHarness.of(limit).dataSource(counting).topic("emails").start()) {
+                assertThat(h.claim("emails", 8, 3).claimed()).isEqualTo(3);
+                int before = connections.get();
+                assertThat(before).isPositive();
+
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "7/10 tokens");
+                h.advanceClock(Duration.ofSeconds(2));
+                assertThat(h.diagnostics().get("rate-limit")).containsEntry("emails", "9/10 tokens");
+                assertThat(connections).as("diagnostics must stay zero-SQL").hasValue(before);
+            }
+        }
+
+        @Test
         void burstCapsTheBucketAndRefillNeverExceedsIt() {
             RateLimit limit = RateLimit.builder(100, Duration.ofSeconds(1)).burst(5).build();
             try (ExtensionHarness h = harness(limit).topic("emails").start()) {

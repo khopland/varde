@@ -412,6 +412,66 @@ class PushOrderAndTopicIdTest {
         }
     }
 
+    /**
+     * When a conflicting task finishes and leaves {@code run_queue} between {@code PUSH_DEDUP} and {@code DEDUP_RESOLVE},
+     * {@code DEDUP_RESOLVE} sees {@code task_id = 0}. The push must retry only the unresolved key(s) rather than
+     * returning {@code taskId = 0} or throwing a spurious "Topic was deleted" error.
+     */
+    @Test
+    void dedupPushRetriesWhenConflictingTaskFinishesBetweenPushAndResolve() throws Exception {
+        String topic = "dedup-resolve-race";
+        AtomicBoolean triggerSingleRace = new AtomicBoolean();
+        AtomicBoolean triggerBatchRace = new AtomicBoolean();
+        JdbcProbe probe = new JdbcProbe();
+        probe.before = sql -> {
+            if (!sql.contains("current_setting('varde.pushed')")) {
+                return;
+            }
+            if (triggerSingleRace.getAndSet(false)) {
+                try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+                    st.executeUpdate("DELETE FROM varde.run_queue WHERE dedup_key = 'race-single'");
+                }
+            } else if (triggerBatchRace.getAndSet(false)) {
+                try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+                    st.executeUpdate("DELETE FROM varde.run_queue WHERE dedup_key = 'race-batch-b'");
+                }
+            }
+        };
+        try (Varde varde = Varde.builder(probe.wrap(ds)).nodeName("dedup-race")
+            .migrateSchema(false).listenNotifications(false).producerOnly()
+            .internalTopic(InternalTopic.producerOnly(topic, STRING, TopicOptions.defaults()))
+            .build()) {
+            varde.start();
+
+            // 1) Single-key dedup race
+            long originalSingle = varde.push(TaskDraft.builderInternal(topic, STRING, "k1")
+                .payload("first").dedupKey("race-single").build()).taskId();
+            triggerSingleRace.set(true);
+            PushResult retriedSingle = varde.push(TaskDraft.builderInternal(topic, STRING, "k1")
+                .payload("second").dedupKey("race-single").build());
+            assertThat(triggerSingleRace).as("race was injected").isFalse();
+            assertThat(retriedSingle.taskId()).isPositive().isNotEqualTo(originalSingle);
+            assertThat(retriedSingle.status()).isEqualTo(PushResult.Status.ENQUEUED);
+
+            // 2) Mixed batch pushAll: key A inserts cleanly, key B hits the race and retries without returning taskId = 0
+            long originalBatchB = varde.push(TaskDraft.builderInternal(topic, STRING, "kb")
+                .payload("first-b").dedupKey("race-batch-b").build()).taskId();
+            triggerBatchRace.set(true);
+            List<PushResult> batchResults = varde.pushAll(List.of(
+                TaskDraft.builderInternal(topic, STRING, "ka").payload("fresh-a").dedupKey("race-batch-a").build(),
+                TaskDraft.builderInternal(topic, STRING, "kb").payload("second-b").dedupKey("race-batch-b").build()
+            ));
+            assertThat(triggerBatchRace).as("batch race was injected").isFalse();
+            assertThat(batchResults).hasSize(2);
+            assertThat(batchResults.get(0).taskId()).isPositive();
+            assertThat(batchResults.get(0).status()).isEqualTo(PushResult.Status.ENQUEUED);
+            assertThat(batchResults.get(1).taskId()).isPositive().isNotEqualTo(originalBatchB);
+            assertThat(batchResults.get(1).status()).isEqualTo(PushResult.Status.ENQUEUED);
+            assertThat(waiting(topic, "ka")).containsExactly("fresh-a");
+            assertThat(waiting(topic, "kb")).containsExactly("second-b");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "identifier", "dedupKey" })
     void nulCharactersAreRefusedBeforeReachingPostgres(String field) {

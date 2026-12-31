@@ -21,6 +21,8 @@ import org.jspecify.annotations.Nullable;
 /** Topics and the options stored with them. */
 final class TopicStore {
 
+    static final int REALIGN_BATCH = 5_000;
+
     private static final Sql CREATE = Sql.load("topic/create");
     private static final Sql FIND = Sql.load("topic/find", "lock", "");
     private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE");
@@ -112,7 +114,14 @@ final class TopicStore {
 
     /** Gives queued tasks the columns that their topic's options need, where those changed lately. */
     void realign(Connection conn) throws SQLException {
-        db.sql(REALIGN).update(conn);
+        while (realignBatch(conn) == REALIGN_BATCH) {
+            // keep going until fewer than a full batch remain
+        }
+    }
+
+    /** Realigns up to {@value #REALIGN_BATCH} tasks in one bounded statement; returns how many changed. */
+    int realignBatch(Connection conn) throws SQLException {
+        return db.sql(REALIGN).set("limit", REALIGN_BATCH).update(conn);
     }
 
     /** Reads topics, as {@link Stored}. */

@@ -16,6 +16,8 @@ final class FifoCursor {
 
     private final LongSupplier nanoTime;
     private long position = START;
+    /** Higher-priority band seen on the last claim, so a single stray task does not move the cursor while sustained work does. */
+    private long pendingBand = Long.MIN_VALUE;
     private long startOverAt;
     private long startedOver;
 
@@ -57,10 +59,25 @@ final class FifoCursor {
                 last = position(row) > position(last) ? row : last;
             }
             long reached = position(last);
-            if (from == START && rows.size() == limit && reached < position && reached >> 47 == position >> 47) {
-                position = reached;
+            long reachedBand = reached >> 47;
+            long positionBand = position >> 47;
+            if (position != START && reachedBand < positionBand) {
+                // Claim landed in a strictly higher-priority band than the cursor.
+                // One stray task leaves the cursor intact; a second consecutive claim in that band
+                // (a higher-priority burst or normal traffic after a negative-priority dip) moves it there.
+                if (reachedBand == pendingBand) {
+                    position = reached;
+                    pendingBand = Long.MIN_VALUE;
+                } else {
+                    pendingBand = reachedBand;
+                }
             } else {
-                position = Math.max(position, reached);
+                pendingBand = Long.MIN_VALUE;
+                if (from == START && rows.size() == limit && reached < position && reachedBand == positionBand) {
+                    position = reached;
+                } else {
+                    position = Math.max(position, reached);
+                }
             }
         }
         return from != START;

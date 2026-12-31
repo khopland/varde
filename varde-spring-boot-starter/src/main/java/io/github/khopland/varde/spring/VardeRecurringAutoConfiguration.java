@@ -70,7 +70,11 @@ public class VardeRecurringAutoConfiguration {
         ObjectProvider<RecurringSchedule<?>> schedules,
         ObjectProvider<VardeMethodHandlers> methodHandlers
     ) {
-        return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
+        boolean startScheduler = properties.isAutoStart() && !properties.producerOnly();
+        return new ManagedLifecycle(startScheduler, VardeLifecycle.PHASE + 10, () -> {
+            if (properties.producerOnly()) {
+                return;
+            }
             Map<String, RecurringSchedule<?>> all = new LinkedHashMap<>();
             schedules.orderedStream().forEach(schedule -> add(all, schedule));
             methodHandlers.ifAvailable(found -> found.schedules().forEach(method -> add(all, schedule(method))));

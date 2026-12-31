@@ -10,3 +10,4 @@ SET tokens = LEAST(p.capacity,
     refilled_at = GREATEST(b.refilled_at, p.now)
 FROM p
 WHERE b.bucket_key = p.bucket_key AND p.async = 'off'
+RETURNING b.tokens

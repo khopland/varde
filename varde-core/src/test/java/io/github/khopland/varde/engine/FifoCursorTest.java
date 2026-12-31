@@ -111,6 +111,50 @@ class FifoCursorTest {
         assertThat(cursor.next()).isEqualTo(START);
     }
 
+    /** A single negative-priority task must not trap the cursor in that band when normal traffic resumes. */
+    @Test
+    void recoversFromNegativePriorityDipToNormalTraffic() {
+        cursor.next();
+        claimed(START, 10, task(100, -1));
+        long negativePos = cursor.next();
+        assertThat(negativePos >> 47).isEqualTo(1L);
+
+        // First normal-priority trickle leaves cursor in place; second consecutive claim moves it back to band 0
+        claimed(negativePos, 10, task(101, 0));
+        assertThat(cursor.next()).isEqualTo(negativePos);
+        claimed(negativePos, 10, task(102, 0));
+        assertThat(cursor.next()).isEqualTo(102L);
+        claimed(102L, 10, task(103, 0));
+        assertThat(cursor.next()).isEqualTo(103L);
+    }
+
+    /** A sustained higher-priority burst advances its own cursor, then returns to normal priority when drained. */
+    @Test
+    void tracksSustainedHigherPriorityBurstAndReturnsWhenDrained() {
+        cursor.next();
+        claimed(START, 10, task(50, 0));
+        assertThat(cursor.next()).isEqualTo(50L);
+
+        // Stray higher-priority task separated by normal work never moves the cursor
+        claimed(50L, 10, task(10, 1));
+        assertThat(cursor.next()).isEqualTo(50L);
+        claimed(50L, 10, task(55, 0));
+        assertThat(cursor.next()).isEqualTo(55L);
+        claimed(55L, 10, task(11, 1));
+        assertThat(cursor.next()).isEqualTo(55L);
+
+        // Second consecutive claim in priority 1 moves the cursor there and advances across the burst
+        claimed(55L, 10, task(12, 1));
+        long prio1Pos = 12L - (1L << 47);
+        assertThat(cursor.next()).isEqualTo(prio1Pos);
+        claimed(prio1Pos, 10, task(20, 1));
+        assertThat(cursor.next()).isEqualTo(20L - (1L << 47));
+
+        // Once priority 1 drains and priority 0 tasks are claimed, cursor advances back to priority 0
+        claimed(20L - (1L << 47), 10, task(60, 0));
+        assertThat(cursor.next()).isEqualTo(60L);
+    }
+
     private boolean claimed(long from, int limit, ClaimedRow... rows) {
         return cursor.claimed(from, Stream.of(rows).toList(), limit);
     }

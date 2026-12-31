@@ -283,7 +283,7 @@ public final class RateLimit implements TopicExtension {
         if (active != null) {
             for (String key : active.keys()) {
                 Rate override = override(key);
-                out.put(key.equals(SHARED) ? "shared" : key, active.available(key) + "/" + rateOf(key).burst() + " tokens"
+                out.put(key.equals(SHARED) ? "shared" : key, active.estimatedAvailable(key) + "/" + rateOf(key).burst() + " tokens"
                     + (override == null ? "" : " (override: " + override.describe() + ")"));
             }
         }

@@ -288,7 +288,13 @@ class ExtensionHarnessTest {
             Task<String> task = TestTask.of(ORDERS_TOPIC, "k-1", "p1").withId(1L);
             assertThat(h.runBatch("orders", List.of(task), _ -> Map.of(2L, Decision.success())).get(1L))
                 .isInstanceOf(Decision.Retry.class);
+            assertThat(h.runBatch("orders", List.of(task), _ -> noDecisions()).get(1L)).isInstanceOf(Decision.Retry.class);
             assertThat(h.runBatch("orders", List.of(task), _ -> Map.of()).get(1L)).isEqualTo(Decision.success());
         }
+    }
+
+    @SuppressWarnings("NullAway") // what a handler does by mistake
+    private static Map<Long, Decision> noDecisions() {
+        return null;
     }
 }

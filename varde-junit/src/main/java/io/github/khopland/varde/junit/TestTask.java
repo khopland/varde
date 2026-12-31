@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
@@ -66,6 +67,8 @@ public final class TestTask<T> implements Task<T> {
     private static final AtomicLong IDS = new AtomicLong();
     /** Of a task that was made without one. */
     private static final String DEFAULT_TOPIC = "test";
+    /** Of a task that was made without any. */
+    private static final PayloadCodecs DEFAULT_CODECS = PayloadCodecs.builtIn();
 
     /** What the task comes from, and how far it has come. */
     private record Origin(
@@ -105,6 +108,7 @@ public final class TestTask<T> implements Task<T> {
     private final AtomicReference<@Nullable TaskProgress> progress = new AtomicReference<>();
     private final Map<String, Optional<Object>> onceResults;
     private final Map<String, TaskExport.OnceResult> pendingExportedOnce;
+    private final Set<String> runningSteps = ConcurrentHashMap.newKeySet();
     private volatile boolean cancelRequested;
     private volatile boolean shuttingDown;
     private volatile boolean committing;
@@ -150,7 +154,7 @@ public final class TestTask<T> implements Task<T> {
         return new TestTask<>(
             IDS.incrementAndGet(), DEFAULT_TOPIC, Objects.requireNonNull(identifier, "identifier"), payload,
             Map.of(), 0, 1, now, Origin.NONE, now.plus(TopicOptions.DEFAULT_BATCH_DEADLINE),
-            InstantSource.system(), Map.of(), PayloadCodecs.builtIn());
+            InstantSource.system(), Map.of(), DEFAULT_CODECS);
     }
 
     /** A task on this topic. */
@@ -164,7 +168,7 @@ public final class TestTask<T> implements Task<T> {
      */
     public static <T> TestTask<T> encoded(PayloadCodec<T> codec, String identifier, @Nullable T payload) {
         Objects.requireNonNull(codec, "codec");
-        T roundTripped = payload != null ? codec.decode(codec.encode(payload)) : null;
+        T roundTripped = payload != null ? codec.decode(codec.encode(payload), codec.contentType()) : null;
         return of(identifier, roundTripped);
     }
 
@@ -228,17 +232,17 @@ public final class TestTask<T> implements Task<T> {
 
     /** {@link #fromExport(TaskExport, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
     public static <T> TestTask<T> fromExport(TaskExport export, TopicRef<T> topic) {
-        return fromExport(export, PayloadCodecs.builtIn(), topic);
+        return fromExport(export, DEFAULT_CODECS, topic);
     }
 
     /** {@link #fromExport(String, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
     public static <T> TestTask<T> fromExport(String json, TopicRef<T> topic) {
-        return fromExport(TaskExport.fromJson(json), PayloadCodecs.builtIn(), topic);
+        return fromExport(TaskExport.fromJson(json), DEFAULT_CODECS, topic);
     }
 
     /** {@link #fromExport(Path, PayloadCodecs, TopicRef)} using {@link PayloadCodecs#builtIn()}. */
     public static <T> TestTask<T> fromExport(Path file, TopicRef<T> topic) throws IOException {
-        return fromExport(TaskExport.fromFile(file), PayloadCodecs.builtIn(), topic);
+        return fromExport(TaskExport.fromFile(file), DEFAULT_CODECS, topic);
     }
 
     /**
@@ -248,7 +252,7 @@ public final class TestTask<T> implements Task<T> {
     public static <T> TestTask<T> fromExport(TaskExport export, PayloadCodec<T> codec) {
         Objects.requireNonNull(export, "export");
         Objects.requireNonNull(codec, "codec");
-        return fromExportInternal(export, codec, PayloadCodecs.builtIn());
+        return fromExportInternal(export, codec, DEFAULT_CODECS);
     }
 
     private static <T> TestTask<T> fromExportInternal(
@@ -786,7 +790,7 @@ public final class TestTask<T> implements Task<T> {
     /**
      * {@link Signal.NotYet}, unless {@link #withSignal}, {@link #withTimedOut}, or {@link #fromExport} says
      * otherwise. Exported signals are decoded with {@code codecs} on first read. As in the engine, a signal of another topic
-     * is refused, unless this task was made without a topic.
+     * is refused, unless this task is on topic {@code "test"}, as one made without a topic is.
      */
     @Override
     @SuppressWarnings("unchecked") // put there with a ref of this name
@@ -825,10 +829,11 @@ public final class TestTask<T> implements Task<T> {
      * or an earlier call has one. Exported step results are lazily decoded with {@code codecs} on first access.
      *
      * <p>As in the engine, the result is written with the codec of {@code type}, and a later call gets what the codec reads back.
-     * So a result that can't be stored fails the test. If no codec of {@link #withCodecs} knows the type, the result is kept as it is.
+     * So a result that can't be stored fails the test, and a type that none of the codecs of {@link #withCodecs} knows is refused.
+     * Without {@code withCodecs}, a result of such a type is kept as it is.
      */
     @Override
-    @SuppressWarnings({"unchecked", "NullAway"}) // the test says what the step gave, which may be null
+    @SuppressWarnings({"unchecked", "NullAway", "ReferenceEquality"}) // the test says what the step gave, which may be null
     public <R extends @Nullable Object, X extends Throwable> R once(
         String step, TypeRef<R> type, ScopedValue.CallableOp<? extends R, X> action
     ) throws X {
@@ -849,10 +854,28 @@ public final class TestTask<T> implements Task<T> {
             pendingExportedOnce.remove(step);
             return decoded;
         }
-        R result = action.call();
-        PayloadCodec<R> codec = result == null ? null : findCodec(codecs, topic, type);
-        onceResults.put(step, Optional.ofNullable(codec == null ? result : codec.decode(codec.encode(result), codec.contentType())));
-        return result;
+        PayloadCodec<R> codec = codecs == DEFAULT_CODECS ? findCodec(codecs, topic, type) : resolveCodec(codecs, topic, type);
+        if (!runningSteps.add(step)) {
+            throw new IllegalStateException("The step '" + step + "' runs already, on another thread or around this one");
+        }
+        try {
+            R result = action.call();
+            checkMaySave("once");
+            onceResults.put(step, Optional.ofNullable(codec == null || result == null ? result : readBack(step, type, codec, result)));
+            return result;
+        } finally {
+            runningSteps.remove(step);
+        }
+    }
+
+    private static <R> @Nullable R readBack(String step, TypeRef<R> type, PayloadCodec<R> codec, R result) {
+        byte[] stored = codec.encode(result);
+        try {
+            return codec.decode(stored, codec.contentType());
+        } catch (RuntimeException e) {
+            throw new VardeException("The step '" + step + "' ran, but its result can't be read back as " + type
+                + ", which fails the next attempt", e);
+        }
     }
 
     @SuppressWarnings("NullAway")
@@ -912,6 +935,9 @@ public final class TestTask<T> implements Task<T> {
 
     @Override
     public void onCommit(CommitHook hook) {
+        if (committing) { // also on a thread that the hook started, which knows nothing of the scope
+            throw new IllegalStateException("task.onCommit can't be called while a commit hook runs");
+        }
         checkMaySave("onCommit");
         commitHooks.add(Objects.requireNonNull(hook, "hook"));
     }

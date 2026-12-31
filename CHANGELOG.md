@@ -41,8 +41,10 @@ schema; the release's section says what changed and what to do about it.
 ### Changed
 
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
-  in a commit hook, `signal` throws for a signal of another topic (unless the task was made without a topic), and `once` throws
-  for a blank step name. The result of a step is written and read back with the codecs of `withCodecs`, if they know its type.
+  in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
+  is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the
+  name of a step nor a cursor may have the character 0. The result of a step is written and read back with those codecs, or
+  the built-in ones for `String`, `byte[]` and the like, so a later call gets a copy of a `byte[]`.
 - `varde-junit`: `TestTask.encoded(topic, codecs, ...)` uses the codec of the topic, and keeps the codecs for `once` and
   `signal`. `ExtensionHarness.run` has the task in `TopicScope`, and `runBatch` retries the batch when the handler gives no
   decisions or one for another task.

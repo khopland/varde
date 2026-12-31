@@ -3,6 +3,7 @@ package io.github.khopland.varde.ui;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,6 +30,7 @@ import org.jspecify.annotations.Nullable;
 final class TasksUiHandler {
 
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
+    private static final String DEAD_LETTER = "DEAD_LETTER";
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
     /** The most of the outcome history one request scans, back from where it starts reading. */
     private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
@@ -121,6 +123,8 @@ final class TasksUiHandler {
                 yield UiAnswer.json(UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50)));
             }
             case "topics/*/outcomes" -> outcomes(call);
+            case "finished" -> finished(call);
+            case "tasks" -> queued(admin, call);
             case "topics/*/tasks" -> {
                 String state = call.param("state");
                 yield UiAnswer.ok(UiJson.queuedTasks(admin.topic(call.name()).queuedTasks(
@@ -168,6 +172,41 @@ final class TasksUiHandler {
         return UiAnswer.json(admin().topic(call.name()).outcomes(
             outcomesFrom(call.instant("from"), anchor, DEFAULT_OUTCOMES_WINDOW), Objects.requireNonNullElse(to, OPEN_END),
             outcome == null ? null : VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50)));
+    }
+
+    /** What finished last in all topics: dead letters however old they are, and the others of the last days. */
+    private UiAnswer finished(UiCall call) {
+        List<String> outcomes = List.of(call.param("outcome", DEAD_LETTER).toUpperCase(Locale.ROOT).split(",", -1));
+        for (String outcome : outcomes) {
+            if (!outcome.equals(DEAD_LETTER)) {
+                VardeAdmin.Outcome.valueOf(outcome); // throws for one that does not exist
+            }
+        }
+        Instant from = outcomes.contains(DEAD_LETTER) ? Instant.EPOCH : Instant.now().minus(DEFAULT_OUTCOMES_WINDOW);
+        return UiAnswer.json(UiQueries.listLatestFinished(dataSource, outcomes, from, call.limit(50)));
+    }
+
+    /** The oldest tasks in the queue, of all topics that have any. One request reads the topics in turn, on one connection. */
+    private UiAnswer queued(VardeAdmin admin, UiCall call) {
+        String name = call.param("state");
+        VardeAdmin.QueueState state = name == null ? null : VardeAdmin.QueueState.valueOf(name.toUpperCase(Locale.ROOT));
+        int limit = call.limit(50);
+        return UiAnswer.ok(UiJson.queuedTasks(topicSummaries().stream()
+            .filter(topic -> inState(topic, state) > 0)
+            .flatMap(topic -> admin.topic(topic.name()).queuedTasks(state, 0L, limit).stream())
+            .sorted(Comparator.comparingLong(VardeAdmin.QueuedTask::taskId))
+            .limit(limit)
+            .toList()));
+    }
+
+    private static long inState(UiJson.TopicRow topic, VardeAdmin.@Nullable QueueState state) {
+        return switch (state) {
+            case null -> topic.ready() + topic.active() + topic.scheduled() + topic.suspended();
+            case READY -> topic.ready();
+            case ACTIVE -> topic.active();
+            case SCHEDULED -> topic.scheduled();
+            case SUSPENDED -> topic.suspended();
+        };
     }
 
     /** Where a scan of outcomes that reads back from {@code anchor} ends. */

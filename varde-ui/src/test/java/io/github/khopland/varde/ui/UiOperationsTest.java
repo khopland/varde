@@ -5,6 +5,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodecs;
+import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.junit.VardeExtension;
@@ -20,6 +21,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,12 +34,19 @@ final class UiOperationsTest {
 
     static final TopicRef<String> MAIL = TopicRef.of("uo-mail", String.class);
 
+    static final TopicRef<String> NEWS = TopicRef.of("uo-news", String.class);
+
     static final TopicRef<String> DONE = TopicRef.of("uo-done", String.class);
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
-        .topic(MAIL, task -> "bad".equals(task.payload())
-            ? Decision.deadLetter(new IllegalStateException("no such address")) : Decision.success()));
+        .topic(MAIL, UiOperationsTest::send)
+        .topic(NEWS, UiOperationsTest::send));
+
+    private static Decision send(Task<String> task) {
+        return "bad".equals(task.payload())
+            ? Decision.deadLetter(new IllegalStateException("no such address")) : Decision.success();
+    }
 
     private VardeUiServer server;
     private UiClient client;
@@ -214,5 +223,38 @@ final class UiOperationsTest {
         assertThat(post("topics/uo-mail/dead-letters/discard?errorContains=other")).contains("\"discarded\":0");
         assertThat(post("topics/uo-mail/dead-letters/revive?errorContains=other")).contains("\"revived\":0");
         assertThat(post("topics/uo-mail/dead-letters/discard?errorContains=no%20such")).contains("\"discarded\":1");
+    }
+
+    @Test
+    void listsWhatFinishedLastInAllTopics() throws Exception {
+        ext.varde().push(TaskDraft.of(MAIL, "a", "bad"));
+        ext.varde().push(TaskDraft.of(MAIL, "b", "good"));
+        ext.tester().drain(MAIL);
+        ext.varde().push(TaskDraft.of(NEWS, "c", "bad"));
+        ext.tester().drain(NEWS);
+
+        assertThat(identifiers(get("finished"))).containsExactly("c", "a");
+        assertThat(identifiers(get("finished?outcome=dead_letter&limit=1"))).containsExactly("c");
+        assertThat(identifiers(get("finished?outcome=SUCCEEDED,FILTERED"))).containsExactly("b");
+        assertThat(get("finished")).contains("\"topic\":\"uo-news\",\"outcome\":\"DEAD_LETTER\"", "no such address");
+        assertThat(client.get("/api/finished?outcome=nonsense").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void listsTheOldestQueuedTasksOfAllTopics() throws Exception {
+        ext.varde().push(TaskDraft.of(NEWS, "a", "x"));
+        ext.varde().push(TaskDraft.of(MAIL, "b", "x"));
+        ext.varde().push(TaskDraft.builder(NEWS, "c").payload("x").delay(Duration.ofHours(1)).build());
+
+        assertThat(identifiers(get("tasks"))).containsExactly("a", "b", "c");
+        assertThat(identifiers(get("tasks?limit=2"))).containsExactly("a", "b");
+        assertThat(identifiers(get("tasks?state=scheduled"))).containsExactly("c");
+        assertThat(get("tasks?state=scheduled")).contains("\"topic\":\"uo-news\"");
+        assertThat(get("tasks?state=active")).isEqualTo("[]");
+        assertThat(client.get("/api/tasks?state=nonsense").statusCode()).isEqualTo(400);
+    }
+
+    private static List<String> identifiers(String json) {
+        return Pattern.compile("\"identifier\":\"([^\"]*)\"").matcher(json).results().map(match -> match.group(1)).toList();
     }
 }

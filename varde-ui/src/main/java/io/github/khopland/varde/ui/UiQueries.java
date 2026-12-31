@@ -302,6 +302,39 @@ final class UiQueries {
             "Failed to list dead letters");
     }
 
+    /**
+     * What finished last in all topics together, latest first. It takes the first rows of each topic and outcome from the index,
+     * and does not read payloads and headers.
+     *
+     * @param outcomes names of {@code VardeAdmin.Outcome}, or {@code DEAD_LETTER}
+     */
+    static List<UiJson.FinishedRow> listLatestFinished(DataSource dataSource, List<String> outcomes, Instant from, int limit) {
+        String sql = """
+            SELECT t.name, w.name, o.task_id, o.identifier, o.failures, o.completed_at, o.last_error
+            FROM varde.topic t
+            -- In the order of their numbers in the table
+            CROSS JOIN unnest(ARRAY['SUCCEEDED', 'CANCELLED', 'EXPIRED', 'DISCARDED', 'FILTERED', 'DEAD_LETTER'])
+                WITH ORDINALITY AS w(name, outcome)
+            CROSS JOIN LATERAL (
+                SELECT f.task_id, f.identifier, f.failures, f.completed_at, f.last_error
+                FROM varde.task_outcome f
+                WHERE f.topic_id = t.id AND f.outcome = w.outcome::smallint AND f.completed_at >= ?
+                ORDER BY f.completed_at DESC, f.task_id DESC
+                LIMIT ?
+            ) o
+            WHERE w.name = ANY (?)
+            ORDER BY o.completed_at DESC, o.task_id DESC
+            LIMIT ?
+            """;
+        return queryList(dataSource, sql, ps -> {
+            ps.setTimestamp(1, Timestamp.from(from));
+            ps.setInt(2, limit);
+            ps.setArray(3, ps.getConnection().createArrayOf("text", outcomes.toArray()));
+            ps.setInt(4, limit);
+        }, rs -> new UiJson.FinishedRow(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4), rs.getInt(5),
+            rs.getTimestamp(6).toInstant(), rs.getString(7)), "Failed to list finished tasks");
+    }
+
     /** Single aggregate SQL query on one connection — zero N+1 or nested pool checkouts. */
     static List<UiJson.TopicRow> listTopicSummaries(DataSource dataSource) {
         String sql = """

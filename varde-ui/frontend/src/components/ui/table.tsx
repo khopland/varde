@@ -29,6 +29,31 @@ export function TableRow({ className, ...props }: React.HTMLAttributes<HTMLTable
   );
 }
 
+/** A row that opens something: with the mouse, or with Enter or Space when it has the focus. */
+export function ClickableTableRow({
+  onOpen,
+  className,
+  ...props
+}: Omit<React.HTMLAttributes<HTMLTableRowElement>, 'onClick' | 'onKeyDown' | 'tabIndex'> & { onOpen: () => void }) {
+  return (
+    <TableRow
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        // Not for a key that was meant for a button in the row
+        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault(); // Space would scroll the page
+        onOpen();
+      }}
+      className={cn(
+        'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export function TableHead({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) {
   return (
     <th

@@ -26,7 +26,6 @@ import {
   getCsrfToken,
   getMetaCsrfToken,
   mapBackendState,
-  QUEUE_STATES,
   rateToPermitsPerMs,
   resolveBulkTarget,
   toQueueStateParam,
@@ -127,23 +126,6 @@ function qs(params: Record<string, string | number | undefined | null>): string 
   return s ? `?${s}` : '';
 }
 
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
-}
-
 interface RawTaskSummary {
   taskId: number;
   topic: string;
@@ -174,6 +156,84 @@ function adaptTaskSummary(r: RawTaskSummary): TaskSummary {
     rootId: r.rootId,
     lastError: r.lastError,
   };
+}
+
+interface RawFinished {
+  topic: string;
+  taskId: number;
+  identifier: string;
+  outcome: string;
+  failures: number;
+  completedAt: string;
+  lastError: string | null;
+}
+
+function adaptFinished(r: RawFinished): TaskSummary {
+  return {
+    id: r.taskId,
+    topic: r.topic,
+    state: mapBackendState(r.outcome),
+    attempt: r.failures,
+    priority: 0,
+    identifier: r.identifier || null,
+    runAt: r.completedAt,
+    lockedBy: null,
+    createdAt: r.completedAt,
+    updatedAt: r.completedAt,
+    parentId: null,
+    rootId: null,
+    lastError: r.lastError,
+  };
+}
+
+interface RawQueued {
+  topic: string;
+  taskId: number;
+  identifier: string;
+  state: string;
+  priority: number;
+  claims: number;
+  failures: number;
+  runAt: string;
+  node: string | null;
+  progressPercent?: number | null;
+  progressDetail?: string | null;
+  progressAt?: string | null;
+}
+
+function adaptQueued(q: RawQueued): TaskSummary {
+  return {
+    id: q.taskId,
+    topic: q.topic,
+    state: mapBackendState(q.state),
+    attempt: q.claims,
+    priority: q.priority,
+    identifier: q.identifier || null,
+    runAt: q.runAt,
+    lockedBy: q.node,
+    createdAt: q.runAt,
+    updatedAt: q.runAt,
+    parentId: null,
+    rootId: null,
+    lastError: null,
+    progress:
+      q.progressPercent != null && q.progressAt
+        ? { percent: q.progressPercent, detail: q.progressDetail ?? null, at: q.progressAt }
+        : null,
+  };
+}
+
+function outcomesOf(state: string | undefined): readonly string[] | null {
+  return state === 'DONE' || state === 'CANCELED' ? OUTCOMES_BY_STATE[state] : null;
+}
+
+/** In one request, however many topics there are: what ended last comes first, and what is queued goes by its id. */
+async function tasksOfAllTopics(state: string | undefined, limit: number): Promise<TaskSummary[]> {
+  const outcomes = state === 'FAILED' ? ['DEAD_LETTER'] : outcomesOf(state);
+  if (outcomes) {
+    return (await request<RawFinished[]>(`/api/finished${qs({ outcome: outcomes.join(','), limit })}`)).map(adaptFinished);
+  }
+  return (await request<RawQueued[]>(`/api/tasks${qs({ state: toQueueStateParam(state), limit })}`)).map(adaptQueued);
 }
 
 export const httpClient = {
@@ -303,143 +363,32 @@ export const httpClient = {
         .filter((t) => (!params.topic || t.topic === params.topic) && (!params.state || t.state === params.state))
         .slice(0, params.limit ?? 50);
     }
-    const topicsToQuery = params.topic
-      ? [params.topic]
-      : (
-          await request<
-            Array<{
-              name: string;
-              ready: number;
-              active: number;
-              scheduled: number;
-              suspended?: number;
-              deadLetter: number;
-            }>
-          >('/api/topics')
-        )
-          .filter((t) => {
-            if (params.state === 'FAILED') return t.deadLetter > 0;
-            if (params.state === 'READY') return t.ready > 0;
-            if (params.state === 'RUNNING') return t.active > 0;
-            if (params.state === 'RETRY') return t.scheduled > 0;
-            if (params.state === 'SUSPENDED') return (t.suspended ?? 0) > 0;
-            return true;
-          })
-          .map((t) => t.name);
-
     const limit = params.limit ?? 50;
-    const afterParam = params.topic && params.after && params.after > 0 ? params.after : undefined;
+    if (!params.topic) return tasksOfAllTopics(params.state, limit);
 
-    const batches = await mapWithConcurrency(topicsToQuery, 6, async (topicName) => {
-      const enc = encodeURIComponent(topicName);
-      const rows: TaskSummary[] = [];
-      if (params.state === 'FAILED') {
-        const dls = await request<
-          Array<{ taskId: number; identifier: string; failures: number; deadAt: string; lastError: string | null }>
-        >(`/api/topics/${enc}/dead-letters${qs({ limit, errorSignature: params.errorSignature })}`);
-        for (const d of dls) {
-          rows.push({
-            id: d.taskId,
-            topic: topicName,
-            state: 'FAILED',
-            attempt: d.failures,
-            priority: 0,
-            identifier: d.identifier || null,
-            runAt: d.deadAt,
-            lockedBy: null,
-            createdAt: d.deadAt,
-            updatedAt: d.deadAt,
-            parentId: null,
-            rootId: null,
-            lastError: d.lastError,
-          });
-        }
-      } else if (params.state === 'DONE' || params.state === 'CANCELED') {
-        // Filter on the server: a page of the latest outcomes can be all of another kind
-        const pages = await Promise.all(
-          OUTCOMES_BY_STATE[params.state].map((outcome) =>
-            request<
-              Array<{
-                taskId: number;
-                identifier: string;
-                outcome: string;
-                failures: number;
-                completedAt: string;
-                lastError: string | null;
-              }>
-            >(`/api/topics/${enc}/outcomes${qs({ outcome, limit })}`),
-          ),
-        );
-        const outs = pages
-          .flat()
-          .sort((a, b) => b.completedAt.localeCompare(a.completedAt) || b.taskId - a.taskId)
-          .slice(0, limit);
-        for (const o of outs) {
-          const mapped = mapBackendState(o.outcome);
-          rows.push({
-            id: o.taskId,
-            topic: topicName,
-            state: mapped,
-            attempt: o.failures,
-            priority: 0,
-            identifier: o.identifier || null,
-            runAt: o.completedAt,
-            lockedBy: null,
-            createdAt: o.completedAt,
-            updatedAt: o.completedAt,
-            parentId: null,
-            rootId: null,
-            lastError: o.lastError,
-          });
-        }
-      } else {
-        const qState = toQueueStateParam(params.state);
-        const queued = await request<
-          Array<{
-            taskId: number;
-            identifier: string;
-            state: string;
-            priority: number;
-            claims: number;
-            failures: number;
-            runAt: string;
-            node: string | null;
-            progressPercent?: number | null;
-            progressDetail?: string | null;
-            progressAt?: string | null;
-          }>
-        >(`/api/topics/${enc}/tasks${qs({ state: qState, after: afterParam, limit })}`);
-        for (const q of queued) {
-          rows.push({
-            id: q.taskId,
-            topic: topicName,
-            state: mapBackendState(q.state),
-            attempt: q.claims,
-            priority: q.priority,
-            identifier: q.identifier || null,
-            runAt: q.runAt,
-            lockedBy: q.node,
-            createdAt: q.runAt,
-            updatedAt: q.runAt,
-            parentId: null,
-            rootId: null,
-            lastError: null,
-            progress:
-              q.progressPercent != null && q.progressAt
-                ? { percent: q.progressPercent, detail: q.progressDetail ?? null, at: q.progressAt }
-                : null,
-          });
-        }
-      }
-      return rows;
-    });
-    if (params.topic) return batches[0];
-    // In the order that the server gives for one topic: what ended last comes first, and what is queued goes by its id
-    const ended = Boolean(params.state) && !QUEUE_STATES.includes(params.state!);
-    return batches
-      .flat()
-      .sort((a, b) => (ended ? Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.id - a.id : a.id - b.id))
-      .slice(0, limit);
+    const topic = params.topic;
+    const base = `/api/topics/${encodeURIComponent(topic)}`;
+    if (params.state === 'FAILED') {
+      const dead = await request<
+        Array<{ taskId: number; identifier: string; failures: number; deadAt: string; lastError: string | null }>
+      >(`${base}/dead-letters${qs({ limit, errorSignature: params.errorSignature })}`);
+      return dead.map((d) => adaptFinished({ ...d, topic, outcome: 'DEAD_LETTER', completedAt: d.deadAt }));
+    }
+    const outcomes = outcomesOf(params.state);
+    if (outcomes) {
+      // Filter on the server: a page of the latest outcomes can be all of another kind
+      const pages = await Promise.all(
+        outcomes.map((outcome) => request<RawFinished[]>(`${base}/outcomes${qs({ outcome, limit })}`)),
+      );
+      return pages
+        .flat()
+        .sort((a, b) => b.completedAt.localeCompare(a.completedAt) || b.taskId - a.taskId)
+        .slice(0, limit)
+        .map((o) => adaptFinished({ ...o, topic }));
+    }
+    const after = params.after && params.after > 0 ? params.after : undefined;
+    const queued = await request<RawQueued[]>(`${base}/tasks${qs({ state: toQueueStateParam(params.state), after, limit })}`);
+    return queued.map(adaptQueued);
   },
 
   taskDetail: async (id: number): Promise<TaskDetail> => {

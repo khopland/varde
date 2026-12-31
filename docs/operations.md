@@ -422,7 +422,8 @@ VardeUiConfigurer dashboardUsers() {
 ```
 
 Every change is logged at `INFO` by `io.github.khopland.varde.ui.changes`, with who made it, what they asked for and how it
-went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. What they do to tasks, topics and batches is also in
+went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. An export of a task is logged there too, as it
+can take the payload along: `anna exported task 42: 200`. What they do to tasks, topics and batches is also in
 the [history](#who-did-what), in the database.
 
 ## HTTP endpoints

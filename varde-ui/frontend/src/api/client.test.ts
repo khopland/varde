@@ -172,17 +172,40 @@ describe('tasks of all topics', () => {
   };
 
   it('lists the latest dead letters first, whichever topic they are of', async () => {
-    const dead = (taskId: number, deadAt: string) => ({ taskId, identifier: 'x', failures: 1, deadAt, lastError: 'e' });
-    answer({
-      '/api/topics': [
-        { name: 'a', deadLetter: 2 },
-        { name: 'b', deadLetter: 1 },
-      ],
-      '/api/topics/a/dead-letters': [dead(2, '2026-01-01T00:00:02Z'), dead(1, '2026-01-01T00:00:01Z')],
-      '/api/topics/b/dead-letters': [dead(3, '2026-01-01T00:00:03.5Z')],
+    const dead = (taskId: number, topic: string, completedAt: string) => ({
+      taskId, topic, outcome: 'DEAD_LETTER', identifier: 'x', failures: 1, completedAt, lastError: 'e',
+    });
+    const urls = answer({
+      '/api/finished': [dead(3, 'b', '2026-01-01T00:00:03.5Z'), dead(2, 'a', '2026-01-01T00:00:02Z')],
     });
 
-    expect((await api.tasks({ state: 'FAILED', limit: 2 })).map((t) => t.id)).toEqual([3, 2]);
+    const failed = await api.tasks({ state: 'FAILED', limit: 2 });
+
+    expect(failed.map((t) => [t.id, t.topic, t.state])).toEqual([
+      [3, 'b', 'FAILED'],
+      [2, 'a', 'FAILED'],
+    ]);
+    expect(urls).toEqual(['/api/finished?outcome=DEAD_LETTER&limit=2']);
+  });
+
+  it('asks once for what is queued or finished, however many topics there are', async () => {
+    const queued = {
+      topic: 'b', taskId: 7, identifier: 'x', state: 'ACTIVE', priority: 0, claims: 1, failures: 0,
+      runAt: '2026-01-01T00:00:00Z', node: 'n1',
+    };
+    const urls = answer({ '/api/tasks': [queued], '/api/finished': [] });
+
+    expect((await api.tasks({ state: 'RUNNING' })).map((t) => [t.id, t.topic, t.state, t.lockedBy])).toEqual([
+      [7, 'b', 'RUNNING', 'n1'],
+    ]);
+    await api.tasks({});
+    await api.tasks({ state: 'DONE' });
+
+    expect(urls.map(decodeURIComponent)).toEqual([
+      '/api/tasks?state=ACTIVE&limit=50',
+      '/api/tasks?limit=50',
+      '/api/finished?outcome=SUCCEEDED,FILTERED&limit=50',
+    ]);
   });
 
   it('finds an identifier in the topic and state that are chosen', async () => {

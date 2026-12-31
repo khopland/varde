@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { CommandPalette } from './CommandPalette';
+import { QueryErrors } from './QueryErrors';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 
 interface NavItem {
@@ -221,7 +222,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-5">{children}</main>
+        <main className="flex-1 p-5">
+          <QueryErrors />
+          {children}
+        </main>
       </div>
 
       <CommandPalette />

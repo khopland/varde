@@ -12,7 +12,15 @@ import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  ClickableTableRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import {
   Dialog,
   DialogContent,
@@ -339,13 +347,10 @@ export function TasksPage() {
                 </TableHeader>
                 <TableBody>
                   {deadLetterGroups.map((g) => (
-                    <TableRow
+                    <ClickableTableRow
                       key={g.signature}
-                      onClick={() => filterByError(errorSignature === g.signature ? '' : g.signature)}
-                      className={cn(
-                        'cursor-pointer text-xs',
-                        errorSignature === g.signature && 'bg-primary/10',
-                      )}
+                      onOpen={() => filterByError(errorSignature === g.signature ? '' : g.signature)}
+                      className={cn('text-xs', errorSignature === g.signature && 'bg-primary/10')}
                     >
                       <TableCell className="font-mono">
                         <div className="truncate max-w-xl" title={g.signature}>{g.signature}</div>
@@ -359,7 +364,7 @@ export function TasksPage() {
                       <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
                         {formatRelativeTime(g.newestDeadAt)}
                       </TableCell>
-                    </TableRow>
+                    </ClickableTableRow>
                   ))}
                 </TableBody>
               </Table>
@@ -398,11 +403,7 @@ export function TasksPage() {
                 </TableRow>
               ) : (
                 tasks.map((t) => (
-                  <TableRow
-                    key={t.id}
-                    onClick={() => setSelectedTaskId(t.id)}
-                    className="cursor-pointer"
-                  >
+                  <ClickableTableRow key={t.id} onOpen={() => setSelectedTaskId(t.id)}>
                     <TableCell className="font-mono font-medium">#{t.id}</TableCell>
                     <TableCell>
                       <div className="font-mono font-medium">{t.topic}</div>
@@ -514,7 +515,7 @@ export function TasksPage() {
                         )}
                       </div>
                     </TableCell>
-                  </TableRow>
+                  </ClickableTableRow>
                 ))
               )}
             </TableBody>

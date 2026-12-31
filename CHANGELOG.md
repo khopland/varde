@@ -40,6 +40,10 @@ schema; the release's section says what changed and what to do about it.
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
+- `varde-ui`: the dashboard says so when something on a page could not be loaded, instead of showing "none" or old numbers.
+  The rows of the tasks page open with the keyboard too.
+- `varde-ui`: `GET /api/finished` and `GET /api/tasks` list the tasks of all topics.
+- `varde-ui`: exports of tasks are in the log `io.github.khopland.varde.ui.changes`, with who made them.
 
 ### Changed
 
@@ -66,6 +70,7 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-ui`: the tasks page and the overview ask the server once for the tasks of all topics, not once for each topic.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated
   columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from corrupting `stage`
   or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters without colliding on

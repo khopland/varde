@@ -59,6 +59,9 @@ ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).c
 NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 NodeLease.followTopics: replaced Integer return value with 0 [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
+Committer.saveOnce: replaced Boolean return with False [return true;]
+Committer.saveOnce: replaced Boolean return with False [caller.run(true, (conn, _) -> work.run(conn));]
+Committer.saveOnce: replaced Boolean return with True [caller.run(true, (conn, _) -> work.run(conn));]
     Nobody looks at it.
 
 VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);]
@@ -66,8 +69,7 @@ VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);] #2
 VardeEngine.startOver: removed call to TopicWorker::startOver [worker.startOver();]
 TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
 Committer.commit: removed call to Committer::startOver [startOver();]
-Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {]
-Committer.isReadyAgain: replaced boolean return with false [return Duration.ZERO.equals(decision instanceof Decision.Retry r ? r.retryAfter()]
+Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> mayBeReadyAgain(task.decision))) {]
     The next claim that finds too little starts over by itself, a tenth of a second later.
 
 IdlePoll.poll: replaced boolean return with true [if (!engine.mayClaim() || workers.stream().noneMatch(worker -> isDue(worker, now))) {]
@@ -81,6 +83,7 @@ TopicWorker.Slot.await: changed conditional boundary [if (pollBy != 0 && pollBy 
 IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
+TaskRunner.unreadable: changed conditional boundary [if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {]
 EngineLifecycle.firstLimit: changed conditional boundary [return timeout != null && timeout.compareTo(options.batchDeadline()) < 0 ? timeout : options.batchDeadline();]
 BatchDeadline.<init>: changed conditional boundary [if (timeout != null && at - hardAt > 0) {]
 BatchDeadline.extend: changed conditional boundary [if (timeout != null && wanted - hardAt > 0) {]
@@ -96,9 +99,6 @@ Housekeeper.loop: Replaced long addition with subtraction [sleepMs += ThreadLoca
 Housekeeper.purgeBatch: replaced Integer return value with 0 [return outcome;]
 Housekeeper.purgeDeletedTopics: replaced Integer return value with 0 [.set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();]
     Nobody looks at it: only the number of rows counts.
-
-Committer.commit: changed conditional boundary [if (limit > 0 && hooks.isEmpty() && !isTransactional(done)) {]
-    A claim of no tasks finds none.
 
 Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);]
 Committer.commit: removed call to EngineSupport::rethrowFatal [EngineSupport.rethrowFatal(e);] #2
@@ -268,3 +268,7 @@ VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.proc
 
 PushPath.announce: negated conditional [int ready = pushed.wake.ready ? 1 : 0;]
     What is ready also has a time that has passed, which counts below, unless the clock of this node is behind.
+
+TaskRunner.openContexts: replaced boolean return with true [return true;]
+TaskRunner.openContexts: replaced boolean return with false [return false;]
+    It returns that already.

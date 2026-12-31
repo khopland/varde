@@ -87,11 +87,6 @@ final class Committer<T> {
         return ScopedValue.where(COMMITTING, true).call(code);
     }
 
-    /** Whether any shared round trip is in flight or waiting. */
-    boolean isBusy() {
-        return gate.isBusy();
-    }
-
     /**
      * Commits {@code done} and claims up to {@code limit} tasks; either may be nothing. Slots that have to wait for a
      * round trip share the next one.

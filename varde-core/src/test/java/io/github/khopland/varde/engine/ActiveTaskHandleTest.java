@@ -12,6 +12,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskProgress;
+import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import java.time.Duration;
@@ -260,6 +261,29 @@ class ActiveTaskHandleTest {
 
     private static ClaimContextRegistration<?> context(String name, ClaimContext context) {
         return ClaimContextRegistration.<ClaimContext>builder(name, (_, _) -> context).bind(ClaimContext.class).build();
+    }
+
+    /** Or else an interrupt that was meant for the task would reach whatever the thread does next. */
+    @Test
+    void aThreadIsDoneWithTheTasksOnceTheirContextsAreOpen() {
+        for (boolean fails : new boolean[] {false, true}) {
+            ActiveTaskHandle<String> task = task(1, Map.of());
+            List<Boolean> runsHere = new ArrayList<>();
+            List<Decision> decisions = new ArrayList<>();
+            TaskRunner<String> runner = new TaskRunner<>(engine, "mail", TopicOptions.defaults(), _ -> Decision.success(), null,
+                engine.pushes.codec("mail", TestDb.STRING), List.of(ClaimContextRegistration.<ClaimContext>builder("asks", (_, _) -> {
+                    runsHere.add(task.runsHere());
+                    if (fails) {
+                        throw new IllegalStateException("no context");
+                    }
+                    return new ClaimContext() {};
+                }).bind(ClaimContext.class).build()));
+            assertThat(runner.openContexts(new TaskContexts<>("mail", List.of(task)), List.of(task), task.deadline,
+                (_, decision) -> decisions.add(decision))).isEqualTo(!fails);
+            assertThat(decisions).hasSize(fails ? 1 : 0);
+            runsHere.add(task.runsHere());
+            assertThat(runsHere).containsExactly(true, false);
+        }
     }
 
     private static ClaimContext deciding(@Nullable Map<Long, Decision> decisions) {

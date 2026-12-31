@@ -1,7 +1,6 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.RetentionPurgeCallback;
-import io.github.khopland.varde.VardeAdmin;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -281,7 +280,7 @@ final class Housekeeper {
             boolean dead = key.outcome == TaskStore.DEAD;
             RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(key.topic,
                 dead ? RetentionPurgeCallback.Target.DEAD_LETTER : RetentionPurgeCallback.Target.OUTCOME,
-                dead ? null : VardeAdmin.Outcome.fromCode((short) key.outcome), entry.getValue(), key.cutoff);
+                dead ? null : Codes.outcome(key.outcome), entry.getValue(), key.cutoff);
             List<RetentionPurgeCallback> callbacks = Stream.concat(engine.config.globalPurgeCallbacks().stream(),
                 engine.config.topicPurgeCallbacks().getOrDefault(key.topic, List.of()).stream()).toList();
             for (RetentionPurgeCallback callback : callbacks) {

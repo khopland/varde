@@ -58,6 +58,9 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 @RequestMapping("${varde.admin.path:/varde/admin}")
 public class VardeAdminController {
 
+    private static final int MAX_PAGE_LIMIT = 500;
+    private static final int MAX_LINEAGE_LIMIT = 1_000;
+
     private final Varde varde;
     private final VardeAdmin admin;
 
@@ -103,9 +106,10 @@ public class VardeAdminController {
         if (taskId != null && topic != null) {
             throw new IllegalArgumentException("Ask about a taskId or a topic, not both");
         }
+        int boundedLimit = requireLimit(limit, MAX_PAGE_LIMIT);
         AdminHistory history = admin.history();
-        return taskId != null ? history.ofTask(taskId, before, limit)
-            : topic != null ? history.ofTopic(topic, before, limit) : history.latest(before, limit);
+        return taskId != null ? history.ofTask(taskId, before, boundedLimit)
+            : topic != null ? history.ofTopic(topic, before, boundedLimit) : history.latest(before, boundedLimit);
     }
 
     @GetMapping("/topics")
@@ -124,7 +128,7 @@ public class VardeAdminController {
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.topic(topic).deadLetters(afterTaskId, limit);
+        return admin.topic(topic).deadLetters(afterTaskId, requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @GetMapping("/topics/{topic}/suspended")
@@ -133,7 +137,7 @@ public class VardeAdminController {
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.topic(topic).queuedTasks(VardeAdmin.QueueState.SUSPENDED, afterTaskId, limit);
+        return admin.topic(topic).queuedTasks(VardeAdmin.QueueState.SUSPENDED, afterTaskId, requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @GetMapping("/topics/{topic}/active")
@@ -141,7 +145,7 @@ public class VardeAdminController {
         @PathVariable String topic,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.topic(topic).activeTasks(limit);
+        return admin.topic(topic).activeTasks(requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @PostMapping("/topics/{topic}/tasks")
@@ -286,7 +290,7 @@ public class VardeAdminController {
         @RequestParam(required = false) @Nullable Long before,
         @RequestParam(defaultValue = "100") int limit
     ) {
-        return admin.batches().list(running, before, limit);
+        return admin.batches().list(running, before, requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @GetMapping("/batches/{batchId}")
@@ -337,7 +341,7 @@ public class VardeAdminController {
         @PathVariable long taskId,
         @RequestParam(defaultValue = "1000") int limit
     ) {
-        return admin.lineage(taskId, limit);
+        return admin.lineage(taskId, requireLimit(limit, MAX_LINEAGE_LIMIT));
     }
 
     @GetMapping("/resolve-task-id")
@@ -413,6 +417,13 @@ public class VardeAdminController {
     public ResponseEntity<Map<String, String>> handleBadRequest(IllegalArgumentException ex) {
         String message = ex.getMessage() != null ? ex.getMessage() : "Invalid request";
         return ResponseEntity.badRequest().body(Map.of("error", message));
+    }
+
+    private static int requireLimit(int limit, int max) {
+        if (limit < 1 || limit > max) {
+            throw new IllegalArgumentException("limit must be between 1 and " + max);
+        }
+        return limit;
     }
 
     /** The tasks with these ids, none if the list is empty, or those that match the filters if there is no list. */

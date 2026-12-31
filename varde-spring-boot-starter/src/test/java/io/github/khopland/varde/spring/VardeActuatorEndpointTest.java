@@ -39,7 +39,7 @@ class VardeActuatorEndpointTest {
 
         @Override
         public Decision handle(Task<String> task) {
-            return Decision.deadLetter(new IllegalStateException("never works"));
+            return Decision.deadLetter(new IllegalStateException("never works: secret-error-pii"));
         }
     }
 
@@ -56,13 +56,36 @@ class VardeActuatorEndpointTest {
                     Varde varde = ctx.getBean(Varde.class);
                     TopicAdmin topic = varde.admin().topic("doomed");
                     for (int i = 0; i < 4; i++) {
-                        varde.push(TaskDraft.of(DOOMED_HANDLER_TOPIC, "d" + i, "p"));
+                        varde.push(TaskDraft.builder(DOOMED_HANDLER_TOPIC, "d" + i)
+                            .payload("secret-payload-pii-" + i)
+                            .header("authorization", "Bearer s3cret")
+                            .build());
                     }
                     long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     while (topic.stats().deadLetter() < 4) {
                         assertThat(System.nanoTime()).isLessThan(deadline);
                         Thread.sleep(10);
                     }
+
+                    // Topic detail must expose redacted RedactedTask only — never raw payload, headers, or error text
+                    Map<String, Object> topicView = endpoint.topic("doomed");
+                    assertThat(topicView).isNotNull();
+                    @SuppressWarnings("unchecked")
+                    java.util.List<VardeActuatorEndpoint.RedactedTask> dlSummaries =
+                        (java.util.List<VardeActuatorEndpoint.RedactedTask>) topicView.get("deadLetters");
+                    assertThat(dlSummaries).hasSize(4)
+                        .allSatisfy(entry -> assertThat(entry).isInstanceOf(VardeActuatorEndpoint.RedactedTask.class));
+                    String serialized = tools.jackson.databind.json.JsonMapper.shared()
+                        .writeValueAsString(java.util.List.of(topicView, act(endpoint, "dry-run", null)));
+                    assertThat(serialized)
+                        .contains("\"identifier\":\"d0\"", "\"preview\":[{\"taskId\"")
+                        .doesNotContain("secret-payload-pii")
+                        .doesNotContain("authorization")
+                        .doesNotContain("Bearer s3cret")
+                        .doesNotContain("secret-error-pii")
+                        .doesNotContain("\"headers\"")
+                        .doesNotContain("\"payload\"")
+                        .doesNotContain("\"lastError\"");
 
                     // Paused, so that a revived task stays where the test can see it
                     assertThat(act(endpoint, "pause", null)).isEqualTo(Map.of("paused", true));

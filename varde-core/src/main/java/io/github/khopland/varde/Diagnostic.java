@@ -5,6 +5,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -16,28 +19,86 @@ import org.jspecify.annotations.Nullable;
  * notes, copy-pasteable fixes, and a documentation anchor. Use {@link #renderPlain()} for plain-text logs and
  * {@link #renderAnsi()} for color-capable developer terminals.
  */
-public record Diagnostic(
-    String code,
-    Severity severity,
-    String headline,
-    @Nullable Location location,
-    @Nullable String summary,
-    List<Comparison> comparisons,
-    List<String> notes,
-    List<Fix> fixes,
-    @Nullable String docPath,
-    @Nullable Instant since
-) implements Serializable {
+@JsonPropertyOrder({
+    "code", "severity", "headline", "location", "summary", "comparisons", "notes", "fixes", "docPath", "since"
+})
+public final class Diagnostic implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    public Diagnostic {
-        Objects.requireNonNull(code, "code");
-        Objects.requireNonNull(severity, "severity");
-        Objects.requireNonNull(headline, "headline");
-        comparisons = List.copyOf(comparisons);
-        notes = List.copyOf(notes);
-        fixes = List.copyOf(fixes);
+    private final String code;
+    private final Severity severity;
+    private final String headline;
+    private final @Nullable Location location;
+    private final @Nullable String summary;
+    private final List<Comparison> comparisons;
+    private final List<String> notes;
+    private final List<Fix> fixes;
+    private final @Nullable String docPath;
+    private final @Nullable Instant since;
+
+    private Diagnostic(Builder b) {
+        this.code = b.code;
+        this.severity = b.severity;
+        this.headline = b.headline;
+        this.location = b.location;
+        this.summary = b.summary;
+        this.comparisons = List.copyOf(b.comparisons);
+        this.notes = List.copyOf(b.notes);
+        this.fixes = List.copyOf(b.fixes);
+        this.docPath = b.docPath;
+        this.since = b.since;
+    }
+
+    /** Stable, for example {@code VRD-E201} or {@code VRD-W501}. */
+    @JsonProperty("code")
+    public String code() {
+        return code;
+    }
+
+    @JsonProperty("severity")
+    public Severity severity() {
+        return severity;
+    }
+
+    @JsonProperty("headline")
+    public String headline() {
+        return headline;
+    }
+
+    @JsonProperty("location")
+    public @Nullable Location location() {
+        return location;
+    }
+
+    @JsonProperty("summary")
+    public @Nullable String summary() {
+        return summary;
+    }
+
+    @JsonProperty("comparisons")
+    public List<Comparison> comparisons() {
+        return comparisons;
+    }
+
+    @JsonProperty("notes")
+    public List<String> notes() {
+        return notes;
+    }
+
+    @JsonProperty("fixes")
+    public List<Fix> fixes() {
+        return fixes;
+    }
+
+    @JsonProperty("docPath")
+    public @Nullable String docPath() {
+        return docPath;
+    }
+
+    @JsonProperty("since")
+    public @Nullable Instant since() {
+        return since;
     }
 
     /** Severity level of a {@link Diagnostic}. */
@@ -131,6 +192,46 @@ public record Diagnostic(
         return DiagnosticRenderer.renderAction(this, ansi ? DiagnosticRenderer.Style.ANSI : DiagnosticRenderer.Style.PLAIN);
     }
 
+    @Override
+    public boolean equals(@Nullable Object o) {
+        if (this == o) {
+            return true;
+        }
+        return o instanceof Diagnostic other
+            && code.equals(other.code)
+            && severity == other.severity
+            && headline.equals(other.headline)
+            && Objects.equals(location, other.location)
+            && Objects.equals(summary, other.summary)
+            && comparisons.equals(other.comparisons)
+            && notes.equals(other.notes)
+            && fixes.equals(other.fixes)
+            && Objects.equals(docPath, other.docPath)
+            && Objects.equals(since, other.since);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(code, severity, headline, location, summary, comparisons, notes, fixes,
+            docPath, since);
+    }
+
+    @Override
+    public String toString() {
+        return "Diagnostic["
+            + "code=" + code
+            + ", severity=" + severity
+            + ", headline=" + headline
+            + ", location=" + location
+            + ", summary=" + summary
+            + ", comparisons=" + comparisons
+            + ", notes=" + notes
+            + ", fixes=" + fixes
+            + ", docPath=" + docPath
+            + ", since=" + since
+            + ']';
+    }
+
     public static final class Builder {
 
         private final String code;
@@ -212,9 +313,7 @@ public record Diagnostic(
         }
 
         public Diagnostic build() {
-            return new Diagnostic(
-                code, severity, headline, location, summary, comparisons, notes, fixes, docPath, since
-            );
+            return new Diagnostic(this);
         }
     }
 }

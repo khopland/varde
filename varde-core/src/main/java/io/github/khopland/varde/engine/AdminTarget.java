@@ -5,7 +5,6 @@ import io.github.khopland.varde.VardeAdmin.Outcome;
 import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.LongStream;
@@ -79,13 +78,13 @@ final class AdminTarget {
         TaskSelector s = selector != null ? selector : TaskSelector.builder("any").limit(TaskSelector.MAX_LIMIT).build();
         Outcome outcome = s.outcome();
         List<Short> outcomes = scope == SelectorScope.DEAD_LETTER ? List.of(DEAD)
-            : outcome != null ? List.of(outcome.code()) : Arrays.stream(Outcome.values()).map(Outcome::code).toList();
+            : outcome != null ? List.of(Codes.of(outcome)) : Codes.allOutcomes();
         return call.set("topic", topic).set("ids", ids).set("limit", selector != null ? s.limit() : null)
             .set("after", s.afterTaskId()).set("before", s.beforeTaskId() > 0 ? s.beforeTaskId() : null)
             .set("identifier", s.identifier()).set("headers", s.headers().isEmpty() ? null : HeadersJson.encode(s.headers()))
             .set("created_from", s.createdAfter()).set("created_to", s.createdBefore()).set("error", s.errorContains())
             .set("error_signature", s.errorSignature())
-            .set("state", s.state() != null ? s.state().code() : null).set("outcomes", outcomes)
+            .set("state", s.state() != null ? Codes.of(s.state()) : null).set("outcomes", outcomes)
             .set("finished_from", scope == SelectorScope.DEAD_LETTER ? s.deadAfter() : s.completedAfter())
             .set("finished_to", scope == SelectorScope.DEAD_LETTER ? s.deadBefore() : s.completedBefore());
     }

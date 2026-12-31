@@ -10,6 +10,7 @@ import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.VardeHealth;
 
 import org.assertj.core.api.AbstractAssert;
 import org.jspecify.annotations.Nullable;
@@ -163,15 +164,30 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
         return this;
     }
 
-    /** Asserts that the engine reports {@link Varde#isHealthy()} as {@code false}. */
+    /** Asserts that the engine reports {@link VardeHealth.Status#DEGRADED}. */
     public VardeAssert isDegraded() {
         VardeAdmin a = admin();
         if (varde == null) {
             throw new IllegalStateException("isDegraded() requires a Varde engine");
         }
-        if (varde.isHealthy()) {
-            failWithMessage("Expected Varde engine to be degraded (isHealthy() == false), but it was healthy.%s",
-                VardeDiagnostics.format(a, tester, null, null));
+        VardeHealth.Status status = varde.health().status();
+        if (status != VardeHealth.Status.DEGRADED) {
+            failWithMessage("Expected Varde engine to be DEGRADED, but status was %s.%s",
+                status, VardeDiagnostics.format(a, tester, null, null));
+        }
+        return this;
+    }
+
+    /** Asserts that the engine reports {@link VardeHealth.Status#DOWN}. */
+    public VardeAssert isDown() {
+        VardeAdmin a = admin();
+        if (varde == null) {
+            throw new IllegalStateException("isDown() requires a Varde engine");
+        }
+        VardeHealth.Status status = varde.health().status();
+        if (status != VardeHealth.Status.DOWN) {
+            failWithMessage("Expected Varde engine to be DOWN, but status was %s.%s",
+                status, VardeDiagnostics.format(a, tester, null, null));
         }
         return this;
     }

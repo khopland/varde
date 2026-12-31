@@ -15,7 +15,6 @@
   <description>Idiomatic Kotlin extensions for Varde: reified TopicRef and SignalRef helpers, suspend handlers, and concise DSL builders.</description>
 
   <properties>
-    <japicmp.skip>true</japicmp.skip>
     <varde.module.name>io.github.khopland.varde.kotlin</varde.module.name>
   </properties>
 

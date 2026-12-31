@@ -352,6 +352,26 @@ public final class RetryPolicy {
             return this;
         }
 
+        /**
+         * Keeps retrying for {@code budget} after the first counted failure with no attempt cap (matching
+         * {@link RetryPolicy#giveUpAfter(Duration)}).
+         */
+        public Builder giveUpAfter(Duration budget) {
+            this.maxAttempts = FOREVER;
+            this.budget = Checks.positive(budget, "budget");
+            return this;
+        }
+
+        /**
+         * Retries forever at the capped backoff until the task succeeds or hits a dead-letter rule (matching
+         * {@link RetryPolicy#forever()}).
+         */
+        public Builder forever() {
+            this.maxAttempts = FOREVER;
+            this.budget = null;
+            return this;
+        }
+
         @SafeVarargs
         @SuppressWarnings("varargs")
         public final Builder deadLetterAt(Class<? extends Throwable>... types) {

@@ -2,6 +2,7 @@ package io.github.khopland.varde.junit;
 
 
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.engine.Codes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -99,7 +100,7 @@ class TopicSettingsVersionTest {
                         ps.setString(1, ORDERS_NAME);
                         try (ResultSet rs = ps.executeQuery()) {
                             assertThat(rs.next()).isTrue();
-                            assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
+                            assertThat(rs.getShort(1)).isEqualTo(Codes.of(Ordering.SINGULAR));
                             assertThat(rs.getInt(2)).isEqualTo(14);
                             assertThat(rs.getInt(3)).isEqualTo(2);
                         }
@@ -189,7 +190,7 @@ class TopicSettingsVersionTest {
                     ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertThat(rs.next()).isTrue();
-                        assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
+                        assertThat(rs.getShort(1)).isEqualTo(Codes.of(Ordering.SINGULAR));
                         assertThat(rs.getLong(2)).isEqualTo(250L);
                         assertThat(rs.getDouble(3)).isEqualTo(3.0);
                         assertThat(rs.getLong(4)).isEqualTo(45_000L);
@@ -268,7 +269,7 @@ class TopicSettingsVersionTest {
                     ps.setString(1, ORDERS_NAME);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertThat(rs.next()).isTrue();
-                        assertThat(rs.getShort(1)).isEqualTo(Ordering.SINGULAR.code());
+                        assertThat(rs.getShort(1)).isEqualTo(Codes.of(Ordering.SINGULAR));
                         assertThat(rs.getInt(2)).isEqualTo(14);
                         assertThat(rs.getInt(3)).isEqualTo(1);
                     }

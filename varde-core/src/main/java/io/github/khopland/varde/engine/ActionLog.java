@@ -103,9 +103,10 @@ final class ActionLog implements AdminHistory {
 
     private List<AdminAction> read(Db.Call call, @Nullable Long beforeId, int limit) {
         call.set("before", beforeId).set("limit", EngineAdmin.checkLimit(limit));
-        return tx.auto(conn -> call.list(conn, rs -> new AdminAction(rs.getLong("id"), Db.time(rs, "at"), kind(rs.getString("action")),
-            rs.getString("topic"), Db.id(rs, "batch_id"), rs.getString("who"), rs.getString("node"), rs.getString("detail"),
-            rs.getInt("tasks"), Db.ids(rs, "task_ids"), Db.ids(rs, "copy_ids"))));
+        return tx.auto(conn -> call.list(conn, rs -> AdminAction.builder(rs.getLong("id"), Db.time(rs, "at"),
+                kind(rs.getString("action")), rs.getString("node"))
+            .topic(rs.getString("topic")).batchId(Db.id(rs, "batch_id")).who(rs.getString("who")).detail(rs.getString("detail"))
+            .tasks(rs.getInt("tasks")).taskIds(Db.ids(rs, "task_ids")).copyIds(Db.ids(rs, "copy_ids")).build()));
     }
 
     private static Kind kind(String name) {

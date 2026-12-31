@@ -1133,7 +1133,68 @@
       "gridPos": {
         "x": 0,
         "y": 34,
-        "w": 8,
+        "w": 6,
+        "h": 8
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "Time to commit, average",
+      "description": "Time of the transaction that saves the outcome of a task, with what its onCommit hooks do.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (topic) (rate(varde_task_commit_duration_seconds_sum{job=~\"$job\", topic=~\"$topic\"}[$__rate_interval])) / (sum by (topic) (rate(varde_task_commit_duration_seconds_count{job=~\"$job\", topic=~\"$topic\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{topic}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1.5,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 34,
+        "w": 6,
         "h": 8
       }
     },
@@ -1192,9 +1253,9 @@
         }
       },
       "gridPos": {
-        "x": 8,
+        "x": 12,
         "y": 34,
-        "w": 8,
+        "w": 6,
         "h": 8
       }
     },
@@ -1294,9 +1355,9 @@
         }
       },
       "gridPos": {
-        "x": 16,
+        "x": 18,
         "y": 34,
-        "w": 8,
+        "w": 6,
         "h": 8
       }
     },

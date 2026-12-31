@@ -284,6 +284,8 @@ public interface Task<T> {
      * {@link #pushAll} / {@link #coalesce} from inside the hook (e.g. conditional fan-in triggers);
      * hooks must be idempotent if the completion transaction is retried on a transient SQL error.
      * A hook that throws makes this a failed attempt, as if the handler had thrown.
+     *
+     * <p>The hook has the MDC, the trace and the headers of {@link TopicScope} from where it was registered.
      */
     void onCommit(CommitHook hook);
 

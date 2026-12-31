@@ -256,8 +256,8 @@ val invoicesHandler = pipeline(INVOICES) {
 }
 ```
 
-Steps that call `suspend` functions are `suspendPrefetch`, `suspendWith`, `suspendWithEach` and `suspendDoEach`. The coroutine runs as
-in a [coroutine handler](#virtual-threads-topicscope-and-cancellation), and the step waits for it:
+Steps that call `suspend` functions are `suspendPrefetch`, `suspendWith`, `suspendWithEach` and `suspendDoEach`. The coroutine
+runs as in a [coroutine handler](#virtual-threads-topicscope-and-cancellation), and the step waits for it:
 
 ```kotlin
 suspendPrefetch("customers") { tasks, ctx ->

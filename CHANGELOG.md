@@ -41,6 +41,12 @@ schema; the release's section says what changed and what to do about it.
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
+- `varde-ui`: the dashboard says so when something on a page could not be loaded, instead of showing "none" or old numbers.
+  The rows of the tasks page open with the keyboard too.
+- `varde-ui`: `GET /api/finished` and `GET /api/tasks` list the tasks of all topics.
+- `varde.admin().cluster().queuedTasks(state, afterTaskId, limit)` lists the queued tasks of all topics, the oldest first, from one
+  query.
+- `varde-ui`: exports of tasks are in the log `io.github.khopland.varde.ui.changes`, with who made them.
 - `Decision.deadLetter(String reason)`, for when there is no exception.
 - `noDelay()`, `noTtl()` and `noDebounce()` on `TaskDraft.Builder` and the drafts of a `Topic`, so that a `PushInterceptor`
   can take back what a draft asked for.
@@ -82,6 +88,7 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `varde-ui`: the tasks page and the overview ask the server once for the tasks of all topics, not once for each topic.
 - Hooks given to `task.onCommit` have the MDC, the trace and the headers of `TopicScope` from where they were registered. Their
   logs and statements belonged to no trace.
 - What `TopicScope.capture()` captured without headers runs without headers. It had those of the thread that ran it.

@@ -12,7 +12,15 @@ import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  ClickableTableRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import {
   Dialog,
   DialogContent,
@@ -109,6 +117,7 @@ export function TasksPage() {
     queryKey: ['bulk-preview', bulkAction, topic, state, identifier, errorSignature],
     queryFn: () => api.bulkPreview(bulkAction!, { ...bulkScope, limit: 500 }),
     enabled: bulkAction != null,
+    meta: { showsItsError: true },
   });
 
   const runBulk = useMutation({
@@ -339,13 +348,10 @@ export function TasksPage() {
                 </TableHeader>
                 <TableBody>
                   {deadLetterGroups.map((g) => (
-                    <TableRow
+                    <ClickableTableRow
                       key={g.signature}
-                      onClick={() => filterByError(errorSignature === g.signature ? '' : g.signature)}
-                      className={cn(
-                        'cursor-pointer text-xs',
-                        errorSignature === g.signature && 'bg-primary/10',
-                      )}
+                      onOpen={() => filterByError(errorSignature === g.signature ? '' : g.signature)}
+                      className={cn('text-xs', errorSignature === g.signature && 'bg-primary/10')}
                     >
                       <TableCell className="font-mono">
                         <div className="truncate max-w-xl" title={g.signature}>{g.signature}</div>
@@ -359,7 +365,7 @@ export function TasksPage() {
                       <TableCell className="text-right font-mono text-[11px] text-muted-foreground">
                         {formatRelativeTime(g.newestDeadAt)}
                       </TableCell>
-                    </TableRow>
+                    </ClickableTableRow>
                   ))}
                 </TableBody>
               </Table>
@@ -398,11 +404,7 @@ export function TasksPage() {
                 </TableRow>
               ) : (
                 tasks.map((t) => (
-                  <TableRow
-                    key={t.id}
-                    onClick={() => setSelectedTaskId(t.id)}
-                    className="cursor-pointer"
-                  >
+                  <ClickableTableRow key={t.id} onOpen={() => setSelectedTaskId(t.id)}>
                     <TableCell className="font-mono font-medium">#{t.id}</TableCell>
                     <TableCell>
                       <div className="font-mono font-medium">{t.topic}</div>
@@ -514,7 +516,7 @@ export function TasksPage() {
                         )}
                       </div>
                     </TableCell>
-                  </TableRow>
+                  </ClickableTableRow>
                 ))
               )}
             </TableBody>
@@ -600,6 +602,11 @@ export function TasksPage() {
           <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
             {previewLoading ? (
               <span className="text-muted-foreground">Calculating affected tasks...</span>
+            ) : previewError ? (
+              // Before the count, which can be from the last time the dialog was open
+              <span className="text-red-600 dark:text-red-400">
+                Could not count the affected tasks: {previewError.message}
+              </span>
             ) : preview ? (
               <div className="space-y-2">
                 <div className="font-medium">
@@ -612,10 +619,6 @@ export function TasksPage() {
                   </div>
                 )}
               </div>
-            ) : previewError ? (
-              <span className="text-red-600 dark:text-red-400">
-                Could not count the affected tasks: {previewError.message}
-              </span>
             ) : null}
           </div>
 
@@ -625,7 +628,9 @@ export function TasksPage() {
             </Button>
             <Button
               variant={bulkAction === 'delete' ? 'destructive' : 'default'}
-              disabled={!bulkAction || !preview || previewLoading || preview.count === 0 || runBulk.isPending}
+              disabled={
+                !bulkAction || !preview || previewError != null || previewLoading || preview.count === 0 || runBulk.isPending
+              }
               onClick={() => bulkAction && runBulk.mutate(bulkAction)}
             >
               Confirm {bulkAction} ({preview?.count ?? 0})

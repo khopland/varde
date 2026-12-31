@@ -29,7 +29,19 @@ final class UiJson {
 
     record DeadLetterRow(long taskId, String identifier, int failures, Instant deadAt, @Nullable String lastError) {}
 
+    /** A finished task or dead letter of any topic. */
+    record FinishedRow(
+        String topic,
+        String outcome,
+        long taskId,
+        String identifier,
+        int failures,
+        Instant completedAt,
+        @Nullable String lastError
+    ) {}
+
     record QueuedTaskDto(
+        String topic,
         long taskId,
         String identifier,
         String state,
@@ -73,6 +85,7 @@ final class UiJson {
     static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
         return write(list.stream()
             .map(t -> new QueuedTaskDto(
+                t.topic(),
                 t.taskId(),
                 t.identifier(),
                 t.state().name(),

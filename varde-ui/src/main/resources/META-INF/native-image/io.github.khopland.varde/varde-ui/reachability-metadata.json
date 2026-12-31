@@ -2,6 +2,7 @@
   "reflection": [
     {"type": "io.github.khopland.varde.ui.UiJson$TopicRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DeadLetterRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
+    {"type": "io.github.khopland.varde.ui.UiJson$FinishedRow", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$QueuedTaskDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$DecodeCheckDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.ui.UiJson$TaskPayloadDto", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

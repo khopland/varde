@@ -81,7 +81,7 @@ admin.tasks(4711, 4712).cancel();
 | Run more or fewer at once | [`setConcurrency`, `clearConcurrency`, `concurrency`](#change-the-concurrency) |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Batches:** `admin.batches()` | `list`, `get`, `cancel`, and `findByKey` and `cancelByKey` for those with a [key](tasks.md#batches) |
-| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `concurrencies`, `indexStats` |
+| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `queuedTasks`, `outcomeCounts`, `concurrencies`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |
@@ -422,7 +422,8 @@ VardeUiConfigurer dashboardUsers() {
 ```
 
 Every change is logged at `INFO` by `io.github.khopland.varde.ui.changes`, with who made it, what they asked for and how it
-went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. What they do to tasks, topics and batches is also in
+went: `anna did /api/topics/mail/pause?reason=outage: 200 {"paused":true}`. An export of a task is logged there too, as it
+can take the payload along: `anna exported task 42: 200`. What they do to tasks, topics and batches is also in
 the [history](#who-did-what), in the database.
 
 ## HTTP endpoints

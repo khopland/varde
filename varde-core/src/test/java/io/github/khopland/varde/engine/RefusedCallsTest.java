@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskAdmin;
@@ -15,6 +16,8 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.VardeAdmin.Outcome;
+import io.github.khopland.varde.VardeAdmin.QueueState;
+import io.github.khopland.varde.VardeAdmin.QueuedTask;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.time.Duration;
@@ -88,7 +91,7 @@ class RefusedCallsTest {
         varde.push(first);
         refused("REPLACE pushes need a topic declared with", () -> varde.pushAll(List.of(first.toBuilder().identifier("b").build(),
             first.toBuilder().insertion(Insertion.REPLACE).build())));
-        assertThat(admin.topic("elsewhere").queuedTasks(null, 0, 10)).extracting(VardeAdmin.QueuedTask::identifier).containsExactly("a");
+        assertThat(admin.topic("elsewhere").queuedTasks(null, 0, 10)).extracting(QueuedTask::identifier).containsExactly("a");
     }
 
     private static ManualTask raw(String key, byte[] payload, boolean suspended, @Nullable String reason) {
@@ -131,10 +134,29 @@ class RefusedCallsTest {
         Instant now = Instant.now();
         List<ThrowingCallable> calls = List.of(() -> admin.lineage(1, 0), () -> admin.searchByIdentifier("first", 0),
             () -> mail.deadLetters(0), () -> mail.deadLetters(0, 0), () -> mail.queuedTasks(null, 0, 0), () -> mail.activeTasks(0),
+            () -> admin.cluster().queuedTasks(null, 0, 0),
             () -> mail.recentOutcomes(0), () -> mail.outcomes(now.minusSeconds(1), now, Outcome.SUCCEEDED, null, 0));
         assertThat(calls).allSatisfy(call -> refused("limit must be >= 1", call));
         assertThat(admin.searchByIdentifier("first", 1)).hasSize(1);
         assertThat(mail.queuedTasks(null, 0, 1)).hasSize(1);
+    }
+
+    @Test
+    void theQueueOfAllTopicsHasPages() {
+        TaskDraft<String> elsewhere = TaskDraft.ofInternal("elsewhere", TestDb.STRING, "b", "v");
+        long before = varde.push(draft("a")).taskId();
+        long ready = varde.push(draft("b")).taskId();
+        long later = varde.push(elsewhere.toBuilder().delay(Duration.ofDays(1)).build()).taskId();
+        long last = varde.push(draft("c")).taskId();
+
+        ClusterAdmin cluster = admin.cluster();
+        assertThat(cluster.queuedTasks(null, before, 10)).extracting(QueuedTask::taskId).containsExactly(ready, later, last);
+        assertThat(cluster.queuedTasks(null, before, 2)).extracting(QueuedTask::topic).containsExactly("mail", "elsewhere");
+        assertThat(cluster.queuedTasks(null, later, 2)).extracting(QueuedTask::taskId).containsExactly(last);
+        assertThat(cluster.queuedTasks(QueueState.SCHEDULED, 0, 10)).extracting(QueuedTask::taskId).containsExactly(later);
+        assertThat(cluster.queuedTasks(QueueState.READY, before, 10)).extracting(QueuedTask::taskId).containsExactly(ready, last);
+        assertThat(admin.topic("mail").queuedTasks(null, before, 10)).extracting(QueuedTask::taskId).containsExactly(ready, last);
+        assertThat(admin.tasks(before, ready, later, last).cancel()).isEqualTo(4);
     }
 
     @Test
@@ -201,7 +223,7 @@ class RefusedCallsTest {
         for (int priority : List.of(32_767, -32_768)) {
             assertThat(admin.tasks(task).reprioritize(priority)).isEqualTo(1);
             assertThat(admin.topic("mail").queuedTasks(null, 0, 10)).filteredOn(t -> t.taskId() == task)
-                .extracting(VardeAdmin.QueuedTask::priority).containsExactly(priority);
+                .extracting(QueuedTask::priority).containsExactly(priority);
         }
         assertThat(admin.tasks(task).cancel()).isEqualTo(1);
     }

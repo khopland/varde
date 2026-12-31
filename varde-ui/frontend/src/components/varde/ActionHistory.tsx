@@ -24,6 +24,7 @@ export function ActionHistory({ taskId, topic, onOpenTask }: Props) {
     queryFn: ({ pageParam }) => api.history({ taskId, topic, before: pageParam, limit: PAGE }),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page: AdminAction[]) => (page.length === PAGE ? page.at(-1)?.id : undefined),
+    meta: { showsItsError: true },
   });
   if (error) {
     return <p className="text-xs text-red-600 dark:text-red-400">Could not load the history: {error.message}</p>;

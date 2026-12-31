@@ -13,6 +13,8 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -218,6 +220,25 @@ class UiUsersTest {
             }
         }
         assertThat(ext.varde().admin().topic("strict").deadLetters(5)).hasSize(2);
+    }
+
+    @Test
+    void theLogTellsWhoExportedATask() throws Exception {
+        long id = push("secret");
+        PrintStream stderr = System.err;
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        try (VardeUiServer server = server()) {
+            server.start();
+            try (UiClient operator = new UiClient(server, "anna"); UiClient viewer = new UiClient(server, "bob")) {
+                System.setErr(new PrintStream(log, true, StandardCharsets.UTF_8)); // where slf4j-simple writes
+                assertThat(operator.get("/api/tasks/" + id + "/export").statusCode()).isEqualTo(200);
+                assertThat(viewer.get("/api/tasks/" + id + "/export").statusCode()).isEqualTo(403);
+            }
+        } finally {
+            System.setErr(stderr);
+        }
+        assertThat(log.toString(StandardCharsets.UTF_8)).doesNotContain("secret")
+            .contains("anna exported task " + id + ": 200", "bob exported task " + id + ": 403");
     }
 
     @Test

@@ -29,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 final class TasksUiHandler {
 
     private static final Instant OPEN_END = Instant.parse("9999-01-01T00:00:00Z");
+    private static final String DEAD_LETTER = "DEAD_LETTER";
     private static final Duration DEFAULT_OUTCOMES_WINDOW = Duration.ofDays(7);
     /** The most of the outcome history one request scans, back from where it starts reading. */
     private static final Duration MAX_OUTCOMES_WINDOW = Duration.ofDays(31);
@@ -121,6 +122,8 @@ final class TasksUiHandler {
                 yield UiAnswer.json(UiQueries.listDeadLetterSummaries(dataSource, call.name(), call.limit(50)));
             }
             case "topics/*/outcomes" -> outcomes(call);
+            case "finished" -> finished(call);
+            case "tasks" -> queued(admin, call);
             case "topics/*/tasks" -> {
                 String state = call.param("state");
                 yield UiAnswer.ok(UiJson.queuedTasks(admin.topic(call.name()).queuedTasks(
@@ -168,6 +171,24 @@ final class TasksUiHandler {
         return UiAnswer.json(admin().topic(call.name()).outcomes(
             outcomesFrom(call.instant("from"), anchor, DEFAULT_OUTCOMES_WINDOW), Objects.requireNonNullElse(to, OPEN_END),
             outcome == null ? null : VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50)));
+    }
+
+    /** What finished last in all topics: dead letters however old they are, and the others of the last days. */
+    private UiAnswer finished(UiCall call) {
+        List<String> outcomes = List.of(call.param("outcome", DEAD_LETTER).toUpperCase(Locale.ROOT).split(",", -1));
+        for (String outcome : outcomes) {
+            if (!outcome.equals(DEAD_LETTER)) {
+                VardeAdmin.Outcome.valueOf(outcome); // throws for one that does not exist
+            }
+        }
+        Instant from = outcomes.contains(DEAD_LETTER) ? Instant.EPOCH : Instant.now().minus(DEFAULT_OUTCOMES_WINDOW);
+        return UiAnswer.json(UiQueries.listLatestFinished(dataSource, outcomes, from, call.limit(50)));
+    }
+
+    private static UiAnswer queued(VardeAdmin admin, UiCall call) {
+        String state = call.param("state");
+        return UiAnswer.ok(UiJson.queuedTasks(admin.cluster().queuedTasks(
+            state == null ? null : VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)), 0L, call.limit(50))));
     }
 
     /** Where a scan of outcomes that reads back from {@code anchor} ends. */

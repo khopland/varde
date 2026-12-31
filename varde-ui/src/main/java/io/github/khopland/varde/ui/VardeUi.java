@@ -249,6 +249,10 @@ public final class VardeUi implements AutoCloseable {
             return UiAnswer.NOT_FOUND;
         }
         UiAnswer answer = post ? change(call) : tasks.get(call);
+        if (!post && call.route().equals("tasks/*/export")) { // it leaves with the payload
+            changes.info("{} exported task {}: {}", sanitizeForLog(call.user().name()), sanitizeForLog(call.name()),
+                answer == null ? 404 : answer.status());
+        }
         return answer == null ? UiAnswer.NOT_FOUND : answer;
     }
 

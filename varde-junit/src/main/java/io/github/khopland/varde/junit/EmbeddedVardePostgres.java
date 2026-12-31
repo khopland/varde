@@ -207,12 +207,11 @@ public final class EmbeddedVardePostgres {
             long jitterMs = JdbcJitter.configuredMaxJitterMs();
             if (jitterMs > 0) {
                 cfg.setDataSource(JdbcJitter.pgDataSource(host, port, db, jitterMs, JdbcJitter.configuredSeed()));
-            } else {
-                cfg.setDriverClassName("org.postgresql.Driver");
-                cfg.setJdbcUrl(jdbcUrl(db));
-                cfg.setUsername("postgres");
-                cfg.setPassword("");
             }
+            cfg.setDriverClassName("org.postgresql.Driver");
+            cfg.setJdbcUrl(jdbcUrl(db)); // also for tests that ask for it
+            cfg.setUsername("postgres");
+            cfg.setPassword("");
             cfg.setMaximumPoolSize(maxPoolSize);
             cfg.setMinimumIdle(Math.min(2, maxPoolSize));
             cfg.setConnectionTimeout(5_000);

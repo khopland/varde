@@ -3,6 +3,7 @@ package io.github.khopland.varde.engine;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
@@ -107,6 +108,16 @@ class SetupErrorsTest {
         VardeSetupException e = failure(() -> start(node().producerTopic(MAIL).overrideTopicOptions("mail", o -> o)));
         assertThat(e.diagnostic().code()).isEqualTo("VRD-E203");
         assertThat(e.problem()).contains("\"mail\"", "only pushes");
+        assertThat(e.action()).contains("Remove the override", "same options and settingsVersion as its handler")
+            .as("a higher version would replace the handler's options").doesNotContain("settingsVersion(");
+    }
+
+    @Test
+    void aProducerWithOtherOptionsThanTheHandler() {
+        start(node().handler(new MailHandler()));
+        VardeSetupException e = failure(() -> start(node().producerTopic(MAIL, options -> options.ordering(Ordering.SINGULAR))));
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E201");
+        assertThat(e.problem()).contains("\"mail\"", "ordering");
     }
 
     @Test

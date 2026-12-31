@@ -73,8 +73,10 @@ class StartSummaryTest {
             TestDb.seed(ds, "mail", mail.build(), "a");
             TestDb.await(() -> varde.admin().topic("mail").deadLetters(5).size() == 1);
             varde.admin().topic("mail").pause();
+            varde.admin().topic("mail").setConcurrency(3);
+            TestDb.await(() -> varde.workers.values().stream().allMatch(worker -> worker.concurrency() == 3));
             assertThat(new StartSummary(varde).text()).isEqualTo("Varde is running as node " + varde.lease.id
-                + " (shop-1) in schema \"varde\"\n  mail  FIFO  1 at once  retries for ever  paused, 1 dead letter");
+                + " (shop-1) in schema \"varde\"\n  mail  FIFO  3 at once  retries for ever  paused, 1 dead letter");
         }
     }
 

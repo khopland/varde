@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -361,6 +362,7 @@ class DiagnoseTest {
                 assertThat(diagnose(varde)).as("not for five minutes yet").isEmpty();
                 assertThat(finding.advice()).contains("pg_terminate_backend(" + pid(forgotten) + ")", "idle_in_transaction_session_timeout");
                 assertThat(finding.since()).isNotNull();
+                assertThat(fixes(finding)).contains("terminate the blocking backend (pid " + pid(forgotten) + ")");
 
                 forgotten.rollback();
                 assertThat(new EngineDiagnosis(varde, IMPATIENT).diagnose().findings()).isEmpty();
@@ -399,6 +401,10 @@ class DiagnoseTest {
         }
     }
 
+    private static String fixes(Finding finding) {
+        return Objects.requireNonNull(finding.diagnostic()).fixes().toString();
+    }
+
     /** A standby whose oldest query still sees the rows of transactions from {@code xmin} on. */
     private CopyDual standby(Connection conn, String slot, long xmin) throws SQLException {
         CopyDual stream = conn.unwrap(PGConnection.class).getCopyAPI()
@@ -435,6 +441,7 @@ class DiagnoseTest {
                 assertThat(finding.message()).startsWith(slot ? "A standby that uses the replication slot standby_1 has kept an old snapshot while "
                     : "The standby replica has kept an old snapshot while ");
                 assertThat(finding.advice()).contains(slot ? "pg_drop_replication_slot('standby_1')" : "hot_standby_feedback");
+                assertThat(fixes(finding)).as("ending its connection here doesn't help").doesNotContain("pg_terminate_backend");
                 assertThat(diagnose(varde)).as("not many yet").isEmpty();
             }
         } finally {

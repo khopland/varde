@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
@@ -22,23 +23,30 @@ final class FreezeGuard {
     private static final long LET_RUN_MS = 50;
 
     private final DataSource pool;
+    private final Executor virtualThreads;
     private final AtomicBoolean freeing = new AtomicBoolean();
     /** Counted down by a virtual thread, if any of them gets to run. */
     private volatile CountDownLatch pulse = new CountDownLatch(0);
 
     /** @param pool the HikariCP pool, see {@link PoolInfo#hikariPool} */
     FreezeGuard(DataSource pool) {
+        this(pool, task -> Thread.ofVirtual().name("varde-pulse").start(task));
+    }
+
+    FreezeGuard(DataSource pool, Executor virtualThreads) {
         this.pool = pool;
+        this.virtualThreads = virtualThreads;
     }
 
     /** For a timer with threads of the operating system, every {@link #INTERVAL}. */
     void look() {
-        if (pulse.getCount() == 0) {
+        CountDownLatch last = pulse;
+        if (last.getCount() == 0) {
             CountDownLatch next = new CountDownLatch(1);
             pulse = next;
-            Thread.ofVirtual().name("varde-pulse").start(next::countDown);
+            virtualThreads.execute(next::countDown);
         } else if (isLeftLying() && freeing.compareAndSet(false, true)) {
-            Thread.ofPlatform().daemon(true).name("varde-unfreeze").start(this::free); // the pool may make it wait
+            Thread.ofPlatform().daemon(true).name("varde-unfreeze").start(() -> free(last)); // the pool may make it wait
         }
     }
 
@@ -50,13 +58,19 @@ final class FreezeGuard {
         return PoolInfo.use(pool).map(use -> use.waiting() > 0 && use.open() > use.active()).orElse(false);
     }
 
-    private void free() {
+    /** @param stuck the pulse that has not run yet */
+    private void free(CountDownLatch stuck) {
         List<Connection> taken = new ArrayList<>();
         try {
-            do {
-                taken.add(pool.getConnection());
-            } while (!pulse.await(LET_RUN_MS, TimeUnit.MILLISECONDS) && isLeftLying());
-            if (pulse.getCount() == 0) {
+            taken.add(pool.getConnection());
+            // Those that wait can run before the pulse does, and with all connections taken it can still last a moment
+            for (long quiet = 0; !stuck.await(LET_RUN_MS, TimeUnit.MILLISECONDS) && quiet < INTERVAL.toMillis(); quiet += LET_RUN_MS) {
+                if (isLeftLying()) {
+                    taken.add(pool.getConnection());
+                    quiet = 0;
+                }
+            }
+            if (stuck.getCount() == 0) {
                 VardeEngine.log.warn("No virtual thread could run for {} ms or more, so tasks stood still. They run again. HikariCP causes "
                     + "it when threads are interrupted, as by a timeout, while they give a connection back. Handlers that compute for "
                     + "long without a pause can cause it too", INTERVAL.toMillis());

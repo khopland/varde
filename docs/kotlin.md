@@ -102,6 +102,8 @@ class ShipOrderHandler(
 }
 ```
 
+`handleSuspending` has no `CoroutineScope`. Wrap its body in `coroutineScope { ... }` to use `async` or `launch` in it.
+
 Batch coroutines work the same way with `suspendBatchHandler` and `SuspendBatchTopicHandler`:
 
 ```kotlin
@@ -137,15 +139,18 @@ Build and configure an engine with `varde(dataSource) { ... }` or register handl
 ```kotlin
 import io.github.khopland.varde.Ordering
 import io.github.khopland.varde.kotlin.deadLetterAt
+import io.github.khopland.varde.kotlin.delay
 import io.github.khopland.varde.kotlin.defaultOptions
 import io.github.khopland.varde.kotlin.draft
+import io.github.khopland.varde.kotlin.executionTimeout
 import io.github.khopland.varde.kotlin.headerOrNull
+import io.github.khopland.varde.kotlin.initialDelay
 import io.github.khopland.varde.kotlin.notCounting
 import io.github.khopland.varde.kotlin.once
 import io.github.khopland.varde.kotlin.retryPolicy
 import io.github.khopland.varde.kotlin.suspendTopic
 import io.github.khopland.varde.kotlin.varde
-import java.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 val engine = varde(dataSource) {
     codecs(JacksonPayloadCodecs(mapper))
@@ -155,10 +160,10 @@ val engine = varde(dataSource) {
     suspendTopic(ORDERS, {
         ordering(Ordering.SINGULAR)
         replaceable(true)
-        executionTimeout(Duration.ofSeconds(30))
+        executionTimeout(30.seconds)
         retryPolicy {
             maxAttempts(5)
-            initialDelay(Duration.ofSeconds(1))
+            initialDelay(1.seconds)
             deadLetterAt<IllegalArgumentException>()
             notCounting<RateLimitedException>()
         }
@@ -166,7 +171,7 @@ val engine = varde(dataSource) {
         val chargeId = task.once<String>("charge") { payments.charge(task.requirePayload()) }
         val traceId = task.headerOrNull(TRACE_ID)
         task.draft(RECEIPTS, task.identifier(), Receipt(chargeId)) {
-            delay(Duration.ofSeconds(5))
+            delay(5.seconds)
             if (traceId != null) header(TRACE_ID, traceId)
         }
         Decision.success()
@@ -185,7 +190,7 @@ Push drafts concisely on `Varde`, `Varde.Pusher`, `Topic`, or `Task`:
 // Direct push (or auto-staged inside TopicScope)
 varde.draft(ORDERS, "order-42", order) {
     priority(10)
-    delay(Duration.ofSeconds(30))
+    delay(30.seconds)
     header(TRACE_ID, "trace-1")
 }
 
@@ -194,12 +199,29 @@ dataSource.connection.use { conn ->
     conn.autoCommit = false
     val pusher = varde.on(conn)
     pusher.draft(ORDERS, "order-42", order) {
-        debounce(Duration.ofSeconds(5), Duration.ofSeconds(30))
+        debounce(5.seconds, 30.seconds)
     }
     conn.commit()
     pusher.afterCommit()
 }
 ```
+
+### Durations
+
+The builders for `Varde`, `TopicOptions`, `RetryPolicy` and drafts, `Retention`, `task.extendDeadline` and the clock of the tests
+take a `kotlin.time.Duration`, so `30.seconds` works. Each of these is an extension function that has to be imported, such as
+`io.github.khopland.varde.kotlin.delay`. Everything else takes a `java.time.Duration`, such as
+`Decision.later(10.minutes.toJavaDuration())`.
+
+### Headers for all pushes
+
+`withHeader` gives every push in its block a header, for where work comes in:
+
+```kotlin
+withHeader(HeaderKey.TENANT_ID, tenant) { orders.place(order) }
+```
+
+It is `TopicScope.callWithHeader`, whose type arguments Kotlin can't infer.
 
 ## Pipelines (`varde-pipeline`)
 
@@ -231,6 +253,17 @@ val invoicesHandler = pipeline(INVOICES) {
     onCommit("persist") { conn, task, ctx ->
         saveInvoice(conn, task.requirePayload(), ctx.require(task, contextKey<String>("tier")))
     }
+}
+```
+
+Steps that call `suspend` functions are `suspendPrefetch`, `suspendWith`, `suspendWithEach` and `suspendDoEach`. The coroutine runs as
+in a [coroutine handler](#virtual-threads-topicscope-and-cancellation), and the step waits for it:
+
+```kotlin
+suspendPrefetch("customers") { tasks, ctx ->
+    val names = async { crm.names(tasks) }
+    val limits = async { billing.limits(tasks) }
+    ctx.register(Customers(names.await(), limits.await()))
 }
 ```
 

@@ -40,6 +40,9 @@ schema; the release's section says what changed and what to do about it.
 - `varde-core`: added `RetryPolicy.Builder.giveUpAfter(Duration)` and `RetryPolicy.Builder.forever()` so builder-based
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
+- `varde-kotlin`: builders, drafts, `Retention`, `extendDeadline` and the clock of the tests take a `kotlin.time.Duration`, so
+  `30.seconds` works. Pipelines have `suspendPrefetch`, `suspendWith`, `suspendWithEach` and `suspendDoEach` for `suspend` functions.
+  `withHeader(key, value) { ... }` gives a header to every push in it.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
 - `Decision.deadLetter(String reason)`, for when there is no exception.
 - `noDelay()`, `noTtl()` and `noDebounce()` on `TaskDraft.Builder` and the drafts of a `Topic`, so that a `PushInterceptor`

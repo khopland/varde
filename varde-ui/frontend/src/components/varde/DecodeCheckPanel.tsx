@@ -5,8 +5,8 @@ import { summarizeDecodeChecks } from '@/lib/task-actions';
 import { Button } from '@/components/ui/button';
 
 /**
- * Tries whether the payloads of a topic's dead letters decode with their handler's codec, without changing anything, so
- * that an operator sees before a bulk revive which would only fail again.
+ * Tries whether the payloads of a topic's dead letters decode as the type that this node knows the topic by, without
+ * changing anything, so that an operator sees before a bulk revive which would only fail again.
  */
 export function DecodeCheckPanel({
   topic,

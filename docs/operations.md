@@ -235,6 +235,10 @@ try (Varde varde = Varde.builder(dataSource).producerOnly().migrateSchema(false)
 }
 ```
 
+- Give the topic the name and the payload type that the handler of the new release has. A looser type, such as a JSON tree,
+  reads what the handler can't. A name that doesn't exist yet becomes a new, empty topic, and nothing is found.
+- If the release also brings a Varde version with new tables or columns, this stops with `VRD-E103`. Migrate the schema first:
+  the old release [works with the new one](configuration.md#upgrading).
 - A page is read into memory at once, so keep `limit` low if payloads are large.
 - It doesn't see payloads that are not tasks yet: the `onComplete` of a batch that still runs, and those of schedules.
 - You can also ask a node of the application itself, with `POST /varde/admin/topics/{topic}/decode-check` and

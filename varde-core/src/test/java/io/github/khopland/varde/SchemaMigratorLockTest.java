@@ -63,8 +63,10 @@ class SchemaMigratorLockTest {
 
     @Test
     void itGivesUpAndSaysWhereToLook() {
-        assertThatThrownBy(() -> SchemaMigrator.migrate(ds, "varde", Duration.ZERO, () -> {}))
+        AtomicInteger pauses = new AtomicInteger();
+        assertThatThrownBy(() -> SchemaMigrator.migrate(ds, "varde", Duration.ZERO, pauses::incrementAndGet))
             .isInstanceOf(VardeException.class).hasMessageContainingAll("\"varde\"", "pg_stat_activity");
+        assertThat(pauses).as("before the next node may try").hasValue(1);
     }
 
     private void run(String sql) throws SQLException {

@@ -122,8 +122,8 @@ public final class SchemaMigrator {
                 stmt.execute("""
                     SELECT set_config('lock_timeout', (2 * setting::bigint)::text, true)
                     FROM pg_settings WHERE name = 'deadlock_timeout'""");
-                while (!applied(conn, stmt, missing, schema, start, patience)) {
-                    pause.run();
+                while (!applied(conn, stmt, missing, schema, start, patience, pause)) {
+                    // Again
                 }
                 conn.commit();
                 completed = true;
@@ -155,7 +155,7 @@ public final class SchemaMigrator {
      * Runs the scripts, or none of them if a table is in use. Then it lets go of the tables, but not of the lock that keeps other
      * nodes out: they would try right after it, and one of them would always be in the way of pushes and claims.
      */
-    private static boolean applied(Connection conn, Statement stmt, List<Versioned> scripts, String schema, long start, Duration patience)
+    private static boolean applied(Connection conn, Statement stmt, List<Versioned> scripts, String schema, long start, Duration patience, Runnable pause)
             throws SQLException {
         Savepoint before = conn.setSavepoint();
         try {
@@ -169,11 +169,12 @@ public final class SchemaMigrator {
                 throw e;
             }
             conn.rollback(before);
+            log.warn("Varde's schema \"{}\" waits to be migrated, as another transaction uses its tables", schema);
+            pause.run(); // before giving up too, or the nodes that waited longest would each be in the way in turn, with no break
             if (System.nanoTime() - start >= patience.toNanos() || Thread.currentThread().isInterrupted()) {
                 throw new VardeException("Failed to migrate Varde schema \"" + schema + "\": another transaction kept using its tables. "
                     + "Look for a long one in pg_stat_activity (xact_start), and start again", e);
             }
-            log.warn("Varde's schema \"{}\" waits to be migrated, as another transaction uses its tables", schema);
             return false;
         }
     }

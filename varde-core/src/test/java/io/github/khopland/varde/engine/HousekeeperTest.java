@@ -13,6 +13,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -131,6 +133,30 @@ class HousekeeperTest {
         varde.housekeeper.sweep();
         assertThat(count("run_queue WHERE stage = 0")).as("what became ready").isZero();
         assertThat(count("task_outcome")).isZero();
+    }
+
+    /** The time until the next task is due counts from when it was read, not from the end of the sweep. */
+    @Test
+    void aTaskThatFallsDueDuringASweepIsReadyRightAfter() throws Exception {
+        long due = 2_000;
+        AtomicBoolean queued = new AtomicBoolean();
+        AtomicLong swept = new AtomicLong();
+        JdbcProbe slow = new JdbcProbe();
+        slow.before = sql -> {
+            if (sql.contains("wake_at") && queued.compareAndSet(false, true)) {
+                queue(1, "stage", "2");
+                TestDb.update(ds, "UPDATE varde.run_queue SET run_at = now() + interval '" + due + " ms'");
+            } else if (sql.contains("DELETE FROM varde.admin_action")) { // the last thing that a sweep deletes
+                TestDb.awaitQuery(ds, "SELECT count(*) FROM varde.run_queue WHERE run_at > now()", 0);
+                swept.compareAndSet(0, System.nanoTime());
+            }
+        };
+        try (VardeEngine node = (VardeEngine) Varde.builder(slow.wrap(ds)).nodeName("w").migrateSchema(false).listenNotifications(false)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, TopicOptions.defaults(), _ -> Decision.success())).build()) {
+            node.start();
+            TestDb.await(() -> swept.get() != 0 && isQueueEmpty());
+            assertThat(Duration.ofNanos(System.nanoTime() - swept.get())).isLessThan(Duration.ofMillis(due));
+        }
     }
 
     @Test

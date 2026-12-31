@@ -108,6 +108,7 @@ final class Housekeeper {
                     sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
                     sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1) + standbyMs();
                     if (isSweepDue()) {
+                        dueIn(Duration.ofMillis(sleepMs)); // counts from now, however long the sweep takes
                         sweepStartedAt = System.nanoTime();
                         sweep();
                     }

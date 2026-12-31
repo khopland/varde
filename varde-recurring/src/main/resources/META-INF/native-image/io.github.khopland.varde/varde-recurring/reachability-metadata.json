@@ -1,5 +1,6 @@
 {
   "reflection": [
-    {"type": "io.github.khopland.varde.recurring.RecurringSchemaScripts", "methods": [{"name": "<init>", "parameterTypes": []}]}
+    {"type": "io.github.khopland.varde.recurring.RecurringSchemaScripts", "methods": [{"name": "<init>", "parameterTypes": []}]},
+    {"type": "io.github.khopland.varde.recurring.ScheduleInfo", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true}
   ]
 }

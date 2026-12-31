@@ -24,9 +24,11 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
   topic's handler, or a rate-limit `expectedRevision` mismatch), and `412 Precondition Failed` when `If-Match` or
   `If-None-Match` does not match on rate-limit writes.
 - **Bulk actions & limits:** `POST /topics/{topic}/...` actions accept either `taskIds` (at most `10000` entries; an
-  empty list changes nothing) or selector filters (`identifier`, `errorContains`, `headers`, `createdAfter`,
-  `createdBefore`, `limit`, default `100`, max `10000`). `POST /topics/{topic}/tasks` accepts at most `10000` tasks per
-  request. Paginated `GET` list endpoints reject `limit < 1` or `limit > 500` (`> 1000` for `/tasks/{taskId}/lineage`)
+  empty list changes nothing) or selector filters (`identifier`, `headers`, `createdAfter`, `createdBefore`, `limit`,
+  default `100`, max `10000`). Actions on dead letters also take `errorContains`, `errorSignature`, `deadAfter` and
+  `deadBefore`; the other actions answer `400` to those, except that `suspended/resume` finds `errorContains` in the
+  reason of a suspended task. With `taskIds`, all filters are ignored. `POST /topics/{topic}/tasks` accepts at most
+  `10000` tasks per request. Paginated `GET` list endpoints reject `limit < 1` or `limit > 500` (`> 1000` for `/tasks/{taskId}/lineage`)
   with `400 Bad Request`.
 - **Timestamps and durations:** JSON uses ISO-8601 strings (`2026-12-23T12:00:00Z`, `PT5S`).
 
@@ -40,6 +42,7 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `GET` | `/diagnose` | Queue and node diagnosis (`Diagnosis`) |
 | `GET` | `/history` | Manual admin history (`taskId` or `topic`, `before`, `limit=100`) |
 | `GET` | `/nodes` | Worker nodes in `varde.node` |
+| `GET` | `/index-stats` | Size and estimated bloat of the indexes of the queue, `varde.run_queue` |
 | `GET` | `/snapshots` | Queue depth and age snapshots for all topics |
 
 ### Topics
@@ -48,13 +51,15 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 |---|---|---|
 | `GET` | `/topics` | List all topics with ordering, retention, pause status, and lane blocking |
 | `GET` | `/topics/{topic}/stats` | Current counts (`ready`, `active`, `scheduled`, `deadLetter`, `suspended`) |
+| `DELETE` | `/topics/{topic}` | Delete a retired topic with its history (`404` if unknown, `409` while something uses it) |
 | `GET` | `/topics/{topic}/dead-letters` | List dead letters (`afterTaskId=0`, `limit=50`) |
+| `GET` | `/topics/{topic}/dead-letters/groups` | Dead letters by what went wrong, with a `signature` to use as `errorSignature` (`limit=100`) |
 | `GET` | `/topics/{topic}/suspended` | List suspended tasks (`afterTaskId=0`, `limit=50`) |
 | `GET` | `/topics/{topic}/active` | List currently running tasks (`limit=50`) |
 | `POST` | `/topics/{topic}/tasks` | Push raw tasks (`ManualTaskRequest[]` → `{"taskIds": [...]}`) |
 | `POST` | `/topics/{topic}/pause` | Pause a topic cluster-wide (`{reason, pausedBy}` → `{"paused": bool}`) |
 | `POST` | `/topics/{topic}/resume` | Resume a paused topic (`{"resumed": bool}`) |
-| `POST` | `/topics/{topic}/dead-letters/revive` | Revive dead letters (`{"revived": int}`) |
+| `POST` | `/topics/{topic}/dead-letters/revive` | Revive dead letters, all at once or at `ratePerSecond`, which `burst` and `startAt` need (`{"revived": int, "nextRunAt": instant}`) |
 | `POST` | `/topics/{topic}/dead-letters/decode-check` | Dry-run payload decoding on dead letters (filters only; `409` if handler not on this node) |
 | `POST` | `/topics/{topic}/dead-letters/discard` | Discard dead letters with optional `reason` and `discardedBy` (`{"discarded": int}`) |
 | `POST` | `/topics/{topic}/suspend` | Suspend queued tasks with optional `reason` (`{"suspended": int}`) |
@@ -71,6 +76,8 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 |---|---|---|
 | `GET` | `/tasks/{taskId}` | Task summary across queue, dead letters, and retained outcomes |
 | `GET` | `/tasks/{taskId}/explain` | Ordered reasons why the task is or isn't running |
+| `GET` | `/tasks/{taskId}/attempts` | The latest 20 failed attempts with their stack traces |
+| `GET` | `/tasks/{taskId}/export` | The task as JSON for a [test](testing.md#a-task-from-production), with its payload (`omitPayload`, `redactHeaders=a,b`, `redactAllHeaders`, `omitOnce`, `omitSignals`, `omitTraces`) |
 | `GET` | `/tasks/{taskId}/lineage` | Parent/child lineage tree (`limit=1000`) |
 | `POST` | `/dead-letters/{taskId}/revive-with-payload` | Revive a dead letter with a replacement payload (`{"taskId": long}`) |
 | `GET` | `/resolve-task-id` | Resolve task id closest to `timestamp` (`preceding=false`) |
@@ -93,6 +100,18 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `GET` | `/concurrency/{topic}` | Get concurrency override for a topic (`404` if none) |
 | `PUT` | `/concurrency/{topic}` | Set concurrency override (any non-empty combination of `perNode` `1..10000`, `globalMax` `1..1000000`, `batchSize` `1..10000`) |
 | `DELETE` | `/concurrency/{topic}` | Clear concurrency override (`{"cleared": bool}`) |
+
+### Schedules (`varde-recurring`)
+
+What is done to a schedule is not in the admin history.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/schedules` | List recurring schedules |
+| `GET` | `/schedules/{name}` | Get one (`404` if none) |
+| `POST` | `/schedules/{name}/pause` | Pause it (`{"paused": bool}`) |
+| `POST` | `/schedules/{name}/resume` | Resume it (`{"resumed": bool}`) |
+| `POST` | `/schedules/{name}/run-now` | Push its task now, also while it is paused (`{"fired": bool}`) |
 
 ### Rate Limits (`varde-ratelimit`)
 
@@ -126,6 +145,16 @@ curl -s -X POST http://localhost:8080/varde/admin/topics/orders/dry-run \
 curl -s -X POST http://localhost:8080/varde/admin/topics/orders/dead-letters/revive \
   -H 'Content-Type: application/json' \
   -d '{"errorContains": "Connection refused", "limit": 500}' | jq .
+```
+
+### Revive everything with the same error, ten each second
+
+```bash
+curl -s http://localhost:8080/varde/admin/topics/orders/dead-letters/groups | jq '.[0]'
+
+curl -s -X POST http://localhost:8080/varde/admin/topics/orders/dead-letters/revive \
+  -H 'Content-Type: application/json' \
+  -d '{"errorSignature": "java.net.ConnectException @ com.shop.Stock.reserve", "limit": 5000, "ratePerSecond": 10}' | jq .
 ```
 
 ### Edit a dead letter's payload and revive it

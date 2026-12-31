@@ -82,6 +82,9 @@ final class VardeAdminRequests {
         if (body.errorContains() != null) {
             b.errorContains(body.errorContains());
         }
+        if (body.errorSignature() != null) {
+            b.errorSignature(body.errorSignature());
+        }
         if (body.outcome() != null) {
             b.outcome(body.outcome());
         }
@@ -124,6 +127,10 @@ final class VardeAdminRequests {
         }
 
         default @Nullable String errorContains() {
+            return null;
+        }
+
+        default @Nullable String errorSignature() {
             return null;
         }
 
@@ -170,10 +177,13 @@ final class VardeAdminRequests {
         @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
         @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
         @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
         @Nullable String reason,
         @Nullable String discardedBy
     ) implements SelectorFields {}
@@ -191,12 +201,17 @@ final class VardeAdminRequests {
         @Nullable String suspendReason
     ) {}
 
+    /** No queued task has these filters on errors and deaths. They are here to be refused rather than ignored. */
     record SuspendRequest(
         @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
         @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
         @Nullable Integer limit,
         @Nullable String reason
     ) implements SelectorFields {}
@@ -205,10 +220,13 @@ final class VardeAdminRequests {
         @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
         @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore
     ) implements SelectorFields {
         BulkActionRequest(
             @Nullable List<@Nullable Long> taskIds,
@@ -216,36 +234,51 @@ final class VardeAdminRequests {
             @Nullable String errorContains,
             @Nullable Integer limit
         ) {
-            this(taskIds, identifier, errorContains, limit, null, null, null);
+            this(taskIds, identifier, errorContains, null, limit, null, null, null, null, null);
         }
     }
 
-    record RescheduleRequest(
-        @Nullable Instant runAt,
+    record ReviveRequest(
+        @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
-        @Nullable List<@Nullable Long> taskIds,
         @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
+        @Nullable Double ratePerSecond,
+        @Nullable Integer burst,
+        @Nullable Instant startAt
     ) implements SelectorFields {
-        RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit,
-            @Nullable Map<String, String> headers
-        ) {
-            this(runAt, identifier, limit, headers, null, null, null);
-        }
 
-        RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit
-        ) {
-            this(runAt, identifier, limit, null);
+        VardeAdmin.ReviveOptions options() {
+            if (ratePerSecond == null) {
+                if (burst != null || startAt != null) {
+                    throw new IllegalArgumentException((burst != null ? "burst" : "startAt") + " needs a ratePerSecond");
+                }
+                return VardeAdmin.ReviveOptions.immediate();
+            }
+            return VardeAdmin.ReviveOptions.atRate(ratePerSecond, burst != null ? burst : 1).withStartAt(startAt);
         }
     }
+
+    /** Refuses the same filters as {@link SuspendRequest}. */
+    record RescheduleRequest(
+        @Nullable Instant runAt,
+        @Nullable List<@Nullable Long> taskIds,
+        @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable String errorSignature,
+        @Nullable Integer limit,
+        @Nullable Map<String, String> headers,
+        @Nullable Instant createdAfter,
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore
+    ) implements SelectorFields {}
 
     record ConcurrencyRequest(
         @Nullable Integer perNode,
@@ -262,6 +295,7 @@ final class VardeAdminRequests {
         @Nullable String identifier,
         VardeAdmin.@Nullable QueueState state,
         @Nullable String errorContains,
+        @Nullable String errorSignature,
         VardeAdmin.@Nullable Outcome outcome,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
@@ -281,6 +315,7 @@ final class VardeAdminRequests {
         @Nullable String identifier,
         VardeAdmin.@Nullable QueueState state,
         @Nullable String errorContains,
+        @Nullable String errorSignature,
         VardeAdmin.@Nullable Outcome outcome,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
@@ -301,7 +336,7 @@ final class VardeAdminRequests {
             VardeAdmin.@Nullable Outcome outcome,
             @Nullable Integer limit
         ) {
-            this(scope, identifier, state, errorContains, outcome, limit,
+            this(scope, identifier, state, errorContains, null, outcome, limit,
                 null, null, null, null, null, null, null, null, null);
         }
     }

@@ -517,7 +517,7 @@ that are ready, active, scheduled or suspended. For a limit per topic, such as o
 
 ### "No virtual thread could run"
 
-This warning means that tasks stood still for a second or two, and that they run again. Two things cause it:
+This warning means that tasks stood still for a while, usually a second or two, and that they run again. Two things cause it:
 
 - **Interrupted handlers.** When a thread is interrupted while it gives a connection back, HikariCP can keep its CPU busy until
   another thread has run. With one or two CPUs, that can stop all virtual threads, and Varde then ends it. Timeouts, cancelled

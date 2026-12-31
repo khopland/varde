@@ -34,8 +34,8 @@ class FreezeGuardTest {
         Path log = dir.resolve("log");
         try (HikariDataSource ds = TestDb.create(1)) {
             Process node = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-XX:ActiveProcessorCount=1", "-cp", System.getProperty("java.class.path"), OneCpu.class.getName(), ds.getJdbcUrl(),
-                String.valueOf(wrapped))
+                "-XX:ActiveProcessorCount=1", "-Djdk.virtualThreadScheduler.maxPoolSize=1",
+                "-cp", System.getProperty("java.class.path"), OneCpu.class.getName(), ds.getJdbcUrl(), String.valueOf(wrapped))
                 .redirectErrorStream(true).redirectOutput(log.toFile()).start();
             try {
                 assertThat(node.waitFor(60, TimeUnit.SECONDS)).as("The node ends").isTrue();

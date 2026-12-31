@@ -39,13 +39,13 @@ export function TaskDetailDrawer() {
   const { data: reasons = [] } = useQuery({
     queryKey: ['task-reasons', selectedTaskId],
     queryFn: () => api.taskReasons(selectedTaskId!),
-    enabled: task != null, // or a task that is gone is an error of these as well
+    enabled: task != null && !isError, // or a task that is gone is an error of these as well
   });
 
   const { data: attempts = [] } = useQuery({
     queryKey: ['task-attempts', selectedTaskId],
     queryFn: () => api.taskAttempts(selectedTaskId!),
-    enabled: task != null, // or a task that is gone is an error of these as well
+    enabled: task != null && !isError, // or a task that is gone is an error of these as well
   });
 
   const invalidateAll = () => {

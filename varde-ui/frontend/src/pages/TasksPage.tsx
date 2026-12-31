@@ -602,6 +602,11 @@ export function TasksPage() {
           <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
             {previewLoading ? (
               <span className="text-muted-foreground">Calculating affected tasks...</span>
+            ) : previewError ? (
+              // Before the count, which can be from the last time the dialog was open
+              <span className="text-red-600 dark:text-red-400">
+                Could not count the affected tasks: {previewError.message}
+              </span>
             ) : preview ? (
               <div className="space-y-2">
                 <div className="font-medium">
@@ -614,10 +619,6 @@ export function TasksPage() {
                   </div>
                 )}
               </div>
-            ) : previewError ? (
-              <span className="text-red-600 dark:text-red-400">
-                Could not count the affected tasks: {previewError.message}
-              </span>
             ) : null}
           </div>
 
@@ -627,7 +628,9 @@ export function TasksPage() {
             </Button>
             <Button
               variant={bulkAction === 'delete' ? 'destructive' : 'default'}
-              disabled={!bulkAction || !preview || previewLoading || preview.count === 0 || runBulk.isPending}
+              disabled={
+                !bulkAction || !preview || previewError != null || previewLoading || preview.count === 0 || runBulk.isPending
+              }
               onClick={() => bulkAction && runBulk.mutate(bulkAction)}
             >
               Confirm {bulkAction} ({preview?.count ?? 0})

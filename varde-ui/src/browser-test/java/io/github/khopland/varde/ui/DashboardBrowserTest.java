@@ -311,7 +311,7 @@ class DashboardBrowserTest {
     @Test
     void whoeverIsNotSignedInSeesNothing() {
         try (Visitor nobody = new Visitor(browser, server, "nobody")) {
-            nobody.open("Diagnosis", "The dashboard's server did not answer");
+            nobody.open("Diagnosis", "Some of this page could not be loaded");
             assertThat(nobody.calls).isNotEmpty().allMatch(call -> call.status() == 403);
         }
     }

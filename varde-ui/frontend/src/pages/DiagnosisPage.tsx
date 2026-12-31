@@ -46,12 +46,6 @@ export function DiagnosisPage() {
         </Button>
       </div>
 
-      {error && (
-        <Card role="alert" className="border-red-500/40 p-4 text-sm">
-          The dashboard's server did not answer: {error.message}
-        </Card>
-      )}
-
       {!diagnosis && !error && <Card className="p-8 text-center text-sm text-muted-foreground">Checking...</Card>}
 
       {diagnosis && problems === 0 && (

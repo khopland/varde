@@ -81,7 +81,7 @@ admin.tasks(4711, 4712).cancel();
 | Run more or fewer at once | [`setConcurrency`, `clearConcurrency`, `concurrency`](#change-the-concurrency) |
 | Change it | `tasks(ids...)`, which ignores ids of other topics, `pushRaw`, `delete` |
 | **Batches:** `admin.batches()` | `list`, `get`, `cancel`, and `findByKey` and `cancelByKey` for those with a [key](tasks.md#batches) |
-| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `outcomeCounts`, `concurrencies`, `indexStats` |
+| **Every topic and node:** `admin.cluster()` | `topics`, `nodes`, `queueSnapshots`, `queuedTasks`, `outcomeCounts`, `concurrencies`, `indexStats` |
 | **Everything else:** `admin` | |
 | Find out what is wrong | [`diagnose`](#something-is-wrong) |
 | Find out why a task does not run | `explain` |

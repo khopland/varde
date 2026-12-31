@@ -634,6 +634,84 @@ class OnceTransactionIsolationTest {
         assertThat(openPushes).hasValue(0);
     }
 
+    /** It waits for the task's row, which the other transaction has, and gets what that one puts back. */
+    @Test
+    void theEndOfATaskHasWhatIsPutBackWhileItWaits() throws Exception {
+        List<String> hooks = new CopyOnWriteArrayList<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            Completer completer = new Completer(task);
+            try (ManualTx tx = beginTx()) {
+                task.push(draft("next", "first"));
+                task.onCommit(_ -> hooks.add("first"));
+                task.saveCursor("first");
+                completer.thread.start();
+                TestDb.await(() -> query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                    + " AND wait_event_type = 'Lock'") == 1);
+                tx.finish(false);
+                tx.conn.rollback();
+            }
+            completer.join();
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(hooks).containsExactly("first", "first");
+        assertThat(announced).containsExactly("first");
+        assertThat(query(NEXT)).isEqualTo(1);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    /** Then the end of the task has been written, and nothing comes after it. */
+    @Test
+    void whatIsPutBackTooLateIsNotLostInSilence() throws Exception {
+        CountDownLatch completes = new CountDownLatch(1);
+        CountDownLatch putBack = new CountDownLatch(1);
+        try (CapturedLog log = new CapturedLog()) {
+            TaskEvent.Outcome outcome = outcomeOf(task -> {
+                Completer completer = new Completer(task);
+                try (ManualTx tx = beginTx()) {
+                    task.push(draft("next", "first"));
+                    task.saveCursor("first");
+                    task.onCommit(_ -> {
+                        completes.countDown();
+                        assertThat(await(putBack)).isTrue();
+                    });
+                    completer.thread.start();
+                    tx.conn.rollback();
+                    assertThat(await(completes)).isTrue();
+                    tx.finish(false);
+                }
+                putBack.countDown();
+                completer.join();
+                return Decision.success();
+            });
+            assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(log.text()).contains("is done without 0 of its commit hooks and 1 of its follow-up pushes");
+        }
+        TestDb.await(() -> openPushes.get() == 0);
+    }
+
+    /** Another thread of the handler that finishes the task, in a transaction of its own. */
+    private final class Completer {
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final Thread thread;
+
+        Completer(Task<String> task) {
+            thread = Thread.ofPlatform().daemon().unstarted(() -> {
+                try (ManualTx tx = beginTx()) {
+                    task.complete();
+                    tx.commit();
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+        }
+
+        void join() throws InterruptedException {
+            assertThat(thread.join(Duration.ofSeconds(10))).isTrue();
+            assertThat(failure.get()).isNull();
+        }
+    }
+
     private static boolean await(CountDownLatch latch) {
         try {
             return latch.await(10, TimeUnit.SECONDS);

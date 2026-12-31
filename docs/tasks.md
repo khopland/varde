@@ -289,8 +289,9 @@ public void markPaid(Task<OrderPlaced> task, String chargeId) {
 }
 ```
 
-- **Call it last.** It runs the `task.onCommit` hooks and pushes the follow-up tasks in the same transaction. After it, the task
-  can stage and save nothing more. It locks the task's row, so end the transaction soon.
+- **Call it last,** once the other threads of the handler are done. It runs the `task.onCommit` hooks and pushes the follow-up
+  tasks in the same transaction. After it, the task can stage and save nothing more. It locks the task's row, so end the
+  transaction soon.
 - **Once the transaction has committed, the task is done**, whatever the handler does then. If it throws, Varde only logs that.
 - **If the transaction rolls back, the task is not done.** The handler can try again, or return another decision. If it returns
   `success()` all the same, the attempt has failed, since its writes are gone. The same goes for a transaction that commits, but
@@ -443,7 +444,7 @@ public Decision handle(Task<ImportFile> task) {
   whatever your repositories write there. If the transaction rolls back, or goes back to an earlier savepoint, the hooks and
   follow-up tasks wait again for the next call or the task's success. Leave savepoints to Spring: Varde doesn't hear of one that
   you go back to on the JDBC connection itself. The hooks and follow-up tasks saved since are then lost, and a task that
-  `task.complete()` had finished counts as completed but stays in the queue as running, until its node stops.
+  `task.complete()` had finished counts as completed but stays in the queue as running, until its node stops at the latest.
 - **`task.isShuttingDown()`** is true from when the node begins to shut down, so the handler can stop between two chunks. It has
   `shutdownDrainTimeout` for that. `later(Duration.ZERO)` uses up no attempt.
 - The cursor is any short text. Each call is a transaction that updates the task's row, so save every second or so, not for every row.

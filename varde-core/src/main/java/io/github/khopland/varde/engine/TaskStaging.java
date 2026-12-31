@@ -50,8 +50,10 @@ final class TaskStaging<T> {
     private final List<CommitHook> hooks = new ArrayList<>(0);
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
-    /** While a save writes what waits: what the end of another transaction has put back, which that save has not written. */
-    private @Nullable List<Written> putBack;
+    private boolean saves;
+    /** The save has begun to read what waits. What the end of another transaction puts back from then on is in {@link #later}. */
+    private boolean reads;
+    private final List<Written> later = new ArrayList<>(0);
     private @Nullable OnceResults once;
     private Completing completing = Completing.NO;
     private @Nullable Completion completion;
@@ -77,6 +79,7 @@ final class TaskStaging<T> {
     void beginCommit() {
         List<Staged> dropped;
         synchronized (this) {
+            reads = saves;
             if (stagedByHandler < 0) {
                 stagedByHandler = staged.size();
             }
@@ -107,8 +110,8 @@ final class TaskStaging<T> {
     /** What the transaction that the cursor was saved in did is undone. The hooks run again, and stage theirs anew. */
     void putBack(Written written) {
         synchronized (this) {
-            if (putBack != null) {
-                putBack.add(written);
+            if (reads) {
+                later.add(written);
             } else {
                 stageAgain(written);
             }
@@ -124,16 +127,17 @@ final class TaskStaging<T> {
 
     /** Runs {@code save}, which then takes all that waits for written, or none of it. */
     private void saving(Runnable save) {
-        List<Written> meanwhile = new ArrayList<>(0);
         synchronized (this) {
-            putBack = meanwhile;
+            saves = true;
         }
         try {
             save.run();
         } finally {
             synchronized (this) {
-                putBack = null;
-                meanwhile.forEach(this::stageAgain);
+                saves = false;
+                reads = false;
+                later.forEach(this::stageAgain);
+                later.clear();
             }
         }
     }
@@ -234,6 +238,11 @@ final class TaskStaging<T> {
         return switch (completing) {
             case NO -> decision;
             case COMMITTED -> {
+                if (!hooks.isEmpty() || !staged.isEmpty()) {
+                    VardeEngine.log.warn("Task {} on topic {} is done without {} of its commit hooks and {} of its follow-up pushes: the"
+                        + " transaction that had saved them rolled back while another thread called task.complete(). Wait for the"
+                        + " threads of a handler before that", task.id(), task.topic(), hooks.size(), staged.size());
+                }
                 if (!(decision instanceof Decision.Success)) {
                     VardeEngine.log.warn("The handler of task {} on topic {} had finished it with task.complete(), so what came "
                         + "afterwards does not count: {}", task.id(), task.topic(), decision,

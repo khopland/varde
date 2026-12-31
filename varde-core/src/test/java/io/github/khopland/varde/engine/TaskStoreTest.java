@@ -221,7 +221,7 @@ class TaskStoreTest {
                 claimers.add(threads.submit(() -> {
                     try (Connection own = ds.getConnection()) {
                         while (count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic) > 0) {
-                            for (ClaimedRow row : tryClaim(own, topic, ordering.code(), node)) {
+                            for (ClaimedRow row : tryClaim(own, topic, Codes.of(ordering), node)) {
                                 assertThat(count("SELECT max(n) FROM (SELECT count(*) AS n FROM varde.run_queue WHERE stage = 1"
                                     + " AND topic_id = " + topic + " GROUP BY lane_key) x")).isLessThanOrEqualTo(limit);
                                 assertThat(engine.tasks.commit(own, List.of(new TaskStore.Decided(row.claim(), 1, null, null)), null, true)

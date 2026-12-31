@@ -178,13 +178,13 @@ final class EngineBatches implements Batches {
     }
 
     @Override
-    public <T> Pushed pushAll(String name, List<TaskDraft<T>> drafts, TaskDraft<?> onComplete) {
+    public Pushed pushAll(String name, List<? extends TaskDraft<?>> drafts, TaskDraft<?> onComplete) {
         Objects.requireNonNull(drafts, "drafts");
         TaskDraft<?> callback = validateOnComplete(onComplete);
         validateName(name);
         Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
         for (int i = 0; i < drafts.size(); i++) {
-            TaskDraft<T> draft = Objects.requireNonNull(drafts.get(i), "draft");
+            TaskDraft<?> draft = Objects.requireNonNull(drafts.get(i), "draft");
             draft.toBuilder().batch(1L).build(); // refuses drafts that cannot be members before anything is written
             byTopic.computeIfAbsent(draft.topicName(), _ -> new ArrayList<>()).add(i);
         }
@@ -192,8 +192,7 @@ final class EngineBatches implements Batches {
             long batchId = createBatch(conn, name, callback);
             PushResult[] results = new PushResult[drafts.size()];
             for (List<Integer> indexes : byTopic.values()) {
-                List<PushResult> pushed = push(conn, batchId,
-                    indexes.stream().map(i -> drafts.get(i).toBuilder().batch(batchId).build()).toList(), afterCommit);
+                List<PushResult> pushed = push(conn, batchId, members(drafts, indexes, batchId), afterCommit);
                 for (int j = 0; j < pushed.size(); j++) {
                     results[indexes.get(j)] = pushed.get(j);
                 }
@@ -201,6 +200,12 @@ final class EngineBatches implements Batches {
             seal(conn, batchId, afterCommit);
             return new Pushed(batchId, List.of(results));
         });
+    }
+
+    /** The drafts of one topic. That their payloads are of its type is checked when they are encoded. */
+    @SuppressWarnings("unchecked")
+    private static List<TaskDraft<Object>> members(List<? extends TaskDraft<?>> drafts, List<Integer> indexes, long batchId) {
+        return indexes.stream().map(i -> (TaskDraft<Object>) drafts.get(i).toBuilder().batch(batchId).build()).toList();
     }
 
     private <T> List<PushResult> push(Connection conn, long batchId, List<TaskDraft<T>> drafts, Consumer<Runnable> afterCommit)

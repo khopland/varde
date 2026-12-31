@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
@@ -34,35 +35,192 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
     /**
      * Immutable snapshot of one claimed execution attempt, shared by the {@link Claimed} event and
      * the {@link Outcome} that ends the attempt.
-     *
-     * @param claimToken monotonic fencing token; increases on every claim, including lease requeues
-     * @param failures counted failures before this attempt (0 on the first attempt)
-     * @param createdAt when the task was pushed (database time)
-     * @param claimedAt when this node received the claimed row (database time)
-     * @param systemMeta engine metadata captured at push time (for example W3C {@code traceparent})
      */
-    record Run(
-        String topic,
-        long taskId,
-        String identifier,
-        int claimToken,
-        int failures,
-        Instant createdAt,
-        Instant claimedAt,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Map<String, String> headers,
-        Map<String, String> systemMeta
-    ) {
-        public Run {
-            headers = Map.copyOf(headers);
-            systemMeta = Map.copyOf(systemMeta);
+    final class Run {
+
+        private final String topic;
+        private final long taskId;
+        private final String identifier;
+        private final int claimToken;
+        private final int failures;
+        private final Instant createdAt;
+        private final Instant claimedAt;
+        private final @Nullable Long parentId;
+        private final @Nullable Long rootId;
+        private final Map<String, String> headers;
+        private final Map<String, String> systemMeta;
+
+        private Run(Builder b) {
+            this.topic = b.topic;
+            this.taskId = b.taskId;
+            this.identifier = b.identifier;
+            this.claimToken = b.claimToken;
+            this.failures = b.failures;
+            this.createdAt = b.createdAt;
+            this.claimedAt = b.claimedAt;
+            this.parentId = b.parentId;
+            this.rootId = b.rootId;
+            this.headers = Map.copyOf(b.headers);
+            this.systemMeta = Map.copyOf(b.systemMeta);
+        }
+
+        public String topic() {
+            return topic;
+        }
+
+        public long taskId() {
+            return taskId;
+        }
+
+        public String identifier() {
+            return identifier;
+        }
+
+        /** Monotonic fencing token; increases on every claim, including lease requeues. */
+        public int claimToken() {
+            return claimToken;
+        }
+
+        /** Counted failures before this attempt (0 on the first attempt). */
+        public int failures() {
+            return failures;
+        }
+
+        /** When the task was pushed (database time). */
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        /** When this node received the claimed row (database time). */
+        public Instant claimedAt() {
+            return claimedAt;
+        }
+
+        public @Nullable Long parentId() {
+            return parentId;
+        }
+
+        public @Nullable Long rootId() {
+            return rootId;
+        }
+
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        /** Engine metadata captured at push time (for example W3C {@code traceparent}). */
+        public Map<String, String> systemMeta() {
+            return systemMeta;
         }
 
         /** Time between push and claim; includes any scheduled delay or retry backoff. Never negative. */
         public Duration sincePush() {
             Duration d = Duration.between(createdAt, claimedAt);
             return d.isNegative() ? Duration.ZERO : d;
+        }
+
+        public static Builder builder(String topic, long taskId, String identifier, Instant createdAt, Instant claimedAt) {
+            return new Builder(topic, taskId, identifier, createdAt, claimedAt);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof Run other
+                && topic.equals(other.topic)
+                && taskId == other.taskId
+                && identifier.equals(other.identifier)
+                && claimToken == other.claimToken
+                && failures == other.failures
+                && createdAt.equals(other.createdAt)
+                && claimedAt.equals(other.claimedAt)
+                && Objects.equals(parentId, other.parentId)
+                && Objects.equals(rootId, other.rootId)
+                && headers.equals(other.headers)
+                && systemMeta.equals(other.systemMeta);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, taskId, identifier, claimToken, failures, createdAt, claimedAt,
+                parentId, rootId, headers, systemMeta);
+        }
+
+        @Override
+        public String toString() {
+            return "Run["
+                + "topic=" + topic
+                + ", taskId=" + taskId
+                + ", identifier=" + identifier
+                + ", claimToken=" + claimToken
+                + ", failures=" + failures
+                + ", createdAt=" + createdAt
+                + ", claimedAt=" + claimedAt
+                + ", parentId=" + parentId
+                + ", rootId=" + rootId
+                + ", headers=" + Checks.names(headers)
+                + ", systemMeta=" + systemMeta
+                + ']';
+        }
+
+        /** Builder for {@link Run}. */
+        public static final class Builder {
+
+            private final String topic;
+            private final long taskId;
+            private final String identifier;
+            private int claimToken = 1;
+            private int failures;
+            private final Instant createdAt;
+            private final Instant claimedAt;
+            private @Nullable Long parentId;
+            private @Nullable Long rootId;
+            private Map<String, String> headers = Map.of();
+            private Map<String, String> systemMeta = Map.of();
+
+            private Builder(String topic, long taskId, String identifier, Instant createdAt, Instant claimedAt) {
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.taskId = taskId;
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+                this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
+            }
+
+            public Builder claimToken(int claimToken) {
+                this.claimToken = claimToken;
+                return this;
+            }
+
+            public Builder failures(int failures) {
+                this.failures = failures;
+                return this;
+            }
+
+            public Builder parentId(@Nullable Long parentId) {
+                this.parentId = parentId;
+                return this;
+            }
+
+            public Builder rootId(@Nullable Long rootId) {
+                this.rootId = rootId;
+                return this;
+            }
+
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            public Builder systemMeta(Map<String, String> systemMeta) {
+                this.systemMeta = Objects.requireNonNull(systemMeta, "systemMeta");
+                return this;
+            }
+
+            public Run build() {
+                return new Run(this);
+            }
         }
     }
 

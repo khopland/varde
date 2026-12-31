@@ -14,33 +14,19 @@ public enum LaneBlocking {
      * Dead-lettered and suspended tasks leave the line; later tasks for the same identifier can run
      * (default).
      */
-    NONE((short) 0),
+    NONE,
 
     /**
      * Any dead-lettered task for an identifier blocks all queued tasks for that identifier until the
      * dead letter is revived, discarded, or cleared by {@link Insertion#REPLACE}. Suspended tasks do
      * not block.
      */
-    ON_DEAD_LETTER((short) 1),
+    ON_DEAD_LETTER,
 
     /**
      * Any dead-lettered or {@link VardeAdmin.QueueState#SUSPENDED} task for an identifier blocks all
      * queued tasks for that identifier until every blocking task is resolved (revived, discarded,
      * resumed, cancelled, or cleared by {@link Insertion#REPLACE}).
      */
-    ON_DEAD_LETTER_AND_SUSPENDED((short) 2);
-
-    private final short code;
-
-    LaneBlocking(short code) {
-        this.code = code;
-    }
-
-    public short code() {
-        return code;
-    }
-
-    public static LaneBlocking fromCode(short code) {
-        return Checks.ofCode(values(), LaneBlocking::code, code);
-    }
+    ON_DEAD_LETTER_AND_SUSPENDED
 }

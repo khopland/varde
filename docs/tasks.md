@@ -329,7 +329,7 @@ member is pending. An empty batch completes when it is sealed. Its handler reads
 public Decision handle(Task<ImportDone> task) {
     BatchSummary summary = task.batchSummary(); // total, succeeded, deadLettered, cancelled, filtered, expired
     return summary.allSucceeded() ? Decision.success()
-        : Decision.deadLetter(new IllegalStateException("import incomplete: " + summary));
+        : Decision.deadLetter("import incomplete: " + summary);
 }
 ```
 

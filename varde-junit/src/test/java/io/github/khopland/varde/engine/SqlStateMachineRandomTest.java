@@ -440,7 +440,7 @@ class SqlStateMachineRandomTest {
                 .identifier(ident).state(state).limit(limit).build();
             List<Row> rows = queue.values().stream()
                 .filter(r -> r.topic == t && (ident == null || r.ident.equals(ident))
-                    && (state == null || r.state == state.code()) && eligible.test(r))
+                    && (state == null || r.state == Codes.of(state)) && eligible.test(r))
                 .limit(limit)
                 .toList();
             return new QueueTarget(sel, 0L, rows,
@@ -771,7 +771,7 @@ class SqlStateMachineRandomTest {
 
         private TaskStore.Claim claimOf(int t, long node, int limit, String cursor) {
             TopicConf topic = topics.get(t);
-            TaskStore.Claim claim = new TaskStore.Claim(topicIds[t], topic.ordering().code(), topic.laneBlocking() != LaneBlocking.NONE,
+            TaskStore.Claim claim = new TaskStore.Claim(topicIds[t], Codes.of(topic.ordering()), topic.laneBlocking() != LaneBlocking.NONE,
                 node, limit, cursor);
             List<Row> ready = ready(t).toList();
             if (!topic.keyed() || ready.isEmpty() || rnd.nextInt(3) != 0) {

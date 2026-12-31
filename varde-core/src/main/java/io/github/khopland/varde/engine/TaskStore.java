@@ -1,6 +1,5 @@
 package io.github.khopland.varde.engine;
 
-import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import java.sql.Connection;
@@ -580,7 +579,7 @@ final class TaskStore {
             throw new IllegalArgumentException("Batch " + kind.batchId + " does not exist");
         }
         throw new IllegalStateException("Batch " + kind.batchId + " is "
-            + BatchInfo.State.fromCode(batchState).name().toLowerCase(Locale.ROOT) + " and takes no new tasks");
+            + Codes.batchState(batchState).name().toLowerCase(Locale.ROOT) + " and takes no new tasks");
     }
 
     // ---- claim and commit ----

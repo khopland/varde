@@ -140,6 +140,11 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
         return new DeadLetter(cause);
     }
 
+    /** {@link #deadLetter(Throwable)} for a reason without an exception. It is stored as plain text, so keep personal data out of it. */
+    static Decision deadLetter(String reason) {
+        return new DeadLetter(new IllegalStateException(Objects.requireNonNull(reason, "reason")));
+    }
+
     static Decision later(Duration delay) {
         return new Later(delay);
     }

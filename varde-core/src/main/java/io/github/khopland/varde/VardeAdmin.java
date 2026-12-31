@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -347,16 +348,7 @@ public interface VardeAdmin {
         /** A retry that did not count against the budget. */
         UNCOUNTED_RETRY,
         /** The handler asked for a dead letter directly. */
-        DEAD_LETTER;
-
-        public static AttemptKind fromCode(short code) {
-            return switch (code) {
-                case 0 -> RETRY;
-                case 1 -> UNCOUNTED_RETRY;
-                case 2 -> DEAD_LETTER;
-                default -> throw new IllegalArgumentException("Unknown attempt kind: " + code);
-            };
-        }
+        DEAD_LETTER
     }
 
     /**
@@ -810,7 +802,7 @@ public interface VardeAdmin {
         ) {
             this.identifier = Checks.notBlank(identifier, "identifier");
             this.contentType = contentType == null || contentType.isBlank() ? "bin" : contentType;
-            this.payload = payload;
+            this.payload = payload == null ? null : payload.clone();
             this.headers = Checks.copyHeaders(headers);
             this.insertion = insertion == null ? Insertion.APPEND : insertion;
             this.runAt = runAt;
@@ -830,7 +822,7 @@ public interface VardeAdmin {
 
         @JsonProperty("payload")
         public byte @Nullable [] payload() {
-            return payload;
+            return payload == null ? null : payload.clone();
         }
 
         @JsonProperty("headers")
@@ -900,8 +892,8 @@ public interface VardeAdmin {
             return "ManualTask["
                 + "identifier=" + identifier
                 + ", contentType=" + contentType
-                + ", payload=" + Arrays.toString(payload)
-                + ", headers=" + headers
+                + ", payload=" + Checks.size(payload)
+                + ", headers=" + Checks.names(headers)
                 + ", insertion=" + insertion
                 + ", runAt=" + runAt
                 + ", suspended=" + suspended
@@ -930,7 +922,7 @@ public interface VardeAdmin {
             }
 
             public Builder payload(byte @Nullable [] payload) {
-                this.payload = payload;
+                this.payload = payload == null ? null : payload.clone();
                 return this;
             }
 
@@ -1401,7 +1393,7 @@ public interface VardeAdmin {
                 + ", createdAt=" + createdAt
                 + ", completedAt=" + completedAt
                 + ", lastError=" + lastError
-                + ", headers=" + headers
+                + ", headers=" + Checks.names(headers)
                 + ", discardReason=" + discardReason
                 + ", discardedBy=" + discardedBy
                 + ']';
@@ -1823,26 +1815,12 @@ public interface VardeAdmin {
 
     /** State of a task that is still in {@code varde.run_queue}. */
     enum QueueState {
-        READY(0),
-        ACTIVE(1),
+        READY,
+        ACTIVE,
         /** Delayed, retrying after a failure, or postponed with {@link Decision#later}. */
-        SCHEDULED(2),
+        SCHEDULED,
         /** Parked via {@link Decision#suspend}, {@link TaskDraft.Builder#suspended}, or {@link TaskAdmin#suspend}. */
-        SUSPENDED(3);
-
-        private final int code;
-
-        QueueState(int code) {
-            this.code = code;
-        }
-
-        public short code() {
-            return (short) code;
-        }
-
-        public static QueueState fromCode(short code) {
-            return Checks.ofCode(values(), QueueState::code, code);
-        }
+        SUSPENDED
     }
 
     /**
@@ -2110,37 +2088,392 @@ public interface VardeAdmin {
         }
     }
 
-    @SuppressWarnings("ArrayRecordComponent")
-    record DeadLetterTask(
-        long taskId,
-        String topic,
-        String identifier,
-        int claims,
-        int failures,
-        Instant createdAt,
-        Instant deadAt,
-        String contentType,
-        byte @Nullable [] payload,
-        Map<String, String> headers,
-        @Nullable String lastError
-    ) {}
+    /** A dead letter, with its payload ({@link TopicAdmin#deadLetters}). */
+    @JsonPropertyOrder({
+        "taskId", "topic", "identifier", "claims", "failures", "createdAt", "deadAt", "contentType", "payload",
+        "headers", "lastError"
+    })
+    final class DeadLetterTask {
 
-    record CompletedTask(
-        long taskId,
-        String topic,
-        String identifier,
-        Outcome outcome,
-        int claims,
-        int failures,
-        Instant createdAt,
-        Instant completedAt,
-        @Nullable String lastError,
-        @Nullable String discardReason,
-        @Nullable String discardedBy
-    ) {
+        private final long taskId;
+        private final String topic;
+        private final String identifier;
+        private final int claims;
+        private final int failures;
+        private final Instant createdAt;
+        private final Instant deadAt;
+        private final String contentType;
+        private final byte @Nullable [] payload;
+        private final Map<String, String> headers;
+        private final @Nullable String lastError;
+
+        private DeadLetterTask(Builder b) {
+            this.taskId = b.taskId;
+            this.topic = b.topic;
+            this.identifier = b.identifier;
+            this.claims = b.claims;
+            this.failures = b.failures;
+            this.createdAt = b.createdAt;
+            this.deadAt = b.deadAt;
+            this.contentType = b.contentType;
+            this.payload = b.payload;
+            this.headers = Checks.copyHeaders(b.headers);
+            this.lastError = b.lastError;
+        }
+
+        @JsonProperty("taskId")
+        public long taskId() {
+            return taskId;
+        }
+
+        @JsonProperty("topic")
+        public String topic() {
+            return topic;
+        }
+
+        @JsonProperty("identifier")
+        public String identifier() {
+            return identifier;
+        }
+
+        @JsonProperty("claims")
+        public int claims() {
+            return claims;
+        }
+
+        @JsonProperty("failures")
+        public int failures() {
+            return failures;
+        }
+
+        @JsonProperty("createdAt")
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        @JsonProperty("deadAt")
+        public Instant deadAt() {
+            return deadAt;
+        }
+
+        @JsonProperty("contentType")
+        public String contentType() {
+            return contentType;
+        }
+
+        @JsonProperty("payload")
+        public byte @Nullable [] payload() {
+            return payload == null ? null : payload.clone();
+        }
+
+        @JsonProperty("headers")
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        @JsonProperty("lastError")
+        public @Nullable String lastError() {
+            return lastError;
+        }
+
+        public static Builder builder(long taskId, String topic, String identifier, Instant createdAt, Instant deadAt) {
+            return new Builder(taskId, topic, identifier, createdAt, deadAt);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof DeadLetterTask other
+                && taskId == other.taskId
+                && topic.equals(other.topic)
+                && identifier.equals(other.identifier)
+                && claims == other.claims
+                && failures == other.failures
+                && createdAt.equals(other.createdAt)
+                && deadAt.equals(other.deadAt)
+                && contentType.equals(other.contentType)
+                && Arrays.equals(payload, other.payload)
+                && headers.equals(other.headers)
+                && Objects.equals(lastError, other.lastError);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(taskId, topic, identifier, claims, failures, createdAt, deadAt,
+                contentType, headers, lastError) + Arrays.hashCode(payload);
+        }
+
+        @Override
+        public String toString() {
+            return "DeadLetterTask["
+                + "taskId=" + taskId
+                + ", topic=" + topic
+                + ", identifier=" + identifier
+                + ", claims=" + claims
+                + ", failures=" + failures
+                + ", createdAt=" + createdAt
+                + ", deadAt=" + deadAt
+                + ", contentType=" + contentType
+                + ", payload=" + Checks.size(payload)
+                + ", headers=" + Checks.names(headers)
+                + ", lastError=" + lastError
+                + ']';
+        }
+
+        /** Builder for {@link DeadLetterTask}. */
+        public static final class Builder {
+
+            private final long taskId;
+            private final String topic;
+            private final String identifier;
+            private int claims;
+            private int failures;
+            private final Instant createdAt;
+            private final Instant deadAt;
+            private String contentType = "bin";
+            private byte @Nullable [] payload;
+            private Map<String, String> headers = Map.of();
+            private @Nullable String lastError;
+
+            private Builder(long taskId, String topic, String identifier, Instant createdAt, Instant deadAt) {
+                this.taskId = taskId;
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+                this.deadAt = Objects.requireNonNull(deadAt, "deadAt");
+            }
+
+            public Builder claims(int claims) {
+                this.claims = claims;
+                return this;
+            }
+
+            public Builder failures(int failures) {
+                this.failures = failures;
+                return this;
+            }
+
+            public Builder contentType(String contentType) {
+                this.contentType = Objects.requireNonNull(contentType, "contentType");
+                return this;
+            }
+
+            public Builder payload(byte @Nullable [] payload) {
+                this.payload = payload == null ? null : payload.clone();
+                return this;
+            }
+
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            public Builder lastError(@Nullable String lastError) {
+                this.lastError = lastError;
+                return this;
+            }
+
+            public DeadLetterTask build() {
+                return new DeadLetterTask(this);
+            }
+        }
+    }
+
+    /** A task that is finished ({@link TopicAdmin#outcomes}). */
+    @JsonPropertyOrder({
+        "taskId", "topic", "identifier", "outcome", "claims", "failures", "createdAt", "completedAt", "lastError",
+        "discardReason", "discardedBy"
+    })
+    final class CompletedTask {
+
+        private final long taskId;
+        private final String topic;
+        private final String identifier;
+        private final Outcome outcome;
+        private final int claims;
+        private final int failures;
+        private final Instant createdAt;
+        private final Instant completedAt;
+        private final @Nullable String lastError;
+        private final @Nullable String discardReason;
+        private final @Nullable String discardedBy;
+
+        private CompletedTask(Builder b) {
+            this.taskId = b.taskId;
+            this.topic = b.topic;
+            this.identifier = b.identifier;
+            this.outcome = b.outcome;
+            this.claims = b.claims;
+            this.failures = b.failures;
+            this.createdAt = b.createdAt;
+            this.completedAt = b.completedAt;
+            this.lastError = b.lastError;
+            this.discardReason = b.discardReason;
+            this.discardedBy = b.discardedBy;
+        }
+
+        @JsonProperty("taskId")
+        public long taskId() {
+            return taskId;
+        }
+
+        @JsonProperty("topic")
+        public String topic() {
+            return topic;
+        }
+
+        @JsonProperty("identifier")
+        public String identifier() {
+            return identifier;
+        }
+
+        @JsonProperty("outcome")
+        public Outcome outcome() {
+            return outcome;
+        }
+
+        @JsonProperty("claims")
+        public int claims() {
+            return claims;
+        }
+
+        @JsonProperty("failures")
+        public int failures() {
+            return failures;
+        }
+
+        @JsonProperty("createdAt")
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        @JsonProperty("completedAt")
+        public Instant completedAt() {
+            return completedAt;
+        }
+
+        @JsonProperty("lastError")
+        public @Nullable String lastError() {
+            return lastError;
+        }
+
+        @JsonProperty("discardReason")
+        public @Nullable String discardReason() {
+            return discardReason;
+        }
+
+        @JsonProperty("discardedBy")
+        public @Nullable String discardedBy() {
+            return discardedBy;
+        }
+
         /** Alias for {@link #lastError()} when carrying {@link Decision#success(String)} detail or filter reason. */
         public @Nullable String detail() {
             return lastError;
+        }
+
+        public static Builder builder(long taskId, String topic, String identifier, Outcome outcome, Instant createdAt, Instant completedAt) {
+            return new Builder(taskId, topic, identifier, outcome, createdAt, completedAt);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof CompletedTask other
+                && taskId == other.taskId
+                && topic.equals(other.topic)
+                && identifier.equals(other.identifier)
+                && outcome == other.outcome
+                && claims == other.claims
+                && failures == other.failures
+                && createdAt.equals(other.createdAt)
+                && completedAt.equals(other.completedAt)
+                && Objects.equals(lastError, other.lastError)
+                && Objects.equals(discardReason, other.discardReason)
+                && Objects.equals(discardedBy, other.discardedBy);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(taskId, topic, identifier, outcome, claims, failures, createdAt,
+                completedAt, lastError, discardReason, discardedBy);
+        }
+
+        @Override
+        public String toString() {
+            return "CompletedTask["
+                + "taskId=" + taskId
+                + ", topic=" + topic
+                + ", identifier=" + identifier
+                + ", outcome=" + outcome
+                + ", claims=" + claims
+                + ", failures=" + failures
+                + ", createdAt=" + createdAt
+                + ", completedAt=" + completedAt
+                + ", lastError=" + lastError
+                + ", discardReason=" + discardReason
+                + ", discardedBy=" + discardedBy
+                + ']';
+        }
+
+        /** Builder for {@link CompletedTask}. */
+        public static final class Builder {
+
+            private final long taskId;
+            private final String topic;
+            private final String identifier;
+            private final Outcome outcome;
+            private int claims;
+            private int failures;
+            private final Instant createdAt;
+            private final Instant completedAt;
+            private @Nullable String lastError;
+            private @Nullable String discardReason;
+            private @Nullable String discardedBy;
+
+            private Builder(
+                long taskId, String topic, String identifier, Outcome outcome, Instant createdAt, Instant completedAt
+            ) {
+                this.taskId = taskId;
+                this.topic = Objects.requireNonNull(topic, "topic");
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.outcome = Objects.requireNonNull(outcome, "outcome");
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+                this.completedAt = Objects.requireNonNull(completedAt, "completedAt");
+            }
+
+            public Builder claims(int claims) {
+                this.claims = claims;
+                return this;
+            }
+
+            public Builder failures(int failures) {
+                this.failures = failures;
+                return this;
+            }
+
+            public Builder lastError(@Nullable String lastError) {
+                this.lastError = lastError;
+                return this;
+            }
+
+            public Builder discardReason(@Nullable String discardReason) {
+                this.discardReason = discardReason;
+                return this;
+            }
+
+            public Builder discardedBy(@Nullable String discardedBy) {
+                this.discardedBy = discardedBy;
+                return this;
+            }
+
+            public CompletedTask build() {
+                return new CompletedTask(this);
+            }
         }
     }
 
@@ -2177,25 +2510,11 @@ public interface VardeAdmin {
     }
 
     enum Outcome {
-        SUCCEEDED(1),
-        CANCELLED(2),
-        EXPIRED(3),
-        DISCARDED(4),
+        SUCCEEDED,
+        CANCELLED,
+        EXPIRED,
+        DISCARDED,
         /** {@link Decision#filtered}: finished without doing its work; the reason is in {@code lastError}. */
-        FILTERED(5);
-
-        private final int code;
-
-        Outcome(int code) {
-            this.code = code;
-        }
-
-        public short code() {
-            return (short) code;
-        }
-
-        public static Outcome fromCode(short code) {
-            return Checks.ofCode(values(), Outcome::code, code);
-        }
+        FILTERED
     }
 }

@@ -11,7 +11,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * long batch = varde.batches().create("import-2026-12")
- *     .onComplete(ImportDone.class, "import-2026-12", summaryPayload)
+ *     .onComplete(IMPORT_DONE, "import-2026-12", summaryPayload)
  *     .open();
  * for (List<TaskDraft<Row>> chunk : chunks) {
  *     varde.pushAll(chunk.stream().map(d -> d.toBuilder().batch(batch).build()).toList());
@@ -70,11 +70,11 @@ public interface Batches {
     /**
      * Opens a batch called {@code name}, adds {@code drafts} to it and seals it, in one transaction: the one-shot
      * form of {@link #create}, a push per chunk with {@link TaskDraft.Builder#batch(long)}, and {@link #seal}.
-     * Drafts may target any topics. An empty {@code drafts} completes the batch at once.
+     * Drafts may be of any topics, mixed. An empty {@code drafts} completes the batch at once.
      *
      * @param onComplete the task to push once every draft has finished
      */
-    <T> Pushed pushAll(String name, List<TaskDraft<T>> drafts, TaskDraft<?> onComplete);
+    Pushed pushAll(String name, List<? extends TaskDraft<?>> drafts, TaskDraft<?> onComplete);
 
     /** The result of {@link #pushAll}: the new batch and one result per draft, in order. */
     record Pushed(long batchId, List<PushResult> results) {

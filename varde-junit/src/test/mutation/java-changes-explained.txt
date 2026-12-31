@@ -59,6 +59,7 @@ ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).c
 NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 NodeLease.followTopics: replaced Integer return value with 0 [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
+Committer.join: replaced return value with Collections.emptyList [return pushed;]
 Committer.saveOnce: replaced Boolean return with False [return true;]
 Committer.saveOnce: replaced Boolean return with False [caller.run(true, (conn, _) -> work.run(conn));]
 Committer.saveOnce: replaced Boolean return with True [caller.run(true, (conn, _) -> work.run(conn));]

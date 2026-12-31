@@ -271,7 +271,7 @@ class ReproBundleTest {
     void redactsSensitiveHeadersPayloadAndTracesOnExport() throws Exception {
         orderBody.set(_ -> Decision.deadLetter(new IllegalStateException("bad card")));
         long id = ext.varde().push(TaskDraft.builder(ORDERS, "ord-pii")
-            .payload(new OrderPayload("ord-pii", 9900))
+            .payload(new OrderPayload("a private order", 9900))
             .header("Authorization", "Bearer super-secret")
             .header("X-Api-Key", "sk_live_12345")
             .header("x-tenant", "acme")
@@ -286,7 +286,7 @@ class ReproBundleTest {
 
         String json = redacted.toJson();
         assertThat(json)
-            .doesNotContain("super-secret", "sk_live_12345", "ord-pii\":9900", "9900")
+            .doesNotContain("super-secret", "sk_live_12345", "a private order", "amountCents")
             .contains("\"Authorization\": \"[REDACTED]\"", "\"X-Api-Key\": \"[REDACTED]\"", "\"x-tenant\": \"acme\"")
             .contains("\"payloadOmitted\": true", "\"tracesOmitted\": true");
 

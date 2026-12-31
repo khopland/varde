@@ -1,6 +1,7 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
@@ -51,12 +52,14 @@ class OnceTransactionIsolationTest {
     private final BlockingQueue<TaskEvent.Outcome> outcomes = new LinkedBlockingQueue<>();
     /** The scopes of pushes to "next" that are still open. */
     private final AtomicInteger openPushes = new AtomicInteger();
-    private final AtomicReference<VardeEngine> running = new AtomicReference<>();
+    private final List<String> announced = new CopyOnWriteArrayList<>();
     private final VardeObserver observer = new VardeObserver() {
         @Override
         public void onEvent(TaskEvent event) {
             if (event instanceof TaskEvent.Outcome outcome && !outcome.run().topic().equals("next")) {
                 outcomes.add(outcome);
+            } else if (event instanceof TaskEvent.Pushed push && push.topic().equals("next")) {
+                announced.add(push.identifier());
             }
         }
 
@@ -436,30 +439,28 @@ class OnceTransactionIsolationTest {
         List<String> heard = new CopyOnWriteArrayList<>();
         AtomicInteger hooks = new AtomicInteger();
         TaskEvent.Outcome outcome = outcomeOf(task -> {
-            task.onCommit(_ -> {
+            CommitHook hook = _ -> {
                 int run = hooks.incrementAndGet();
                 TopicScope.afterCompletion(committed -> heard.add(run + " " + committed));
-                if (run == 1) {
+                if (run == 1 || run == 5) {
                     throw new SQLException("could not serialize access", "40001");
-                } else if (run == 2) {
+                } else if (run == 3) {
                     throw new IllegalStateException("not now");
                 }
-            });
-            assertThatThrownBy(() -> task.saveCursor("1")).hasStackTraceContaining("not now");
-            assertThat(heard).containsExactly("1 false", "2 false");
+            };
+            task.onCommit(hook);
             task.saveCursor("1");
-            assertThat(heard).containsExactly("1 false", "2 false", "3 true");
-            task.onCommit(_ -> {
-                int run = hooks.incrementAndGet();
-                TopicScope.afterCompletion(committed -> heard.add(run + " " + committed));
-                if (run == 4) {
-                    throw new SQLException("could not serialize access", "40001");
-                }
-            });
+            assertThat(heard).containsExactly("1 false", "2 true");
+            task.onCommit(hook);
+            assertThatThrownBy(() -> task.saveCursor("2")).hasStackTraceContaining("not now");
+            assertThat(heard).endsWith("2 true", "3 false");
+            task.saveCursor("2");
+            assertThat(heard).endsWith("3 false", "4 true");
+            task.onCommit(hook);
             return Decision.success();
         });
         assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
-        assertThat(heard).containsExactly("1 false", "2 false", "3 true", "4 false", "5 true");
+        assertThat(heard).containsExactly("1 false", "2 true", "3 false", "4 true", "5 false", "6 true");
     }
 
     @Test
@@ -557,44 +558,32 @@ class OnceTransactionIsolationTest {
         }
     }
 
-    /** The worker of the next topic polls once an hour. */
+    /** That is what wakes a worker for it. */
     @Test
-    void whatIsPushedWithACursorOrACompletedTaskStartsAtOnce() throws Exception {
-        BlockingQueue<String> started = new LinkedBlockingQueue<>();
-        CountDownLatch handled = new CountDownLatch(1);
-        try (VardeEngine varde = (VardeEngine) node()
-                .internalTopic(InternalTopic.of("next", TestDb.STRING, options().pollInterval(Duration.ofHours(1)).build(), task -> {
-                    started.add(task.identifier());
-                    return Decision.success();
-                }))
-                .internalTopic(InternalTopic.of("mail", TestDb.STRING, options().build(), task -> {
-                    for (String how : List.of("own", "bound", "complete")) {
-                        VardeEngine engine = Objects.requireNonNull(running.get());
-                        TestDb.await(() -> !engine.workers.get(engine.topicIds.get("next")).isBusy());
-                        task.push(draft("next", how));
-                        if (how.equals("own")) {
-                            task.saveCursor(how);
-                        } else {
-                            try (ManualTx tx = beginTx()) {
-                                if (how.equals("bound")) {
-                                    task.saveCursor(how);
-                                } else {
-                                    task.complete();
-                                }
-                                assertThat(started).isEmpty();
-                                tx.commit();
-                            }
-                        }
-                        assertThat(started.poll(10, TimeUnit.SECONDS)).isEqualTo(how);
+    void aFollowUpIsAnnouncedOnceItIsCommitted() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.push(draft("next", "own"));
+            assertThat(announced).isEmpty();
+            task.saveCursor("1");
+            assertThat(announced).containsExactly("own");
+            for (String how : List.of("cursor", "complete")) {
+                announced.clear();
+                task.push(draft("next", how));
+                try (ManualTx tx = beginTx()) {
+                    if (how.equals("cursor")) {
+                        task.saveCursor("2");
+                    } else {
+                        task.complete();
                     }
-                    handled.countDown();
-                    return Decision.success();
-                })).build()) {
-            running.set(varde);
-            varde.start();
-            varde.push(draft("mail", "k"));
-            assertThat(handled.await(40, TimeUnit.SECONDS)).isTrue();
-        }
+                    assertThat(announced).isEmpty();
+                    tx.commit();
+                }
+                assertThat(announced).containsExactly(how);
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(announced).containsExactly("complete");
     }
 
     /** The topic does without waiting for the disk, but the handler's own writes are in the same transaction. */
@@ -697,7 +686,9 @@ class OnceTransactionIsolationTest {
         TaskEvent.Outcome outcome = outcomeOf(task -> {
             for (String zero : List.of("\0", "a\0")) {
                 assertThatThrownBy(() -> task.saveCursor(zero)).isInstanceOf(IllegalArgumentException.class);
-                assertThatThrownBy(() -> task.once(zero, String.class, () -> "x")).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> task.once(zero, String.class, () -> {
+                    throw new AssertionError("nobody could tell that it has run");
+                })).isInstanceOf(IllegalArgumentException.class);
             }
             try (ManualTx tx = beginTx()) {
                 List<TopicScope.ScopedAction<RuntimeException>> late = List.of(

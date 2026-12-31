@@ -11,6 +11,9 @@ import org.jspecify.annotations.Nullable;
 /** Checks on arguments. Each names the argument in its message. */
 final class Checks {
 
+    /** Longer than anything runs, and short enough to count in nanoseconds, also a few times over. */
+    private static final Duration FOREVER = Duration.ofDays(36_500);
+
     private Checks() {
     }
 
@@ -21,12 +24,18 @@ final class Checks {
         return value;
     }
 
+    /** The duration, or 100 years if it is longer, as {@code Duration.ofSeconds(Long.MAX_VALUE)} is, which stands for "no limit". */
     static Duration positive(Duration value, String name) {
-        return check(value, Objects.requireNonNull(value, name).isPositive(), name, "> 0");
+        return capped(check(value, Objects.requireNonNull(value, name).isPositive(), name, "> 0"));
     }
 
+    /** The same as {@link #positive}, and zero. */
     static Duration notNegative(Duration value, String name) {
-        return check(value, !Objects.requireNonNull(value, name).isNegative(), name, ">= 0");
+        return capped(check(value, !Objects.requireNonNull(value, name).isNegative(), name, ">= 0"));
+    }
+
+    private static Duration capped(Duration value) {
+        return value.compareTo(FOREVER) > 0 ? FOREVER : value;
     }
 
     static void atLeast(long min, long value, String name) {

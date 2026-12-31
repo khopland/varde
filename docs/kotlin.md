@@ -211,7 +211,8 @@ dataSource.connection.use { conn ->
 The builders for `Varde`, `TopicOptions`, `RetryPolicy` and drafts, `Retention`, `task.extendDeadline` and the clock of the tests
 take a `kotlin.time.Duration`, so `30.seconds` works. Each of these is an extension function that has to be imported, such as
 `io.github.khopland.varde.kotlin.delay`. Everything else takes a `java.time.Duration`, such as
-`Decision.later(10.minutes.toJavaDuration())`.
+`Decision.later(10.minutes.toJavaDuration())`. For no limit, `Duration.INFINITE` works in the builders of `Varde`, `TopicOptions` and
+`RetryPolicy`.
 
 ### Headers for all pushes
 
@@ -221,7 +222,8 @@ take a `kotlin.time.Duration`, so `30.seconds` works. Each of these is an extens
 withHeader(HeaderKey.TENANT_ID, tenant) { orders.place(order) }
 ```
 
-It is `TopicScope.callWithHeader`, whose type arguments Kotlin can't infer.
+It is `TopicScope.callWithHeader`, whose type arguments Kotlin can't infer. The block can't suspend, and pushes in coroutines that it
+starts don't get the header: set it on those drafts with `header(HeaderKey.TENANT_ID, tenant)`.
 
 ## Pipelines (`varde-pipeline`)
 

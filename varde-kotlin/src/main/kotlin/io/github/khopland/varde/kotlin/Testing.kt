@@ -71,3 +71,7 @@ public fun VardeTester.advanceClock(duration: Duration): Unit = advanceClock(dur
 
 /** [VardeExtension.advanceClock] with a Kotlin [Duration]. */
 public fun VardeExtension.advanceClock(duration: Duration): Unit = advanceClock(duration.toJavaDuration())
+
+/** [VardeExtension.advanceClockWithoutHeartbeat] with a Kotlin [Duration]. */
+public fun VardeExtension.advanceClockWithoutHeartbeat(duration: Duration): Unit =
+    advanceClockWithoutHeartbeat(duration.toJavaDuration())

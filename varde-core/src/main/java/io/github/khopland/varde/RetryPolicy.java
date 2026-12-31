@@ -54,26 +54,22 @@ public final class RetryPolicy {
         List<Predicate<? super Throwable>> notCounting,
         List<Predicate<? super Throwable>> deadLetter
     ) {
-        Checks.notNegative(initialDelay, "initialDelay");
+        this.initialDelay = Checks.notNegative(initialDelay, "initialDelay");
+        this.maxDelay = Checks.notNegative(maxDelay, "maxDelay");
         if (!Double.isFinite(multiplier) || multiplier < 1.0) {
             throw new IllegalArgumentException("multiplier must be finite and >= 1.0");
         }
-        if (Objects.requireNonNull(maxDelay, "maxDelay").compareTo(initialDelay) < 0) {
+        if (this.maxDelay.compareTo(this.initialDelay) < 0) {
             throw new IllegalArgumentException("maxDelay must be >= initialDelay");
         }
         if (!Double.isFinite(jitter) || jitter < 0.0 || jitter > 1.0) {
             throw new IllegalArgumentException("jitter must be finite and in [0.0, 1.0]");
         }
         Checks.atLeast(1, maxAttempts, "maxAttempts");
-        if (budget != null) {
-            Checks.notNegative(budget, "budget");
-        }
-        this.initialDelay = initialDelay;
         this.multiplier = multiplier;
-        this.maxDelay = maxDelay;
         this.jitter = jitter;
         this.maxAttempts = maxAttempts;
-        this.budget = budget;
+        this.budget = budget == null ? null : Checks.notNegative(budget, "budget");
         this.notCounting = List.copyOf(notCounting);
         this.deadLetter = List.copyOf(deadLetter);
     }

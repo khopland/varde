@@ -108,6 +108,10 @@ class VardeKotlinDurationsTest {
         assertThat(debounced.debounceQuietPeriod()).isEqualTo(5.seconds.toJavaDuration())
         assertThat(debounced.debounceMaxWait()).isEqualTo(30.seconds.toJavaDuration())
 
+        val once = taskDraft(mail, "c", "x") { dedupKey("k", 5.minutes) }
+        assertThat(once.dedupWindow()).isEqualTo(5.minutes.toJavaDuration())
+        assertThat(retryPolicy { budget(5.minutes) }.budget()).isEqualTo(5.minutes.toJavaDuration())
+
         val varde = vardeExt.varde()
         varde.topic(mail).draft("c").payload("x").delay(1.hours).ttl(3.hours).push()
         assertThat(varde.admin().topic("kt-mail").queuedTasks(QueueState.SCHEDULED, 0, 10)).hasSize(1)

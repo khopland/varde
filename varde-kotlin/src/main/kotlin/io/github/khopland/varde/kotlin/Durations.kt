@@ -34,6 +34,9 @@ public fun RetryPolicy.Builder.initialDelay(duration: Duration): RetryPolicy.Bui
 /** [RetryPolicy.Builder.maxDelay] with a Kotlin [Duration]. */
 public fun RetryPolicy.Builder.maxDelay(duration: Duration): RetryPolicy.Builder = maxDelay(duration.toJavaDuration())
 
+/** [RetryPolicy.Builder.budget] with a Kotlin [Duration]. */
+public fun RetryPolicy.Builder.budget(duration: Duration): RetryPolicy.Builder = budget(duration.toJavaDuration())
+
 /** [RetryPolicy.Builder.giveUpAfter] with a Kotlin [Duration]. */
 public fun RetryPolicy.Builder.giveUpAfter(duration: Duration): RetryPolicy.Builder = giveUpAfter(duration.toJavaDuration())
 
@@ -79,6 +82,10 @@ public fun <T : Any> TaskDraft.Builder<T>.delay(duration: Duration): TaskDraft.B
 /** [TaskDraft.Builder.ttl] with a Kotlin [Duration]. */
 public fun <T : Any> TaskDraft.Builder<T>.ttl(duration: Duration): TaskDraft.Builder<T> = ttl(duration.toJavaDuration())
 
+/** [TaskDraft.Builder.dedupKey] with a Kotlin [Duration] as its window. */
+public fun <T : Any> TaskDraft.Builder<T>.dedupKey(key: String, window: Duration): TaskDraft.Builder<T> =
+    dedupKey(key, window.toJavaDuration())
+
 /** [TaskDraft.Builder.debounce] with Kotlin [Duration]s. */
 public fun <T : Any> TaskDraft.Builder<T>.debounce(quietPeriod: Duration, maxWait: Duration): TaskDraft.Builder<T> =
     debounce(quietPeriod.toJavaDuration(), maxWait.toJavaDuration())
@@ -88,6 +95,10 @@ public fun <T : Any, R> Topic.DraftBuilder<T, R>.delay(duration: Duration): Topi
 
 /** [Topic.DraftBuilder.ttl] with a Kotlin [Duration]. */
 public fun <T : Any, R> Topic.DraftBuilder<T, R>.ttl(duration: Duration): Topic.DraftBuilder<T, R> = ttl(duration.toJavaDuration())
+
+/** [Topic.DraftBuilder.dedupKey] with a Kotlin [Duration] as its window. */
+public fun <T : Any, R> Topic.DraftBuilder<T, R>.dedupKey(key: String, window: Duration): Topic.DraftBuilder<T, R> =
+    dedupKey(key, window.toJavaDuration())
 
 /** [Topic.DraftBuilder.debounce] with Kotlin [Duration]s. */
 public fun <T : Any, R> Topic.DraftBuilder<T, R>.debounce(quietPeriod: Duration, maxWait: Duration): Topic.DraftBuilder<T, R> =

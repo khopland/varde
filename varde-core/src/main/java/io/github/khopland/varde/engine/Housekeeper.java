@@ -80,7 +80,11 @@ final class Housekeeper {
     }
 
     private boolean isSweepDue() {
-        return sweepStartedAt == null || System.nanoTime() - sweepStartedAt >= (engine.lease.isLeader() ? SWEEP_INTERVAL : STANDBY_SWEEP_INTERVAL).toNanos();
+        return sweepStartedAt == null || isSweepDue(System.nanoTime() - sweepStartedAt, engine.lease.isLeader());
+    }
+
+    static boolean isSweepDue(long nanosSinceLast, boolean leader) {
+        return nanosSinceLast >= (leader ? SWEEP_INTERVAL : STANDBY_SWEEP_INTERVAL).toNanos();
     }
 
     void dueIn(Duration delay) {

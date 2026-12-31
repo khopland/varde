@@ -156,14 +156,6 @@ final class TopicStore {
         return drifts;
     }
 
-    /** How the stored options differ from the ones that this node declares, by topic. */
-    static Map<String, List<String>> drifts(Map<String, TopicOptions> declared, List<Stored> found) {
-        Map<String, List<String>> out = new TreeMap<>();
-        driftComparisons(declared, found).forEach((name, comparisons) ->
-            out.put(name, comparisons.stream().map(TopicStore::formatComparison).toList()));
-        return out;
-    }
-
     static String formatComparison(Diagnostic.Comparison c) {
         if ("topic row".equals(c.field())) {
             return "topic row missing in DB";

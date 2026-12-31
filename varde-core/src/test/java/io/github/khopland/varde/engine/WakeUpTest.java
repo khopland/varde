@@ -161,6 +161,16 @@ class WakeUpTest {
             varde.push(draft("mail", "k").build());
             runs(varde, "k", () -> assertThat(varde.batches().cancel(batch)).isTrue());
             assertThat(varde.batches().get(batch).orElseThrow().state()).isEqualTo(BatchInfo.State.CANCELLED);
+
+            handler = _ -> Decision.retryAfter(HOUR, new IllegalStateException("not yet"));
+            long other = varde.batches().create("b").open();
+            runs(varde, "k", () -> varde.push(draft("mail", "k").batch(other).build()));
+            handler = _ -> Decision.success();
+            varde.push(draft("mail", "k").build());
+            runs(varde, "k", () -> { // as after a node that died halfway
+                TestDb.update(ds, "UPDATE varde.task_batch SET state = 3, completed_at = now() WHERE batch_id = " + other);
+                assertThat(varde.housekeeper.cancelBatches()).isEqualTo(1);
+            });
         }
     }
 

@@ -182,6 +182,27 @@ class VardeAdminFiltersTest {
         });
     }
 
+    /** An action that ignored a filter would act on more tasks than it was asked to. */
+    @Test
+    void anActionOnTheQueueRefusesTheFiltersOfDeadLetters() {
+        withApi(api -> {
+            pushWaiting(api);
+            for (String action : List.of("cancel", "run-now", "suspend", "suspended/resume", "reschedule")) {
+                for (String filter : List.of("'errorContains':'x'", "'errorSignature':'x'", "'deadAfter':'2020-01-01T00:00:00Z'",
+                    "'deadBefore':'2099-01-01T00:00:00Z'")) {
+                    if (action.equals("suspended/resume") && filter.startsWith("'errorContains'")) {
+                        continue; // looks for it in the reason
+                    }
+                    assertThat(api.send(HttpMethod.POST, "/topics/filters/" + action,
+                        "{'runAt':'2098-01-01T00:00:00Z'," + filter + "}").getStatus()).as("%s with %s", action, filter).isEqualTo(400);
+                }
+            }
+            assertThat(api.stats().suspended()).isEqualTo(1);
+            assertThat(api.jdbc.queryForObject("SELECT count(*) FROM varde.run_queue WHERE run_at = '2099-01-01T00:00:00Z'",
+                Integer.class)).isEqualTo(2);
+        });
+    }
+
     @Test
     void aTaskIsRescheduledAndRunByItsFilters() {
         withApi(api -> {
@@ -248,11 +269,13 @@ class VardeAdminFiltersTest {
             String signature = "'errorSignature':'Missing @ Customers'";
             assertThat(api.query("{'scope':'DEAD_LETTER'," + signature + "}")).containsExactly("no-customer", "no-customer");
             assertThat(api.<Integer>post("/dry-run", "{'scope':'DEAD_LETTER'," + signature + "}", "$.count")).isEqualTo(2);
-            assertThat(api.send(HttpMethod.POST, "/topics/filters/cancel", "{" + signature + "}").getStatus())
-                .as("Queued tasks have no signature").isEqualTo(400);
             assertThat(api.<Integer>post("/dead-letters/discard", "{'deadBefore':'2000-01-01T00:00:00Z'}", "$.discarded")).isZero();
             assertThat(api.<Integer>post("/dead-letters/revive", "{'deadAfter':'2099-01-01T00:00:00Z'}", "$.revived")).isZero();
-            assertThat(api.send(HttpMethod.POST, "/topics/filters/dead-letters/revive", "{'burst':2}").getStatus()).isEqualTo(400);
+            for (String pace : List.of("'burst':2", "'startAt':'2099-01-01T00:00:00Z'")) {
+                MockHttpServletResponse refused = api.send(HttpMethod.POST, "/topics/filters/dead-letters/revive", "{" + pace + "}");
+                assertThat(refused.getStatus()).as(pace).isEqualTo(400);
+                assertThat(refused.getContentAsString()).contains("needs a ratePerSecond");
+            }
 
             String next = api.post("/dead-letters/revive",
                 "{" + signature + ",'ratePerSecond':0.5,'startAt':'2099-01-01T00:00:00Z'}", "$.nextRunAt");

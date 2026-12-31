@@ -37,9 +37,9 @@ schema; the release's section says what changed and what to do about it.
 ### Added
 
 - `varde-spring-boot-starter`: the admin API can delete a topic, group dead letters by what went wrong, show the failed attempts
-  of a task and export it, show the size of the indexes, and list, pause, resume and run schedules. Actions on dead letters take
-  `errorSignature`, `deadAfter` and `deadBefore`, which were ignored before, and reviving takes `ratePerSecond`, `burst` and
-  `startAt`. `docs/admin-openapi.yaml` is now tested against the fields of the Java types.
+  of a task and export it, show the size of the indexes of the queue, and list, pause, resume and run schedules. Actions on dead
+  letters take `errorSignature`, `deadAfter` and `deadBefore`, and reviving takes `ratePerSecond`, `burst` and `startAt`.
+  `docs/admin-openapi.yaml` is now tested against the Java types of the requests and answers.
 - `varde-core`: added `RetryPolicy.Builder.giveUpAfter(Duration)` and `RetryPolicy.Builder.forever()` so builder-based
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
@@ -59,6 +59,12 @@ schema; the release's section says what changed and what to do about it.
 - **Breaking:** `varde-spring-boot-starter`: `VardeAdminController` now rejects non-positive `limit`, `limit > 500`
   (`> 1000` for `/tasks/{taskId}/lineage`), and `taskIds` / `pushRaw` batches exceeding `TaskSelector.MAX_LIMIT`
   (10,000) with HTTP `400 Bad Request`.
+- **Breaking:** `varde-spring-boot-starter`: the admin API answers `400` to `errorContains`, `errorSignature`, `deadAfter` and
+  `deadBefore` on the actions on queued tasks (`suspend`, `reschedule`, `cancel`, `run-now`, and `suspended/resume` for all but
+  `errorContains`). It ignored those it did not know, and then acted on more tasks than the caller asked for.
+- **Breaking:** `varde-spring-boot-starter`: `VardeAdminController.reviveDeadLetters` takes a `ReviveRequest` and returns a
+  `ReviveResult`. Its answer over HTTP has `nextRunAt` beside `revived`. This matters only to code that calls or extends the
+  controller.
 - **Breaking:** `varde-spring-boot-starter`: `VardeDataSources` now fails fast with `IllegalStateException` when
   multiple `@VardeDataSource` beans are registered (even if one is `@Primary`) instead of silently falling back.
 - **Breaking:** `varde-junit`: `VardeAssert.isDegraded()` now asserts `VardeHealth.Status.DEGRADED` specifically and no

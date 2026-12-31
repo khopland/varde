@@ -42,7 +42,7 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `GET` | `/diagnose` | Queue and node diagnosis (`Diagnosis`) |
 | `GET` | `/history` | Manual admin history (`taskId` or `topic`, `before`, `limit=100`) |
 | `GET` | `/nodes` | Worker nodes in `varde.node` |
-| `GET` | `/index-stats` | Size and estimated bloat of Varde's indexes |
+| `GET` | `/index-stats` | Size and estimated bloat of the indexes of the queue, `varde.run_queue` |
 | `GET` | `/snapshots` | Queue depth and age snapshots for all topics |
 
 ### Topics
@@ -59,7 +59,7 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `POST` | `/topics/{topic}/tasks` | Push raw tasks (`ManualTaskRequest[]` → `{"taskIds": [...]}`) |
 | `POST` | `/topics/{topic}/pause` | Pause a topic cluster-wide (`{reason, pausedBy}` → `{"paused": bool}`) |
 | `POST` | `/topics/{topic}/resume` | Resume a paused topic (`{"resumed": bool}`) |
-| `POST` | `/topics/{topic}/dead-letters/revive` | Revive dead letters, all at once or at `ratePerSecond` with `burst` and `startAt` (`{"revived": int, "nextRunAt": instant}`) |
+| `POST` | `/topics/{topic}/dead-letters/revive` | Revive dead letters, all at once or at `ratePerSecond`, which `burst` and `startAt` need (`{"revived": int, "nextRunAt": instant}`) |
 | `POST` | `/topics/{topic}/dead-letters/decode-check` | Dry-run payload decoding on dead letters (filters only; `409` if handler not on this node) |
 | `POST` | `/topics/{topic}/dead-letters/discard` | Discard dead letters with optional `reason` and `discardedBy` (`{"discarded": int}`) |
 | `POST` | `/topics/{topic}/suspend` | Suspend queued tasks with optional `reason` (`{"suspended": int}`) |
@@ -102,6 +102,8 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `DELETE` | `/concurrency/{topic}` | Clear concurrency override (`{"cleared": bool}`) |
 
 ### Schedules (`varde-recurring`)
+
+What is done to a schedule is not in the admin history.
 
 | Method | Path | Description |
 |---|---|---|

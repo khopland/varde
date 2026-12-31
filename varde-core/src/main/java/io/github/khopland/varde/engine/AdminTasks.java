@@ -18,6 +18,7 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -224,7 +225,7 @@ final class AdminTasks {
             return options.startAt() != null ? options.startAt() : fallback;
         }
         long ticks = ((long) count + options.burst() - 1) / options.burst();
-        return firstRunAt.plus(Duration.ofNanos(ticks * stepUs * 1_000L));
+        return firstRunAt.plus(Duration.of(stepUs, ChronoUnit.MICROS).multipliedBy(ticks));
     }
 
     private ReviveResult revive(AdminTarget target, ReviveOptions options) {

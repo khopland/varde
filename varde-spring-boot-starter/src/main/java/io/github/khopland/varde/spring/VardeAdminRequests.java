@@ -201,12 +201,17 @@ final class VardeAdminRequests {
         @Nullable String suspendReason
     ) {}
 
+    /** No queued task has these filters on errors and deaths. They are here to be refused rather than ignored. */
     record SuspendRequest(
         @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
         @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore,
         @Nullable Integer limit,
         @Nullable String reason
     ) implements SelectorFields {}
@@ -251,41 +256,29 @@ final class VardeAdminRequests {
 
         VardeAdmin.ReviveOptions options() {
             if (ratePerSecond == null) {
-                if (burst != null) {
-                    throw new IllegalArgumentException("burst needs a ratePerSecond");
+                if (burst != null || startAt != null) {
+                    throw new IllegalArgumentException((burst != null ? "burst" : "startAt") + " needs a ratePerSecond");
                 }
-                return VardeAdmin.ReviveOptions.immediate().withStartAt(startAt);
+                return VardeAdmin.ReviveOptions.immediate();
             }
             return VardeAdmin.ReviveOptions.atRate(ratePerSecond, burst != null ? burst : 1).withStartAt(startAt);
         }
     }
 
+    /** Refuses the same filters as {@link SuspendRequest}. */
     record RescheduleRequest(
         @Nullable Instant runAt,
+        @Nullable List<@Nullable Long> taskIds,
         @Nullable String identifier,
+        @Nullable String errorContains,
+        @Nullable String errorSignature,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
-        @Nullable List<@Nullable Long> taskIds,
         @Nullable Instant createdAfter,
-        @Nullable Instant createdBefore
-    ) implements SelectorFields {
-        RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit,
-            @Nullable Map<String, String> headers
-        ) {
-            this(runAt, identifier, limit, headers, null, null, null);
-        }
-
-        RescheduleRequest(
-            @Nullable Instant runAt,
-            @Nullable String identifier,
-            @Nullable Integer limit
-        ) {
-            this(runAt, identifier, limit, null);
-        }
-    }
+        @Nullable Instant createdBefore,
+        @Nullable Instant deadAfter,
+        @Nullable Instant deadBefore
+    ) implements SelectorFields {}
 
     record ConcurrencyRequest(
         @Nullable Integer perNode,

@@ -4,17 +4,22 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.IntStream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.ClassUtils;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.yaml.snakeyaml.Yaml;
@@ -93,6 +98,60 @@ class AdminOpenApiSyncTest {
             assertThat(properties).as("required in " + name)
                 .containsAll((List<String>) schema.getOrDefault("required", List.of()));
         });
+    }
+
+    @Test
+    void openApiOperationsTakeAndAnswerTheTypesOfTheirMethods() throws IOException {
+        Map<String, Object> spec = loadYaml(locateOpenApiSpec());
+        List<String> compared = new ArrayList<>();
+        for (Class<?> controller : CONTROLLERS) {
+            for (Method method : controller.getDeclaredMethods()) {
+                RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+                if (mapping == null) {
+                    continue;
+                }
+                String operation = mapping.method()[0].name().toLowerCase(Locale.ROOT);
+                Map<?, ?> described = child(spec, "paths", mapping.path()[0], operation);
+                String name = operation + " " + mapping.path()[0];
+
+                ResolvableType answer = ResolvableType.forMethodReturnType(method);
+                if (answer.resolve() == ResponseEntity.class) {
+                    answer = answer.getGeneric(0);
+                }
+                // An answer of several types and one that is JSON already say nothing about their schema
+                if (answer.resolve() != null && answer.resolve() != String.class) {
+                    assertThat(typeIn(child(described, "responses", "200"))).as("answer of " + name).isEqualTo(describable(answer));
+                    compared.add(name);
+                }
+                ResolvableType body = IntStream.range(0, method.getParameterCount())
+                    .filter(i -> method.getParameters()[i].isAnnotationPresent(RequestBody.class))
+                    .mapToObj(i -> ResolvableType.forMethodParameter(method, i)).findFirst().orElse(ResolvableType.NONE);
+                assertThat(typeIn(child(described, "requestBody"))).as("body of " + name).isEqualTo(describable(body));
+            }
+        }
+        assertThat(compared).hasSizeGreaterThan(30);
+    }
+
+    /** What has a schema of its own: the type, or that of the elements of a list, but no map. */
+    private static @Nullable Class<?> describable(ResolvableType type) {
+        Class<?> of = type.resolve() == List.class ? type.getGeneric(0).resolve() : type.resolve();
+        return of == Map.class ? null : of;
+    }
+
+    /** The type of the JSON schema that a body refers to, itself or for its items. */
+    private static @Nullable Class<?> typeIn(Map<?, ?> body) {
+        Map<?, ?> schema = child(body, "content", "application/json", "schema");
+        Object ref = schema.containsKey("items") ? child(schema, "items").get("$ref") : schema.get("$ref");
+        return ref == null ? null : typeOf(ref.toString().substring("#/components/schemas/".length()));
+    }
+
+    /** Empty if there is none. */
+    private static Map<?, ?> child(Map<?, ?> parent, String... names) {
+        Map<?, ?> at = parent;
+        for (String name : names) {
+            at = at.get(name) instanceof Map<?, ?> next ? next : Map.of();
+        }
+        return at;
     }
 
     private static Class<?> typeOf(String schema) {

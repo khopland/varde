@@ -8,7 +8,7 @@ info:
 
     This API has no authentication or authorization of its own; protect the path with your application's security
     configuration. When a request carries a `Principal`, its name is recorded in admin history and as the default
-    `updatedBy` for rate-limit overrides.
+    `updatedBy` for rate-limit overrides. Pausing, resuming and running a schedule is not in the admin history.
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -116,7 +116,7 @@ paths:
     get:
       tags: [Health & Diagnostics]
       operationId: listIndexStats
-      summary: List the size and estimated bloat of Varde's indexes
+      summary: List the size and estimated bloat of the indexes of the queue, `varde.run_queue`
       responses:
         '200':
           description: One entry for each index
@@ -2198,7 +2198,7 @@ components:
         startAt:
           type: [string, 'null']
           format: date-time
-          description: When the first one may run. Pass `nextRunAt` of the previous answer to go on where it ended
+          description: When the first one may run. Needs `ratePerSecond`. Pass `nextRunAt` of the previous answer to go on where it ended
     DiscardDeadLettersRequest:
       type: object
       properties:
@@ -2262,6 +2262,20 @@ components:
           type: [integer, 'null']
           format: int32
           default: 100
+        errorContains:
+          type: [string, 'null']
+          description: Answered with `400`. No task in the queue has an error to look for
+        errorSignature:
+          type: [string, 'null']
+          description: Answered with `400`. For dead letters only
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+          description: Answered with `400`. For dead letters only
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+          description: Answered with `400`. For dead letters only
         reason:
           type: [string, 'null']
     RescheduleRequest:
@@ -2292,6 +2306,20 @@ components:
         createdBefore:
           type: [string, 'null']
           format: date-time
+        errorContains:
+          type: [string, 'null']
+          description: Answered with `400`. No task in the queue has an error to look for
+        errorSignature:
+          type: [string, 'null']
+          description: Answered with `400`. For dead letters only
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+          description: Answered with `400`. For dead letters only
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+          description: Answered with `400`. For dead letters only
     QueryRequest:
       type: object
       required: [scope]

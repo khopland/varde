@@ -44,6 +44,8 @@ class ApiValueTypesTest {
             "kind", "topic", "batchId", "who", "node", "detail", "tasks", "taskIds", "copyIds");
         assertThat(fields(Diagnostic.error("VRD-E1", "Broken").build())).containsExactly("code", "severity", "headline",
             "location", "summary", "comparisons", "notes", "fixes", "docPath", "since");
+        assertThat(fields(TaskEvent.Run.builder("orders", 1, "k", NOW, NOW).build())).containsExactly("topic", "taskId", "identifier",
+            "claimToken", "failures", "createdAt", "claimedAt", "parentId", "rootId", "headers", "systemMeta");
     }
 
     private static Collection<String> fields(Object value) {
@@ -92,6 +94,10 @@ class ApiValueTypesTest {
         TaskDraft<String> plain = debounced.toBuilder().noDebounce().dedupKey("once").build();
         assertThat(plain.debounceQuietPeriod()).isNull();
         assertThat(plain.insertion()).isEqualTo(Insertion.APPEND);
+        TaskDraft<String> merged = TaskDraft.builder(TOPIC, "k").payload("x").debounce(Duration.ofSeconds(1), Duration.ofSeconds(5))
+            .coalesce((a, b) -> a + b).build();
+        assertThat(merged.toBuilder().noDebounce().build().insertion()).isEqualTo(Insertion.APPEND);
+        assertThat(debounced.toBuilder().replace().noDebounce().build().insertion()).isEqualTo(Insertion.REPLACE);
         assertThat(TaskDraft.builder(TOPIC, "k").insertion(Insertion.REPLACE).noDebounce().build().insertion()).isEqualTo(Insertion.REPLACE);
     }
 

@@ -202,7 +202,7 @@ final class EngineBatches implements Batches {
         });
     }
 
-    /** The drafts of one topic. That their payloads are of its type is checked when they are encoded. */
+    /** The drafts of one topic. {@link PushPath#prepare} checks the payload type of each. */
     @SuppressWarnings("unchecked")
     private static List<TaskDraft<Object>> members(List<? extends TaskDraft<?>> drafts, List<Integer> indexes, long batchId) {
         return indexes.stream().map(i -> (TaskDraft<Object>) drafts.get(i).toBuilder().batch(batchId).build()).toList();

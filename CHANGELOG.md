@@ -18,11 +18,13 @@ schema; the release's section says what changed and what to do about it.
 ### Changed
 
 - **Breaking:** `BatchInfo`, `AdminAction`, `Diagnostic`, `TaskEvent.Run`, `VardeAdmin.DeadLetterTask` and
-  `VardeAdmin.CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. Accessors and
-  JSON are the same. Use their builders instead of `new`, and accessors instead of record patterns.
+  `VardeAdmin.CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. The accessors are
+  the same. Use their builders instead of `new`, and accessors instead of record patterns. Jackson writes the same JSON, but no
+  longer reads it back into them, and a naming strategy no longer changes the names of their fields.
 - **Breaking:** `code()` and `fromCode(...)` are gone from `Ordering`, `LaneBlocking`, `BatchInfo.State`,
   `PushResult.Status` and the enums of `VardeAdmin`. They were the numbers in Varde's own tables.
-- `Batches.pushAll` takes drafts with different payload types. Code that calls it has to be compiled again.
+- `Batches.pushAll` takes drafts with different payload types. A class of your own that implements `Batches` has to change its
+  signature.
 - `toString()` of `ManualTask`, `DeadLetterTask`, `TaskSummary`, `TaskSelector`, `TaskEvent.Run` and `RecurringSchedule` shows
   the names of headers without their values, and nothing of the payload, so that logs don't get them. `ManualTask` and
   `DeadLetterTask` copy their payload.

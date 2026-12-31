@@ -145,12 +145,18 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         return self();
     }
 
-    /** Takes back {@link #debounce}: the task is appended and may run at once. Without a debounce, this changes nothing. */
+    /**
+     * Takes back {@link #debounce}, and the merge for it: the task is appended and may run at once. Without a debounce, this
+     * changes nothing. An {@link #insertion} that was set after the debounce stays.
+     */
     public SELF noDebounce() {
         if (debounceQuietPeriod != null) {
             this.debounceQuietPeriod = null;
             this.debounceMaxWait = null;
-            this.insertion = Insertion.APPEND;
+            if (insertion == Insertion.COALESCE) {
+                this.insertion = Insertion.APPEND;
+                this.coalesceMerge = null;
+            }
         }
         return self();
     }

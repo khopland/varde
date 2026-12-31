@@ -339,6 +339,22 @@ class BatchesTest {
         assertThat(identifiersOf(pushed.results())).containsExactly("m1", "o1", "k1", "m2");
     }
 
+    /** The compiler lets a batch have drafts with different payload types, also for one topic. */
+    @Test
+    void checksThePayloadTypeOfEachMember() {
+        TaskDraft<Void> keyOnly = TaskDraft.of(TopicRef.of(MEMBER_TOPIC.name(), Void.class), "key-only");
+        TaskDraft<String> text = TaskDraft.of(MEMBER_TOPIC, "text", "ok");
+        TaskDraft<String> done = TaskDraft.of(DONE_TOPIC, "mixed-done", "p");
+        for (List<TaskDraft<?>> drafts : List.of(List.<TaskDraft<?>>of(text, keyOnly), List.<TaskDraft<?>>of(keyOnly, text))) {
+            assertThat(batches().pushAll("mixed", drafts, done).results()).hasSize(2);
+        }
+
+        TaskDraft<Integer> number = TaskDraft.of(TopicRef.of(MEMBER_TOPIC.name(), Integer.class), "number", 7);
+        assertThatThrownBy(() -> batches().pushAll("wrong", List.of(text, number), done))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Payload type mismatch");
+        assertThat(ext.varde().admin().batches().list(false, null, 10)).extracting(BatchInfo::name).containsOnly("mixed");
+    }
+
     @Test
     void plainTasksNeverTouchBatchState() throws SQLException {
         ext.varde().pushAll(List.of(TaskDraft.of(MEMBER_TOPIC, "p1", "ok"), TaskDraft.of(MEMBER_TOPIC, "p2", "dead")));

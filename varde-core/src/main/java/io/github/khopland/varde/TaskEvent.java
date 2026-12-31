@@ -1,5 +1,7 @@
 package io.github.khopland.varde;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -36,6 +38,10 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
      * Immutable snapshot of one claimed execution attempt, shared by the {@link Claimed} event and
      * the {@link Outcome} that ends the attempt.
      */
+    @JsonPropertyOrder({
+        "topic", "taskId", "identifier", "claimToken", "failures", "createdAt", "claimedAt", "parentId", "rootId", "headers",
+        "systemMeta"
+    })
     final class Run {
 
         private final String topic;
@@ -64,51 +70,62 @@ public sealed interface TaskEvent permits TaskEvent.Pushed, TaskEvent.Claimed, T
             this.systemMeta = Map.copyOf(b.systemMeta);
         }
 
+        @JsonProperty("topic")
         public String topic() {
             return topic;
         }
 
+        @JsonProperty("taskId")
         public long taskId() {
             return taskId;
         }
 
+        @JsonProperty("identifier")
         public String identifier() {
             return identifier;
         }
 
         /** Monotonic fencing token; increases on every claim, including lease requeues. */
+        @JsonProperty("claimToken")
         public int claimToken() {
             return claimToken;
         }
 
         /** Counted failures before this attempt (0 on the first attempt). */
+        @JsonProperty("failures")
         public int failures() {
             return failures;
         }
 
         /** When the task was pushed (database time). */
+        @JsonProperty("createdAt")
         public Instant createdAt() {
             return createdAt;
         }
 
         /** When this node received the claimed row (database time). */
+        @JsonProperty("claimedAt")
         public Instant claimedAt() {
             return claimedAt;
         }
 
+        @JsonProperty("parentId")
         public @Nullable Long parentId() {
             return parentId;
         }
 
+        @JsonProperty("rootId")
         public @Nullable Long rootId() {
             return rootId;
         }
 
+        @JsonProperty("headers")
         public Map<String, String> headers() {
             return headers;
         }
 
         /** Engine metadata captured at push time (for example W3C {@code traceparent}). */
+        @JsonProperty("systemMeta")
         public Map<String, String> systemMeta() {
             return systemMeta;
         }

@@ -81,6 +81,13 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- A schema script that has to wait for a table gives up after two seconds (twice the server's `deadlock_timeout`) and tries again
+  after a second, for a minute and a half. Pushes and claims that came after it waited behind it, for as long as the other
+  transaction took. Only one node tries at a time.
+- Retries and scheduled tasks no longer wait until housekeeping has purged everything there is to purge.
+- `deadLetterGroups()` no longer sorts all dead letters: 0.1 instead of 0.7 seconds for a million. The sample of a group is the
+  task that was pushed last, not the one that died last.
+- `varde-ratelimit`: deleting topic `mail` no longer refills the bucket of a topic such as `eu:mail`.
 - With Jackson, a `TopicRef<String>` reads tasks that were pushed as plain text before the application had Jackson. They
   became dead letters.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated

@@ -113,8 +113,9 @@ public final class RateLimit implements TopicExtension {
     @Override
     public void onTopicDeleted(Connection conn, String topic) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(DELETE_TOPIC_BUCKETS)) {
-            ps.setString(1, topic);
-            ps.setString(2, topic);
+            for (int i = 1; i <= 4; i++) {
+                ps.setString(i, topic);
+            }
             ps.executeUpdate();
         }
         try (PreparedStatement ps = conn.prepareStatement(DELETE_TOPIC_OVERRIDE)) {

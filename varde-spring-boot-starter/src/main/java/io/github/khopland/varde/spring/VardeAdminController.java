@@ -12,8 +12,10 @@ import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Diagnosis;
+import io.github.khopland.varde.ExportOptions;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -28,12 +30,14 @@ import io.github.khopland.varde.spring.VardeAdminRequests.PauseRequest;
 import io.github.khopland.varde.spring.VardeAdminRequests.QueryRequest;
 import io.github.khopland.varde.spring.VardeAdminRequests.RescheduleRequest;
 import io.github.khopland.varde.spring.VardeAdminRequests.RevivePayloadRequest;
+import io.github.khopland.varde.spring.VardeAdminRequests.ReviveRequest;
 import io.github.khopland.varde.spring.VardeAdminRequests.SelectorFields;
 import io.github.khopland.varde.spring.VardeAdminRequests.SuspendRequest;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -117,6 +121,17 @@ public class VardeAdminController {
         return admin.cluster().topics();
     }
 
+    /** Deletes a retired topic with its history. 404 if there is none, 409 if something still uses it. */
+    @DeleteMapping("/topics/{topic}")
+    public ResponseEntity<?> deleteTopic(@PathVariable String topic) {
+        try {
+            return ResponseEntity.of(caller().topic(topic).delete());
+        } catch (VardeAdmin.TopicInUseException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "topic_in_use")));
+        }
+    }
+
     @GetMapping("/topics/{topic}/stats")
     public VardeAdmin.TopicStats stats(@PathVariable String topic) {
         return admin.topic(topic).stats();
@@ -129,6 +144,15 @@ public class VardeAdminController {
         @RequestParam(defaultValue = "50") int limit
     ) {
         return admin.topic(topic).deadLetters(afterTaskId, requireLimit(limit, MAX_PAGE_LIMIT));
+    }
+
+    /** The dead letters by what went wrong, the most frequent first. The {@code signature} is a filter of the bulk actions. */
+    @GetMapping("/topics/{topic}/dead-letters/groups")
+    public List<VardeAdmin.DeadLetterGroup> deadLetterGroups(
+        @PathVariable String topic,
+        @RequestParam(defaultValue = "100") int limit
+    ) {
+        return admin.topic(topic).deadLetterGroups(requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @GetMapping("/topics/{topic}/suspended")
@@ -172,13 +196,14 @@ public class VardeAdminController {
         return Map.of("resumed", caller().topic(topic).resume());
     }
 
+    /** All at once, or some each second if the body has {@code ratePerSecond}. */
     @PostMapping("/topics/{topic}/dead-letters/revive")
-    public Map<String, Integer> reviveDeadLetters(
+    public VardeAdmin.ReviveResult reviveDeadLetters(
         @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
+        @RequestBody(required = false) @Nullable ReviveRequest body
     ) {
-        int revived = tasks(topic, body == null ? null : body.taskIds(), body).revive();
-        return Map.of("revived", revived);
+        return tasks(topic, body == null ? null : body.taskIds(), body)
+            .revive(body == null ? VardeAdmin.ReviveOptions.immediate() : body.options());
     }
 
     /**
@@ -317,6 +342,11 @@ public class VardeAdminController {
         return Map.of("cancelled", caller().batches().cancelByKey(key));
     }
 
+    @GetMapping("/index-stats")
+    public List<VardeAdmin.IndexStats> indexStats() {
+        return admin.cluster().indexStats();
+    }
+
     @GetMapping("/snapshots")
     public List<VardeAdmin.TopicQueueSnapshot> snapshots() {
         return admin.cluster().queueSnapshots();
@@ -334,6 +364,45 @@ public class VardeAdminController {
         return admin.explain(taskId)
             .map(ResponseEntity::ok)
             .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** The latest failed attempts, newest first. */
+    @GetMapping("/tasks/{taskId}/attempts")
+    public List<VardeAdmin.AttemptError> attempts(@PathVariable long taskId) {
+        return admin.attemptErrors(taskId);
+    }
+
+    /** Everything there is to know about a task as one JSON document, which {@code TestTask} can replay in a test. */
+    @GetMapping(path = "/tasks/{taskId}/export", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> export(
+        @PathVariable long taskId,
+        @RequestParam(defaultValue = "false") boolean omitPayload,
+        @RequestParam(defaultValue = "false") boolean redactAllHeaders,
+        @RequestParam(required = false) @Nullable List<String> redactHeaders,
+        @RequestParam(defaultValue = "false") boolean omitOnce,
+        @RequestParam(defaultValue = "false") boolean omitSignals,
+        @RequestParam(defaultValue = "false") boolean omitTraces
+    ) {
+        ExportOptions.Builder options = ExportOptions.builder();
+        if (omitPayload) {
+            options.omitPayload();
+        }
+        if (redactAllHeaders) {
+            options.redactAllHeaders();
+        }
+        if (redactHeaders != null) {
+            redactHeaders.stream().filter(header -> !header.isBlank()).forEach(header -> options.redactHeader(header.strip()));
+        }
+        if (omitOnce) {
+            options.omitOnceResults();
+        }
+        if (omitSignals) {
+            options.omitSignals();
+        }
+        if (omitTraces) {
+            options.omitErrorTraces();
+        }
+        return ResponseEntity.of(admin.exportTask(taskId, options.build()).map(TaskExport::toJson));
     }
 
     @GetMapping("/tasks/{taskId}/lineage")

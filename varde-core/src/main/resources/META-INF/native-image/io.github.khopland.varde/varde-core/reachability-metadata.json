@@ -38,6 +38,7 @@
     {"type": "io.github.khopland.varde.VardeAdmin$ManualTask", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$DeletedTopic", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$ReplayResult", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
+    {"type": "io.github.khopland.varde.VardeAdmin$ReviveResult", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$AttemptError", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$AttemptKind", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},
     {"type": "io.github.khopland.varde.VardeAdmin$IndexStats", "allDeclaredConstructors": true, "allPublicMethods": true, "allDeclaredFields": true},

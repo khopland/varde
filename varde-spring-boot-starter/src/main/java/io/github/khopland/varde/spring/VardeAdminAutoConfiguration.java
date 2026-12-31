@@ -85,6 +85,20 @@ public class VardeAdminAutoConfiguration {
         }
     }
 
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass({RestController.class, VardeScheduler.class})
+    @ConditionalOnBean(VardeScheduler.class)
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnProperty(prefix = "varde.admin", name = "enabled", havingValue = "true")
+    static class MvcScheduleAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public VardeScheduleController vardeScheduleController(VardeScheduler scheduler) {
+            return new VardeScheduleController(scheduler);
+        }
+    }
+
     /**
      * Matches when the {@code varde} Actuator endpoint is enabled under both legacy
      * {@code management.endpoint.varde.enabled} and Spring Boot 4's {@code management.endpoint.varde.access} /

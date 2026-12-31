@@ -26,6 +26,8 @@ tags:
     description: Batch listing, inspection, and cancellation
   - name: Concurrency
     description: Live per-node concurrency overrides
+  - name: Schedules
+    description: Recurring schedules (requires `varde-recurring`)
   - name: Rate Limits
     description: Live cluster-wide rate-limit overrides (requires `varde-ratelimit`)
 paths:
@@ -110,6 +112,20 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/NodeInfo'
+  /index-stats:
+    get:
+      tags: [Health & Diagnostics]
+      operationId: listIndexStats
+      summary: List the size and estimated bloat of Varde's indexes
+      responses:
+        '200':
+          description: One entry for each index
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IndexStats'
   /snapshots:
     get:
       tags: [Health & Diagnostics]
@@ -138,6 +154,31 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/TopicInfo'
+  /topics/{topic}:
+    delete:
+      tags: [Topics]
+      operationId: deleteTopic
+      summary: Delete a retired topic with its dead letters and finished tasks
+      description: |
+        Refused while a node handles the topic, tasks are queued in it, or a schedule pushes to it. Varde does not know which
+        applications only push to it, so deploy those without the topic first.
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+      responses:
+        '200':
+          description: What was deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedTopic'
+        '404':
+          description: No topic has this name
+        '409':
+          description: The topic is still in use
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /topics/{topic}/stats:
     get:
       tags: [Topics]
@@ -170,6 +211,33 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DeadLetterTask'
+  /topics/{topic}/dead-letters/groups:
+    get:
+      tags: [Topics]
+      operationId: listDeadLetterGroups
+      summary: Group the dead letters of a topic by what went wrong
+      parameters:
+        - $ref: '#/components/parameters/TopicPath'
+        - name: limit
+          in: query
+          description: Maximum number of groups to return
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: Groups, the most frequent first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeadLetterGroup'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /topics/{topic}/suspended:
     get:
       tags: [Topics]
@@ -284,7 +352,7 @@ paths:
       tags: [Topics]
       operationId: reviveDeadLetters
       summary: Revive dead letters
-      description: Revives tasks identified by `taskIds`, or matching the selector filters (up to 100 by default).
+      description: Revives tasks identified by `taskIds`, or matching the selector filters (up to 100 by default), at once or at a rate.
       parameters:
         - $ref: '#/components/parameters/TopicPath'
       requestBody:
@@ -292,19 +360,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BulkActionRequest'
+              $ref: '#/components/schemas/ReviveRequest'
       responses:
         '200':
           description: Count of revived dead letters
           content:
             application/json:
               schema:
-                type: object
-                required: [revived]
-                properties:
-                  revived:
-                    type: integer
-                    format: int32
+                $ref: '#/components/schemas/ReviveResult'
         '400':
           $ref: '#/components/responses/BadRequest'
   /topics/{topic}/dead-letters/decode-check:
@@ -612,6 +675,78 @@ paths:
                 $ref: '#/components/schemas/TaskExplanation'
         '404':
           description: Task not found
+  /tasks/{taskId}/attempts:
+    get:
+      tags: [Tasks]
+      operationId: listTaskAttempts
+      summary: List the failed attempts of a task
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+      responses:
+        '200':
+          description: The latest 20 failed attempts, newest first. Empty for an unknown task
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AttemptError'
+  /tasks/{taskId}/export:
+    get:
+      tags: [Tasks]
+      operationId: exportTask
+      summary: Export a task to look at or to replay in a test
+      description: Has the payload, headers and results of steps unless the parameters leave them out.
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+        - name: omitPayload
+          in: query
+          description: Leave the payload out
+          schema:
+            type: boolean
+            default: false
+        - name: redactAllHeaders
+          in: query
+          description: Keep the names of headers, but not their values
+          schema:
+            type: boolean
+            default: false
+        - name: redactHeaders
+          in: query
+          description: Names of headers whose values to leave out, separated by commas
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: omitOnce
+          in: query
+          description: Leave out the results of `task.once` steps
+          schema:
+            type: boolean
+            default: false
+        - name: omitSignals
+          in: query
+          description: Leave out the values of signals
+          schema:
+            type: boolean
+            default: false
+        - name: omitTraces
+          in: query
+          description: Leave out stack traces
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: The task as `TaskExport.fromJson` reads it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskExport'
+        '404':
+          description: Task not found
   /tasks/{taskId}/lineage:
     get:
       tags: [Tasks]
@@ -842,6 +977,91 @@ paths:
                 properties:
                   cleared:
                     type: boolean
+  /schedules:
+    get:
+      tags: [Schedules]
+      operationId: listSchedules
+      summary: List recurring schedules
+      description: Available when `varde-recurring` is on the classpath, as are the other paths under it.
+      responses:
+        '200':
+          description: All schedules by name
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ScheduleInfo'
+  /schedules/{name}:
+    get:
+      tags: [Schedules]
+      operationId: getSchedule
+      summary: Get a recurring schedule
+      parameters:
+        - $ref: '#/components/parameters/ScheduleNamePath'
+      responses:
+        '200':
+          description: The schedule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduleInfo'
+        '404':
+          description: No schedule has this name
+  /schedules/{name}/pause:
+    post:
+      tags: [Schedules]
+      operationId: pauseSchedule
+      summary: Pause a schedule
+      parameters:
+        - $ref: '#/components/parameters/ScheduleNamePath'
+      responses:
+        '200':
+          description: "`false` if there is no such schedule or it is paused already"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [paused]
+                properties:
+                  paused:
+                    type: boolean
+  /schedules/{name}/resume:
+    post:
+      tags: [Schedules]
+      operationId: resumeSchedule
+      summary: Resume a paused schedule
+      parameters:
+        - $ref: '#/components/parameters/ScheduleNamePath'
+      responses:
+        '200':
+          description: "`false` if there is no such schedule or it is not paused"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resumed]
+                properties:
+                  resumed:
+                    type: boolean
+  /schedules/{name}/run-now:
+    post:
+      tags: [Schedules]
+      operationId: runScheduleNow
+      summary: Push the task of a schedule now
+      parameters:
+        - $ref: '#/components/parameters/ScheduleNamePath'
+      responses:
+        '200':
+          description: "`false` if there is no such schedule. A paused one is run too, and the regular times stay"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fired]
+                properties:
+                  fired:
+                    type: boolean
   /rate-limits:
     get:
       tags: [Rate Limits]
@@ -1020,6 +1240,13 @@ components:
       in: path
       required: true
       description: Caller-supplied external batch key
+      schema:
+        type: string
+    ScheduleNamePath:
+      name: name
+      in: path
+      required: true
+      description: Schedule name
       schema:
         type: string
     AfterTaskIdQuery:
@@ -1455,6 +1682,133 @@ components:
             type: string
         lastError:
           type: [string, 'null']
+    DeadLetterGroup:
+      type: object
+      required: [signature, count, oldestDeadAt, newestDeadAt, sampleTaskId, sampleIdentifier]
+      properties:
+        signature:
+          type: string
+          description: The root cause and the line of the application that it came from. Use it as `errorSignature`
+        count:
+          type: integer
+          format: int64
+        oldestDeadAt:
+          type: string
+          format: date-time
+        newestDeadAt:
+          type: string
+          format: date-time
+        sampleTaskId:
+          type: integer
+          format: int64
+        sampleIdentifier:
+          type: string
+        sampleError:
+          type: [string, 'null']
+    ReviveResult:
+      type: object
+      required: [revived, nextRunAt]
+      properties:
+        revived:
+          type: integer
+          format: int32
+        nextRunAt:
+          type: string
+          format: date-time
+          description: When the next task may run at the same rate. Pass it as `startAt` to revive more
+    DeletedTopic:
+      type: object
+      required: [topic, deadLetters, outcomes]
+      properties:
+        topic:
+          type: string
+        deadLetters:
+          type: integer
+          format: int64
+        outcomes:
+          type: integer
+          format: int64
+    AttemptError:
+      type: object
+      required: [attempt, failedAt, kind]
+      properties:
+        attempt:
+          type: integer
+          format: int32
+        failedAt:
+          type: string
+          format: date-time
+        node:
+          type: [string, 'null']
+        kind:
+          type: string
+          enum: [RETRY, UNCOUNTED_RETRY, DEAD_LETTER]
+        error:
+          type: [string, 'null']
+        trace:
+          type: [string, 'null']
+    IndexStats:
+      type: object
+      required: [name, sizeBytes, estimatedBloat, valid]
+      properties:
+        name:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        estimatedBloat:
+          type: number
+          format: double
+          description: Share of the index that is empty, from 0 to 1
+        valid:
+          type: boolean
+          description: "`false` if building the index failed, so that Postgres does not use it"
+    ScheduleInfo:
+      type: object
+      required: [name, topicName, identifier, zone, paused, nextFireAt, updatedAt]
+      properties:
+        name:
+          type: string
+        topicName:
+          type: string
+        identifier:
+          type: string
+        cronExpression:
+          type: [string, 'null']
+        interval:
+          type: [string, 'null']
+          description: ISO-8601 duration, for a schedule without a cron expression
+        zone:
+          type: string
+        paused:
+          type: boolean
+        nextFireAt:
+          type: string
+          format: date-time
+        lastFiredAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TaskExport:
+      type: object
+      description: The main fields. `TaskExport` in `varde-core` has all of them, and reads this document
+      required: [schemaVersion, taskId, topic, identifier, state]
+      properties:
+        schemaVersion:
+          type: integer
+          format: int32
+        taskId:
+          type: integer
+          format: int64
+        topic:
+          type: string
+        identifier:
+          type: string
+        state:
+          type: string
+      additionalProperties: true
     DecodeCheck:
       type: object
       required: [taskId, contentType]
@@ -1605,8 +1959,6 @@ components:
         completedAt:
           type: [string, 'null']
           format: date-time
-        key:
-          type: [string, 'null']
         lastError:
           type: [string, 'null']
         headers:
@@ -1773,6 +2125,9 @@ components:
           type: [string, 'null']
         errorContains:
           type: [string, 'null']
+        errorSignature:
+          type: [string, 'null']
+          description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         limit:
           type: [integer, 'null']
           format: int32
@@ -1787,6 +2142,63 @@ components:
         createdBefore:
           type: [string, 'null']
           format: date-time
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+    ReviveRequest:
+      type: object
+      properties:
+        taskIds:
+          type: [array, 'null']
+          items:
+            type: integer
+            format: int64
+          description: Explicit task ids to act on; when present, selector filters are ignored and an empty list changes nothing
+        identifier:
+          type: [string, 'null']
+        errorContains:
+          type: [string, 'null']
+        errorSignature:
+          type: [string, 'null']
+          description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
+        limit:
+          type: [integer, 'null']
+          format: int32
+          default: 100
+        headers:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        createdAfter:
+          type: [string, 'null']
+          format: date-time
+        createdBefore:
+          type: [string, 'null']
+          format: date-time
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+        deadBefore:
+          type: [string, 'null']
+          format: date-time
+        ratePerSecond:
+          type: [number, 'null']
+          format: double
+          exclusiveMinimum: 0
+          description: Spreads the tasks over time, so many each second. All at once without it
+        burst:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          default: 1
+          description: How many run at the same moment. Needs `ratePerSecond`
+        startAt:
+          type: [string, 'null']
+          format: date-time
+          description: When the first one may run. Pass `nextRunAt` of the previous answer to go on where it ended
     DiscardDeadLettersRequest:
       type: object
       properties:
@@ -1799,6 +2211,9 @@ components:
           type: [string, 'null']
         errorContains:
           type: [string, 'null']
+        errorSignature:
+          type: [string, 'null']
+          description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         limit:
           type: [integer, 'null']
           format: int32
@@ -1811,6 +2226,12 @@ components:
           type: [string, 'null']
           format: date-time
         createdBefore:
+          type: [string, 'null']
+          format: date-time
+        deadAfter:
+          type: [string, 'null']
+          format: date-time
+        deadBefore:
           type: [string, 'null']
           format: date-time
         reason:
@@ -1885,6 +2306,9 @@ components:
             - type: 'null'
         errorContains:
           type: [string, 'null']
+        errorSignature:
+          type: [string, 'null']
+          description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         outcome:
           oneOf:
             - $ref: '#/components/schemas/Outcome'
@@ -1938,6 +2362,9 @@ components:
             - type: 'null'
         errorContains:
           type: [string, 'null']
+        errorSignature:
+          type: [string, 'null']
+          description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         outcome:
           oneOf:
             - $ref: '#/components/schemas/Outcome'

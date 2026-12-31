@@ -36,6 +36,10 @@ schema; the release's section says what changed and what to do about it.
   Compatible with 0.4.0 nodes running side by side.
 ### Added
 
+- `varde-spring-boot-starter`: the admin API can delete a topic, group dead letters by what went wrong, show the failed attempts
+  of a task and export it, show the size of the indexes, and list, pause, resume and run schedules. Actions on dead letters take
+  `errorSignature`, `deadAfter` and `deadBefore`, which were ignored before, and reviving takes `ratePerSecond`, `burst` and
+  `startAt`. `docs/admin-openapi.yaml` is now tested against the fields of the Java types.
 - `varde-core`: added `RetryPolicy.Builder.giveUpAfter(Duration)` and `RetryPolicy.Builder.forever()` so builder-based
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.

@@ -13,11 +13,14 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.TopicStats;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
+import io.github.khopland.varde.recurring.RecurringSchedule;
+import io.github.khopland.varde.recurring.VardeScheduler;
 
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
@@ -60,7 +63,7 @@ class VardeAdminFiltersTest {
     }
 
     /** The admin API over HTTP. Requests are JSON with single quotes. */
-    record Api(MockMvc mvc, Varde varde, JdbcTemplate jdbc) {
+    record Api(MockMvc mvc, Varde varde, VardeScheduler scheduler, JdbcTemplate jdbc) {
 
         MockHttpServletResponse send(HttpMethod method, String path, String body) throws Exception {
             var request = request(method, "/varde/admin" + path);
@@ -101,12 +104,14 @@ class VardeAdminFiltersTest {
     private static void withApi(Body body) {
         try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
             new WebApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeAdminAutoConfiguration.class))
+                .withConfiguration(AutoConfigurations.of(VardeAutoConfiguration.class, VardeRecurringAutoConfiguration.class,
+                    VardeAdminAutoConfiguration.class))
                 .withBean(DataSource.class, db::dataSource)
                 .withBean(FiltersHandler.class, FiltersHandler::new)
                 .withPropertyValues("varde.admin.enabled=true", "varde.dedicated-heartbeat-pool=false")
-                .run(ctx -> body.run(new Api(MockMvcBuilders.standaloneSetup(ctx.getBean(VardeAdminController.class)).build(),
-                    ctx.getBean(Varde.class), new JdbcTemplate(db.dataSource()))));
+                .run(ctx -> body.run(new Api(MockMvcBuilders.standaloneSetup(
+                        ctx.getBean(VardeAdminController.class), ctx.getBean(VardeScheduleController.class)).build(),
+                    ctx.getBean(Varde.class), ctx.getBean(VardeScheduler.class), new JdbcTemplate(db.dataSource()))));
         }
     }
 
@@ -225,6 +230,97 @@ class VardeAdminFiltersTest {
     }
 
     @Test
+    void deadLettersAreRevivedByWhatWentWrongAndAtARate() {
+        withApi(api -> {
+            for (String identifier : List.of("no-stock", "no-customer", "no-customer")) {
+                api.varde.push(TaskDraft.of(FILTERS_HANDLER_TOPIC, identifier, "p"));
+            }
+            await(() -> api.stats().deadLetter() == 3);
+            api.varde.admin().topic("filters").pause();
+            // The handler makes both kinds on lines of the same method, which would be one group
+            api.jdbc.update("UPDATE varde.task_outcome SET error_signature = 'Missing @ Customers' WHERE identifier = 'no-customer'");
+
+            assertThat(api.<List<String>>get("/topics/filters/dead-letters/groups", "$[*].signature")).hasSize(2)
+                .first().isEqualTo("Missing @ Customers");
+            assertThat(api.<List<Integer>>get("/topics/filters/dead-letters/groups?limit=1", "$[*].count")).containsExactly(2);
+            assertThat(api.send(HttpMethod.GET, "/topics/filters/dead-letters/groups?limit=0", "").getStatus()).isEqualTo(400);
+
+            String signature = "'errorSignature':'Missing @ Customers'";
+            assertThat(api.query("{'scope':'DEAD_LETTER'," + signature + "}")).containsExactly("no-customer", "no-customer");
+            assertThat(api.<Integer>post("/dry-run", "{'scope':'DEAD_LETTER'," + signature + "}", "$.count")).isEqualTo(2);
+            assertThat(api.send(HttpMethod.POST, "/topics/filters/cancel", "{" + signature + "}").getStatus())
+                .as("Queued tasks have no signature").isEqualTo(400);
+            assertThat(api.<Integer>post("/dead-letters/discard", "{'deadBefore':'2000-01-01T00:00:00Z'}", "$.discarded")).isZero();
+            assertThat(api.<Integer>post("/dead-letters/revive", "{'deadAfter':'2099-01-01T00:00:00Z'}", "$.revived")).isZero();
+            assertThat(api.send(HttpMethod.POST, "/topics/filters/dead-letters/revive", "{'burst':2}").getStatus()).isEqualTo(400);
+
+            String next = api.post("/dead-letters/revive",
+                "{" + signature + ",'ratePerSecond':0.5,'startAt':'2099-01-01T00:00:00Z'}", "$.nextRunAt");
+            assertThat(next).isEqualTo("2099-01-01T00:00:04Z");
+            assertThat(api.jdbc.queryForList("SELECT run_at = '2099-01-01T00:00:00Z' FROM varde.run_queue ORDER BY run_at", Boolean.class))
+                .containsExactly(true, false);
+            assertThat(api.<Integer>post("/dead-letters/discard", "{" + signature + "}", "$.discarded")).isZero();
+            assertThat(api.stats().deadLetter()).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void showsTheAttemptsOfATaskAndExportsIt() {
+        withApi(api -> {
+            long id = api.varde.push(TaskDraft.builder(FILTERS_HANDLER_TOPIC, "no-stock").payload("secret")
+                .header("authorization", "token").header("tenant", "north").build()).taskId();
+            await(() -> api.stats().deadLetter() == 1);
+
+            assertThat(api.<List<String>>get("/tasks/" + id + "/attempts", "$[*].kind")).containsExactly("DEAD_LETTER");
+            assertThat(api.<String>get("/tasks/" + id + "/attempts", "$[0].trace")).contains("nothing in stock");
+            assertThat(api.<List<Object>>get("/tasks/999/attempts", "$")).isEmpty();
+
+            TaskExport all = TaskExport.fromJson(api.send(HttpMethod.GET, "/tasks/" + id + "/export", "").getContentAsString());
+            assertThat(all.taskId()).isEqualTo(id);
+            assertThat(new String(all.payloadBytes(), StandardCharsets.UTF_8)).contains("secret");
+            assertThat(all.headers()).containsEntry("authorization", "token");
+            TaskExport some = TaskExport.fromJson(api.send(HttpMethod.GET, "/tasks/" + id
+                + "/export?omitPayload=true&redactHeaders=authorization,other&omitTraces=true", "").getContentAsString());
+            assertThat(some.payload()).isNull();
+            assertThat(some.headers()).containsEntry("authorization", "[REDACTED]").containsEntry("tenant", "north");
+            assertThat(some.redactions().tracesOmitted()).isTrue();
+            assertThat(api.send(HttpMethod.GET, "/tasks/999/export", "").getStatus()).isEqualTo(404);
+        });
+    }
+
+    @Test
+    void deletesATopicThatNothingUses() {
+        withApi(api -> {
+            api.jdbc.update("INSERT INTO varde.topic (name) VALUES ('retired')");
+            assertThat(api.<String>read(HttpMethod.DELETE, "/topics/retired", "", "$.topic")).isEqualTo("retired");
+            assertThat(api.send(HttpMethod.DELETE, "/topics/retired", "").getStatus()).isEqualTo(404);
+            MockHttpServletResponse inUse = api.send(HttpMethod.DELETE, "/topics/filters", "");
+            assertThat(inUse.getStatus()).isEqualTo(409);
+            assertThat(inUse.getContentAsString()).contains("filters");
+            assertThat(api.<List<String>>get("/topics", "$[*].name")).containsExactly("filters");
+        });
+    }
+
+    @Test
+    void pausesResumesAndRunsASchedule() {
+        withApi(api -> {
+            VardeScheduler scheduler = api.scheduler;
+            scheduler.register(RecurringSchedule.fixedRate("nightly", FILTERS_HANDLER_TOPIC, "report", "p", Duration.ofDays(1)));
+
+            assertThat(api.<List<String>>get("/schedules", "$[*].name")).containsExactly("nightly");
+            assertThat(api.<String>get("/schedules/nightly", "$.topicName")).isEqualTo("filters");
+            assertThat(api.send(HttpMethod.GET, "/schedules/other", "").getStatus()).isEqualTo(404);
+            assertThat(api.<Boolean>read(HttpMethod.POST, "/schedules/nightly/pause", "", "$.paused")).isTrue();
+            assertThat(api.<Boolean>read(HttpMethod.POST, "/schedules/nightly/pause", "", "$.paused")).as("again").isFalse();
+            assertThat(api.<Boolean>get("/schedules/nightly", "$.paused")).isTrue();
+            assertThat(api.<Boolean>read(HttpMethod.POST, "/schedules/nightly/run-now", "", "$.fired")).isTrue();
+            await(() -> api.jdbc.queryForObject("SELECT count(*) FROM varde.task_outcome", Integer.class) == 1);
+            assertThat(api.<Boolean>read(HttpMethod.POST, "/schedules/nightly/resume", "", "$.resumed")).isTrue();
+            assertThat(api.<Boolean>read(HttpMethod.POST, "/schedules/other/run-now", "", "$.fired")).isFalse();
+        });
+    }
+
+    @Test
     void showsBatchesNodesAndHealth() {
         withApi(api -> {
             long batch = api.varde.batches().create("import").open();
@@ -234,6 +330,7 @@ class VardeAdminFiltersTest {
             assertThat(api.<Boolean>read(HttpMethod.POST, "/batches/999/cancel", "", "$.cancelled")).isFalse();
             assertThat(api.<List<Object>>get("/nodes", "$")).hasSize(1);
             assertThat(api.<String>get("/health", "$.status")).isEqualTo("UP");
+            assertThat(api.<List<String>>get("/index-stats", "$[*].name")).contains("run_queue_pkey");
             assertThat(api.<List<String>>get("/snapshots", "$[*].topic")).containsExactly("filters");
         });
     }

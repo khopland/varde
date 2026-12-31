@@ -25,6 +25,7 @@ public final class VardeRuntimeHints implements RuntimeHintsRegistrar {
         "io.github.khopland.varde.spring.VardeAdminRequests$ManualTaskRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$SuspendRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$BulkActionRequest",
+        "io.github.khopland.varde.spring.VardeAdminRequests$ReviveRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$RescheduleRequest",
         "io.github.khopland.varde.spring.VardeRateLimitController$RateLimitRequest",
         "io.github.khopland.varde.spring.VardeAdminRequests$ConcurrencyRequest",

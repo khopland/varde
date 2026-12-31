@@ -25,6 +25,7 @@ import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.engine.SchemaScripts;
 
+import io.github.khopland.varde.recurring.ScheduleInfo;
 import org.junit.jupiter.api.Test;
 import org.springframework.aot.hint.MemberCategory;
 import org.springframework.aot.hint.RuntimeHints;
@@ -201,6 +202,9 @@ class VardeRuntimeHintsTest {
             VardeAdmin.CompletedTask.class,
             VardeAdmin.ConcurrencyOverride.class,
             VardeAdmin.DeadLetterGroup.class,
+            VardeAdmin.DeletedTopic.class,
+            VardeAdmin.ReviveResult.class,
+            ScheduleInfo.class,
             VardeAdmin.IndexStats.class,
             VardeAdmin.NodeInfo.class,
             VardeAdmin.TaskSummary.class,

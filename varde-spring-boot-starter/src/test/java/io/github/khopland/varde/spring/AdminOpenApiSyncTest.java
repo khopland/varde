@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,21 +14,39 @@ import java.util.TreeSet;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.util.ClassUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.yaml.snakeyaml.Yaml;
+import tools.jackson.databind.BeanProperty;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.jsonFormatVisitors.JsonFormatVisitorWrapper;
+import tools.jackson.databind.jsonFormatVisitors.JsonObjectFormatVisitor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Verifies that {@code docs/admin-openapi.yaml} stays in lockstep with every endpoint declared on
- * {@link VardeAdminController} and {@link VardeRateLimitController}.
+ * {@link VardeAdminController}, {@link VardeRateLimitController} and {@link VardeScheduleController}, and with the fields of what
+ * they read and write.
  */
 class AdminOpenApiSyncTest {
 
     private static final List<Class<?>> CONTROLLERS = List.of(
         VardeAdminController.class,
-        VardeRateLimitController.class
+        VardeRateLimitController.class,
+        VardeScheduleController.class
+    );
+
+    /** Where the types of the schemas are. A nested one has the name of its owner in front, unless it is in the first ones. */
+    private static final List<String> TYPES = List.of(
+        "io.github.khopland.varde.spring.VardeAdminRequests$%s",
+        "io.github.khopland.varde.VardeAdmin$%s",
+        "io.github.khopland.varde.spring.VardeRateLimitController$%s",
+        "io.github.khopland.varde.%s",
+        "io.github.khopland.varde.ratelimit.%s",
+        "io.github.khopland.varde.recurring.%s"
     );
 
     private static final Set<String> HTTP_METHODS = Set.of(
@@ -46,10 +65,64 @@ class AdminOpenApiSyncTest {
 
         assertThat(controllerEndpoints).isNotEmpty();
         assertThat(specEndpoints)
-            .as("Endpoints in docs/admin-openapi.yaml must match VardeAdminController and VardeRateLimitController")
+            .as("Endpoints in docs/admin-openapi.yaml must match those of the controllers")
             .containsExactlyInAnyOrderElementsOf(controllerEndpoints);
 
         verifyAllLocalRefsResolve(spec, spec);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void openApiSchemasHaveTheFieldsOfTheirTypes() throws IOException {
+        Map<String, Object> spec = loadYaml(locateOpenApiSpec());
+        Map<String, Map<String, Object>> schemas = (Map<String, Map<String, Object>>) resolveJsonPointer(spec, "components/schemas");
+        assertThat(schemas).isNotNull();
+        schemas.forEach((name, schema) -> {
+            // Made by hand in the controllers, or described only in part
+            if (name.equals("ErrorResponse") || name.equals("TaskExport")) {
+                return;
+            }
+            Class<?> type = typeOf(name);
+            if (type.isEnum()) {
+                assertThat((List<String>) schema.get("enum")).as(name)
+                    .containsExactlyInAnyOrderElementsOf(Arrays.stream(type.getEnumConstants()).map(Object::toString).toList());
+                return;
+            }
+            Set<String> properties = ((Map<String, Object>) schema.get("properties")).keySet();
+            assertThat(properties).as(name).containsExactlyInAnyOrderElementsOf(fieldsOf(type));
+            assertThat(properties).as("required in " + name)
+                .containsAll((List<String>) schema.getOrDefault("required", List.of()));
+        });
+    }
+
+    private static Class<?> typeOf(String schema) {
+        // DiagnosticLocation is Diagnostic.Location
+        String nested = schema.replaceFirst("^(Diagnostic|Diagnosis|TaskExplanation)(?=[A-Z])", "$1\\$");
+        return TYPES.stream().map(type -> type.formatted(nested))
+            .filter(type -> ClassUtils.isPresent(type, AdminOpenApiSyncTest.class.getClassLoader())).findFirst()
+            .<Class<?>>map(type -> ClassUtils.resolveClassName(type, AdminOpenApiSyncTest.class.getClassLoader()))
+            .orElseThrow(() -> new AssertionError("No type for the schema " + schema));
+    }
+
+    private static Set<String> fieldsOf(Class<?> type) {
+        Set<String> fields = new TreeSet<>();
+        new JsonMapper().acceptJsonFormatVisitor(type, new JsonFormatVisitorWrapper.Base() {
+            @Override
+            public JsonObjectFormatVisitor expectObjectFormat(JavaType of) {
+                return new JsonObjectFormatVisitor.Base(getContext()) {
+                    @Override
+                    public void property(BeanProperty property) {
+                        fields.add(property.getName());
+                    }
+
+                    @Override
+                    public void optionalProperty(BeanProperty property) {
+                        fields.add(property.getName());
+                    }
+                };
+            }
+        });
+        return fields;
     }
 
     private static Set<String> collectControllerEndpoints() {

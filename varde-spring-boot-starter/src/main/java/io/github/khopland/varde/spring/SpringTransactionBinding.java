@@ -13,6 +13,8 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.TransactionBinding;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
@@ -32,6 +34,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * binding must know of the transaction before it commits: see {@link #watch}.
  */
 public final class SpringTransactionBinding implements TransactionBinding {
+
+    private static final Logger log = LoggerFactory.getLogger(SpringTransactionBinding.class);
 
     private final DataSource dataSource;
 
@@ -231,21 +235,20 @@ public final class SpringTransactionBinding implements TransactionBinding {
             Objects.requireNonNull(action, "action");
             actions().addAfterCompletion(action);
         }
-
-        @Override
-        public boolean rolledBackPartly() {
-            return actions != null && actions.rolledBackPartly;
-        }
     }
 
     private static final class AfterCommitActions implements TransactionSynchronization {
         private final SpringTransactionBinding owner;
         private final List<Runnable> actions = new ArrayList<>();
         private final List<Consumer<Boolean>> completionActions = new ArrayList<>();
+        /** Since the first action, in order. Spring doesn't tell when one is released, and never goes back to it then. */
+        private final List<Mark> savepoints = new ArrayList<>(0);
         private boolean commitFinished;
         private boolean completionFinished;
         private boolean committedOutcome;
-        private boolean rolledBackPartly;
+
+        /** How many actions there were when a savepoint was made. */
+        private record Mark(Object savepoint, int actions, int completionActions) {}
 
         AfterCommitActions(SpringTransactionBinding owner) {
             this.owner = owner;
@@ -268,8 +271,31 @@ public final class SpringTransactionBinding implements TransactionBinding {
         }
 
         @Override
+        public void savepoint(Object savepoint) {
+            savepoints.add(new Mark(savepoint, actions.size(), completionActions.size()));
+        }
+
+        /** Undoes what came after the savepoint. One that is not known here was made before the first action. */
+        @Override
+        @SuppressWarnings("ReferenceEquality") // a savepoint is itself only
         public void savepointRollback(Object savepoint) {
-            rolledBackPartly = true;
+            int known = savepoints.size() - 1;
+            while (known >= 0 && savepoints.get(known).savepoint != savepoint) {
+                known--;
+            }
+            Mark mark = known < 0 ? new Mark(savepoint, 0, 0) : savepoints.get(known);
+            savepoints.subList(known + 1, savepoints.size()).clear();
+            actions.subList(mark.actions, actions.size()).clear();
+            List<Consumer<Boolean>> undone = completionActions.subList(mark.completionActions, completionActions.size());
+            List<Consumer<Boolean>> lastFirst = List.copyOf(undone).reversed();
+            undone.clear();
+            for (Consumer<Boolean> action : lastFirst) {
+                try {
+                    action.accept(false);
+                } catch (RuntimeException e) {
+                    log.warn("An action after a rollback to a savepoint failed", e); // Spring has yet to roll back
+                }
+            }
         }
 
         @Override
@@ -309,7 +335,7 @@ public final class SpringTransactionBinding implements TransactionBinding {
                 while (!completionActions.isEmpty()) {
                     List<Consumer<Boolean>> snapshot = List.copyOf(completionActions);
                     completionActions.clear();
-                    for (Consumer<Boolean> action : snapshot) {
+                    for (Consumer<Boolean> action : committedOutcome ? snapshot : snapshot.reversed()) {
                         try {
                             action.accept(committedOutcome);
                         } catch (RuntimeException e) {

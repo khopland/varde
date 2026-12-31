@@ -341,18 +341,27 @@ class TaskCompleteTest {
         assertDoneOnce("a");
     }
 
+    private TransactionTemplate nested() {
+        TransactionTemplate nested = new TransactionTemplate(tx.getTransactionManager());
+        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        return nested;
+    }
+
+    private long completed() {
+        return events.stream().filter(e -> e instanceof TaskEvent.Completed done && done.run().topic().equals(PAY.name())).count();
+    }
+
     /** Going back to a savepoint brings the task's row back, in a transaction that commits. */
     @Test
     void aTaskWhoseCompletionWasUndoneByASavepointRunsAgain() {
-        TransactionTemplate nested = new TransactionTemplate(tx.getTransactionManager());
-        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
         List<Integer> attempts = new CopyOnWriteArrayList<>();
         body.set(task -> {
             attempts.add(task.claimToken());
-            tx.executeWithoutResult(_ -> nested.executeWithoutResult(status -> {
+            tx.executeWithoutResult(_ -> nested().executeWithoutResult(status -> {
                 stage(task);
                 task.complete();
                 if (attempts.size() == 1) {
+                    assertThat(completed()).isZero();
                     status.setRollbackOnly();
                 }
             }));
@@ -360,6 +369,44 @@ class TaskCompleteTest {
         });
         run(PAY, "a");
         assertThat(attempts).containsExactly(1, 2);
+        assertDoneOnce("a");
+        assertThat(completed()).as("only the attempt whose completion was kept").isEqualTo(1);
+        assertThat(events).noneMatch(TaskEvent.LostClaim.class::isInstance);
+    }
+
+    /** The cursor and the follow-up are gone with the savepoint, but the handler goes on and succeeds. */
+    @Test
+    void aFollowUpThatASavepointUndidIsPushedWhenTheTaskSucceeds() {
+        body.set(task -> {
+            tx.executeWithoutResult(_ -> nested().executeWithoutResult(status -> {
+                stage(task);
+                task.saveCursor("1");
+                status.setRollbackOnly();
+            }));
+            jdbc.update("INSERT INTO payment VALUES (?, 'handler')", task.identifier());
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+    }
+
+    /** What was saved before the savepoint is kept, and must not be written again. */
+    @Test
+    void whatWasSavedBeforeTheSavepointIsWrittenOnce() {
+        body.set(task -> {
+            tx.executeWithoutResult(_ -> {
+                stage(task);
+                task.saveCursor("1");
+                nested().executeWithoutResult(status -> {
+                    jdbc.update("INSERT INTO payment VALUES (?, 'undone')", task.identifier());
+                    assertThat(task.once("step", String.class, () -> "undone")).isEqualTo("undone");
+                    status.setRollbackOnly();
+                });
+                assertThat(task.once("step", String.class, () -> "again")).isEqualTo("again");
+            });
+            return Decision.success();
+        });
+        run(PAY, "a");
         assertDoneOnce("a");
     }
 

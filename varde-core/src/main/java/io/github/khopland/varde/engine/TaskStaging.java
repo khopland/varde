@@ -23,8 +23,8 @@ final class TaskStaging<T> {
     /** A push that waits for the task's success, with the observer scope to close then. */
     record Staged(PushPath.Prepared push, VardeObserver.PushScope scope) {}
 
-    /** What a handler staged, which a saved cursor has written. */
-    record Written(List<CommitHook> hooks, List<Staged> staged) {}
+    /** What was staged, which a saved cursor has written: first what the handler did, then what the hooks did. */
+    record Written(List<CommitHook> hooks, List<Staged> staged, int stagedByHandler) {}
 
     /** What {@code task.complete()} did, in a transaction that has committed. */
     record Completion(TaskStore.Settled settled, long nanos) {}
@@ -87,7 +87,7 @@ final class TaskStaging<T> {
 
     /** After a cursor was saved: what was staged so far must not be written again. */
     synchronized Written takeWritten() {
-        Written written = new Written(List.copyOf(hooks), List.copyOf(staged));
+        Written written = new Written(List.copyOf(hooks), List.copyOf(staged), stagedByHandler < 0 ? staged.size() : stagedByHandler);
         hooks.clear();
         staged.clear();
         stagedByHandler = -1;
@@ -102,10 +102,14 @@ final class TaskStaging<T> {
         }
     }
 
-    /** The transaction that the cursor was saved in rolled back. */
-    synchronized void putBack(Written written) {
-        hooks.addAll(0, written.hooks);
-        staged.addAll(0, written.staged);
+    /** What the transaction that the cursor was saved in did is undone. The hooks run again, and stage theirs anew. */
+    void putBack(Written written) {
+        synchronized (this) {
+            hooks.addAll(0, written.hooks);
+            staged.addAll(0, written.staged.subList(0, written.stagedByHandler));
+        }
+        written.staged.subList(written.stagedByHandler, written.staged.size())
+            .forEach(s -> engine.pushes.close(s.scope, new VardeException("Staged push rolled back")));
     }
 
     void close(Written written) {
@@ -213,7 +217,8 @@ final class TaskStaging<T> {
             }
             // Success would lose what the handler wrote
             case WRITTEN, ROLLED_BACK -> decision instanceof Decision.Success ? Decision.retry(new VardeException(
-                "The transaction in which the handler called task.complete() did not commit, so the task is not done")) : decision;
+                "The transaction in which the handler called task.complete() did not commit, or went back to a savepoint, so the task"
+                    + " is not done")) : decision;
             case LOST -> Decision.retryUncounted(Duration.ZERO, new VardeException("The test kit simulated a crash before the commit"));
         };
     }

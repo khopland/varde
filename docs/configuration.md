@@ -174,6 +174,10 @@ record JtaBinding(DataSource pool, TransactionSynchronizationRegistry registry) 
 }
 ```
 
+JTA has no savepoints. If your framework has, and a transaction goes back to one, pass `false` at once to the actions of
+`afterCompletion` that were registered after it, the last one first, and forget them and those of `afterCommit`. Otherwise
+Varde takes for saved what the savepoint undid, and a follow-up task may be lost.
+
 What Varde commits by itself, such as `varde.admin()`, fails inside a JTA transaction, because Agroal gives out only the
 connection that is part of it. Call it outside, or in a method with `@Transactional(TxType.NOT_SUPPORTED)`.
 

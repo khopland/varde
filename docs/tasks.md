@@ -293,7 +293,8 @@ public void markPaid(Task<OrderPlaced> task, String chargeId) {
   can stage and save nothing more. It locks the task's row, so end the transaction soon.
 - **Once the transaction has committed, the task is done**, whatever the handler does then. If it throws, Varde only logs that.
 - **If the transaction rolls back, the task is not done.** The handler can try again, or return another decision. If it returns
-  `success()` all the same, the attempt has failed, since its writes are gone.
+  `success()` all the same, the attempt has failed, since its writes are gone. The same goes for a transaction that commits, but
+  went back to a savepoint from before the call, as a nested transaction (`PROPAGATION_NESTED`) does when it rolls back.
 - **An attempt that has lost its task gets an exception**, which rolls your transaction back. Don't catch it.
 - **Without a transaction to join, it throws.** Spring's is found by itself. Elsewhere, set a `TransactionBinding` on the builder,
   or use `task.onCommit`.
@@ -439,7 +440,9 @@ public Decision handle(Task<ImportFile> task) {
   and the follow-up tasks. So each chunk is written once, however the attempt ends. What is staged later waits for the next
   call, or for the task's success. An attempt that has lost its task gets an exception and writes nothing.
 - **With Spring**, or another `TransactionBinding`, call it inside your transaction instead: the cursor is then saved with
-  whatever your repositories write there.
+  whatever your repositories write there. If the transaction rolls back, or goes back to an earlier savepoint, the hooks and
+  follow-up tasks wait again for the next call or the task's success. Leave savepoints to Spring: Varde doesn't hear of one that
+  you go back to on the JDBC connection itself, and what it wrote since is lost.
 - **`task.isShuttingDown()`** is true from when the node begins to shut down, so the handler can stop between two chunks. It has
   `shutdownDrainTimeout` for that. `later(Duration.ZERO)` uses up no attempt.
 - The cursor is any short text. Each call is a transaction that updates the task's row, so save every second or so, not for every row.

@@ -939,7 +939,12 @@ public final class TestTask<T> implements Task<T> {
             throw new IllegalStateException("task.onCommit can't be called while a commit hook runs");
         }
         checkMaySave("onCommit");
-        commitHooks.add(Objects.requireNonNull(hook, "hook"));
+        Objects.requireNonNull(hook, "hook");
+        TopicScope.Context context = TopicScope.capture(); // as the engine does: the hook has the headers and MDC from here
+        commitHooks.add(connection -> context.<@Nullable Void, SQLException>call(() -> {
+            hook.onCommit(connection);
+            return null;
+        }));
     }
 
     @Override

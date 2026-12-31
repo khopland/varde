@@ -12,10 +12,12 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.HeaderKey;
 import io.github.khopland.varde.Signal;
 import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.Task;
@@ -168,6 +170,17 @@ class TestTaskTest {
     }
 
     /** The transaction that runs a hook has the task locked, so the engine refuses all of these there. */
+    @Test
+    void aCommitHookHasTheHeadersFromWhereItWasRegistered() throws Exception {
+        TestTask<String> task = TestTask.of("a", "x");
+        List<Map<String, String>> seen = new ArrayList<>();
+        TopicScope.runWithHeader(HeaderKey.TENANT_ID, "acme", () -> task.onCommit(_ -> seen.add(TopicScope.headers())));
+        task.onCommit(_ -> seen.add(TopicScope.headers()));
+
+        TopicScope.runWithHeader(HeaderKey.TENANT_ID, "other", () -> task.runCommitHooks(dummyConnection()));
+        assertThat(seen).containsExactly(Map.of(HeaderKey.TENANT_ID.name(), "acme"), Map.of());
+    }
+
     @Test
     void nothingIsSavedInACommitHook() throws Exception {
         for (ThrowingConsumer<TestTask<String>> save : List.<ThrowingConsumer<TestTask<String>>>of(

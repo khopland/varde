@@ -54,8 +54,9 @@ schema; the release's section says what changed and what to do about it.
   name of a step nor a cursor may have the character 0. The result of a step is written and read back with those codecs, or
   the built-in ones for `String`, `byte[]` and the like, so a later call gets a copy of a `byte[]`.
 - `varde-junit`: `TestTask.encoded(topic, codecs, ...)` uses the codec of the topic, and keeps the codecs for `once` and
-  `signal`. `ExtensionHarness.run` has the task in `TopicScope`, and `runBatch` retries the batch when the handler gives no
-  decisions or one for another task.
+  `signal`. Its commit hooks have the MDC and the headers of `TopicScope` from where they were registered.
+  `ExtensionHarness.run` has the task in `TopicScope`, and `runBatch` retries the batch when the handler gives no decisions or
+  one for another task.
 - **Breaking:** `BatchInfo`, `AdminAction`, `Diagnostic`, `TaskEvent.Run`, `VardeAdmin.DeadLetterTask` and
   `VardeAdmin.CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. The accessors are
   the same. Use their builders instead of `new`, and accessors instead of record patterns. Jackson writes the same JSON, but no

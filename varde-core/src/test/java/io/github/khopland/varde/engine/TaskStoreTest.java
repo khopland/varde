@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -41,6 +42,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 
 /** Cases that SqlStateMachineRandomTest does not get to: dead nodes, long histories and statements that overlap. */
 class TaskStoreTest {
@@ -531,9 +534,147 @@ class TaskStoreTest {
         assertThat(TaskStore.isSingleStatement(List.of(new EncodedPush("a", "text", null, null, null, Insertion.APPEND,
             (short) 0, null, null, null, null, null, null, null, null, false, null, 7L, false, null))))
             .as("a single batch push stays one round trip; missing-topic retries undo BATCH_JOIN").isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(merging("a", null, NEXT)))).as("a merge reads the task first").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(coalesce("a"), deb))).as("coalesce then debounce on same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", 1L)))).as("the same dedup key").isFalse();
+    }
+
+    /** Without waiting for the disk, if the topic says so, and also when some of the pushes meet a task that is there already. */
+    @ParameterizedTest
+    @CsvSource({ "plain, true", "plain, false", "dedup, true", "dedup, false", "merge, true", "merge, false" })
+    void aPushWaitsForTheDiskOnlyIfItsTopicDoes(String kind, boolean synchronousCommit) throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        List<EncodedPush> pushes = Stream.of("a", "b").map(key -> switch (kind) {
+            case "dedup" -> deduplicated(key, key, null);
+            case "merge" -> merging(key, null, NEXT);
+            default -> append(key);
+        }).toList();
+        try (Connection own = ds.getConnection()) {
+            List<String> sent = new ArrayList<>();
+            JdbcProbe probe = new JdbcProbe();
+            probe.before = sent::add;
+            Connection probed = probe.wrap(own);
+            List<PushResult> first = engine.tasks.push(probed, topic, pushes, synchronousCommit, new ArrayList<>());
+            assertThat(sent).filteredOn(sql -> sql.contains("synchronous_commit")).hasSize(synchronousCommit ? 0 : 1);
+            assertThat(first).extracting(PushResult::status).containsOnly(PushResult.Status.ENQUEUED);
+            List<PushResult> again = engine.tasks.push(probed, topic, pushes, synchronousCommit, new ArrayList<>());
+            if (!kind.equals("plain")) {
+                assertThat(again).extracting(PushResult::taskId).isEqualTo(first.stream().map(PushResult::taskId).toList());
+            }
+        }
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic)).isEqualTo(kind.equals("plain") ? 4 : 2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aCursorWaitsForTheDiskOnlyIfItsTopicDoes(boolean synchronousCommit) throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, append("k"));
+        ClaimedRow row = claim(topic, 0, node(), 1).getFirst();
+        List<String> sent = new ArrayList<>();
+        JdbcProbe probe = new JdbcProbe();
+        probe.before = sent::add;
+        assertThat(engine.tasks.saveCursor(probe.wrap(conn), row.claim(), "half", synchronousCommit)).isTrue();
+        assertThat(sent).filteredOn(sql -> sql.contains("synchronous_commit")).hasSize(synchronousCommit ? 0 : 1);
+    }
+
+    // ---- when the pushed tasks are due ----
+
+    @Test
+    void theEarliestOfThePushedTasksCounts() {
+        TaskStore.PushWake wake = new TaskStore.PushWake();
+        wake.record(false, Instant.EPOCH.plusSeconds(2));
+        assertThat(wake.ready).isFalse();
+        wake.record(true, Instant.EPOCH.plusSeconds(1));
+        wake.record(false, Instant.EPOCH.plusSeconds(3));
+        wake.record(false, null);
+        assertThat(wake.ready).isTrue();
+        assertThat(wake.dueAt).isEqualTo(Instant.EPOCH.plusSeconds(1));
+    }
+
+    /** The one that pushes can't know, because it depends on the task that is there already. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aPushThatJoinsATaskSaysWhenItIsDue(boolean merges) throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        for (long delay : new long[] { 60_000_000L, 30_000_000L }) {
+            TaskStore.PushWake wake = new TaskStore.PushWake();
+            EncodedPush push = merges ? merging("k", delay, NEXT) : debounced("k", "v", delay, 600_000_000L);
+            engine.tasks.push(conn, topic, List.of(push), true, new ArrayList<>(), wake);
+            assertThat(wake.ready).isFalse();
+            assertThat(wake.dueAt).isNotNull().isEqualTo(Instant.EPOCH.plus(
+                count("SELECT extract(epoch FROM run_at) * 1000000 FROM varde.run_queue WHERE topic_id = " + topic), ChronoUnit.MICROS));
+        }
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic)).isEqualTo(1);
+    }
+
+    // ---- pushes that merge ----
+
+    @Test
+    void mergesAreOneTransactionOfTheirOwn() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        JdbcProbe probe = new JdbcProbe();
+        engine.tasks.push(probe.wrap(conn), topic, List.of(merging("a", null, NEXT), merging("b", null, NEXT)), true, new ArrayList<>());
+        assertThat(probe.commits).hasValue(1);
+        assertThat(conn.getAutoCommit()).isTrue();
+
+        assertThatIllegalStateException().isThrownBy(() -> push(topic, merging("c", null, NEXT), merging("b", null, FAILS)));
+        assertThat(conn.getAutoCommit()).isTrue();
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic)).as("nothing of a push that failed").isEqualTo(2);
+    }
+
+    @Test
+    void mergesLeaveTheTransactionOfTheCallerOpen() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        conn.setAutoCommit(false);
+        try {
+            push(topic, append("the caller's"));
+            JdbcProbe probe = new JdbcProbe();
+            engine.tasks.push(probe.wrap(conn), topic, List.of(merging("a", null, NEXT)), true, new ArrayList<>());
+            assertThat(probe.commits).hasValue(0);
+            assertThatIllegalStateException().isThrownBy(() -> push(topic, merging("a", null, FAILS)));
+            assertThat(conn.getAutoCommit()).isFalse();
+            assertThat(engine.db.sql(Sql.load("task/coalesce_lock")).set("topic", topic).set("identifier", "a").list(conn, _ -> true))
+                .as("what the caller has done so far is still there").hasSize(1);
+        } finally {
+            conn.rollback();
+            conn.setAutoCommit(true);
+        }
+        assertThat(count("SELECT count(*) FROM varde.run_queue WHERE topic_id = " + topic)).isZero();
+    }
+
+    @Test
+    void aMergeThatLosesItsConnectionStillSaysWhatWentWrong() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, coalesce("k"));
+        try (Connection own = ds.getConnection()) {
+            EncodedPush push = merging("k", null, (_, _) -> {
+                try {
+                    own.close();
+                } catch (SQLException e) {
+                    throw new AssertionError(e);
+                }
+                throw new IllegalStateException("can't merge");
+            });
+            assertThatIllegalStateException().isThrownBy(() -> engine.tasks.push(own, topic, List.of(push), true, new ArrayList<>()))
+                .withMessage("can't merge")
+                .satisfies(e -> assertThat(e.getSuppressed()).singleElement().isInstanceOf(SQLException.class));
+        }
+    }
+
+    @Test
+    void aMergeNoticesThatItsTopicIsGone() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        push(topic, coalesce("k"));
+        assertThatExceptionOfType(TaskStore.MissingTopicException.class).isThrownBy(() -> push(topic, merging("k", null, (_, _) -> {
+            try {
+                TestDb.update(ds, "DELETE FROM varde.topic WHERE id = " + topic);
+            } catch (SQLException e) {
+                throw new AssertionError(e);
+            }
+            return null;
+        })));
     }
 
     /** Also when a later one could be written together with one before it. */
@@ -646,6 +787,16 @@ class TaskStoreTest {
 
     private static EncodedPush coalesce(String key) {
         return encoded(key, "v", Insertion.COALESCE, null);
+    }
+
+    private static final EncodedPush.PayloadMerger NEXT = (_, _) -> "next".getBytes(StandardCharsets.UTF_8);
+    private static final EncodedPush.PayloadMerger FAILS = (_, _) -> {
+        throw new IllegalStateException("can't merge");
+    };
+
+    private static EncodedPush merging(String key, @Nullable Long delayMicros, EncodedPush.PayloadMerger merger) {
+        return new EncodedPush(key, "text", key.getBytes(StandardCharsets.UTF_8), null, null, Insertion.COALESCE, (short) 0,
+            null, null, null, delayMicros, null, null, null, null, false, null, null, false, merger);
     }
 
     private static EncodedPush debounced(String key, String payload, long quietMicros, long maxWaitMicros) {

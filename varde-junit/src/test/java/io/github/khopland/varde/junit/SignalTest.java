@@ -2,6 +2,8 @@ package io.github.khopland.varde.junit;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.PayloadCodec;
+import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Signal;
 import io.github.khopland.varde.SignalRef;
@@ -15,6 +17,7 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.List;
@@ -39,6 +42,7 @@ class SignalTest {
     static final TopicRef<String> PLAIN = TopicRef.of("sig-plain", String.class);
 
     static final SignalRef<String> PAID = SignalRef.of(ORDER, "paid", String.class);
+    static final SignalRef<Integer> WEIGHED = SignalRef.of(ORDER, "weighed", Integer.class);
     static final SignalRef<Void> SHIPPED = SignalRef.keyOnly(ORDER, "shipped");
     static final SignalRef<Void> GO = SignalRef.keyOnly(KEYED, "go");
     static final SignalRef<Void> NOT_INDEXED = SignalRef.keyOnly(PLAIN, "go");
@@ -47,6 +51,30 @@ class SignalTest {
     private static final RetryPolicy RETRIES =
         RetryPolicy.exponential(Duration.ofSeconds(1), Duration.ofSeconds(1)).attempts(5).withJitter(0.0);
 
+    /** With the content type in what it reads, as one that knows several versions has to look at that. */
+    private static final PayloadCodec<Integer> GRAMS = new PayloadCodec<>() {
+        @Override
+        public String contentType() {
+            return "grams-v2";
+        }
+
+        @Override
+        public byte[] encode(Integer grams) {
+            return grams.toString().getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public Integer decode(byte[] bytes) {
+            throw new AssertionError("without the content type");
+        }
+
+        @Override
+        public Integer decode(byte[] bytes, String contentType) {
+            assertThat(contentType).isEqualTo("grams-v2");
+            return Integer.valueOf(new String(bytes, StandardCharsets.UTF_8));
+        }
+    };
+
     /** What each attempt saw. */
     private final List<String> seen = new CopyOnWriteArrayList<>();
     private final List<TaskEvent.Waiting> waits = new CopyOnWriteArrayList<>();
@@ -54,6 +82,7 @@ class SignalTest {
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(b -> b
+        .codecs(PayloadCodecs.chain(List.of(PayloadCodecs.builtIn(), type -> type.type() == Integer.class ? GRAMS : null)))
         .handler(on(ORDER, o -> o.replaceable(true).retryPolicy(RETRIES), task -> handler.handle(task)))
         .handler(on(KEYED, o -> o.replaceable(true).ordering(Ordering.SINGULAR), task -> {
             seen.add(task.payload() + " " + name(task.signal(GO)));
@@ -206,6 +235,30 @@ class SignalTest {
         varde().coalesce(ORDER, "a", "y");
         drain();
         assertThat(seen).containsExactly("received early");
+    }
+
+    @Test
+    void theCodecOfASignalIsToldTheContentType() {
+        handler = task -> {
+            seen.add(name(task.signal(WEIGHED)));
+            return task.signal(WEIGHED) instanceof Signal.NotYet<Integer> _ ? Decision.waitFor(WEIGHED, TIMEOUT) : Decision.success();
+        };
+        push("a");
+        drain();
+        assertThat(varde().signal(WEIGHED, "a", 250)).isOne();
+        drain();
+        assertThat(seen).containsExactly("not yet", "received 250");
+    }
+
+    @Test
+    void aSignalMayBeAsLargeAsTheLimitAndNoLarger() {
+        push("a");
+        String largest = "x".repeat(48 * 1024);
+        assertThat(varde().signal(PAID, "a", largest)).isOne();
+        assertThatThrownBy(() -> varde().signal(PAID, "a", largest + "x")).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("takes 49153 bytes, and may take 49152");
+        drain();
+        assertThat(seen).containsExactly("received " + largest);
     }
 
     @Test

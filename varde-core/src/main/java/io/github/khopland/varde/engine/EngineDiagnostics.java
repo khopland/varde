@@ -83,7 +83,7 @@ final class EngineDiagnostics {
             .location(Diagnostic.Location.Kind.PROPERTY, "varde.topics." + name + ".*")
             .note("This application only pushes to \"" + name + "\" and leaves its options to the node that handles it.")
             .fix("Remove the override on this producer node, or declare options explicitly via registerProducer",
-                "varde.registerProducer(MY_TOPIC, options -> options.maxPayloadBytes(65_536))", "java")
+                "varde.registerProducer(MY_TOPIC, options -> options.replaceable(true).settingsVersion(2))", "java")
             .doc("docs/configuration.md#topics")
             .build();
     }

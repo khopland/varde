@@ -128,6 +128,7 @@ schema; the release's section says what changed and what to do about it.
 - Retries and scheduled tasks no longer wait until housekeeping has purged everything there is to purge.
 - `deadLetterGroups()` no longer sorts all dead letters: 0.1 instead of 0.7 seconds for a million. The sample of a group is the
   task that was pushed last, not the one that died last.
+- The error for the settings of a producer-only topic no longer advises an option that topics don't have.
 - `varde-ratelimit`: deleting topic `mail` no longer refills the bucket of a topic such as `eu:mail`.
 - With Jackson, a `TopicRef<String>` reads tasks that were pushed as plain text before the application had Jackson. They
   became dead letters.

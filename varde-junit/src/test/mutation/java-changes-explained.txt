@@ -239,3 +239,15 @@ PushPath.announce: Replaced long multiplication with division [engine.housekeepe
 
 TaskStore.commit: replaced boolean return with true [List<Decided> others = decisions.stream().filter(d -> !d.lean).toList();]
     Then it settles the tasks as well that it has just completed. They are gone by then, so that changes nothing.
+
+TaskStore.pushDedupGroup: changed conditional boundary [for (int attempt = 1; attempt <= DEDUP_RESOLVE_MAX_ATTEMPTS && !pending.isEmpty(); attempt++) {]
+TaskStore.pushOneCoalesceMerge: changed conditional boundary [for (int attempt = 1; attempt <= COALESCE_MERGE_MAX_ATTEMPTS; attempt++) {]
+    One attempt more or less makes no difference. The limit is only there so that it ends.
+
+TaskStore.saveCursor: replaced Boolean return with False [db.asyncCommit().list(conn, _ -> true);]
+TaskStore.saveCursor: replaced Boolean return with False [.set("created", held.createdAt).set("cursor", cursor).list(conn, _ -> true).isEmpty();]
+TaskStore.saveOnce: replaced Boolean return with False [.set("created", held.createdAt).set("once", results).list(conn, _ -> true).isEmpty();]
+    Only the number of rows counts, not what is in them.
+
+Signals.read: changed conditional boundary [if (type < 0) {]
+    What is stored begins with a mark, so there is never a space at 0.

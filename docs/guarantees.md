@@ -74,7 +74,7 @@ And if the task from the time before still waits, the new one merges into it.
 ## Versions
 
 - **The API** is everything public outside `io.github.khopland.varde.engine`. So are the `varde.*` properties, the metrics in
-  [Operations](monitoring.md#metrics-and-tracing-varde-micrometer) and the view `varde.task_view`.
+  [Monitoring](monitoring.md#metrics-and-tracing-varde-micrometer) and the view `varde.task_view`.
 - **Before 1.0**, a minor version may break it. The [changelog](../CHANGELOG.md) marks that as **Breaking** and says what to do.
   A patch version never does.
 - **From 1.0 on**, only a major version may break it.

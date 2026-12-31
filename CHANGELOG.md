@@ -41,8 +41,6 @@ schema; the release's section says what changed and what to do about it.
   `checkDecode(selector)` is `checkDecode(SelectorScope.DEAD_LETTER, selector)`. The admin API's
   `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body, and
   checks 50 tasks unless `limit` says otherwise.
-- `reviveWithPayload(taskId, contentType, payload)`, the admin API and the dashboard also refuse a payload that the topic's
-  handler can't read on a node that has the handler but does not run it, such as a producer-only one.
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
   in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the
@@ -79,6 +77,8 @@ schema; the release's section says what changed and what to do about it.
   multiple `@VardeDataSource` beans are registered (even if one is `@Primary`) instead of silently falling back.
 - **Breaking:** `varde-junit`: `VardeAssert.isDegraded()` now asserts `VardeHealth.Status.DEGRADED` specifically and no
   longer matches `VardeHealth.Status.DOWN` (use `VardeAssert.isDown()` for `DOWN`).
+- `reviveWithPayload(taskId, contentType, payload)`, the admin API and the dashboard also refuse a payload that the topic's
+  handler can't read on a node that has the handler but does not run it, such as a producer-only one.
 - `varde-junit`: `TestTask.encoded(topic, codecs, ...)` uses the codec of the topic, and keeps the codecs for `once` and
   `signal`. Its commit hooks have the MDC and the headers of `TopicScope` from where they were registered.
   `ExtensionHarness.run` has the task in `TopicScope`, and `runBatch` retries the batch when the handler gives no decisions or

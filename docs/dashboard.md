@@ -1,5 +1,7 @@
 # Dashboard and endpoints
 
+What you can see and do in a browser and over HTTP. See [operations](operations.md) for what to do when something is wrong.
+
 ## Dashboard (`varde-ui`)
 
 With `varde-ui` on the classpath in a Spring Boot web application, the dashboard mounts inside your own server at `/varde`

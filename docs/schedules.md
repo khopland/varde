@@ -1,5 +1,7 @@
 # Schedules and rate limits
 
+Tasks that run at set times, and limits on how fast tasks run. See [tasks](tasks.md) for topics and handlers.
+
 ## Recurring schedules (`varde-recurring`)
 
 Declare schedules as beans. They live in `varde.schedule`, and one node fires each of them:

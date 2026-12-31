@@ -1,5 +1,7 @@
 # Cost and database maintenance
 
+What Varde asks of Postgres, and how to keep it fast. See [production](production.md) for the checklist before you start.
+
 ## What it costs on Kubernetes and Azure
 
 Most of the bill is the database and pods that wait. The number of worker pods hardly matters to Postgres, as each task wakes one

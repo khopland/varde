@@ -1,5 +1,7 @@
 # Monitoring
 
+Logs, health, metrics and traces. See [operations](operations.md) for what to do when something is wrong.
+
 ## Logging
 
 A node logs what it runs once it has started, so a topic that is missing or set up another way is easy to see:

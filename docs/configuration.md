@@ -48,7 +48,7 @@ Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics 
 A name or pattern that matches no topic fails at startup.
 
 What a node logs has no properties of its own. Set the level of its loggers, such as
-`logging.level.io.github.khopland.varde.failures=error`; see [operations](monitoring.md#logging).
+`logging.level.io.github.khopland.varde.failures=error`; see [monitoring](monitoring.md#logging).
 
 ## Modules
 

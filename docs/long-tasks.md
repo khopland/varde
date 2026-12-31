@@ -1,5 +1,8 @@
 # Long tasks, steps and signals
 
+This goes on from [tasks](tasks.md), which has the [decisions](tasks.md#decisions) of a handler and the
+[options](tasks.md#options) of a topic.
+
 ## Timeouts and progress
 
 `executionTimeout(Duration.ofMinutes(2))` (`varde.topics.<name>.execution-timeout`) caps how long one handler execution may
@@ -80,7 +83,8 @@ The next attempt gets the saved results instead of running these steps again, af
 
 - **If the node dies between the call and the save, the step runs again.** So still send an idempotency key. For a system that
   takes none, look first whether an earlier attempt got through:
-  `task.once("charge", String.class, () -> payments.find(orderId).orElseGet(() -> payments.charge(order)))`.
+  `task.once("charge", String.class, () -> payments.find(order).orElseGet(() -> payments.charge(order)))`.
+  That still misses a call that is under way, as when [two attempts overlap](guarantees.md#running-more-than-once).
 - Each step costs one more round trip. No connection is held while its code runs. If you call `once` inside a `@Transactional`
   method, the result is saved when that commits, and forgotten if it rolls back.
 - Hooks and follow-up tasks are not saved with a step, as they are with [`saveCursor`](#long-tasks). They wait for the task's success.

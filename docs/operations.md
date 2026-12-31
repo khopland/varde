@@ -88,7 +88,7 @@ admin.tasks(4711, 4712).cancel();
 | Find a task | `find`, `searchByIdentifier`, `lineage` (its parents and children), `attemptErrors` (its latest 20 errors; from the second on, or once it is a dead letter, the last one has its stack trace), `resolveTaskId` |
 | Run one in a test | [`exportTask`](testing.md#a-task-from-production) |
 | Run one again | `replay` (a finished task), [`reviveWithPayload`](#fix-a-dead-letters-payload) (a dead letter, with another payload) |
-| Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#fix-a-dead-letters-payload) (do dead letters' payloads still decode?) |
+| Try a bulk action first | `count`, `preview`, `query`, [`checkDecode`](#check-payloads-before-a-deploy) (do the payloads still decode?) |
 | Find out who did what | [`history`](#who-did-what), and `by` to say who you are |
 
 `replay(taskId)` pushes a finished task again from its retained outcome; `replay(taskId, completedAt)` does so only if
@@ -208,13 +208,46 @@ admin.by("kari").reviveWithPayload(4711, "json", "{\"id\":4711,\"amount\":5}".ge
 ```
 
 The second form is what `POST /varde/admin/dead-letters/{taskId}/revive-with-payload` (with `{"contentType": "json",
-"payload": "..."}`) and the dashboard's **Edit & revive** use. If the node runs the topic's handler, the payload has to be one
-that its codec can read, or the call fails and changes nothing.
+"payload": "..."}`) and the dashboard's **Edit & revive** use. If the node has a handler for the topic, the payload has to be
+one that its codec can read, or the call fails and changes nothing.
 
-Before reviving many dead letters, for example after a deploy that changed a payload type, check which of them their handler can
-still read. `checkDecode(selector)` decodes their payloads with the codec of this node's handler and changes nothing.
-`POST /varde/admin/topics/{topic}/dead-letters/decode-check` does the same, and so does **Check payloads** in the dashboard's
-bulk revive. It needs a node that runs the topic's handler: elsewhere it fails, with HTTP 409.
+### Check payloads before a deploy
+
+`checkDecode(scope, selector)` tries to decode the payloads of tasks and changes nothing. It tells whether a release that
+[changed a payload type](tasks.md#changing-a-payload-type) can read the tasks of the old one:
+
+- `QUEUE`: those that wait or run. Check them before the deploy.
+- `DEAD_LETTER`: check them before you revive many. **Check payloads** in the dashboard's bulk revive does the same.
+- `OUTCOME`: check them before you replay finished tasks.
+
+It uses the payload type and the codec that this node has for the topic. So a small program with the classes of the new release
+can check the queue while the old release goes on. It needs no handlers and claims nothing:
+
+```java
+try (Varde varde = Varde.builder(dataSource).producerOnly().migrateSchema(false)
+        .codecs(codecs).producerTopic(Topics.ORDERS).build()) {
+    varde.start();
+    TaskSelector next = TaskSelector.builder(Topics.ORDERS).limit(100).build();
+    for (List<DecodeCheck> page; !(page = varde.admin().checkDecode(SelectorScope.QUEUE, next)).isEmpty();
+            next = next.withAfterTaskId(page.getLast().taskId())) {
+        page.stream().filter(task -> !task.decodes()).forEach(task -> log.warn("{}: {}", task.taskId(), task.error()));
+    }
+}
+```
+
+- Give the topic the name and the payload type that the handler of the new release has. A looser type, such as a JSON tree,
+  reads what the handler can't. A name that doesn't exist yet becomes a new, empty topic, and nothing is found.
+- If the release also brings a Varde version with new tables or columns, this stops with `VRD-E103`. Migrate the schema first:
+  the old release [works with the new one](configuration.md#upgrading).
+- A page is read into memory at once, so keep `limit` low if payloads are large.
+- It doesn't see payloads that are not tasks yet: the `onComplete` of a batch that still runs, and those of schedules.
+- You can also ask a node of the application itself, with `POST /varde/admin/topics/{topic}/decode-check` and
+  `{"scope": "QUEUE", "afterTaskId": 0}`. Repeat it from the last `taskId` until the answer is empty. A node that doesn't know
+  the topic answers with HTTP 409.
+- **Starting an instance of the new application is already the first step of the deploy**, also as a
+  [producer-only node](#producers-and-worker-pools): it migrates the schema, and with a higher
+  [`settingsVersion`](tasks.md#options) it stores new topic options, which the old release follows from then on. They stay if you
+  call the deploy off.
 
 ### Dead letters by cause, and reviving them slowly
 

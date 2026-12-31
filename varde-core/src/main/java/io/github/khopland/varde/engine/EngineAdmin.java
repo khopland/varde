@@ -34,6 +34,7 @@ final class EngineAdmin implements VardeAdmin {
     private static final Map<SelectorScope, Sql> COUNT = new EnumMap<>(SelectorScope.class);
     private static final Map<SelectorScope, Sql> LIST = new EnumMap<>(SelectorScope.class);
     private static final Map<SelectorScope, Sql> LIST_NEWEST_FIRST = new EnumMap<>(SelectorScope.class);
+    private static final Map<SelectorScope, Sql> PAYLOADS = new EnumMap<>(SelectorScope.class);
 
     static {
         for (SelectorScope scope : SelectorScope.values()) {
@@ -41,6 +42,7 @@ final class EngineAdmin implements VardeAdmin {
             String where = scope == SelectorScope.QUEUE ? "{{> admin/queued}}"
                 : scope == SelectorScope.DEAD_LETTER ? "q.outcome = 6 AND {{> admin/finished}}" : "{{> admin/finished}}";
             COUNT.put(scope, target("admin/count", table, where));
+            PAYLOADS.put(scope, target("admin/payloads", table, where));
             LIST.put(scope, target("admin/tasks", table, where, "where", "v.id = ANY (ARRAY({{target}}))", "order", "ASC"));
             LIST_NEWEST_FIRST.put(scope, targetSorted("DESC", "admin/tasks", table, where,
                 "where", "v.id = ANY (ARRAY({{target}}))", "order", "DESC"));
@@ -74,6 +76,10 @@ final class EngineAdmin implements VardeAdmin {
 
     static Sql listSql(SelectorScope scope) {
         return sql(LIST, scope);
+    }
+
+    static Sql payloadsSql(SelectorScope scope) {
+        return sql(PAYLOADS, scope);
     }
 
     private static Sql sql(Map<SelectorScope, Sql> byScope, SelectorScope scope) {
@@ -160,8 +166,8 @@ final class EngineAdmin implements VardeAdmin {
     }
 
     @Override
-    public List<DecodeCheck> checkDecode(TaskSelector selector) {
-        return taskOps.checkDecode(selector);
+    public List<DecodeCheck> checkDecode(SelectorScope scope, TaskSelector selector) {
+        return taskOps.checkDecode(scope, selector);
     }
 
     @Override

@@ -36,8 +36,6 @@ public final class MicrometerVardeObserver implements VardeObserver {
     private final Counter expiredTtlCounter;
     private final Counter requeuedCounter;
     private final Counter rejoinCounter;
-    private final Timer heartbeatAliveTimer;
-    private final Timer heartbeatFailedTimer;
 
     public MicrometerVardeObserver(MeterRegistry registry) {
         this.registry = Objects.requireNonNull(registry, "registry");
@@ -45,12 +43,6 @@ public final class MicrometerVardeObserver implements VardeObserver {
         this.expiredTtlCounter = registry.counter("varde.housekeep.expired_ttl");
         this.requeuedCounter = registry.counter("varde.housekeep.requeued");
         this.rejoinCounter = registry.counter("varde.node.rejoins");
-        this.heartbeatAliveTimer = Timer.builder("varde.heartbeat.duration")
-            .tag(ObserverSupport.TAG_ALIVE, "true")
-            .register(registry);
-        this.heartbeatFailedTimer = Timer.builder("varde.heartbeat.duration")
-            .tag(ObserverSupport.TAG_ALIVE, "false")
-            .register(registry);
     }
 
     @Override
@@ -166,9 +158,22 @@ public final class MicrometerVardeObserver implements VardeObserver {
         ).increment(count);
     }
 
+    private Timer heartbeatTimer(boolean alive) {
+        return timers.computeIfAbsent("heartbeat:" + alive, _ ->
+            Timer.builder("varde.heartbeat.duration")
+                .tag(ObserverSupport.TAG_ALIVE, Boolean.toString(alive))
+                .register(registry)
+        );
+    }
+
     @Override
     public void onHeartbeat(boolean alive, Duration duration) {
-        (alive ? heartbeatAliveTimer : heartbeatFailedTimer).record(duration);
+        // Register both tags on the first heartbeat so worker nodes expose alive="true" even if their first
+        // heartbeat fails (for VardeNoHeartbeats) and alive="false" starts at 0 (so the first failure is seen by
+        // increase()), while producer-only nodes (which never heartbeat) emit neither series.
+        heartbeatTimer(true);
+        heartbeatTimer(false);
+        heartbeatTimer(alive).record(duration);
     }
 
     @Override

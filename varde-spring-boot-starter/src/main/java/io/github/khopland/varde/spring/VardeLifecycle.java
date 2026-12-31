@@ -9,6 +9,12 @@ import org.springframework.context.SmartLifecycle;
  */
 public final class VardeLifecycle implements SmartLifecycle {
 
+    /**
+     * Below Spring Boot's web server startup ({@code MAX_VALUE - 2048}) and graceful shutdown ({@code MAX_VALUE - 1024}),
+     * so Varde migrates and starts before HTTP traffic is accepted and stays open until in-flight HTTP requests drain.
+     */
+    static final int PHASE = SmartLifecycle.DEFAULT_PHASE - 4096;
+
     private final Varde varde;
     private final boolean autoStartup;
 
@@ -40,6 +46,6 @@ public final class VardeLifecycle implements SmartLifecycle {
 
     @Override
     public int getPhase() {
-        return Integer.MAX_VALUE - 100;
+        return PHASE;
     }
 }

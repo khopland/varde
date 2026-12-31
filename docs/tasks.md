@@ -666,8 +666,9 @@ topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
 `replaceable` are stored in `varde.topic`. Bump `settingsVersion`
 when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
 and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup, and the error names the
-settings that differ. Changing the ordering moves the topic's queued tasks to the new ordering's lanes in the same
-transaction, one `UPDATE` over every task of the topic, so expect it to take a while on a large backlog.
+settings that differ. Changing the ordering moves the topic's queued tasks to the new ordering's lanes in the upgrading
+node's transaction (one `UPDATE` over every task of the topic, so expect it to take a while on a large backlog), and
+follow-up housekeeping sweeps realign any late pushes in bounded `SKIP LOCKED` batches for the next 15 minutes.
 
 ### Fair ordering
 

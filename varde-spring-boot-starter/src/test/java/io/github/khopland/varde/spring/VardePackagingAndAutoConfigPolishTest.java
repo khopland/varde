@@ -16,11 +16,18 @@ import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.TestTask;
+import io.github.khopland.varde.concurrency.AdaptiveConcurrency;
+import io.github.khopland.varde.concurrency.PoolBackpressure;
 import io.github.khopland.varde.micrometer.MicrometerVardeObserver;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
+import io.github.khopland.varde.micrometer.VardeConcurrencyMetrics;
 import io.github.khopland.varde.micrometer.VardeQueueMetrics;
+import io.github.khopland.varde.micrometer.VardeRateLimitMetrics;
+import io.github.khopland.varde.ratelimit.RateLimit;
+import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;
 import io.github.khopland.varde.ui.VardeUiServer;
+import org.springframework.context.SmartLifecycle;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -75,6 +82,7 @@ class VardePackagingAndAutoConfigPolishTest {
             .withConfiguration(AutoConfigurations.of(
                 VardeHeartbeatPoolAutoConfiguration.class,
                 VardeObservabilityAutoConfiguration.class,
+                VardeConcurrencyAutoConfiguration.class,
                 VardeAutoConfiguration.class,
                 VardeMetricsAutoConfiguration.class,
                 VardeRecurringAutoConfiguration.class,
@@ -85,7 +93,9 @@ class VardePackagingAndAutoConfigPolishTest {
             .withBean(ObservationRegistry.class, ObservationRegistry::create)
             .withPropertyValues(
                 "varde.enabled=false",
-                "varde.ui.enabled=true"
+                "varde.ui.enabled=true",
+                "varde.concurrency.enabled=true",
+                "varde.pool-backpressure.enabled=true"
             )
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
@@ -96,7 +106,107 @@ class VardePackagingAndAutoConfigPolishTest {
                 assertThat(ctx).doesNotHaveBean(MicrometerVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(ObservationVardeObserver.class);
                 assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
+                assertThat(ctx).doesNotHaveBean(AdaptiveConcurrency.class);
+                assertThat(ctx).doesNotHaveBean(PoolBackpressure.class);
+                assertThat(ctx).doesNotHaveBean(VardeRateLimitMetrics.class);
+                assertThat(ctx).doesNotHaveBean(VardeConcurrencyMetrics.class);
             });
+    }
+
+    @Test
+    void lifecyclesStartBeforeWebServerAndStopAfterGracefulShutdown() {
+        int webServerStartPhase = Integer.MAX_VALUE - 2048;
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                VardeAutoConfiguration.class,
+                VardeRecurringAutoConfiguration.class,
+                VardeUiAutoConfiguration.class
+            ))
+            .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
+            .withPropertyValues(
+                "varde.auto-start=false",
+                "varde.ui.enabled=true",
+                "varde.ui.standalone=true",
+                "varde.ui.port=0"
+            )
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                int enginePhase = ctx.getBean(VardeLifecycle.class).getPhase();
+                int schedulerPhase = ctx.getBean("vardeSchedulerLifecycle", SmartLifecycle.class).getPhase();
+                int uiPhase = ctx.getBean("vardeUiLifecycle", SmartLifecycle.class).getPhase();
+
+                assertThat(enginePhase).isLessThan(schedulerPhase);
+                assertThat(schedulerPhase).isLessThan(uiPhase);
+                assertThat(uiPhase).isLessThan(webServerStartPhase);
+            });
+    }
+
+    @Test
+    void disablingQueueGaugesKeepsRateLimitAndConcurrencyMetricsBound() {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                VardeConcurrencyAutoConfiguration.class,
+                VardeAutoConfiguration.class,
+                VardeMetricsAutoConfiguration.class
+            ))
+            .withBean(DataSource.class, () -> new DriverManagerDataSource("jdbc:postgresql://127.0.0.1:1/unused"))
+            .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+            .withBean(RateLimit.class, () -> RateLimit.builder(10, java.time.Duration.ofSeconds(1)).name("rl").build())
+            .withPropertyValues(
+                "varde.auto-start=false",
+                "varde.metrics.queue-gauges-enabled=false",
+                "varde.concurrency.enabled=true",
+                "varde.pool-backpressure.enabled=true"
+            )
+            .run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx).doesNotHaveBean(VardeQueueMetrics.class);
+                assertThat(ctx).hasSingleBean(VardeRateLimitMetrics.class);
+                assertThat(ctx).hasSingleBean(VardeConcurrencyMetrics.class);
+                MeterRegistry registry = ctx.getBean(MeterRegistry.class);
+                assertThat(registry.find("varde.rate_limit.permits").tag("limiter", "rl").gauge()).isNotNull();
+                assertThat(registry.find(VardeConcurrencyMetrics.CONCURRENCY_BACKPRESSURE).functionCounter()).isNotNull();
+                assertThat(registry.find(VardeConcurrencyMetrics.POOL_SHEDDING).gauge()).isNotNull();
+            });
+    }
+
+    @Test
+    void producerOnlyModeSkipsSchedulerStartPruningAndHeartbeatSeries() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            // Seed a worker schedule beforehand to verify producer-only does not prune or fire it
+            try (Varde worker = Varde.builder(db.dataSource()).migrateSchema(true).listenNotifications(false).producerOnly().build()) {
+                worker.start();
+                try (VardeScheduler seeded = new VardeScheduler(
+                    db.dataSource(), worker, io.github.khopland.varde.PayloadCodecs.builtIn(), () -> java.time.Duration.ZERO)) {
+                    seeded.register(RecurringSchedule.fixedRate("worker-nightly",
+                        io.github.khopland.varde.TopicRef.keyOnly("reports"), "nightly", java.time.Duration.ofHours(1)));
+                }
+            }
+
+            new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                    VardeObservabilityAutoConfiguration.class,
+                    VardeAutoConfiguration.class,
+                    VardeRecurringAutoConfiguration.class
+                ))
+                .withBean(DataSource.class, db::dataSource)
+                .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+                .withPropertyValues(
+                    "varde.migrate-schema=false",
+                    "varde.mode=producer-only",
+                    "varde.recurring.prune-unregistered=true"
+                )
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    SmartLifecycle schedulerLifecycle = ctx.getBean("vardeSchedulerLifecycle", SmartLifecycle.class);
+                    assertThat(schedulerLifecycle.isAutoStartup()).isFalse();
+                    assertThat(schedulerLifecycle.isRunning()).isFalse();
+                    // VardeScheduler bean remains usable for inspection/admin while leaving worker schedules intact
+                    assertThat(ctx.getBean(VardeScheduler.class).find("worker-nightly")).isPresent();
+                    // Producer-only node never registers varde.heartbeat.duration (avoids VardeNoHeartbeats false alert)
+                    assertThat(ctx.getBean(MeterRegistry.class).find("varde.heartbeat.duration").timers()).isEmpty();
+                });
+        }
     }
 
     @Test

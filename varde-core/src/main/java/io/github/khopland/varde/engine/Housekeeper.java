@@ -184,10 +184,15 @@ final class Housekeeper {
             engine.afterSettled(engine.tx.auto(conn -> engine.tasks.settleNodeless(conn, swept ? -1 : 0)));
             swept = true;
         });
-        attempt("Realigning topics", () -> engine.tx.<@Nullable Void>tx(conn -> {
-            engine.topicStore.realign(conn);
-            return null;
-        }));
+        attempt("Realigning topics", () -> {
+            long after = 0L;
+            TopicStore.RealignBatch batch;
+            do {
+                long cursor = after;
+                batch = engine.tx.tx(conn -> engine.topicStore.realignBatch(conn, cursor, TopicStore.REALIGN_BATCH_SIZE));
+                after = batch.lastId();
+            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && !engine.isStopping());
+        });
         attempt("Completing batches", this::completeBatches);
         attempt("Finishing cancelled batches", this::cancelBatches);
         attempt("Purging finished tasks", this::purge);

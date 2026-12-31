@@ -56,6 +56,27 @@ class MicrometerVardeObserverEventTest {
         assertThat(registry.get("varde.node.rejoins").counter().count()).isEqualTo(1);
     }
 
+    /** Producer-only nodes never heartbeat, so registering alive="true" eagerly would trigger VardeNoHeartbeats. */
+    @Test
+    void heartbeatTimersAreRegisteredLazilyOnFirstHeartbeat() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MicrometerVardeObserver observer = new MicrometerVardeObserver(registry);
+
+        assertThat(registry.find("varde.heartbeat.duration").timers()).isEmpty();
+
+        // First healthy heartbeat registers both alive="true" (1) and alive="false" (0) so first failures are seen
+        observer.onHeartbeat(true, Duration.ofMillis(3));
+        assertThat(registry.get("varde.heartbeat.duration").tag("alive", "true").timer().count()).isEqualTo(1L);
+        assertThat(registry.get("varde.heartbeat.duration").tag("alive", "false").timer().count()).isEqualTo(0L);
+
+        // Even if a worker's very first heartbeat fails, alive="true" is registered at 0 so VardeNoHeartbeats fires
+        SimpleMeterRegistry failedFirst = new SimpleMeterRegistry();
+        MicrometerVardeObserver failedObserver = new MicrometerVardeObserver(failedFirst);
+        failedObserver.onHeartbeat(false, Duration.ofMillis(5));
+        assertThat(failedFirst.get("varde.heartbeat.duration").tag("alive", "false").timer().count()).isEqualTo(1L);
+        assertThat(failedFirst.get("varde.heartbeat.duration").tag("alive", "true").timer().count()).isEqualTo(0L);
+    }
+
     @Test
     void stepScopeRecordsPerStepTimerForOkAndError() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();

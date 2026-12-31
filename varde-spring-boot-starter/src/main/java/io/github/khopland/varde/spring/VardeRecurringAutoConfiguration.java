@@ -15,6 +15,8 @@ import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.SchedulerObserver;
 import io.github.khopland.varde.recurring.VardeScheduler;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -36,6 +38,8 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnProperty(prefix = "varde.recurring", name = "enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties({VardeProperties.class, VardeRecurringProperties.class})
 public class VardeRecurringAutoConfiguration {
+
+    private static final Logger log = LoggerFactory.getLogger(VardeRecurringAutoConfiguration.class);
 
     @Bean
     @ConditionalOnMissingBean
@@ -70,7 +74,19 @@ public class VardeRecurringAutoConfiguration {
         ObjectProvider<RecurringSchedule<?>> schedules,
         ObjectProvider<VardeMethodHandlers> methodHandlers
     ) {
-        return new ManagedLifecycle(properties.isAutoStart(), Integer.MAX_VALUE - 90, () -> {
+        boolean startScheduler = properties.isAutoStart() && !properties.producerOnly();
+        if (properties.producerOnly()) {
+            long declared = schedules.orderedStream().count()
+                + methodHandlers.stream().mapToLong(found -> found.schedules().size()).sum();
+            if (declared > 0 || recurring.isPruneUnregistered()) {
+                log.info("Varde is in producer-only mode: VardeScheduler is not started (skipping {} declared schedule(s){})",
+                    declared, recurring.isPruneUnregistered() ? " and prune-unregistered" : "");
+            }
+        }
+        return new ManagedLifecycle(startScheduler, VardeLifecycle.PHASE + 10, () -> {
+            if (properties.producerOnly()) {
+                return;
+            }
             Map<String, RecurringSchedule<?>> all = new LinkedHashMap<>();
             schedules.orderedStream().forEach(schedule -> add(all, schedule));
             methodHandlers.ifAvailable(found -> found.schedules().forEach(method -> add(all, schedule(method))));

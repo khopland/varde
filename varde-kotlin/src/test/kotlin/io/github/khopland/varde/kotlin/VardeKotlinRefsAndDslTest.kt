@@ -200,6 +200,96 @@ class VardeKotlinRefsAndDslTest {
     }
 
     @Test
+    fun `draft DSL pushes once when using replace, coalesce, or coalesce merge`() {
+        val statsTopic = topicRef<Int>("kt-draft-stats")
+        val sinkTopic = topicRef<Int>("kt-draft-sink")
+        val seenStats = CopyOnWriteArrayList<Int>()
+        val seenSink = CopyOnWriteArrayList<Pair<Int, String?>>()
+        val mergeCalls = AtomicInteger()
+        val sumMerge = java.util.function.BinaryOperator<Int?> { existing, incoming ->
+            mergeCalls.incrementAndGet()
+            (existing ?: 0) + (incoming ?: 0)
+        }
+
+        val engine = varde(vardeExt.dataSource()) {
+            codecs(JacksonPayloadCodecs(mapper))
+            migrateSchema(false)
+            topic(statsTopic, options = { replaceable(true); startPaused(true); concurrency(1) }) { task ->
+                seenStats += task.requirePayload()
+                // Exercise Topic.TaskPusher.draft inside a handler
+                io.github.khopland.varde.TopicScope.currentOwner()!!.topic(sinkTopic).from(task)
+                    .draft(task.identifier(), task.requirePayload()) {
+                        priority(3)
+                        header(traceHeader, "from-task-pusher")
+                    }
+                Decision.success()
+            }
+            topic(sinkTopic, options = { concurrency(1) }) { task ->
+                seenSink += task.requirePayload() to task.headerOrNull(traceHeader)
+                Decision.success()
+            }
+        }
+        engine.use { eng ->
+            eng.start()
+            VardeTester.of(eng).use { engTester ->
+                // 1) Varde.draft with coalesce(merge): first push must NOT self-merge, second merges once
+                val first = eng.draft(statsTopic, "acct-1", 10) {
+                    coalesce(sumMerge)
+                }
+                assertThat(first?.status()).isEqualTo(PushResult.Status.ENQUEUED)
+                assertThat(mergeCalls.get()).isEqualTo(0)
+
+                val second = eng.draft(statsTopic, "acct-1", 5) {
+                    coalesce(sumMerge)
+                }
+                assertThat(second?.status()).isEqualTo(PushResult.Status.COALESCED)
+                assertThat(mergeCalls.get()).isEqualTo(1)
+
+                // 2) Topic.draft with replace(): pushes once (replaces acct-1 without cancelling itself)
+                val replaced = eng.topic(statsTopic).draft("acct-1", 42) {
+                    replace()
+                }
+                assertThat(replaced?.status()).isEqualTo(PushResult.Status.ENQUEUED)
+
+                // 3) Varde.Pusher.draft and Topic.ConnectionPusher.draft with coalesce(merge) and full draft options
+                vardeExt.dataSource().connection.use { conn ->
+                    conn.autoCommit = false
+                    val r1 = eng.on(conn).draft(statsTopic, "acct-2", 7) {
+                        coalesce(sumMerge)
+                    }
+                    val r2 = eng.topic(statsTopic).on(conn).draft("acct-2", 3) {
+                        priority(7)
+                        ttl(Duration.ofMinutes(10))
+                        header(traceHeader, "conn-header")
+                        fairnessKey("tenant-1")
+                        coalesce(sumMerge)
+                    }
+                    val r3 = eng.topic(sinkTopic).on(conn).draft("acct-dedup", 99) {
+                        dedupKey("dk-1", Duration.ofMinutes(5))
+                        delay(Duration.ofSeconds(1))
+                        suspended("hold-check")
+                    }
+                    assertThat(r1.status()).isEqualTo(PushResult.Status.ENQUEUED)
+                    assertThat(r2.status()).isEqualTo(PushResult.Status.COALESCED)
+                    assertThat(r3.status()).isEqualTo(PushResult.Status.ENQUEUED)
+                    conn.commit()
+                }
+                assertThat(mergeCalls.get()).isEqualTo(2)
+                assertThat(eng.admin().topic(sinkTopic).stats().suspended()).isEqualTo(1)
+
+                eng.admin().topic(statsTopic).resume()
+                engTester.drain(statsTopic)
+                engTester.drain(sinkTopic)
+                assertThat(seenStats).containsExactlyInAnyOrder(42, 10)
+                assertThat(seenSink).containsExactlyInAnyOrder(
+                    42 to "from-task-pusher",
+                    10 to "from-task-pusher",
+                )
+            }
+        }
+    }
+
+    @Test
     fun `standalone varde builder, register, and Testing helpers work cleanly`() {
         val topicA = topicRef<String>("kt-reg-a")
         val topicB = topicRef<String>("kt-reg-b")

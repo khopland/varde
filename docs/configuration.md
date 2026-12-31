@@ -76,7 +76,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.devtools.fast-lifecycle` | `true` | When Spring Boot DevTools is on the classpath, apply shorter unset local defaults (`shutdown-drain-timeout=2s`, `heartbeat-interval=2s`, `node-lease=6s`) so hot reloads never wait on stale leases. While the application is [being debugged](tasks.md#breakpoints), the lease is five minutes instead |
 | `management.info.varde.enabled` | `true` | Contribute zero-query Varde metadata (`version`, `schema`, `mode`, `running`, `healthy`, `topics`, `modules`) to `/actuator/info` |
 | `varde.test.observe-data-source` | `true` | With `@VardeTest`, let [crash tests and chaos](testing.md#crashes) see the statements on the application's `DataSource` beans |
-| `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods |
+| `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods (in `varde.mode=producer-only`, the `VardeScheduler` bean stays available for inspection and dynamic registration without starting the polling loop or pruning) |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
 | `varde.concurrency.enabled` | `false` | Auto-configure [`AdaptiveConcurrency`](concurrency.md) (`varde-concurrency`) |
 | `varde.concurrency.name` | `adaptive-concurrency` | Name shown in logs, metrics, and health diagnostics |

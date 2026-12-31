@@ -3,7 +3,6 @@ package io.github.khopland.varde.ui;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -186,27 +185,10 @@ final class TasksUiHandler {
         return UiAnswer.json(UiQueries.listLatestFinished(dataSource, outcomes, from, call.limit(50)));
     }
 
-    /** The oldest tasks in the queue, of all topics that have any. One request reads the topics in turn, on one connection. */
-    private UiAnswer queued(VardeAdmin admin, UiCall call) {
-        String name = call.param("state");
-        VardeAdmin.QueueState state = name == null ? null : VardeAdmin.QueueState.valueOf(name.toUpperCase(Locale.ROOT));
-        int limit = call.limit(50);
-        return UiAnswer.ok(UiJson.queuedTasks(topicSummaries().stream()
-            .filter(topic -> inState(topic, state) > 0)
-            .flatMap(topic -> admin.topic(topic.name()).queuedTasks(state, 0L, limit).stream())
-            .sorted(Comparator.comparingLong(VardeAdmin.QueuedTask::taskId))
-            .limit(limit)
-            .toList()));
-    }
-
-    private static long inState(UiJson.TopicRow topic, VardeAdmin.@Nullable QueueState state) {
-        return switch (state) {
-            case null -> topic.ready() + topic.active() + topic.scheduled() + topic.suspended();
-            case READY -> topic.ready();
-            case ACTIVE -> topic.active();
-            case SCHEDULED -> topic.scheduled();
-            case SUSPENDED -> topic.suspended();
-        };
+    private static UiAnswer queued(VardeAdmin admin, UiCall call) {
+        String state = call.param("state");
+        return UiAnswer.ok(UiJson.queuedTasks(admin.cluster().queuedTasks(
+            state == null ? null : VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)), 0L, call.limit(50))));
     }
 
     /** Where a scan of outcomes that reads back from {@code anchor} ends. */

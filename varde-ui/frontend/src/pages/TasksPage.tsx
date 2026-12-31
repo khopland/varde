@@ -117,6 +117,7 @@ export function TasksPage() {
     queryKey: ['bulk-preview', bulkAction, topic, state, identifier, errorSignature],
     queryFn: () => api.bulkPreview(bulkAction!, { ...bulkScope, limit: 500 }),
     enabled: bulkAction != null,
+    meta: { showsItsError: true },
   });
 
   const runBulk = useMutation({

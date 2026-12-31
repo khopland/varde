@@ -27,6 +27,7 @@ describe('ClickableTableRow', () => {
     expect(open).toHaveBeenCalledTimes(3);
 
     fireEvent.keyDown(row, { key: 'a' });
+    fireEvent.keyDown(row, { key: 'Enter', repeat: true }); // held down
     fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
     expect(open).toHaveBeenCalledTimes(3);
   });

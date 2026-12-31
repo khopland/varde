@@ -4,16 +4,25 @@ import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeAdmin.IndexStats;
 import io.github.khopland.varde.VardeAdmin.NodeInfo;
 import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
+import io.github.khopland.varde.VardeAdmin.QueueState;
+import io.github.khopland.varde.VardeAdmin.QueuedTask;
+import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TopicInfo;
 import io.github.khopland.varde.VardeAdmin.TopicQueueSnapshot;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /** Cluster-wide admin views for {@link EngineAdmin}. */
 final class AdminCluster implements ClusterAdmin {
@@ -23,6 +32,7 @@ final class AdminCluster implements ClusterAdmin {
     private static final Sql TOPICS = Sql.load("admin/topics");
     private static final Sql NODES = Sql.load("node/list");
     private static final Sql INDEX_STATS = Sql.load("admin/index_stats");
+    private static final Sql PROGRESS = Sql.load("node/progress");
 
     private final EngineAdmin admin;
 
@@ -50,6 +60,65 @@ final class AdminCluster implements ClusterAdmin {
                 .laneBlocking(LaneBlocking.fromCode(rs.getShort("lane_blocking")))
                 .build();
         });
+    }
+
+    @Override
+    public List<QueuedTask> queuedTasks(@Nullable QueueState state, long afterTaskId, int limit) {
+        return queued(null, state, afterTaskId, limit);
+    }
+
+    /** On one topic, or on all of them. */
+    List<QueuedTask> queued(@Nullable String topic, @Nullable QueueState state, long afterTaskId, int limit) {
+        List<QueuedTask> tasks = admin.list(AdminTarget.queued(topic, state, afterTaskId)
+                .bind(admin.db.sql(EngineAdmin.listSql(SelectorScope.QUEUE))).set("limit", EngineAdmin.checkLimit(limit)),
+            rs -> QueuedTask.builder(rs.getLong("id"), rs.getString("topic"), rs.getString("identifier"),
+                    QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)),
+                    Db.time(rs, "created_at"), Db.time(rs, "run_at"))
+                .priority(rs.getInt("priority"))
+                .claims(rs.getInt("claims"))
+                .failures(rs.getInt("failures"))
+                .expiresAt(Db.instant(rs, "expires_at"))
+                .nodeName(rs.getString("node"))
+                .cancelRequestedAt(Db.instant(rs, "cancel_requested_at"))
+                .suspendReason(rs.getString("last_error"))
+                .build());
+        Map<Long, TaskProgress> progress = progress(tasks.stream()
+            .filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());
+        return progress.isEmpty() ? tasks : tasks.stream()
+            .map(t -> t.toBuilder().progress(progress.get(t.taskId())).build())
+            .toList();
+    }
+
+    private record Claim(long taskId, int claims) {}
+
+    /**
+     * What running tasks last said about their progress. This node knows of its own at once; of the others' it knows what
+     * their last heartbeat sent. Each is about the claim that holds the task now, or left out.
+     */
+    private Map<Long, TaskProgress> progress(List<Claim> running) {
+        if (running.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, TaskProgress> found = new HashMap<>();
+        List<Long> elsewhere = new ArrayList<>();
+        for (Claim claim : running) {
+            ActiveTaskHandle<?> task = admin.engine.activeTasks.get(claim.taskId());
+            TaskProgress local = task != null && task.row.claimToken() == claim.claims() && task.node == admin.engine.lease.id
+                ? task.progress() : null;
+            if (local != null) {
+                found.put(claim.taskId(), local);
+            } else {
+                elsewhere.add(claim.taskId());
+            }
+        }
+        if (!elsewhere.isEmpty()) {
+            for (Map.Entry<Long, TaskProgress> entry : admin.list(admin.db.sql(PROGRESS).set("ids", elsewhere), rs -> Map.entry(rs.getLong("task_id"),
+                new TaskProgress(Math.clamp(rs.getInt("percent"), 0, 100), rs.getString("detail"),
+                    Instant.ofEpochMilli(rs.getLong("reported_ms")))))) {
+                found.putIfAbsent(entry.getKey(), entry.getValue());
+            }
+        }
+        return found;
     }
 
     @Override

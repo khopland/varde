@@ -43,6 +43,8 @@ schema; the release's section says what changed and what to do about it.
 - `varde-ui`: the dashboard says so when something on a page could not be loaded, instead of showing "none" or old numbers.
   The rows of the tasks page open with the keyboard too.
 - `varde-ui`: `GET /api/finished` and `GET /api/tasks` list the tasks of all topics.
+- `varde.admin().cluster().queuedTasks(state, afterTaskId, limit)` lists the queued tasks of all topics, the oldest first, from one
+  query.
 - `varde-ui`: exports of tasks are in the log `io.github.khopland.varde.ui.changes`, with who made them.
 
 ### Changed

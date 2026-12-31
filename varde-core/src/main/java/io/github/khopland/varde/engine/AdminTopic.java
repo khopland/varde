@@ -4,8 +4,6 @@ import io.github.khopland.varde.AdminAction.Kind;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskAdmin;
-import io.github.khopland.varde.TaskProgress;
-import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.VardeAdmin.CompletedTask;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
@@ -18,7 +16,6 @@ import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
 import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
 import io.github.khopland.varde.VardeAdmin.QueueState;
 import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TopicInUseException;
 import io.github.khopland.varde.VardeAdmin.TopicStats;
 import io.github.khopland.varde.VardeObserver;
@@ -29,9 +26,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,7 +37,6 @@ final class AdminTopic implements TopicAdmin {
 
     private static final int CHUNK = 5_000;
 
-    private static final Sql PROGRESS = Sql.load("node/progress");
     private static final Sql DEAD_LETTERS_AFTER = Sql.load("admin/dead_letters_after");
     private static final Sql DEAD_LETTER_GROUPS = Sql.load("admin/dead_letter_groups");
     static final Sql CONCURRENCIES = Sql.load("admin/concurrencies");
@@ -125,26 +119,7 @@ final class AdminTopic implements TopicAdmin {
 
     @Override
     public List<QueuedTask> queuedTasks(@Nullable QueueState state, long afterTaskId, int limit) {
-        AdminTarget all = AdminTarget.of(SelectorScope.QUEUE,
-            TaskSelector.builder(topic).state(state).afterTaskId(afterTaskId).limit(1).build());
-        List<QueuedTask> tasks = admin.list(all.bind(admin.db.sql(EngineAdmin.listSql(SelectorScope.QUEUE)))
-            .set("limit", EngineAdmin.checkLimit(limit)),
-            rs -> QueuedTask.builder(rs.getLong("id"), topic, rs.getString("identifier"),
-                    QueueState.valueOf(rs.getString("state").toUpperCase(Locale.ROOT)),
-                    Db.time(rs, "created_at"), Db.time(rs, "run_at"))
-                .priority(rs.getInt("priority"))
-                .claims(rs.getInt("claims"))
-                .failures(rs.getInt("failures"))
-                .expiresAt(Db.instant(rs, "expires_at"))
-                .nodeName(rs.getString("node"))
-                .cancelRequestedAt(Db.instant(rs, "cancel_requested_at"))
-                .suspendReason(rs.getString("last_error"))
-                .build());
-        Map<Long, TaskProgress> progress = progress(tasks.stream()
-            .filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());
-        return progress.isEmpty() ? tasks : tasks.stream()
-            .map(t -> t.toBuilder().progress(progress.get(t.taskId())).build())
-            .toList();
+        return new AdminCluster(admin).queued(topic, state, afterTaskId, limit);
     }
 
     @Override
@@ -282,38 +257,6 @@ final class AdminTopic implements TopicAdmin {
         return new EncodedPush(task.identifier(), task.contentType(), task.payload(), HeadersJson.encodeNullable(task.headers()),
             meta, task.insertion(), (short) 0, null, null, task.runAt(), null, null, null, null, null, task.suspended(),
             task.suspended() ? EngineAdmin.text(task.suspendReason()) : null, null, false);
-    }
-
-    private record Claim(long taskId, int claims) {}
-
-    /**
-     * What running tasks last said about their progress. This node knows of its own at once; of the others' it knows what
-     * their last heartbeat sent. Each is about the claim that holds the task now, or left out.
-     */
-    private Map<Long, TaskProgress> progress(List<Claim> running) {
-        if (running.isEmpty()) {
-            return Map.of();
-        }
-        Map<Long, TaskProgress> found = new HashMap<>();
-        List<Long> elsewhere = new ArrayList<>();
-        for (Claim claim : running) {
-            ActiveTaskHandle<?> task = admin.engine.activeTasks.get(claim.taskId());
-            TaskProgress local = task != null && task.row.claimToken() == claim.claims() && task.node == admin.engine.lease.id
-                ? task.progress() : null;
-            if (local != null) {
-                found.put(claim.taskId(), local);
-            } else {
-                elsewhere.add(claim.taskId());
-            }
-        }
-        if (!elsewhere.isEmpty()) {
-            for (Map.Entry<Long, TaskProgress> entry : admin.list(admin.db.sql(PROGRESS).set("ids", elsewhere), rs -> Map.entry(rs.getLong("task_id"),
-                new TaskProgress(Math.clamp(rs.getInt("percent"), 0, 100), rs.getString("detail"),
-                    Instant.ofEpochMilli(rs.getLong("reported_ms")))))) {
-                found.putIfAbsent(entry.getKey(), entry.getValue());
-            }
-        }
-        return found;
     }
 
     private static DeadLetterTask deadLetter(String topic, ResultSet rs) throws SQLException {

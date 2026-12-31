@@ -1,10 +1,22 @@
 import * as React from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type Query } from '@tanstack/react-query';
 import { TriangleAlert } from 'lucide-react';
+
+const lastMessages = new WeakMap<Query, string>();
+
+/**
+ * Why the query has failed since it last worked, if it has. While a query that never worked is tried again, its state is
+ * "pending" without an error, so this keeps the last one.
+ */
+function messageOf(query: Query): string | undefined {
+  const { status, error, errorUpdatedAt, dataUpdatedAt } = query.state;
+  if (status === 'error') lastMessages.set(query, error?.message || 'Unknown error');
+  return status === 'error' || errorUpdatedAt > dataUpdatedAt ? lastMessages.get(query) : undefined;
+}
 
 /**
  * Says so when something on the page could not be loaded. Without it a page shows "none" or old numbers, which looks the
- * same as when all is well.
+ * same as when all is well. A query whose error is shown where it belongs has `meta: { showsItsError: true }`.
  */
 export function QueryErrors() {
   const cache = useQueryClient().getQueryCache();
@@ -15,8 +27,8 @@ export function QueryErrors() {
       [
         ...new Set(
           cache
-            .findAll({ type: 'active', predicate: (query) => query.state.status === 'error' })
-            .map((query) => query.state.error?.message || 'Unknown error'),
+            .findAll({ type: 'active', predicate: (query) => !query.meta?.showsItsError })
+            .flatMap((query) => messageOf(query) ?? []),
         ),
       ].join('\n'),
   );

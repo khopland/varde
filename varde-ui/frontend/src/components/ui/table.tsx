@@ -43,10 +43,11 @@ export function ClickableTableRow({
         // Not for a key that was meant for a button in the row
         if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
         e.preventDefault(); // Space would scroll the page
-        onOpen();
+        if (!e.repeat) onOpen();
       }}
       className={cn(
-        'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        // An outline, as Safari shows no box shadow on a row
+        'cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
         className,
       )}
       {...props}

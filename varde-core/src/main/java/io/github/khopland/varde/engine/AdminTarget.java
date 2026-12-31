@@ -32,6 +32,12 @@ final class AdminTarget {
         return new AdminTarget(scope, topic, LongStream.of(taskIds).sorted().boxed().toList(), null);
     }
 
+    /** What is in the queue, on one topic or on all of them. */
+    static AdminTarget queued(@Nullable String topic, @Nullable QueueState state, long afterTaskId) {
+        return new AdminTarget(SelectorScope.QUEUE, topic, null,
+            TaskSelector.builder(topic != null ? topic : "any").state(state).afterTaskId(afterTaskId).limit(1).build());
+    }
+
     static AdminTarget of(SelectorScope scope, TaskSelector selector) {
         return of(scope, selector, Objects.requireNonNull(selector, "selector").state() == QueueState.SUSPENDED);
     }

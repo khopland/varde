@@ -548,10 +548,14 @@ final class Committer<T> {
             List<PushPath.Pushed> pushed;
             try {
                 pushed = work.run(conn);
+                if (before != null) {
+                    conn.releaseSavepoint(before);
+                }
             } catch (Throwable t) {
                 if (before != null) {
                     try {
                         conn.rollback(before);
+                        conn.releaseSavepoint(before);
                     } catch (SQLException e) {
                         t.addSuppressed(e); // the connection is gone, and the transaction with it
                     }
@@ -596,11 +600,12 @@ final class Committer<T> {
         return open;
     }
 
-    /** Saves what a step gave, together with the results before it. */
+    /** Saves what a step gave, merging only that step in Postgres so concurrent transactions stay isolated. */
     void saveOnce(ActiveTaskHandle<T> task, OnceResults results, String step, String result) {
-        String all = results.with(step, result);
+        results.checkSize(step, result);
+        String singleStep = HeadersJson.encode(Map.of(step, result));
         EngineTx.Work<Boolean> work = conn -> {
-            if (!engine.tasks.saveOnce(conn, task.row.claim(), all)) {
+            if (!engine.tasks.saveOnce(conn, task.row.claim(), singleStep)) {
                 throw claimLost(task);
             }
             return true;
@@ -609,12 +614,8 @@ final class Committer<T> {
         Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
         if (bound.isPresent()) {
             caller.run(true, (conn, _) -> work.run(conn));
-            results.put(step, result);
-            bound.get().afterCompletion(committed -> {
-                if (!committed) {
-                    results.remove(step);
-                }
-            });
+            results.putPending(step, result);
+            bound.get().afterCompletion(committed -> results.finishPending(step, result, committed));
         } else {
             // The step has run, so wait for a database that is gone
             engine.tx.retrying(true, () -> !engine.mayCommit(), engine.config.nodeLease(), work);

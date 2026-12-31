@@ -5,7 +5,7 @@ WITH {{source}},
 rejoined AS (
     UPDATE varde.task_batch b
     SET dead_letter_count = b.dead_letter_count - c.tasks, pending_count = b.pending_count + c.tasks
-    FROM (SELECT s.batch_id, count(*)::int AS tasks FROM source s WHERE s.rejoins GROUP BY s.batch_id) c
+    FROM (SELECT s.batch_id, count(*)::int AS tasks FROM source s WHERE s.rejoins GROUP BY s.batch_id ORDER BY s.batch_id) c
     WHERE b.batch_id = c.batch_id AND b.state IN (0, 1)
     RETURNING b.batch_id
 ),

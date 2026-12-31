@@ -69,6 +69,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
         this.node = node;
         this.run = run;
         this.deadline = deadline;
+        this.cancelRequested = row.cancelRequested();
         this.staging = new TaskStaging<>(engine, this);
         this.scopeThreads = engine.eventsEnabled ? ConcurrentHashMap.newKeySet(1) : Set.of();
     }

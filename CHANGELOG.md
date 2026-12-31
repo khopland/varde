@@ -7,6 +7,25 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `varde-core`: tasks claimed while a batch cancellation is in flight now expose `task.isCancelRequested()` immediately
+  from the claim instead of waiting for the next heartbeat, and housekeeping now finishes cancelling waiting members of
+  cancelled batches if the cancelling node crashed before `finishCancel()` drained them.
+- `varde-core`: `NodeLease.heartbeat()` now unfences reliably if a worker thread fenced the node while a successful
+  heartbeat renewal was in flight, and `NodeLease.register()` retries on `23505` if a random node ID collides.
+- `varde-core`: batch pushes now run `BATCH_JOIN` and `PUSH` in a single explicit transaction so a concurrent topic
+  deletion cannot double-increment `task_batch` counters on retry.
+- `varde-core`: `task.once(...)` now merges individual steps atomically in Postgres and isolates uncommitted
+  transaction steps in memory, preventing a rolled-back transaction's step from leaking via a concurrent thread;
+  `Committer.join()` now releases savepoints on completion/rollback to avoid accumulating PostgreSQL subtransactions.
+- `varde-core`: capped crash-loop `lease_requeues` dead-lettering at 100 so `RetryPolicy.FOREVER` (or high
+  `maxAttempts`) still dead-letters crash loops instead of overflowing `smallint`; ordered `task/copy.sql`'s batch
+  rejoin updates by `batch_id`; and forced shutdown now interrupts active task handles directly.
+- `varde-concurrency`: `AdaptiveConcurrency.isDefaultBackpressureCause` now recognizes transient PostgreSQL/JDBC
+  SQLStates (`08*`, `40001`, `40P01`, `53300`, `53400`, `55P03`, `57014`), and clearing a runtime `globalMax` override
+  now stops the background cluster-refresh executor when no topic needs it.
+
 ## [0.4.0] - 2026-12-31
 
 Varde is a task queue and nothing else now. Workflows and most add-ons are gone, and the feeds are a library of their own.

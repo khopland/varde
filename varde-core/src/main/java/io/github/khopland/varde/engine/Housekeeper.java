@@ -189,6 +189,7 @@ final class Housekeeper {
             return null;
         }));
         attempt("Completing batches", this::completeBatches);
+        attempt("Finishing cancelled batches", this::cancelBatches);
         attempt("Purging finished tasks", this::purge);
         if (first) {
             attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
@@ -212,6 +213,18 @@ final class Housekeeper {
         TaskStore.Effect completed = engine.tx.auto(conn -> engine.batchStore.complete(conn, null));
         engine.afterEffect(completed);
         return completed.tasks();
+    }
+
+    int cancelBatches() {
+        int total = 0;
+        int cancelled;
+        do {
+            TaskStore.Effect effect = engine.tx.auto(conn -> engine.batchStore.cancelWaiting(conn, BatchStore.CANCEL_LIMIT));
+            engine.afterEffect(effect);
+            cancelled = effect.tasks();
+            total += cancelled;
+        } while (cancelled == BatchStore.CANCEL_LIMIT && !engine.isStopping());
+        return total;
     }
 
     /** Removes finished tasks that outlived their topic's retention, in batches; returns how many. */

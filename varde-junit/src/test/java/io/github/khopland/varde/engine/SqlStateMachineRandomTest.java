@@ -1245,7 +1245,7 @@ class SqlStateMachineRandomTest {
                 if (r.state != 1 || r.node == null || isAlive(r.node)) {
                     continue;
                 }
-                if (r.leaseRequeues >= Math.max(5, topics.get(r.topic).attempts())) {
+                if (r.leaseRequeues >= Math.min(Math.max(5, topics.get(r.topic).attempts()), 100)) {
                     if (r.cancelRequested) {
                         finish(r, 2);
                     } else {

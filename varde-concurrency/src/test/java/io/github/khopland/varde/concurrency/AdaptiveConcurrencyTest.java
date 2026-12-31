@@ -819,8 +819,10 @@ class AdaptiveConcurrencyTest {
 
             // Runtime globalMax override activates cluster fair-share even without startup globalMaxConcurrency
             // 3 live nodes, node id=1 (rank 0): 10 / 3 + 1 = 4, capped by startup maxConcurrency=6 -> 4
+            assertThat(adaptive.isClusterRefreshRunning()).isFalse();
             h.concurrencyOverride("webhooks", VardeAdmin.ConcurrencyOverride.builder("webhooks", h.now())
                 .globalMax(10).build());
+            assertThat(adaptive.isClusterRefreshRunning()).isTrue();
             ConcurrencySnapshot withGlobal = adaptive.snapshot("webhooks");
             assertThat(withGlobal).isNotNull();
             assertThat(withGlobal.maxConcurrency()).isEqualTo(6);
@@ -833,14 +835,29 @@ class AdaptiveConcurrencyTest {
                 .perNode(2).globalMax(10).build());
             assertThat(adaptive.snapshot("webhooks").effectiveCeiling()).isEqualTo(2);
 
-            // Clearing override reverts back to startup maxConcurrency=6 and no global cap
+            // Clearing override reverts back to startup maxConcurrency=6 and stops the cluster-refresh executor
             h.concurrencyOverride("webhooks", null);
+            assertThat(adaptive.isClusterRefreshRunning()).isFalse();
             ConcurrencySnapshot cleared = adaptive.snapshot("webhooks");
             assertThat(cleared).isNotNull();
             assertThat(cleared.maxConcurrency()).isEqualTo(6);
             assertThat(cleared.effectiveCeiling()).isEqualTo(6);
             assertThat(cleared.liveNodes()).isEqualTo(1);
             assertThat(adaptive.diagnostics().get("webhooks")).doesNotContain("global=");
+        }
+    }
+
+    @Test
+    void defaultBackpressureClassifierRecognizesTransientPostgresSqlStates() {
+        for (String state : List.of("08001", "08006", "40001", "40P01", "53300", "53400", "55P03", "57014")) {
+            assertThat(AdaptiveConcurrency.isDefaultBackpressureCause(
+                new RuntimeException(new java.sql.SQLException("pg overload", state))))
+                .as("SQLState %s", state).isTrue();
+        }
+        for (String nonTransient : List.of("23505", "22P02", "42601", "42P01")) {
+            assertThat(AdaptiveConcurrency.isDefaultBackpressureCause(
+                new java.sql.SQLException("permanent sql error", nonTransient)))
+                .as("SQLState %s", nonTransient).isFalse();
         }
     }
 

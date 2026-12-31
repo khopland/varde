@@ -35,6 +35,7 @@ final class NodeLease {
 
     /** The most tasks whose progress one heartbeat sends. */
     private static final int MAX_PROGRESS_ENTRIES = 1_000;
+    private static final int REGISTER_ATTEMPTS = 8;
 
     private final VardeEngine engine;
     private final NanoClock clock;
@@ -71,16 +72,27 @@ final class NodeLease {
         boolean elected = false;
         if (processes) {
             record Registered(long id, boolean leader) {}
-            Registered row = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
-                .set("name", engine.config.nodeName())
-                .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
-                .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
-                    engine.databaseClock.told(Db.time(rs, "server_time"), start);
-                    server = Db.time(rs, "server_started");
-                    return new Registered(rs.getLong("id"), rs.getBoolean("leader"));
-                })).getFirst();
-            registered = row.id();
-            elected = row.leader();
+            Registered row = null;
+            for (int attempt = 1; attempt <= REGISTER_ATTEMPTS; attempt++) {
+                try {
+                    row = engine.tx.heartbeat(conn -> engine.db.sql(REGISTER)
+                        .set("name", engine.config.nodeName())
+                        .set("topics", engine.lifecycle.workerTopics.keySet().stream().map(engine.topicIds::get).toList())
+                        .set("lease_ms", engine.config.nodeLease().toMillis()).list(conn, rs -> {
+                            engine.databaseClock.told(Db.time(rs, "server_time"), start);
+                            server = Db.time(rs, "server_started");
+                            return new Registered(rs.getLong("id"), rs.getBoolean("leader"));
+                        })).getFirst();
+                    break;
+                } catch (RuntimeException e) {
+                    if (attempt == REGISTER_ATTEMPTS || !isUniqueViolation(e)) {
+                        throw e;
+                    }
+                }
+            }
+            Registered registeredRow = java.util.Objects.requireNonNull(row);
+            registered = registeredRow.id();
+            elected = registeredRow.leader();
         } else {
             readClock();
         }
@@ -98,6 +110,18 @@ final class NodeLease {
     /** Whether this node runs no tasks, and neither did any other when it last looked. */
     boolean isWithoutWorkers() {
         return id == 0 && !workersLive;
+    }
+
+    private static boolean isUniqueViolation(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 16) {
+            if (current instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     /** Asks the database what time it is. A node that runs tasks is told with each heartbeat. */
@@ -204,10 +228,14 @@ final class NodeLease {
                 return;
             }
             renewed(start);
-            leader = renewal.leader();
-            if (wasFenced) { // too early: no other node had taken anything
-                suspectLost = true; // what finished meanwhile was not committed
+            boolean unfence;
+            synchronized (this) {
+                leader = renewal.leader();
+                unfence = wasFenced || fenced;
                 fenced = false;
+            }
+            if (unfence) { // too early: no other node had taken anything
+                suspectLost = true; // what finished meanwhile was not committed
                 VardeEngine.log.info("Varde node {} renewed its lease in time and goes on", id);
                 engine.wakeAll();
             }

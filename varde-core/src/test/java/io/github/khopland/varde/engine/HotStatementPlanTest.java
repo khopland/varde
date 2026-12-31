@@ -302,6 +302,7 @@ class HotStatementPlanTest {
             "taking over from stopped nodes", c -> engine.tasks.settleNodeless(c, -1),
             "realigning topics", c -> engine.topicStore.realign(c),
             "completing batches", c -> engine.batchStore.complete(c, null),
+            "finishing cancelled batches", c -> engine.batchStore.cancelWaiting(c, BatchStore.CANCEL_LIMIT),
             "looking for topics that nothing handles", c ->
                 engine.unhandled.find().list(c, UnhandledTopics.Unhandled::read),
             "looking for what is left of deleted topics", c -> engine.db.sql(Sql.load("topic/left_behind")).list(c, rs -> rs.getInt(1)),

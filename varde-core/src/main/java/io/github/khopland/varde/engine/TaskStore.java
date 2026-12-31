@@ -174,7 +174,13 @@ final class TaskStore {
     /** Whether {@link #push} writes {@code items} in one round trip, which is one transaction in auto-commit mode. */
     static boolean isSingleStatement(List<EncodedPush> items) {
         List<Map.Entry<Kind, List<Integer>>> groups = groups(items);
-        return groups.size() == 1 && !groups.getFirst().getKey().customMerge;
+        if (groups.size() != 1) {
+            return false;
+        }
+        Kind kind = groups.getFirst().getKey();
+        // Batch pushes run BATCH_JOIN + PUSH: if the topic disappears between them, auto-commit would leave
+        // task_batch counters incremented before MissingTopicException retries.
+        return !kind.customMerge && kind.batchId == null;
     }
 
     /** Splits a push into statements. A later push of the same identifier or dedup key stays behind an earlier one. */

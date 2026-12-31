@@ -121,6 +121,7 @@ final class ClaimStore {
         return new ClaimedRow(rs.getLong("task_id"), node, Db.time(rs, "created_at"), rs.getString("identifier"), rs.getInt("claims"),
             rs.getInt("failures"), rs.getShort("priority"), rs.getString("content_type"), rs.getBytes("payload"),
             HeadersJson.decode(rs.getString("headers")), HeadersJson.decode(rs.getString("system_meta")),
-            Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getBoolean("lean"));
+            Db.id(rs, "parent_id"), Db.id(rs, "root_id"), Db.id(rs, "batch_id"), rs.getBoolean("lean"),
+            rs.getBoolean("cancel_requested"));
     }
 }

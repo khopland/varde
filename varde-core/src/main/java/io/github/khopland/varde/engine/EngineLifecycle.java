@@ -347,6 +347,7 @@ final class EngineLifecycle {
         if (!stopped) {
             forcedStop = true; // first, so that every failure from here on is known to come from it
             slots.shutdownNow();
+            engine.activeTasks.values().forEach(ActiveTaskHandle::interrupt);
             try {
                 if (!slots.awaitTermination(FORCED_STOP_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
                     VardeEngine.log.warn("Some handlers ignored the interrupt of a forced shutdown; their tasks are requeued");

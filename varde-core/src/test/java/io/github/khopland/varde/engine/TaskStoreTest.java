@@ -109,6 +109,72 @@ class TaskStoreTest {
             + " AND task_id = " + task)).isEqualTo(1);
     }
 
+    /** RetryPolicy.FOREVER (Integer.MAX_VALUE attempts) must cap crash-loop requeues before smallint overflows. */
+    @Test
+    void crashLoopGuardStillCapsForeverRetryPolicyWithoutSmallintOverflow() throws SQLException {
+        int topic = topic(TopicOptions.builder().retryPolicy(RetryPolicy.standard().giveUpAfter(Duration.ofDays(30))));
+        long task = push(topic, append("k")).getFirst().taskId();
+        TestDb.update(ds, "UPDATE varde.run_queue SET lease_requeues = 100 WHERE task_id = " + task);
+
+        long node = node();
+        assertThat(claim(topic, 0, node, 1)).singleElement().satisfies(r -> assertThat(r.taskId()).isEqualTo(task));
+        TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
+        assertThat(engine.housekeeper.runOnce()).isEqualTo(1);
+
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome WHERE outcome = 6 AND error_signature = 'varde:crash_loop'"
+            + " AND task_id = " + task)).isEqualTo(1);
+    }
+
+    /** A task whose cancel_requested_at was set before claim surfaces isCancelRequested() immediately on claim. */
+    @Test
+    void claimedRowCarriesPreExistingCancelRequestAndHousekeeperDrainsCancelledBatches() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long batch = engine.batchStore.create(conn, "aborted", null, null);
+        long t1 = push(topic, new EncodedPush("k1", "text", null, null, null, Insertion.APPEND, (short) 0, null, null,
+            null, null, null, null, null, null, false, null, batch, false, null)).getFirst().taskId();
+        long t2 = push(topic, new EncodedPush("k2", "text", null, null, null, Insertion.APPEND, (short) 0, null, null,
+            null, null, null, null, null, null, false, null, batch, false, null)).getFirst().taskId();
+
+        // Simulate Tx 1 of batches().cancel(batch) committing before a crash prevents finishCancel() from running
+        TestDb.update(ds, "UPDATE varde.run_queue SET cancel_requested_at = now() WHERE batch_id = " + batch);
+        assertThat(engine.batchStore.cancel(conn, batch)).isTrue();
+
+        // 1) A worker claiming t1 in the cancel window immediately sees cancelRequested = true
+        long node = node();
+        List<ClaimedRow> claimed = claim(topic, 0, node, 1);
+        assertThat(claimed).singleElement().satisfies(row -> {
+            assertThat(row.taskId()).isEqualTo(t1);
+            assertThat(row.cancelRequested()).isTrue();
+        });
+
+        // 2) Housekeeper sweep cancels the remaining waiting member t2 of the cancelled batch
+        assertThat(engine.housekeeper.cancelBatches()).isEqualTo(1);
+        assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE task_id = " + t2)).isZero();
+        assertThat(TestDb.query(ds, "SELECT cancelled_count FROM varde.task_batch WHERE batch_id = " + batch)).isEqualTo(1);
+    }
+
+    /** save_once.sql merges individual step entries in Postgres so concurrent transactions do not clobber or leak steps. */
+    @Test
+    void saveOnceMergesIndividualStepsAtomicallyInPostgres() throws SQLException {
+        int topic = topic(TopicOptions.builder());
+        long task = push(topic, append("k")).getFirst().taskId();
+        long node = node();
+        ClaimedRow row = claim(topic, 0, node, 1).getFirst();
+
+        assertThat(engine.tasks.saveOnce(conn, row.claim(), "{\"stepA\":\"text YQ==\"}")).isTrue();
+        assertThat(engine.tasks.saveOnce(conn, row.claim(), "{\"stepB\":\"text Yg==\"}")).isTrue();
+
+        String stored;
+        try (var st = conn.createStatement();
+             var rs = st.executeQuery("SELECT system_meta ->> 'once' FROM varde.run_queue WHERE task_id = " + task)) {
+            assertThat(rs.next()).isTrue();
+            stored = rs.getString(1);
+        }
+        assertThat(HeadersJson.decode(stored))
+            .containsEntry("stepA", "text YQ==")
+            .containsEntry("stepB", "text Yg==");
+    }
+
     @Test
     void claimsThatEndedWellDoNotCountAsCrashes() throws SQLException {
         int topic = topic(TopicOptions.builder());
@@ -406,6 +472,9 @@ class TaskStoreTest {
         assertThat(TaskStore.isSingleStatement(List.of(plain, append("a")))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", null)))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(deb, debounced("b", "v", 1_000_000L, 5_000_000L)))).isTrue();
+        assertThat(TaskStore.isSingleStatement(List.of(new EncodedPush("a", "text", null, null, null, Insertion.APPEND,
+            (short) 0, null, null, null, null, null, null, null, null, false, null, 7L, false, null))))
+            .as("batch pushes run BATCH_JOIN + PUSH and need one transaction").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(coalesce("a"), deb))).as("coalesce then debounce on same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(once, deduplicated("b", "once", 1L)))).as("the same dedup key").isFalse();

@@ -22,8 +22,11 @@ final class OnceResults {
 
     private static final String NULL = "";
 
+    private record Pending(String value, Thread owner) {}
+
     // guarded by this
     private final Map<String, String> results;
+    private final Map<String, Pending> pending = new LinkedHashMap<>();
     private final Set<String> running = new HashSet<>();
 
     OnceResults(@Nullable String stored) {
@@ -34,7 +37,11 @@ final class OnceResults {
     synchronized @Nullable String begin(String step) {
         String result = results.get(step);
         if (result == null) {
-            if (results.size() + running.size() >= MAX_STEPS) {
+            Pending staged = pending.get(step);
+            if (staged != null && staged.owner == Thread.currentThread()) {
+                return staged.value;
+            }
+            if (results.size() + pending.size() + running.size() >= MAX_STEPS) {
                 throw new IllegalStateException("A task can have " + MAX_STEPS + " steps with task.once, and '" + step
                     + "' is one more. Split longer work into follow-up tasks");
             }
@@ -49,24 +56,37 @@ final class OnceResults {
         running.remove(step);
     }
 
-    /** All results, with one more, as they are stored. */
-    synchronized String with(String step, String result) {
-        String json = HeadersJson.with(HeadersJson.encode(results), step, result);
+    /** Validates the total stored length with one more step added. */
+    synchronized void checkSize(String step, String result) {
+        Map<String, String> combined = new LinkedHashMap<>(results);
+        pending.forEach((k, v) -> combined.put(k, v.value));
+        String json = HeadersJson.with(HeadersJson.encode(combined), step, result);
         if (json.length() > MAX_LENGTH) {
             throw new IllegalStateException("The step '" + step + "' has run, but its result can't be saved: the results of a task's"
                 + " steps with task.once may take " + MAX_LENGTH + " characters, and would take " + json.length()
                 + ". Return less, such as an id");
         }
-        return json;
     }
 
     synchronized void put(String step, String result) {
+        pending.remove(step);
         results.put(step, result);
     }
 
-    /** The transaction that saved it rolled back. */
-    synchronized void remove(String step) {
-        results.remove(step);
+    /** Stages a step saved inside an uncommitted caller transaction until that transaction finishes. */
+    synchronized void putPending(String step, String result) {
+        pending.put(step, new Pending(result, Thread.currentThread()));
+    }
+
+    /** Promotes or discards a step saved inside a caller transaction once that transaction completes. */
+    synchronized void finishPending(String step, String result, boolean committed) {
+        Pending current = pending.get(step);
+        if (current != null && current.value.equals(result)) {
+            pending.remove(step);
+        }
+        if (committed) {
+            results.put(step, result);
+        }
     }
 
     static <R> String encode(PayloadCodec<R> codec, @Nullable R result) {

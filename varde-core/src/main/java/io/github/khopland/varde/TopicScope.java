@@ -156,7 +156,10 @@ public final class TopicScope {
     /**
      * For companion modules: inside a commit hook, runs {@code action} once the transaction of the hook has ended, with whether
      * it committed. The connection is gone by then. It gets {@code false} too if nobody knows. The hook may run again
-     * afterwards, in another transaction, and then registers its action again.
+     * afterwards, and then registers its action again.
+     *
+     * <p>If the handler's own transaction goes back to a savepoint from before the hook, the action gets {@code false} while that
+     * transaction is still open. What the action then writes in it may be undone as well.
      *
      * @return false if this is not called on the thread of a hook, so that nothing will run the action
      */

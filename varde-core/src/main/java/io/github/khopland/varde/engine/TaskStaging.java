@@ -50,6 +50,8 @@ final class TaskStaging<T> {
     private final List<CommitHook> hooks = new ArrayList<>(0);
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
+    /** While a save writes what waits: what the end of another transaction has put back, which that save has not written. */
+    private @Nullable List<Written> putBack;
     private @Nullable OnceResults once;
     private Completing completing = Completing.NO;
     private @Nullable Completion completion;
@@ -105,11 +107,35 @@ final class TaskStaging<T> {
     /** What the transaction that the cursor was saved in did is undone. The hooks run again, and stage theirs anew. */
     void putBack(Written written) {
         synchronized (this) {
-            hooks.addAll(0, written.hooks);
-            staged.addAll(0, written.staged.subList(0, written.stagedByHandler));
+            if (putBack != null) {
+                putBack.add(written);
+            } else {
+                stageAgain(written);
+            }
         }
         written.staged.subList(written.stagedByHandler, written.staged.size())
             .forEach(s -> engine.pushes.close(s.scope, new VardeException("Staged push rolled back")));
+    }
+
+    private synchronized void stageAgain(Written written) {
+        hooks.addAll(0, written.hooks);
+        staged.addAll(0, written.staged.subList(0, written.stagedByHandler));
+    }
+
+    /** Runs {@code save}, which then takes all that waits for written, or none of it. */
+    private void saving(Runnable save) {
+        List<Written> meanwhile = new ArrayList<>(0);
+        synchronized (this) {
+            putBack = meanwhile;
+        }
+        try {
+            save.run();
+        } finally {
+            synchronized (this) {
+                putBack = null;
+                meanwhile.forEach(this::stageAgain);
+            }
+        }
     }
 
     void close(Written written) {
@@ -134,7 +160,7 @@ final class TaskStaging<T> {
         saving.lock();
         try {
             EngineTestHooks.reached("before saveCursor(\"%s\")", cursor);
-            Objects.requireNonNull(task.committer, "committer").saveCursor(task, cursor);
+            saving(() -> Objects.requireNonNull(task.committer, "committer").saveCursor(task, cursor));
             EngineTestHooks.reached("after saveCursor(\"%s\")", cursor);
         } finally {
             saving.unlock();
@@ -176,7 +202,7 @@ final class TaskStaging<T> {
         try {
             checkMaySave("complete");
             EngineTestHooks.reached("before %s", "task.complete()");
-            Objects.requireNonNull(task.committer, "committer").complete(task);
+            saving(() -> Objects.requireNonNull(task.committer, "committer").complete(task));
             EngineTestHooks.reached("after %s", "task.complete()");
         } catch (EngineTestHooks.LostCommit e) {
             synchronized (this) {

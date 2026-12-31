@@ -16,6 +16,8 @@ schema; the release's section says what changed and what to do about it.
   again. It is now a failed attempt, as after a full rollback. A step of `task.once` that a savepoint undid can run again in the
   same transaction, and a push that one undid no longer counts as pushed.
 - What a `task.onCommit` hook pushed in a `task.saveCursor` was pushed twice if the handler's transaction rolled back.
+- A hook or follow-up task was lost if one thread of a handler saved a cursor while the transaction in which another thread had
+  saved one rolled back.
 - An extension whose `onConcurrencyOverrideChanged` listener failed with a `LinkageError`, such as a missing class, ended the
   heartbeats of its node. The node then lost its lease and ran nothing until it was restarted. The failure is now logged like
   any other. The same goes for the timers of `PoolBackpressure` and `AdaptiveConcurrency`, which had stopped just as quietly, and

@@ -592,6 +592,56 @@ class OnceTransactionIsolationTest {
         assertThat(openPushes).hasValue(0);
     }
 
+    /** That save has not written it, so it must not take it for written either. */
+    @Test
+    void whatIsPutBackWhileAnotherThreadSavesIsNotLost() throws Exception {
+        List<String> hooks = new CopyOnWriteArrayList<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            CountDownLatch otherSaves = new CountDownLatch(1);
+            CountDownLatch putBack = new CountDownLatch(1);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread other = Thread.ofPlatform().daemon().unstarted(() -> {
+                try {
+                    task.onCommit(_ -> {
+                        hooks.add("other");
+                        otherSaves.countDown();
+                        assertThat(await(putBack)).isTrue();
+                    });
+                    task.saveCursor("other");
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            try (ManualTx tx = beginTx()) {
+                task.push(draft("next", "first"));
+                task.onCommit(_ -> hooks.add("first"));
+                task.saveCursor("first");
+                other.start(); // and waits for the task's row
+                tx.conn.rollback();
+                assertThat(await(otherSaves)).isTrue();
+                tx.finish(false);
+            }
+            putBack.countDown();
+            assertThat(other.join(Duration.ofSeconds(10))).isTrue();
+            assertThat(failure.get()).isNull();
+            assertThat(announced).isEmpty();
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(hooks).containsExactly("first", "other", "first");
+        assertThat(announced).containsExactly("first");
+        assertThat(query(NEXT)).isEqualTo(1);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    private static boolean await(CountDownLatch latch) {
+        try {
+            return latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /** The same transaction can still finish the task, with what went back to waiting. */
     @Test
     void aTaskCanFinishInTheTransactionThatWentBackToASavepoint() throws Exception {

@@ -548,14 +548,10 @@ final class Committer<T> {
             List<PushPath.Pushed> pushed;
             try {
                 pushed = work.run(conn);
-                if (before != null) {
-                    conn.releaseSavepoint(before);
-                }
             } catch (Throwable t) {
                 if (before != null) {
                     try {
                         conn.rollback(before);
-                        conn.releaseSavepoint(before);
                     } catch (SQLException e) {
                         t.addSuppressed(e); // the connection is gone, and the transaction with it
                     }
@@ -600,12 +596,11 @@ final class Committer<T> {
         return open;
     }
 
-    /** Saves what a step gave, merging only that step in Postgres so concurrent transactions stay isolated. */
+    /** Saves what a step gave, merging committed results + this step in Postgres so concurrent transactions stay isolated. */
     void saveOnce(ActiveTaskHandle<T> task, OnceResults results, String step, String result) {
-        results.checkSize(step, result);
-        String singleStep = HeadersJson.encode(Map.of(step, result));
+        String toPersist = results.committedWith(step, result);
         EngineTx.Work<Boolean> work = conn -> {
-            if (!engine.tasks.saveOnce(conn, task.row.claim(), singleStep)) {
+            if (!engine.tasks.saveOnce(conn, task.row.claim(), toPersist)) {
                 throw claimLost(task);
             }
             return true;
@@ -613,9 +608,10 @@ final class Committer<T> {
         CallerTx caller = new CallerTx(engine, null);
         Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
         if (bound.isPresent()) {
+            TransactionBinding.ActiveTransaction tx = bound.get();
             caller.run(true, (conn, _) -> work.run(conn));
-            results.putPending(step, result);
-            bound.get().afterCompletion(committed -> results.finishPending(step, result, committed));
+            OnceResults.Pending token = results.putPending(step, result);
+            tx.afterCompletion(committed -> results.finishPending(step, token, committed && !tx.rolledBackPartly()));
         } else {
             // The step has run, so wait for a database that is gone
             engine.tx.retrying(true, () -> !engine.mayCommit(), engine.config.nodeLease(), work);

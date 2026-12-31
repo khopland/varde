@@ -163,13 +163,19 @@ public final class RetryPolicy {
         return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, maxAttempts, null, notCounting, deadLetter);
     }
 
-    /** Keeps retrying for {@code budget} after the first counted failure, then dead-letters. */
+    /**
+     * Keeps retrying for {@code budget} after the first counted failure, then dead-letters.
+     * Repeated node crashes without cursor/{@code task.once} progress are still capped at 100 lease requeues.
+     */
     public RetryPolicy giveUpAfter(Duration budget) {
         return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, FOREVER, Checks.positive(budget, "budget"),
             notCounting, deadLetter);
     }
 
-    /** Retries forever at the capped backoff until the task succeeds (or hits a dead-letter rule). */
+    /**
+     * Retries forever at the capped backoff until the task succeeds (or hits a dead-letter rule).
+     * Repeated node crashes without cursor/{@code task.once} progress are still capped at 100 lease requeues.
+     */
     public RetryPolicy forever() {
         return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, FOREVER, null, notCounting, deadLetter);
     }

@@ -33,6 +33,8 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -393,6 +395,45 @@ class EngineLifecycleSafetyTest {
         varde.close();
         assertThat(query("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic
             + "' AND q.stage = 2 AND q.failures = 0 AND q.run_at > now() + interval '50 minutes'")).isEqualTo(2);
+    }
+
+    /** A handler that finishes after a forced shutdown must not have its ClaimContext.apply() interrupted on re-attach. */
+    @Test
+    void aForcedShutdownDoesNotInterruptClaimContextAfterHandlerFinishes() throws Exception {
+        String topic = "life-forced-context";
+        CountDownLatch running = new CountDownLatch(1);
+        AtomicBoolean contextApplied = new AtomicBoolean();
+        AtomicBoolean contextSawInterrupt = new AtomicBoolean();
+        ClaimContextRegistration<ClaimContext> reg = ClaimContextRegistration.<ClaimContext>builder("ctx", (_, _) -> new ClaimContext() {
+            @Override
+            public java.util.Map<Long, Decision> apply(List<? extends io.github.khopland.varde.Task<?>> tasks, java.util.Map<Long, Decision> decisions)
+                    throws Exception {
+                if (Thread.currentThread().isInterrupted()) {
+                    contextSawInterrupt.set(true);
+                    throw new InterruptedException("ClaimContext was interrupted after handler finished");
+                }
+                contextApplied.set(true);
+                return java.util.Map.of();
+            }
+        }).bind(ClaimContext.class).topicNames(topic).build();
+        Varde varde = builder(topic).shutdownDrainTimeout(Duration.ofMillis(100))
+            .claimContext(reg)
+            .internalTopic(InternalTopic.of(topic, TestDb.STRING, onlyAttempt().toBuilder().succeededRetentionDays(1).build(), _ -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException _) {
+                    // Handler finishes cleanly on shutdown interrupt
+                }
+                return Decision.success();
+            })).build();
+        varde.start();
+        long id = push(varde, topic, "k");
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(contextSawInterrupt).as("ClaimContext.apply must not be interrupted after handler finished").isFalse();
+        assertThat(contextApplied).isTrue();
+        assertThat(query("SELECT outcome FROM varde.task_outcome WHERE task_id = " + id)).isEqualTo(1);
     }
 
     @Test

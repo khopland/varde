@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.jspecify.annotations.Nullable;
@@ -90,7 +91,7 @@ final class NodeLease {
                     }
                 }
             }
-            Registered registeredRow = java.util.Objects.requireNonNull(row);
+            Registered registeredRow = Objects.requireNonNull(row);
             registered = registeredRow.id();
             elected = registeredRow.leader();
         } else {
@@ -145,7 +146,7 @@ final class NodeLease {
         }
     }
 
-    void renewed(long startNanos) {
+    synchronized void renewed(long startNanos) {
         renewedNanos = startNanos;
         lastHeartbeatAt = engine.now();
         healthy = true;
@@ -153,11 +154,25 @@ final class NodeLease {
 
     /** Whether this node must not touch its tasks now: it lost its lease, or may have. */
     boolean isFenced() {
-        if (!fenced && id > 0 && !engine.closed
-                && clock.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {
-            fence("no heartbeat succeeded for almost its whole lease");
+        long maxSilent = maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease());
+        if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {
+            fenceIfSilent(maxSilent);
         }
         return fenced;
+    }
+
+    private void fenceIfSilent(long maxSilent) {
+        synchronized (this) {
+            if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {
+                return;
+            }
+            fenced = true;
+            leader = false;
+            healthy = false;
+        }
+        VardeEngine.log.error("Varde node {} is FENCED and does nothing until it can renew its lease or get a new one: {}",
+            id, "no heartbeat succeeded for almost its whole lease");
+        engine.wakeAll();
     }
 
     static long maxSilentNanos(Duration heartbeatInterval, Duration nodeLease) {
@@ -173,8 +188,8 @@ final class NodeLease {
             }
             fenced = true;
             leader = false;
+            healthy = false;
         }
-        healthy = false;
         VardeEngine.log.error("Varde node {} is FENCED and does nothing until it can renew its lease or get a new one: {}",
             id, reason);
         engine.wakeAll();
@@ -227,9 +242,9 @@ final class NodeLease {
                 }
                 return;
             }
-            renewed(start);
             boolean unfence;
             synchronized (this) {
+                renewed(start);
                 leader = renewal.leader();
                 unfence = wasFenced || fenced;
                 fenced = false;

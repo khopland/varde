@@ -103,6 +103,13 @@ final class ActiveTaskHandle<T> implements Task<T> {
         }
     }
 
+    /** Interrupts the handler thread only if it is currently attached, without flagging post-handler commit work. */
+    synchronized void interruptIfRunning() {
+        if (thread != null) {
+            thread.interrupt();
+        }
+    }
+
     synchronized void requestCancel() {
         cancelRequested = true;
         if (interruptOnCancel && thread != null) {

@@ -151,7 +151,8 @@ public final class AdaptiveConcurrency implements TopicExtension {
      * {@link UnknownHostException}, {@link NoRouteToHostException}, {@link HttpTimeoutException},
      * {@link EOFException}, {@link InterruptedIOException}, {@link ClosedChannelException},
      * {@link SQLTransientException}, transient PostgreSQL/JDBC SQLStates ({@code 08*}, {@code 40001},
-     * {@code 40P01}, {@code 53300}, {@code 53400}, {@code 55P03}, {@code 57014}), and
+     * {@code 40P01}, {@code 53200}, {@code 53300}, {@code 53400}, {@code 55P03}, {@code 57014},
+     * {@code 57P01}, {@code 57P02}, {@code 57P03}), and
      * {@link RejectedExecutionException}) anywhere in the cause
      * chain, while ignoring ordinary bugs and local I/O errors such as {@link NullPointerException},
      * {@link java.io.FileNotFoundException}, or JSON parse errors.
@@ -196,10 +197,14 @@ public final class AdaptiveConcurrency implements TopicExtension {
         return state.startsWith("08")
             || "40001".equals(state)
             || "40P01".equals(state)
+            || "53200".equals(state)
             || "53300".equals(state)
             || "53400".equals(state)
             || "55P03".equals(state)
-            || "57014".equals(state);
+            || "57014".equals(state)
+            || "57P01".equals(state)
+            || "57P02".equals(state)
+            || "57P03".equals(state);
     }
 
     @Override
@@ -325,7 +330,9 @@ public final class AdaptiveConcurrency implements TopicExtension {
             if (t instanceof VirtualMachineError || t instanceof LinkageError) {
                 throw t;
             }
-            log.warn("Cluster membership refresh failed for '{}': {}", name, t.toString());
+            if (context != null && !Thread.currentThread().isInterrupted()) {
+                log.warn("Cluster membership refresh failed for '{}': {}", name, t.toString());
+            }
         }
     }
 

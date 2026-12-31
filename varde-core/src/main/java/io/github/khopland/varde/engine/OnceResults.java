@@ -22,7 +22,16 @@ final class OnceResults {
 
     private static final String NULL = "";
 
-    private record Pending(String value, Thread owner) {}
+    /** Identity token for an uncommitted step staged inside an open caller transaction. */
+    static final class Pending {
+        final String value;
+        final Thread owner;
+
+        Pending(String value, Thread owner) {
+            this.value = value;
+            this.owner = owner;
+        }
+    }
 
     // guarded by this
     private final Map<String, String> results;
@@ -38,8 +47,11 @@ final class OnceResults {
         String result = results.get(step);
         if (result == null) {
             Pending staged = pending.get(step);
-            if (staged != null && staged.owner == Thread.currentThread()) {
-                return staged.value;
+            if (staged != null) {
+                if (staged.owner == Thread.currentThread()) {
+                    return staged.value;
+                }
+                throw new IllegalStateException("The step '" + step + "' runs already, on another thread or around this one");
             }
             if (results.size() + pending.size() + running.size() >= MAX_STEPS) {
                 throw new IllegalStateException("A task can have " + MAX_STEPS + " steps with task.once, and '" + step
@@ -56,16 +68,21 @@ final class OnceResults {
         running.remove(step);
     }
 
-    /** Validates the total stored length with one more step added. */
-    synchronized void checkSize(String step, String result) {
+    /**
+     * Validates total size (including any uncommitted steps) and returns committed results plus {@code step}.
+     * Sending committed results repairs any earlier step lost to failover while never leaking another thread's
+     * uncommitted step into Postgres.
+     */
+    synchronized String committedWith(String step, String result) {
         Map<String, String> combined = new LinkedHashMap<>(results);
         pending.forEach((k, v) -> combined.put(k, v.value));
-        String json = HeadersJson.with(HeadersJson.encode(combined), step, result);
-        if (json.length() > MAX_LENGTH) {
+        String full = HeadersJson.with(HeadersJson.encode(combined), step, result);
+        if (full.length() > MAX_LENGTH) {
             throw new IllegalStateException("The step '" + step + "' has run, but its result can't be saved: the results of a task's"
-                + " steps with task.once may take " + MAX_LENGTH + " characters, and would take " + json.length()
+                + " steps with task.once may take " + MAX_LENGTH + " characters, and would take " + full.length()
                 + ". Return less, such as an id");
         }
+        return HeadersJson.with(HeadersJson.encode(results), step, result);
     }
 
     synchronized void put(String step, String result) {
@@ -74,18 +91,19 @@ final class OnceResults {
     }
 
     /** Stages a step saved inside an uncommitted caller transaction until that transaction finishes. */
-    synchronized void putPending(String step, String result) {
-        pending.put(step, new Pending(result, Thread.currentThread()));
+    synchronized Pending putPending(String step, String result) {
+        Pending token = new Pending(result, Thread.currentThread());
+        pending.put(step, token);
+        return token;
     }
 
     /** Promotes or discards a step saved inside a caller transaction once that transaction completes. */
-    synchronized void finishPending(String step, String result, boolean committed) {
-        Pending current = pending.get(step);
-        if (current != null && current.value.equals(result)) {
+    synchronized void finishPending(String step, Pending token, boolean committed) {
+        if (pending.get(step) == token) {
             pending.remove(step);
-        }
-        if (committed) {
-            results.put(step, result);
+            if (committed) {
+                results.put(step, token.value);
+            }
         }
     }
 

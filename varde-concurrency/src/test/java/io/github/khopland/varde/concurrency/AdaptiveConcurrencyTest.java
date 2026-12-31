@@ -849,7 +849,7 @@ class AdaptiveConcurrencyTest {
 
     @Test
     void defaultBackpressureClassifierRecognizesTransientPostgresSqlStates() {
-        for (String state : List.of("08001", "08006", "40001", "40P01", "53300", "53400", "55P03", "57014")) {
+        for (String state : List.of("08001", "08006", "40001", "40P01", "53200", "53300", "53400", "55P03", "57014", "57P01", "57P02", "57P03")) {
             assertThat(AdaptiveConcurrency.isDefaultBackpressureCause(
                 new RuntimeException(new java.sql.SQLException("pg overload", state))))
                 .as("SQLState %s", state).isTrue();

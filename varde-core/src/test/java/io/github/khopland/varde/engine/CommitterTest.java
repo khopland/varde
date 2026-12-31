@@ -333,7 +333,7 @@ class CommitterTest {
             }
             keyed.startPoll(); // looks at all, and nobody else does for a while
             assertThat(committer.nanosUntilStartOver()).isEqualTo(FifoCursor.START_OVER_NANOS);
-            worker.ordering = Ordering.SINGULAR.code();
+            worker.ordering = Codes.of(Ordering.SINGULAR);
             assertThat(committer.nanosUntilStartOver()).isEqualTo(Duration.ofSeconds(10).toNanos());
             committer.polled(KeyedCursor.ALL, true);
             assertThat(committer.nanosUntilStartOver()).as("the next claim looks at all").isEqualTo(FifoCursor.START_OVER_NANOS);

@@ -40,9 +40,24 @@ schema; the release's section says what changed and what to do about it.
   policies can configure time-budgeted or unlimited retries without leaving the default `maxAttempts=5` cap in place.
 - `varde-junit`: added `VardeAssert.isDown()` to assert `VardeHealth.Status.DOWN`.
 - `varde-kotlin`: `Topic.TaskPusher.draft(...)` DSL extension for staging downstream drafts directly on a `TaskPusher`.
+- `Decision.deadLetter(String reason)`, for when there is no exception.
+- `noDelay()`, `noTtl()` and `noDebounce()` on `TaskDraft.Builder` and the drafts of a `Topic`, so that a `PushInterceptor`
+  can take back what a draft asked for.
+- `Varde.Builder.includeTopics(String...)` and `excludeTopics(String...)`.
 
 ### Changed
 
+- **Breaking:** `BatchInfo`, `AdminAction`, `Diagnostic`, `TaskEvent.Run`, `VardeAdmin.DeadLetterTask` and
+  `VardeAdmin.CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. The accessors are
+  the same. Use their builders instead of `new`, and accessors instead of record patterns. Jackson writes the same JSON, but no
+  longer reads it back into them, and a naming strategy no longer changes the names of their fields.
+- **Breaking:** `code()` and `fromCode(...)` are gone from `Ordering`, `LaneBlocking`, `BatchInfo.State`,
+  `PushResult.Status` and the enums of `VardeAdmin`. They were the numbers in Varde's own tables.
+- **Breaking:** `Batches.pushAll` takes drafts with different payload types. A class of your own that implements `Batches` has to
+  change its signature.
+- `toString()` of `ManualTask`, `DeadLetterTask`, `TaskSummary`, `TaskSelector`, `TaskEvent.Run` and `RecurringSchedule` shows
+  the names of headers without their values, and nothing of the payload, so that logs don't get them. `ManualTask` and
+  `DeadLetterTask` copy their payload.
 - **Breaking:** `varde-kotlin`: `Varde.draft`, `Varde.Pusher.draft`, `Topic.draft`, and `Topic.ConnectionPusher.draft`
   now use `TaskDraft.Builder<T>` as their DSL receiver instead of `Topic.DraftBuilder<T, R>`, fixing double-pushing (and
   self-merging) when calling `replace()`, `coalesce()`, or `coalesce(merge)` inside the block. Recompile Kotlin callers
@@ -66,6 +81,8 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- With Jackson, a `TopicRef<String>` reads tasks that were pushed as plain text before the application had Jackson. They
+  became dead letters.
 - `varde-core`: topic realignment after an `ordering` or `replaceable` change now locks rows before computing updated
   columns directly from the locked row instead of a self-join, preventing `READ COMMITTED` races from corrupting `stage`
   or `lane_slot`, preserving `lane_slot` on running `SINGULAR` tasks and paced revived dead letters without colliding on

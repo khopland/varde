@@ -145,11 +145,11 @@ class NodeLeaseTest {
     @Test
     void aHeartbeatLearnsHowTheTopicIsOrdered() throws Exception {
         try (VardeEngine varde = node(true)) {
-            assertThat(worker(varde).ordering).isEqualTo(Ordering.FIFO.code());
+            assertThat(worker(varde).ordering).isEqualTo(Codes.of(Ordering.FIFO));
             assertThat(worker(varde).laneBlocking).isFalse();
             TestDb.update(ds, "UPDATE varde.topic SET settings = settings || '{\"ordering\": \"SINGULAR\", \"lane_blocking\": \"ON_DEAD_LETTER\"}' WHERE name = 'mail'");
             varde.lease.heartbeat();
-            assertThat(worker(varde).ordering).isEqualTo(Ordering.SINGULAR.code());
+            assertThat(worker(varde).ordering).isEqualTo(Codes.of(Ordering.SINGULAR));
             assertThat(worker(varde).laneBlocking).isTrue();
         }
     }

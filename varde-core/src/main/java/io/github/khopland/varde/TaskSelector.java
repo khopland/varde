@@ -282,7 +282,7 @@ public final class TaskSelector {
             + ", outcome=" + outcome
             + ", afterTaskId=" + afterTaskId
             + ", beforeTaskId=" + beforeTaskId
-            + ", headers=" + headers
+            + ", headers=" + Checks.names(headers)
             + ", limit=" + limit
             + ']';
     }

@@ -4,7 +4,6 @@ import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.ExportOptions;
 import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.VardeAdmin.AttemptError;
-import io.github.khopland.varde.VardeAdmin.AttemptKind;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -102,7 +101,7 @@ final class AdminExport {
 
     private static AttemptError readAttemptError(ResultSet rs) throws SQLException {
         return AttemptError.builder(
-                rs.getInt("attempt"), Db.time(rs, "failed_at"), AttemptKind.fromCode(rs.getShort("kind")))
+                rs.getInt("attempt"), Db.time(rs, "failed_at"), Codes.attemptKind(rs.getShort("kind")))
             .node(rs.getString("node"))
             .error(rs.getString("error"))
             .trace(rs.getString("trace"))

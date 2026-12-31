@@ -102,7 +102,7 @@ final class TopicWorker<T> {
         this.topicId = topicId;
         this.topic = topic;
         this.options = options;
-        this.ordering = options.ordering().code();
+        this.ordering = Codes.of(options.ordering());
         this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;
         this.synchronousCommit = engine.synchronousCommit(topic);
         this.gates = new ClaimGateCoordinator(gates, topic);

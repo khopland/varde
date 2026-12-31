@@ -21,7 +21,8 @@ final class StoredTrace {
 
     private static final List<String> OTHERS = List.of("java.", "javax.", "jdk.", "sun.", "com.sun.", "org.springframework.",
         "org.aopalliance.", "io.quarkus.", "io.agroal.", "org.postgresql.", "com.zaxxer.hikari.", "org.hibernate.",
-        "io.github.khopland.varde.engine.", "io.github.khopland.varde.pipeline.", "io.github.khopland.varde.TopicScope");
+        "io.github.khopland.varde.engine.", "io.github.khopland.varde.pipeline.", "io.github.khopland.varde.TopicScope",
+        "io.github.khopland.varde.Decision", "io.github.khopland.varde.Checks");
 
     /** The classes that Quarkus makes around a bean, in the bean's own package; Spring's have {@code $$} in their name. */
     private static final Pattern QUARKUS_WRAPPER = Pattern.compile("_(ClientProxy|Subclass)$|_Invoker(Wrapper)?_");

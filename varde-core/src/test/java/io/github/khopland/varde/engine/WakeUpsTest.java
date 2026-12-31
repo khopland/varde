@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
@@ -160,6 +161,42 @@ class WakeUpsTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void aPushOnTheCallersConnectionWakesNobodyBeforeItIsToldOfTheCommit() throws Exception {
+        // SINGULAR, as a slot of a FIFO topic looks again by itself soon after a claim
+        TopicOptions options = TopicOptions.builder().ordering(Ordering.SINGULAR).concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        VardeEngine worker = start(Varde.builder(ds).nodeName("worker")
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload())))
+            .internalTopic(InternalTopic.of("other", TestDb.STRING, options, task -> run(task.payload()))));
+        VardeEngine web = start(Varde.builder(ds).nodeName("web").producerOnly()
+            .internalTopic(InternalTopic.producerOnly("other", TestDb.STRING, options)));
+        awaitHeard(worker, web, "before");
+        try (Connection conn = ds.getConnection()) {
+            conn.setAutoCommit(false);
+            Varde.Pusher pusher = worker.on(conn);
+            pusher.push(TaskDraft.ofInternal("mail", TestDb.STRING, "in-tx", "in-tx"));
+            conn.commit();
+            awaitHeard(worker, web, "after");
+            assertThat(ran).as("committed but not announced yet").containsOnly("before", "after");
+
+            pusher.afterCommit();
+            TestDb.await(() -> ran.contains("in-tx"));
+            awaitIdle(List.of(worker));
+
+            conn.setAutoCommit(true);
+            worker.on(conn).push(TaskDraft.ofInternal("mail", TestDb.STRING, "auto-commit", "auto-commit"));
+            TestDb.await(() -> ran.contains("auto-commit"));
+        }
+    }
+
+    /** Notifications come in order, so the worker has also acted on all that were sent before this one. */
+    private void awaitHeard(VardeEngine worker, VardeEngine web, String name) throws InterruptedException {
+        awaitIdle(List.of(worker));
+        web.push(TaskDraft.ofInternal("other", TestDb.STRING, name, name));
+        TestDb.await(() -> ran.contains(name));
+        awaitIdle(List.of(worker));
     }
 
     /** It fills up with every task, and passes on that there may be more. */

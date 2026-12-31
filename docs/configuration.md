@@ -259,7 +259,7 @@ every Varde module on the class path:
   `SchemaMigrator.migrate(dataSource, "orders_q")`.
 
 Once the tables exist, the engine needs no DDL rights. If your application connects as another user than the one that creates them,
-that user needs these, and again after a release that adds tables:
+that user needs these, and again when a new release or another Varde module adds tables, before the new nodes start:
 
 ```sql
 GRANT USAGE ON SCHEMA varde TO app;

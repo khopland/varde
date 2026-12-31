@@ -10,8 +10,10 @@ What to look at before real work depends on Varde. Most of it is fine as it come
 - [ ] **Decide who sees the dashboard and the admin API.** Both are off until you turn them on.
   - With Spring Security, **everyone who can sign in to your application may look at the
     [dashboard](operations.md#who-may-do-what)**, unless you limit `/varde/**` to a role or register a `VardeUiUserResolver`.
-    Without Spring Security it refuses to start until you register one. Never set `varde.ui.mode=dev` in production: anyone may
-    then look, and change things.
+  - In a Spring MVC application without Spring Security, it refuses to start until you register a `VardeUiUserResolver`.
+  - In an application without Spring MVC, or with `varde.ui.standalone=true`, it has a server of its own on `127.0.0.1:8085`.
+    **Anyone who reaches that port may look, also at payloads**, until you name its users with a `VardeUiConfigurer`.
+  - Never set `varde.ui.mode=dev` in production: anyone may then look, and change things.
   - `/varde/admin` has **no security of its own**: [cover the path](admin-api.md) with yours. The same goes for the Actuator
     endpoint `varde`, if you expose it.
 - [ ] **Give pods time to stop.** Spring Boot first waits for open HTTP requests, up to
@@ -55,8 +57,8 @@ What to look at before real work depends on Varde. Most of it is fine as it come
 
 ## Deploys
 
-- [ ] **Raise a topic's [`settingsVersion`](tasks.md#options)** when you change its ordering, retries or retention. New nodes
-  refuse to start if you forget.
+- [ ] **Raise a topic's [`settingsVersion`](tasks.md#options)** when you change its ordering, retries, retention or
+  another stored setting. New nodes refuse to start if you forget.
 - [ ] **Upgrade Varde [one release at a time](configuration.md#upgrading).** Then old and new nodes can run together.
 
 ## Try it once

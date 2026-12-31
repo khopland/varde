@@ -1,10 +1,11 @@
--- Groups dead letters of one topic by normalized error signature, largest groups first.
+-- Groups dead letters of one topic by normalized error signature, largest groups first. The sample is the task that was pushed
+-- last: to find the one that died last, Postgres would have to sort them all.
 WITH groups AS (
     SELECT COALESCE(o.error_signature, split_part(o.last_error, ':', 1), 'unknown') AS signature,
            count(*)::bigint AS tasks,
            min(o.completed_at) AS oldest_dead_at,
            max(o.completed_at) AS newest_dead_at,
-           (array_agg(o.task_id ORDER BY o.completed_at DESC, o.task_id DESC))[1] AS sample_task_id
+           max(o.task_id) AS sample_task_id
     FROM varde.task_outcome o
     WHERE o.topic_id = (SELECT id FROM varde.topic WHERE name = :topic::text)
       AND o.outcome = 6

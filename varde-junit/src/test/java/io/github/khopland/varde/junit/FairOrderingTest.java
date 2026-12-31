@@ -3,6 +3,7 @@ package io.github.khopland.varde.junit;
 
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.engine.Codes;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -129,7 +130,7 @@ class FairOrderingTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(TopicOptions.builder().ordering(Ordering.FAIR).maxConcurrencyPerKey(3).build()
             .toBuilder().build().maxConcurrencyPerKey()).isEqualTo(3);
-        assertThat(Ordering.fromCode((short) 2)).isEqualTo(Ordering.FAIR);
+        assertThat(Codes.ordering(2)).isEqualTo(Ordering.FAIR);
     }
 
     /** The noisy neighbour: 5000 queued tasks of one tenant do not hold back a tenant with one task. */

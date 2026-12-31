@@ -90,10 +90,13 @@ final class BatchStore {
     }
 
     private static BatchInfo read(ResultSet rs) throws SQLException {
-        return new BatchInfo(rs.getLong("batch_id"), rs.getString("name"), BatchInfo.State.fromCode(rs.getShort("state")),
-            rs.getInt("total_count"), rs.getInt("pending_count"), rs.getInt("succeeded_count"), rs.getInt("dead_letter_count"),
-            rs.getInt("cancelled_count"), rs.getInt("filtered_count"), rs.getInt("expired_count"),
-            rs.getString("on_complete_topic"), rs.getString("on_complete_identifier"), Db.time(rs, "created_at"),
-            Db.instant(rs, "sealed_at"), Db.instant(rs, "completed_at"), rs.getString("batch_key"));
+        return BatchInfo.builder(rs.getLong("batch_id"), rs.getString("name"), Codes.batchState(rs.getShort("state")),
+                Db.time(rs, "created_at"))
+            .total(rs.getInt("total_count")).pending(rs.getInt("pending_count")).succeeded(rs.getInt("succeeded_count"))
+            .deadLettered(rs.getInt("dead_letter_count")).cancelled(rs.getInt("cancelled_count"))
+            .filtered(rs.getInt("filtered_count")).expired(rs.getInt("expired_count"))
+            .onCompleteTopic(rs.getString("on_complete_topic")).onCompleteIdentifier(rs.getString("on_complete_identifier"))
+            .sealedAt(Db.instant(rs, "sealed_at")).completedAt(Db.instant(rs, "completed_at")).key(rs.getString("batch_key"))
+            .build();
     }
 }

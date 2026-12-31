@@ -56,13 +56,13 @@ class RetentionPerOutcomeTest {
             try (Connection conn = ds.getConnection()) {
                 int first = engine.topicStore.ensure(conn, "first", options(days2.withFiltered(Duration.ofDays(10)).withDeadLetters(Duration.ofDays(3))));
                 int second = engine.topicStore.ensure(conn, "second", options(Retention.allOutcomes(Duration.ofDays(15))));
-                finished(ds, 1, first, Outcome.SUCCEEDED.code(), 5);
-                finished(ds, 2, first, Outcome.SUCCEEDED.code(), 1);
-                finished(ds, 3, first, Outcome.FILTERED.code(), 5);
-                finished(ds, 4, first, Outcome.CANCELLED.code(), 5);
+                finished(ds, 1, first, Codes.of(Outcome.SUCCEEDED), 5);
+                finished(ds, 2, first, Codes.of(Outcome.SUCCEEDED), 1);
+                finished(ds, 3, first, Codes.of(Outcome.FILTERED), 5);
+                finished(ds, 4, first, Codes.of(Outcome.CANCELLED), 5);
                 finished(ds, 5, first, TaskStore.DEAD, 5);
                 finished(ds, 6, first, TaskStore.DEAD, 1);
-                finished(ds, 7, second, Outcome.SUCCEEDED.code(), 5);
+                finished(ds, 7, second, Codes.of(Outcome.SUCCEEDED), 5);
                 finished(ds, 8, second, TaskStore.DEAD, 400);
 
                 assertThatThrownBy(() -> engine.topicStore.ensure(conn, "first", options(days2)))

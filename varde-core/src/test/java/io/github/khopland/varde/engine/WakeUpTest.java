@@ -199,10 +199,14 @@ class WakeUpTest {
         }
     }
 
-    /** Takes over from nodes that are gone, at once if their lease just ended. */
+    /**
+     * Takes over from nodes that are gone, at once if their lease just ended. Each step has topics of its own, since a worker that
+     * has just claimed something looks again by itself.
+     */
     @Test
     void housekeeping() throws Exception {
-        try (VardeEngine varde = start(node("n").internalTopic(topic("mail", o -> o)).internalTopic(topic("done", o -> o)))) {
+        try (VardeEngine varde = start(node("n").internalTopic(topic("mail", o -> o)).internalTopic(topic("done", o -> o))
+                .internalTopic(topic("swept", o -> o)).internalTopic(topic("left", o -> o)))) {
             long gone = TestDb.query(ds, "WITH n AS (INSERT INTO varde.node (name, started_at, heartbeat_at, expires_at) VALUES "
                 + "('gone', now(), now(), now() + interval '1 hour') RETURNING id) SELECT id FROM n");
             String expire = "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + gone;
@@ -214,7 +218,7 @@ class WakeUpTest {
             });
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.node WHERE id = " + gone + " AND stopped_at IS NOT NULL")).isEqualTo(1);
             runs(varde, "k", () -> {
-                pushWithSql("mail", "k", run);
+                pushWithSql("swept", "k", run);
                 varde.housekeeper.sweep();
             });
 
@@ -224,7 +228,7 @@ class WakeUpTest {
                 TestDb.update(ds, "UPDATE varde.task_batch SET state = 1, total_count = 1, pending_count = 1 WHERE batch_id = " + batch);
                 varde.housekeeper.sweep();
             });
-            long left = varde.batches().create("b").onComplete(draft("done", "left").build()).open();
+            long left = varde.batches().create("b").onComplete(draft("left", "left").build()).open();
             runs(varde, "left", () -> {
                 TestDb.update(ds, "UPDATE varde.task_batch SET state = 1 WHERE batch_id = " + left);
                 assertThat(varde.housekeeper.completeBatches()).isEqualTo(1);

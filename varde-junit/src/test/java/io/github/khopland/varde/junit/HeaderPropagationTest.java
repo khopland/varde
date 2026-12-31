@@ -41,7 +41,7 @@ class HeaderPropagationTest {
                     TaskDraft.of(HOP_TOPIC, "3", "x"),
                     TaskDraft.of(HOP_TOPIC, "other", "x").toBuilder().header(HeaderKey.TENANT_ID, "globex").build()));
                 case "scoped" -> TopicScope.runWithHeader(LOCAL, 8L, () -> {
-                    ext.varde().push(HOP_TOPIC, "by the node", "x");
+                    ext.varde().push(TaskDraft.of(HOP_TOPIC, "by the node", "x"));
                     task.push(HOP_TOPIC, "by the task", "x");
                 });
                 default -> { }

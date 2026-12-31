@@ -517,10 +517,15 @@ that are ready, active, scheduled or suspended. For a limit per topic, such as o
 
 ### "No virtual thread could run"
 
-This warning means that tasks stood still for up to a second, and that Varde ended it. When a thread is interrupted while it gives
-a connection back, HikariCP can keep its CPU busy until another thread has run. With one or two CPUs, that can stop all virtual
-threads. Timeouts, cancelled tasks and a forced shutdown interrupt handlers. One such warning now and then does no harm. If you
-see many, find out why so many handlers are interrupted, or give the node more CPUs.
+This warning means that tasks stood still for a second or two, and that they run again. Two things cause it:
+
+- **Interrupted handlers.** When a thread is interrupted while it gives a connection back, HikariCP can keep its CPU busy until
+  another thread has run. With one or two CPUs, that can stop all virtual threads, and Varde then ends it. Timeouts, cancelled
+  tasks and a forced shutdown interrupt handlers.
+- **Handlers that compute for long** without waiting for anything, on all CPUs at once.
+
+One such warning now and then does no harm. If you see many, find out why handlers are interrupted or what they compute, or
+give the node more CPUs.
 
 Varde watches only the pool that it uses itself. A second HikariCP pool that your handlers use can cause the same, and Varde
 can't end that.

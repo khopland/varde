@@ -244,6 +244,11 @@ final class PoolInfo {
             || name.equals("org.springframework.jdbc.datasource.SimpleDriverDataSource");
     }
 
+    /** The HikariCP pool itself, without what wraps it. A wrapper may hand out connections that it hasn't taken from the pool yet. */
+    static Optional<DataSource> hikariPool(DataSource dataSource) {
+        return hikari(dataSource).map(DataSource.class::cast);
+    }
+
     private static Optional<Object> hikari(DataSource dataSource) {
         return pool(dataSource, HIKARI);
     }

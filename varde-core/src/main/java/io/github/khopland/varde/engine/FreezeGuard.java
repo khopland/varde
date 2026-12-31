@@ -14,7 +14,7 @@ import javax.sql.DataSource;
  * Lets virtual threads run again when HikariCP keeps all of them from it. A thread that gives a connection back while another
  * waits for one stays in HikariCP until that one has run. An interrupted virtual thread doesn't let go of its CPU meanwhile. With
  * as many of those as there are CPUs, no virtual thread ever runs again, and since heartbeats go on, no other node takes over.
- * It ends as soon as a thread of the operating system takes the connection.
+ * It ends when a thread of the operating system takes the connections that lie in the pool.
  */
 final class FreezeGuard {
 
@@ -26,6 +26,7 @@ final class FreezeGuard {
     /** Counted down by a virtual thread, if any of them gets to run. */
     private volatile CountDownLatch pulse = new CountDownLatch(0);
 
+    /** @param pool the HikariCP pool, see {@link PoolInfo#hikariPool} */
     FreezeGuard(DataSource pool) {
         this.pool = pool;
     }
@@ -41,7 +42,10 @@ final class FreezeGuard {
         }
     }
 
-    /** Whether the pool has a connection to spare while somebody waits for one. Handlers that use up the CPUs don't cause that. */
+    /**
+     * Whether the pool has a connection to spare while somebody waits for one. That is also so while handlers use up the CPUs and
+     * keep a thread that was given a connection from running. Taking it does no harm then.
+     */
     private boolean isLeftLying() {
         return PoolInfo.use(pool).map(use -> use.waiting() > 0 && use.open() > use.active()).orElse(false);
     }
@@ -53,14 +57,16 @@ final class FreezeGuard {
                 taken.add(pool.getConnection());
             } while (!pulse.await(LET_RUN_MS, TimeUnit.MILLISECONDS) && isLeftLying());
             if (pulse.getCount() == 0) {
-                VardeEngine.log.warn("No virtual thread could run for {} ms or more, so tasks stood still. Varde has ended that. HikariCP "
-                    + "causes it when threads are interrupted, as by a timeout, while they give a connection back", INTERVAL.toMillis());
+                VardeEngine.log.warn("No virtual thread could run for {} ms or more, so tasks stood still. They run again. HikariCP causes "
+                    + "it when threads are interrupted, as by a timeout, while they give a connection back. Handlers that compute for "
+                    + "long without a pause can cause it too", INTERVAL.toMillis());
             }
         } catch (SQLException | RuntimeException e) {
             VardeEngine.log.debug("Could not take a connection to let virtual threads run: {}", e.toString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            freeing.set(false); // first, since close() waits as well if a thread has got stuck again, and then takes another round
             for (Connection connection : taken) {
                 try {
                     connection.close();
@@ -68,7 +74,6 @@ final class FreezeGuard {
                     // the pool discards the broken connection
                 }
             }
-            freeing.set(false);
         }
     }
 }

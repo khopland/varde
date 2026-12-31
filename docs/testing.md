@@ -258,7 +258,9 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
   `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(topic, codecs, identifier, payload)`) to
   round-trip the payload through its codec first and catch serialization bugs without a database.
 - `TestTask` also has `withHeader(...)`, and `withOnce(step, result)` and `onceResults()` for
-  [steps that run once](tasks.md#steps-that-run-once).
+  [steps that run once](tasks.md#steps-that-run-once). Give it your application's codecs with `withCodecs(...)`, and the
+  result of a step is written and read back with them, so that one that can't be stored fails the test.
+- `TestTask` refuses what the engine refuses, such as a signal of another topic, or `once` in a commit hook.
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
 - `ExtensionHarness` runs a `TopicExtension` as the engine would, on a clock you move.
 

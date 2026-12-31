@@ -6,10 +6,12 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,6 +27,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
@@ -296,7 +299,7 @@ public final class ExtensionHarness implements AutoCloseable {
     }
 
     /**
-     * Runs a single-task handler through {@code topic}'s task interceptors. An exception the chain
+     * Runs a single-task handler through {@code topic}'s task interceptors, with the task in {@link TopicScope}. An exception the chain
      * throws becomes {@link Decision#retry(Throwable)}, as the engine's default retry policy would make it.
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -338,13 +341,14 @@ public final class ExtensionHarness implements AutoCloseable {
             });
         }
         try {
-            return Objects.requireNonNull(current.handle(task), "handler returned null Decision");
+            TaskHandler intercepted = current;
+            return Objects.requireNonNull(TopicScope.call(task, () -> intercepted.handle(task)), "handler returned null Decision");
         } catch (Exception e) {
             return Decision.retry(e);
         }
     }
 
-    /** Runs a batch handler through {@code topic}'s batch interceptors; a thrown exception retries every task. */
+    /** Runs a batch handler through {@code topic}'s batch interceptors; a thrown exception, or a decision for a task that is not in it, retries every task. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public <T> Map<Long, Decision> runBatch(String topic, List<Task<T>> batch, BatchHandler<T> handler) {
         requireStarted();
@@ -394,9 +398,15 @@ public final class ExtensionHarness implements AutoCloseable {
         }
         Map<Long, Decision> out = new LinkedHashMap<>();
         try {
-            Map<Long, Decision> returned = current.handle(Collections.unmodifiableList(batch));
+            Map<Long, Decision> returned = Objects.requireNonNull(current.handle(Collections.unmodifiableList(batch)),
+                "handler returned no decisions");
+            Set<Long> unknown = new LinkedHashSet<>(returned.keySet());
+            batch.forEach(task -> unknown.remove(task.id()));
+            if (!unknown.isEmpty()) {
+                throw new IllegalStateException("handler returned decisions for tasks that are not in the batch: " + unknown);
+            }
             for (Task<T> task : batch) {
-                Decision d = returned == null ? null : returned.get(task.id());
+                Decision d = returned.get(task.id());
                 out.put(task.id(), d != null ? d : Decision.success());
             }
         } catch (Exception e) {

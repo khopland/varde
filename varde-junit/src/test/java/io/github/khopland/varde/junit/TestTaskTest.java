@@ -4,6 +4,7 @@ import static io.github.khopland.varde.junit.VardeAssertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -11,15 +12,22 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.HeaderKey;
+import io.github.khopland.varde.Signal;
+import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 
+import org.assertj.core.api.ThrowingConsumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for {@link TestTask#run} and {@link TestTask#runCommitHooks} {@link TopicScope} binding. */
@@ -159,5 +167,74 @@ class TestTaskTest {
 
         assertThat(TopicScope.isBound()).isFalse();
         assertThat(results).containsExactly(false, false);
+    }
+
+    /** The transaction that runs a hook has the task locked, so the engine refuses all of these there. */
+    @Test
+    void aCommitHookHasTheHeadersFromWhereItWasRegistered() throws Exception {
+        TestTask<String> task = TestTask.of("a", "x");
+        List<Map<String, String>> seen = new ArrayList<>();
+        TopicScope.runWithHeader(HeaderKey.TENANT_ID, "acme", () -> task.onCommit(_ -> seen.add(TopicScope.headers())));
+        task.onCommit(_ -> seen.add(TopicScope.headers()));
+
+        TopicScope.runWithHeader(HeaderKey.TENANT_ID, "other", () -> task.runCommitHooks(dummyConnection()));
+        assertThat(seen).containsExactly(Map.of(HeaderKey.TENANT_ID.name(), "acme"), Map.of());
+    }
+
+    @Test
+    void nothingIsSavedInACommitHook() throws Exception {
+        for (ThrowingConsumer<TestTask<String>> save : List.<ThrowingConsumer<TestTask<String>>>of(
+                task -> task.saveCursor("c"), task -> task.once("step", String.class, () -> "x"), TestTask::complete,
+                task -> task.onCommit(_ -> {}))) {
+            TestTask<String> task = TestTask.of("a", "x");
+            task.onCommit(_ -> save.accept(task));
+            assertThatThrownBy(() -> task.runCommitHooks(dummyConnection())).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("while a commit hook runs");
+            save.accept(TestTask.of("a", "x"));
+        }
+    }
+
+    /** Without this, a hook that is added too late would never run, and nobody would know. */
+    @Test
+    void aThreadThatAHookStartedAddsNoHookEither() throws Exception {
+        TestTask<String> task = TestTask.of("a", "x");
+        AtomicReference<@Nullable Throwable> refused = new AtomicReference<>();
+        task.onCommit(_ -> {
+            Thread other = Thread.ofVirtual().start(() -> refused.set(catchThrowable(() -> task.onCommit(_ -> {}))));
+            try {
+                other.join();
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+        task.runCommitHooks(dummyConnection());
+        assertThat(refused.get()).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void refusesStepsAndCursorsThatTheEngineCannotKeep() throws Exception {
+        TestTask<String> task = TestTask.of("a", "x");
+        for (String step : List.of("", " ", "a\0b")) {
+            assertThatThrownBy(() -> task.once(step, String.class, () -> "y")).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> task.saveCursor("a\0b")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> task.once("outer", String.class, () -> task.once("outer", String.class, () -> "y")))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("'outer' runs already");
+        assertThat(task.once("outer", String.class, () -> "again")).as("The step failed, so it may run again").isEqualTo("again");
+        assertThatThrownBy(() -> task.once("last", String.class, () -> {
+            task.complete();
+            return "y";
+        })).isInstanceOf(IllegalStateException.class).hasMessageContaining("complete");
+        assertThat(task.onceResults()).containsOnlyKeys("outer");
+    }
+
+    @Test
+    void aSignalOfAnotherTopicIsRefused() {
+        SignalRef<String> approved = SignalRef.of(TopicRef.of("orders", String.class), "approved", String.class);
+        assertThat(TestTask.of(TopicRef.of("orders", String.class), "a", "x").withSignal(approved, "yes").signal(approved))
+            .isEqualTo(new Signal.Received<>("yes"));
+        assertThatThrownBy(() -> TestTask.of(TopicRef.of("invoices", String.class), "a", "x").signal(approved))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContainingAll("approved", "orders", "invoices");
+        assertThat(TestTask.of("a", "x").signal(approved)).as("Made without a topic").isInstanceOf(Signal.NotYet.class);
     }
 }

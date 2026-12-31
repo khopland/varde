@@ -3,9 +3,12 @@ package io.github.khopland.varde.junit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.fail;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Decision;
@@ -17,6 +20,7 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -131,5 +135,67 @@ class TestTaskEncodedTest {
         assertThat(task.parentId()).isEqualTo(1);
         assertThat(task.rootId()).isEqualTo(2);
         assertThat(TestTask.of("other", "x").batchSummary()).isNull();
+    }
+
+    /** Codecs that know only one topic, as for a topic whose payloads are encrypted, and only read what has their content type. */
+    private static PayloadCodecs onlyOrders() {
+        PayloadCodec<Order> orders = new PayloadCodec<>() {
+            @Override
+            public String contentType() {
+                return "text/order";
+            }
+
+            @Override
+            public byte[] encode(Order order) {
+                return (order.id() + ":" + order.cents()).getBytes(StandardCharsets.UTF_8);
+            }
+
+            @Override
+            public Order decode(byte[] bytes) {
+                throw new IllegalStateException("The engine gives the content type too");
+            }
+
+            @Override
+            public Order decode(byte[] bytes, String contentType) {
+                String[] parts = new String(bytes, StandardCharsets.UTF_8).split(":", 2);
+                return new Order(parts[0], Integer.parseInt(parts[1]));
+            }
+        };
+        return new PayloadCodecs() {
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(TypeRef<?> type) {
+                return null;
+            }
+
+            @Override
+            public @Nullable PayloadCodec<?> codecFor(String topic, TypeRef<?> type) {
+                return topic.equals("orders") && type.equals(ORDERS.payloadType()) ? orders : null;
+            }
+        };
+    }
+
+    @Test
+    void usesTheCodecOfTheTopic() {
+        PayloadCodecs codecs = onlyOrders();
+        assertThat(TestTask.encoded(ORDERS, codecs, "o-1", new Order("a", 5)).payload()).isEqualTo(new Order("a", 5));
+        assertThatIllegalStateException().isThrownBy(() -> TestTask.encoded(BATCH_ORDERS, codecs, "o-1", List.of()));
+    }
+
+    @Test
+    void aStepGivesWhatItsCodecReadsBack() throws Exception {
+        TestTask<Order> task = TestTask.of(ORDERS, "o-1", new Order("a", 5)).withCodecs(JSON);
+        assertThat(task.once("price", Order.class, () -> new Order("b", 7))).isEqualTo(new Order("b", 7));
+        assertThat(task.once("price", Order.class, () -> new Order("c", 9))).isEqualTo(new Order("b", 7));
+        assertThatThrownBy(() -> task.once("broken", Unserializable.class, () -> new Unserializable("x")))
+            .as("The engine could not store it or read it back").isInstanceOf(RuntimeException.class);
+        assertThat(task.onceResults()).containsOnlyKeys("price");
+        TestTask<Order> encoded = TestTask.encoded(ORDERS, onlyOrders(), "o-1", new Order("a", 5));
+        assertThatIllegalStateException().as("The engine needs a codec too, and asks before the step runs")
+            .isThrownBy(() -> encoded.once("sum", Integer.class, () -> fail("ran"))).withMessageContaining("Integer");
+
+        TestTask<Order> plain = TestTask.of(ORDERS, "o-1", new Order("a", 5));
+        Unserializable kept = new Unserializable("x");
+        assertThat(plain.once("step", Unserializable.class, () -> kept)).isSameAs(kept);
+        assertThat(plain.onceResults()).as("No codec to try").containsEntry("step", Optional.of(kept));
     }
 }

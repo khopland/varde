@@ -13,7 +13,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Jackson 3 byte-native JSON codec supporting generic {@link TypeRef} payloads.
  * Defers {@code byte[]} and {@code Void} to {@link PayloadCodecs#builtIn()} so raw binary
- * payloads are never Base64-wrapped inside JSON.
+ * payloads are never Base64-wrapped inside JSON. A {@code String} is written as JSON, and one that was written as plain
+ * text, before an application had Jackson, is still read as such.
  */
 public final class JacksonPayloadCodecs implements PayloadCodecs {
 
@@ -28,6 +29,7 @@ public final class JacksonPayloadCodecs implements PayloadCodecs {
         if (type.type() == byte[].class || type.type() == Void.class) {
             return null;
         }
+        boolean text = type.type() == String.class;
         JavaType javaType = mapper.constructType(type.type());
         return new PayloadCodec<Object>() {
             @Override
@@ -43,6 +45,12 @@ public final class JacksonPayloadCodecs implements PayloadCodecs {
             @Override
             public Object decode(byte[] bytes) {
                 return mapper.readValue(bytes, javaType);
+            }
+
+            @Override
+            public @Nullable Object decode(byte[] bytes, String contentType) {
+                return text && PayloadCodecs.STRING_CODEC.contentType().equals(contentType)
+                    ? PayloadCodecs.STRING_CODEC.decode(bytes) : decode(bytes);
             }
         };
     }

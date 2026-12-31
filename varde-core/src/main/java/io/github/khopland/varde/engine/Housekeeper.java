@@ -1,7 +1,6 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.RetentionPurgeCallback;
-import io.github.khopland.varde.VardeAdmin;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -14,6 +13,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
@@ -107,6 +107,7 @@ final class Housekeeper {
                     sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
                     sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1) + standbyMs();
                     if (isSweepDue()) {
+                        dueIn(Duration.ofMillis(sleepMs)); // counts from now, however long the sweep takes
                         sweepStartedAt = System.nanoTime();
                         sweep();
                     }
@@ -191,16 +192,31 @@ final class Housekeeper {
                 long cursor = after;
                 batch = engine.tx.tx(conn -> engine.topicStore.realignBatch(conn, cursor, TopicStore.REALIGN_BATCH_SIZE));
                 after = batch.lastId();
-            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && !engine.isStopping());
+            } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && goOnAfterWhatIsDue());
         });
         attempt("Completing batches", this::completeBatches);
         attempt("Finishing cancelled batches", this::cancelBatches);
-        attempt("Purging finished tasks", this::purge);
+        attempt("Purging finished tasks", () -> purge(this::goOnAfterWhatIsDue));
         if (first) {
             attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
         }
         attempt("Pruning nodes and batches", this::prune);
         attempt("Looking for unhandled topics", () -> engine.unhandled.warn(true));
+    }
+
+    /** Between two batches of a long sweep, which would otherwise hold up retries and scheduled tasks until it is done. */
+    private boolean goOnAfterWhatIsDue() {
+        try {
+            while (!engine.isStopping()) {
+                if (!tick().isFull()) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            // The loop tries again. What is left of deleted topics would wait for another node to start
+            VardeEngine.log.warn("Looking for what is due failed: {}", e.toString());
+        }
+        return !engine.isStopping();
     }
 
     private void attempt(String what, Runnable work) {
@@ -234,12 +250,16 @@ final class Housekeeper {
 
     /** Removes finished tasks that outlived their topic's retention, in batches; returns how many. */
     int purge() {
+        return purge(() -> !engine.isStopping());
+    }
+
+    private int purge(BooleanSupplier goOn) {
         int total = 0;
         int removed;
         do {
             removed = engine.tx.tx(this::purgeBatch);
             total += removed;
-        } while (removed >= PURGE_BATCH && !engine.isStopping());
+        } while (removed >= PURGE_BATCH && goOn.getAsBoolean());
         return total;
     }
 
@@ -260,7 +280,7 @@ final class Housekeeper {
             boolean dead = key.outcome == TaskStore.DEAD;
             RetentionPurgeCallback.PurgeBatch batch = new RetentionPurgeCallback.PurgeBatch(key.topic,
                 dead ? RetentionPurgeCallback.Target.DEAD_LETTER : RetentionPurgeCallback.Target.OUTCOME,
-                dead ? null : VardeAdmin.Outcome.fromCode((short) key.outcome), entry.getValue(), key.cutoff);
+                dead ? null : Codes.outcome(key.outcome), entry.getValue(), key.cutoff);
             List<RetentionPurgeCallback> callbacks = Stream.concat(engine.config.globalPurgeCallbacks().stream(),
                 engine.config.topicPurgeCallbacks().getOrDefault(key.topic, List.of()).stream()).toList();
             for (RetentionPurgeCallback callback : callbacks) {
@@ -277,7 +297,7 @@ final class Housekeeper {
             do {
                 removed = engine.tx.auto(conn -> engine.db.sql(EngineAdmin.DELETE_HISTORY)
                     .set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();
-            } while (removed == PURGE_BATCH && !engine.isStopping());
+            } while (removed == PURGE_BATCH && goOnAfterWhatIsDue());
         }
     }
 

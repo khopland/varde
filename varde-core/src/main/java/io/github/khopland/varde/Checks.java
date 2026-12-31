@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.ToIntFunction;
 
 import org.jspecify.annotations.Nullable;
 
@@ -34,14 +33,14 @@ final class Checks {
         check(value, value >= min, name, ">= " + min);
     }
 
-    /** The value of an enum that is stored as {@code code}. */
-    static <E extends Enum<E>> E ofCode(E[] values, ToIntFunction<E> codeOf, int code) {
-        for (E value : values) {
-            if (codeOf.applyAsInt(value) == code) {
-                return value;
-            }
-        }
-        throw new IllegalArgumentException("Unknown " + values[0].getDeclaringClass().getSimpleName() + " code: " + code);
+    /** For {@code toString}: how long a payload is, and not what is in it. */
+    static String size(byte @Nullable [] payload) {
+        return payload == null ? "null" : payload.length + " bytes";
+    }
+
+    /** For {@code toString}: the names of headers without their values, which can be secret. */
+    static String names(Map<String, String> headers) {
+        return headers.keySet().toString();
     }
 
     private static <V> V check(V value, boolean valid, String name, String range) {

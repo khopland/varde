@@ -36,6 +36,19 @@ class RetryPolicyTest {
 
         assertThatThrownBy(() -> RetryPolicy.standard().giveUpAfter(Duration.ZERO))
             .isInstanceOf(IllegalArgumentException.class);
+
+        RetryPolicy builderBudget = RetryPolicy.builder().giveUpAfter(Duration.ofHours(6)).build();
+        assertThat(builderBudget.maxAttempts()).isEqualTo(RetryPolicy.FOREVER);
+        assertThat(builderBudget.budget()).isEqualTo(Duration.ofHours(6));
+        assertThat(builderBudget.isForever()).isFalse();
+
+        RetryPolicy builderForever = RetryPolicy.builder().giveUpAfter(Duration.ofHours(1)).forever().build();
+        assertThat(builderForever.maxAttempts()).isEqualTo(RetryPolicy.FOREVER);
+        assertThat(builderForever.budget()).isNull();
+        assertThat(builderForever.isForever()).isTrue();
+
+        assertThatThrownBy(() -> RetryPolicy.builder().giveUpAfter(Duration.ZERO))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

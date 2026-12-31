@@ -71,8 +71,9 @@ final class TaskRunner<T> {
     }
 
     TaskEvent.@Nullable Run runEvent(ClaimedRow row, Instant claimedAt) {
-        return engine.eventsEnabled ? new TaskEvent.Run(topic, row.taskId(), row.identifier(), row.claimToken(),
-            row.failures(), row.createdAt(), claimedAt, row.parentId(), row.rootId(), row.headers(), EngineSupport.visible(row.systemMeta()))
+        return engine.eventsEnabled ? TaskEvent.Run.builder(topic, row.taskId(), row.identifier(), row.createdAt(), claimedAt)
+            .claimToken(row.claimToken()).failures(row.failures()).parentId(row.parentId()).rootId(row.rootId())
+            .headers(row.headers()).systemMeta(EngineSupport.visible(row.systemMeta())).build()
             : null;
     }
 

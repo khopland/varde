@@ -63,13 +63,13 @@ Two other ways to do something after a transaction are not queues, but are often
 | Commits with your rows | Yes | Yes | Yes |
 | Who does the work | A handler, on any node | A listener, after the commit | Consumers of Kafka, in any language |
 | After a failure | Retried with a delay, then a dead letter | It is marked as failed. You send it again, at a restart or from a job of your own | Up to each consumer |
-| Order for one key | Yes, `SINGULAR` | Not found | Within a Kafka partition, by `aggregateid` |
+| Order for one key | Yes, `SINGULAR` | Not by key. Events to a broker can be sent one at a time | Within a Kafka partition, by `aggregateid` |
 | To see and fix it | Dashboard, `VardeAdmin` | `IncompleteEventPublications` and `FailedEventPublications`, in code | The tools of Kafka and Debezium |
 | What you run | Your Postgres | Your database: JPA, JDBC, MongoDB or Neo4j | Kafka and a connector, with `wal_level=logical` |
 | Watch out for | A few writes for each task | Finished events stay in the table unless you change the completion mode | A connector that is down makes Postgres keep WAL, which can fill the disk |
 
 - **Spring Modulith** fits when the listeners are modules of the same application, and failures are rare enough to look at by hand.
-  Its events can also go on to Kafka, AMQP or JMS. The two get along: let a listener push a task when its work needs retries.
+  Its events can also go on to Kafka, AMQP or JMS, and since 2.1 through an outbox library or JobRunr. The two get along: let a listener push a task when its work needs retries.
 - **Debezium** fits when other systems need the events, and somebody runs Kafka already.
 
 The pages are those of Spring Modulith 2.2 and Debezium 3.8, in December 2026.
@@ -78,7 +78,7 @@ The pages are those of Spring Modulith 2.2 and Debezium 3.8, in December 2026.
 
 - **Java 25** is the first version where `ScopedValue` is final. Varde uses it to know which task a push belongs to, and the
   threads that a handler starts.
-- **Postgres 15** is the oldest version that the tests run on. They run on 15 to 19.
+- **Postgres 15** is the oldest version that Varde starts on. The tests run on 15 to 19.
 
 ## Coming from another library
 

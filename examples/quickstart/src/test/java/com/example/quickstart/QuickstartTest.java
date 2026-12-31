@@ -93,6 +93,8 @@ class QuickstartTest {
                 "{\"orderId\": \"ord-http\", \"email\": \"dan@example.com\", \"amountCents\": 900}"))
             .build();
         assertThat(send(place).statusCode()).isEqualTo(202);
+        assertThat(send(place).statusCode()).as("The same order again").isEqualTo(409);
+        assertThat(send(HttpRequest.newBuilder(uri("/orders/unknown")).build()).statusCode()).isEqualTo(404);
         varde.drain(Topics.ORDERS);
 
         assertThat(send(HttpRequest.newBuilder(uri("/orders/ord-http")).build()).body()).contains("FULFILLED");

@@ -258,7 +258,14 @@ every Varde module on the class path:
 - **Other tools:** run the DDL from `SchemaMigrator.script("orders_q")` or `SchemaMigrator.scripts("orders_q")`, or call
   `SchemaMigrator.migrate(dataSource, "orders_q")`.
 
-Once the tables exist, the engine needs no DDL rights.
+Once the tables exist, the engine needs no DDL rights. If your application connects as another user than the one that creates them,
+that user needs these, and again after a release that adds tables:
+
+```sql
+GRANT USAGE ON SCHEMA varde TO app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA varde TO app;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA varde TO app;
+```
 
 ### Upgrading
 

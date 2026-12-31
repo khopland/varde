@@ -324,7 +324,8 @@ shorter it can be: it helps once a pushing node has a few tasks of the topic in 
   With `minReplicaCount: 0`, nothing runs while there is nothing to do. Keep one worker if you have
   [recurring schedules](tasks.md#recurring-schedules-varde-recurring), since no other node starts those, or if a task can't wait for a pod to start.
 - Set `terminationGracePeriodSeconds` to more than `varde.shutdown-drain-timeout` (30 seconds, the same as the default of
-  Kubernetes), so that a pod that scales away gives back its tasks. Those of a pod that is killed wait for `varde.node-lease`.
+  Kubernetes), so that a pod that scales away gives back its tasks. If the pod serves HTTP too, Spring Boot first waits up to
+  `spring.lifecycle.timeout-per-shutdown-phase` for open requests, another 30 seconds: add that. Those of a pod that is killed wait for `varde.node-lease`.
 - Workers can run on spot nodes if their handlers [may run twice](guarantees.md#running-more-than-once), which they should anyway.
 - A [native image](configuration.md#native-images) starts faster and needs less memory, which counts when pods come and go.
 

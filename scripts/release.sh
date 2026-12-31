@@ -57,6 +57,7 @@ prepare() {
     s/^\[Unreleased\]: .*\n/[Unreleased]: $ENV{repo}\/compare\/v$ENV{version}...HEAD\n[$ENV{version}]: $ENV{repo}\/compare\/v$ENV{last}...v$ENV{version}\n/m
       or die "release.sh: no [Unreleased] link\n"' CHANGELOG.md
   set_version '(<artifactId>varde-bom<\/artifactId>\s*<version>)[^<]*' README.md
+  set_version '(varde-bom:)[^"]*' README.md
   set_version '(<varde\.version>)[^<]*' examples/*/pom.xml
   set_version '(^  version: )\S+' docs/admin-openapi.yaml
   set_version '(^Varde )\S+(?= is running as node)' docs/operations.md

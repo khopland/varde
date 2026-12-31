@@ -110,7 +110,7 @@ class FailoverTest {
             TestDb.update(ds, "UPDATE varde.run_queue SET node_id = NULL, claims = 0 WHERE task_id = " + task);
             await(() -> outcomes.size() == 1);
             assertThat(outcomes).singleElement().isInstanceOf(TaskEvent.LostClaim.class);
-            assertThat(started).hasSize(2);
+            await(() -> started.size() == 2); // it can start after the first has ended
             finish("one k");
             awaitDone(task);
             assertThat(committed).containsExactly("one k");

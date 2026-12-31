@@ -441,7 +441,8 @@ class EngineLifecycleSafetyTest {
     void aForcedShutdownInterruptsABatchHandlerOnlyOnceSoCleanCompletionCommits() throws Exception {
         String topic = "life-forced-batch-clean";
         int batchSize = 50;
-        TopicOptions options = onlyAttempt().toBuilder().concurrency(batchSize).batchSize(batchSize)
+        // One slot, since of several that claim at once each may get only some of the tasks
+        TopicOptions options = onlyAttempt().toBuilder().concurrency(1).batchSize(batchSize)
             .succeededRetentionDays(1).build();
         TestDb.seed(ds, topic, options, keys(batchSize));
         CountDownLatch running = new CountDownLatch(1);

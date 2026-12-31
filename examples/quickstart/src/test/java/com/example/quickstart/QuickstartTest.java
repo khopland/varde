@@ -1,5 +1,6 @@
 package com.example.quickstart;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -8,111 +9,107 @@ import java.time.Duration;
 
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.test.VardeTest;
-import io.github.khopland.varde.ui.VardeUiServer;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@code @VardeTest} gives this test an embedded Postgres database, a movable clock and a
  * {@link VardeTester}, and resets Varde after each method, so all methods share one Spring context.
  */
-@SpringBootTest(properties = {
-    "varde.ui.enabled=true",
-    "varde.ui.mode=dev",
-    "varde.ui.port=0"
-})
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @VardeTest
 class QuickstartTest {
 
     @Autowired
-    OrderService orderService;
-
-    @Autowired
-    OrderNotificationHandler notificationHandler;
-
-    @Autowired
-    OrderDigestHandler digestHandler;
-
-    @Autowired
-    JdbcTemplate jdbc;
+    OrderService orders;
 
     @Autowired
     VardeTester varde;
 
     @Autowired
-    VardeUiServer uiServer;
+    JdbcTemplate jdbc;
 
-    @BeforeEach
-    void initSchema() {
-        jdbc.execute("""
-            CREATE TABLE IF NOT EXISTS demo_orders (
-                id             text PRIMARY KEY,
-                customer_email text NOT NULL,
-                amount_cents   int NOT NULL,
-                status         text NOT NULL
-            )
-            """);
+    @Autowired
+    TransactionTemplate transactions;
+
+    @LocalServerPort
+    int port;
+
+    @Test
+    void anOrderIsFulfilledAndItsReceiptSent() {
+        orders.placeOrder(new OrderPlaced("ord-42", "ada@example.com", 4_900));
+        varde.assertPushed(Topics.ORDERS, 1);
+
+        varde.drain(Topics.ORDERS);
+        varde.drain(Topics.RECEIPTS);
+
+        assertThat(status("ord-42")).isEqualTo("FULFILLED");
+        varde.assertSucceeded(Topics.RECEIPTS, "ord-42");
+        assertThat(varde.lineage(Topics.ORDERS, "ord-42")).hasSize(2);
     }
 
     @Test
-    void rolledBackTransactionPushesNoTask() {
-        assertThatThrownBy(() -> orderService.placeOrder("ord-rollback", "nobody@example.com", 500, true))
-            .isInstanceOf(IllegalStateException.class);
+    void anOrderThatIsRolledBackLeavesNoTask() {
+        transactions.executeWithoutResult(transaction -> {
+            orders.placeOrder(new OrderPlaced("ord-rollback", "bob@example.com", 500));
+            transaction.setRollbackOnly();
+        });
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM demo_orders WHERE id = 'ord-rollback'", Integer.class))
-            .isZero();
-        varde.assertNothingPushed(OrderFulfillmentHandler.TOPIC);
+        assertThat(jdbc.queryForList("SELECT id FROM orders WHERE id = 'ord-rollback'")).isEmpty();
+        varde.assertNothingPushed(Topics.ORDERS);
     }
 
     @Test
-    void committedOrderIsFulfilledAndChainsDownstreamTopicsAtomically() {
-        orderService.placeOrder("ord-42", "ada@example.com", 4200, false);
-        varde.assertPushed(OrderFulfillmentHandler.TOPIC, 1);
+    void aFailedAttemptIsTriedAgain() {
+        varde.failNext(Topics.ORDERS, 1);
+        orders.placeOrder(new OrderPlaced("ord-retry", "cleo@example.com", 700));
 
-        varde.drain(OrderFulfillmentHandler.TOPIC);
-        varde.drain(OrderNotificationHandler.TOPIC);
+        varde.drain(Topics.ORDERS); // skips the pause before the next attempt
 
-        assertThat(jdbc.queryForObject("SELECT status FROM demo_orders WHERE id = 'ord-42'", String.class))
-            .isEqualTo("FULFILLED");
-        assertThat(notificationHandler.notificationsSent()).contains("ord-42");
-        assertThat(varde.lineage(OrderFulfillmentHandler.TOPIC, "ord-42")).hasSize(2);
+        assertThat(status("ord-retry")).isEqualTo("FULFILLED");
     }
 
     @Test
-    void recurringDigestFiresWhenTheClockMoves() {
-        varde.advanceClock(Duration.ofMinutes(5).plusSeconds(1));
-        varde.drain(OrderDigestHandler.TOPIC);
+    void theReportRunsWhenTheClockGetsThere() {
+        varde.advanceClock(Duration.ofDays(1));
+        varde.drain(Topics.DAILY_REPORT);
 
-        assertThat(digestHandler.digestsSent()).contains("send-digest");
+        varde.assertSucceeded(Topics.DAILY_REPORT, "all");
     }
 
     @Test
-    void adminUiReportsUpAndListsTopics() throws Exception {
-        HttpClient client = HttpClient.newHttpClient();
-        HttpResponse<String> health = client.send(
-            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/health"))
-                .GET().build(),
-            HttpResponse.BodyHandlers.ofString()
-        );
-        assertThat(health.statusCode()).isEqualTo(200);
-        assertThat(health.body()).contains("\"status\":\"UP\"");
+    void theApplicationServesOrdersAndTheDashboard() throws Exception {
+        HttpRequest place = HttpRequest.newBuilder(uri("/orders"))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(
+                "{\"orderId\": \"ord-http\", \"email\": \"dan@example.com\", \"amountCents\": 900}"))
+            .build();
+        assertThat(send(place).statusCode()).isEqualTo(202);
+        varde.drain(Topics.ORDERS);
 
-        HttpResponse<String> topics = client.send(
-            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + uiServer.port() + "/api/topics"))
-                .GET().build(),
-            HttpResponse.BodyHandlers.ofString()
-        );
-        assertThat(topics.statusCode()).isEqualTo(200);
-        assertThat(topics.body())
-            .contains("\"name\":\"order-fulfillment\"")
-            .contains("\"name\":\"order-notification\"")
-            .contains("\"name\":\"order-digest\"");
+        assertThat(send(HttpRequest.newBuilder(uri("/orders/ord-http")).build()).body()).contains("FULFILLED");
+        assertThat(send(HttpRequest.newBuilder(uri("/varde/api/topics")).build()).body()).contains("\"name\":\"orders\"");
+    }
+
+    private String status(String order) {
+        return jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, order);
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://localhost:" + port + path);
+    }
+
+    private static HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
     }
 }

@@ -15,6 +15,7 @@ transaction: send the mail, call the payment service, tell the next system.
 
 - **You don't use Postgres, or can't use Java 25.** [db-scheduler](https://github.com/kagkarlsson/db-scheduler) and
   [JobRunr](https://www.jobrunr.io) support many databases and older Java versions.
+- **You already have Kafka, and only want events in it reliably.** See [outboxes](#outboxes) below.
 - **You want what others have relied on for years.** Varde is young: it is tested hard ([how](guarantees.md#how-this-is-checked)),
   but few have used it in production. db-scheduler has been around since 2015 and lists companies that use it.
 - **You only need a few cron jobs.** db-scheduler, or Spring's `@Scheduled` with a lock such as
@@ -52,6 +53,32 @@ Sources: [db-scheduler](https://github.com/kagkarlsson/db-scheduler), [JobRunr](
 [DBOS queues](https://docs.dbos.dev/java/tutorials/queue-tutorial) and [pricing](https://www.dbos.dev/dbos-pricing),
 [River](https://riverqueue.com/pro) and its [Java client](https://riverqueue.com/docs/java), which came in October 2026 and needs
 Java 21. River's pages don't list Java among the languages of its paid edition.
+
+## Outboxes
+
+Two other ways to do something after a transaction are not queues, but are often weighed against one.
+
+| | Varde | [Spring Modulith's events](https://docs.spring.io/spring-modulith/reference/events.html) | Outbox table and [Debezium](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html) |
+|---|---|---|---|
+| Commits with your rows | Yes | Yes | Yes |
+| Who does the work | A handler, on any node | A listener, after the commit | Consumers of Kafka, in any language |
+| After a failure | Retried with a delay, then a dead letter | It is marked as failed. You send it again, at a restart or from a job of your own | Up to each consumer |
+| Order for one key | Yes, `SINGULAR` | Not found | Within a Kafka partition, by `aggregateid` |
+| To see and fix it | Dashboard, `VardeAdmin` | `IncompleteEventPublications` and `FailedEventPublications`, in code | The tools of Kafka and Debezium |
+| What you run | Your Postgres | Your database: JPA, JDBC, MongoDB or Neo4j | Kafka and a connector, with `wal_level=logical` |
+| Watch out for | A few writes for each task | Finished events stay in the table unless you change the completion mode | A connector that is down makes Postgres keep WAL, which can fill the disk |
+
+- **Spring Modulith** fits when the listeners are modules of the same application, and failures are rare enough to look at by hand.
+  Its events can also go on to Kafka, AMQP or JMS. The two get along: let a listener push a task when its work needs retries.
+- **Debezium** fits when other systems need the events, and somebody runs Kafka already.
+
+The pages are those of Spring Modulith 2.2 and Debezium 3.8, in December 2026.
+
+## Why Java 25 and Postgres 15
+
+- **Java 25** is the first version where `ScopedValue` is final. Varde uses it to know which task a push belongs to, and the
+  threads that a handler starts.
+- **Postgres 15** is the oldest version that the tests run on. They run on 15 to 19.
 
 ## Coming from another library
 

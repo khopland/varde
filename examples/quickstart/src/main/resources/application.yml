@@ -1,7 +1,9 @@
+spring:
+  application:
+    name: varde-quickstart
+  sql.init.mode: always # runs schema.sql
+
 varde:
-  migrate-schema: true
-  dedicated-heartbeat-pool: true
   ui:
-    enabled: false
-    host: 127.0.0.1
-    port: 8085
+    enabled: true
+    mode: dev # lets anyone in, so only for a try on your own machine

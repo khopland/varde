@@ -6,11 +6,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * Producer service demonstrating transactional push via {@link Varde#push(io.github.khopland.varde.TopicRef, String, Object)}:
- * the domain write and Varde task enqueue share the exact same Spring {@code @Transactional}
- * Postgres connection.
- */
 @Service
 public class OrderService {
 
@@ -22,16 +17,11 @@ public class OrderService {
         this.varde = varde;
     }
 
+    /** The order and its task are committed together, or neither is. */
     @Transactional
-    public void placeOrder(String orderId, String customerEmail, int amountCents, boolean simulateRollback) {
-        jdbc.update(
-            "INSERT INTO demo_orders (id, customer_email, amount_cents, status) VALUES (?, ?, ?, 'PENDING')",
-            orderId, customerEmail, amountCents
-        );
-        // Shares the active Spring @Transactional connection — rolls back atomically if the tx fails!
-        varde.push(OrderFulfillmentHandler.TOPIC, orderId, new Topics.OrderPlaced(orderId, customerEmail, amountCents));
-        if (simulateRollback) {
-            throw new IllegalStateException("Simulated business failure after push");
-        }
+    public void placeOrder(OrderPlaced order) {
+        jdbc.update("INSERT INTO orders (id, email, amount_cents, status) VALUES (?, ?, ?, 'PENDING')",
+            order.orderId(), order.email(), order.amountCents());
+        varde.push(Topics.ORDERS, order.orderId(), order);
     }
 }

@@ -102,6 +102,10 @@ jobs:
         run: >-
           .github/scripts/mvn-with-fallback.sh -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set
           -DnewVersion="$VERSION" -DprocessAllModules -DgenerateBackupPoms=false
+      # The Maven build only builds the dashboard. Its own tests run here, before anything is uploaded.
+      - name: Test the dashboard
+        working-directory: varde-ui/frontend
+        run: npm ci && npm test
       # A pre-release version such as 1.2.0-rc.1 is built, tested and signed but not uploaded, so
       # trying a release doesn't spend the namespace's monthly Maven Central file limit.
       - name: Build, test, sign and publish

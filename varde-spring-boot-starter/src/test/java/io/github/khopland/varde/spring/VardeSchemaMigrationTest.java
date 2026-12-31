@@ -48,7 +48,7 @@ class VardeSchemaMigrationTest {
             "V001__varde_schema.sql",
             "V002__varde_recurring.sql",
             "V005__varde_ratelimit.sql",
-            "V006__task_batch_cancelled_idx.sql");
+            "V006__varde_batch_cancelled_idx.sql");
         try (EmbeddedVardePostgres.TestDatabase db = emptyDatabase()) {
             SchemaMigrator.migrate(db.dataSource());
             SchemaMigrator.migrate(db.dataSource()); // nothing left to apply

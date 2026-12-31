@@ -239,6 +239,25 @@ class OnceTransactionIsolationTest {
         }
     }
 
+    /** Concurrent once() saves reserve their encoded size before talking to Postgres so combined results cannot exceed 64 KB. */
+    @Test
+    void concurrentSavesCannotExceedTheMaxSizeLimit() {
+        OnceResults results = new OnceResults(null);
+        String big = "text " + "a".repeat(40 * 1024);
+        assertThat(results.begin("step-1")).isNull();
+        assertThat(results.begin("step-2")).isNull();
+        // step-1 reserves 40 KB while its DB write is in flight
+        results.committedWith("step-1", big);
+        // step-2 trying to reserve another 40 KB concurrently must be refused
+        assertThatThrownBy(() -> results.committedWith("step-2", big))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("has run, but its result can't be saved");
+        // If step-1 fails and ends without committing, its reservation is released so step-2 can proceed
+        results.end("step-1");
+        assertThat(results.committedWith("step-2", big)).contains("step-2");
+        results.end("step-2");
+    }
+
     private final class ManualTx implements TransactionBinding.ActiveTransaction, AutoCloseable {
         final Connection conn;
         final List<Consumer<Boolean>> callbacks = new ArrayList<>();

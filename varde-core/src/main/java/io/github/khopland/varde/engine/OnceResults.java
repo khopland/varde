@@ -36,6 +36,7 @@ final class OnceResults {
     // guarded by this
     private final Map<String, String> results;
     private final Map<String, Pending> pending = new LinkedHashMap<>();
+    private final Map<String, String> inflight = new LinkedHashMap<>();
     private final Set<String> running = new HashSet<>();
 
     OnceResults(@Nullable String stored) {
@@ -66,32 +67,37 @@ final class OnceResults {
 
     synchronized void end(String step) {
         running.remove(step);
+        inflight.remove(step);
     }
 
     /**
-     * Validates total size (including any uncommitted steps) and returns committed results plus {@code step}.
-     * Sending committed results repairs any earlier step lost to failover while never leaking another thread's
-     * uncommitted step into Postgres.
+     * Validates total size (including any uncommitted and concurrent in-flight saves), reserves {@code step}'s
+     * encoded size while the save runs, and returns committed results plus {@code step}. Sending committed results
+     * repairs any earlier step lost to failover while never leaking another thread's uncommitted step into Postgres.
      */
     synchronized String committedWith(String step, String result) {
         Map<String, String> combined = new LinkedHashMap<>(results);
         pending.forEach((k, v) -> combined.put(k, v.value));
+        combined.putAll(inflight);
         String full = HeadersJson.with(HeadersJson.encode(combined), step, result);
         if (full.length() > MAX_LENGTH) {
             throw new IllegalStateException("The step '" + step + "' has run, but its result can't be saved: the results of a task's"
                 + " steps with task.once may take " + MAX_LENGTH + " characters, and would take " + full.length()
                 + ". Return less, such as an id");
         }
+        inflight.put(step, result);
         return HeadersJson.with(HeadersJson.encode(results), step, result);
     }
 
     synchronized void put(String step, String result) {
+        inflight.remove(step);
         pending.remove(step);
         results.put(step, result);
     }
 
     /** Stages a step saved inside an uncommitted caller transaction until that transaction finishes. */
     synchronized Pending putPending(String step, String result) {
+        inflight.remove(step);
         Pending token = new Pending(result, Thread.currentThread());
         pending.put(step, token);
         return token;

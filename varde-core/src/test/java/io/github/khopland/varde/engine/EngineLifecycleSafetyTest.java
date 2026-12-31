@@ -436,6 +436,90 @@ class EngineLifecycleSafetyTest {
         assertThat(query("SELECT outcome FROM varde.task_outcome WHERE task_id = " + id)).isEqualTo(1);
     }
 
+    /** A batch handler on a slot thread must be interrupted only once on forced shutdown so clean completion commits. */
+    @Test
+    void aForcedShutdownInterruptsABatchHandlerOnlyOnceSoCleanCompletionCommits() throws Exception {
+        String topic = "life-forced-batch-clean";
+        int batchSize = 50;
+        TopicOptions options = onlyAttempt().toBuilder().concurrency(batchSize).batchSize(batchSize)
+            .succeededRetentionDays(1).build();
+        TestDb.seed(ds, topic, options, keys(batchSize));
+        CountDownLatch running = new CountDownLatch(1);
+        AtomicInteger interrupts = new AtomicInteger();
+        Varde varde = builder(topic).shutdownDrainTimeout(Duration.ofMillis(100))
+            .internalTopic(InternalTopic.batch(topic, TestDb.STRING, options, tasks -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException _) {
+                    interrupts.incrementAndGet();
+                }
+                // Finish cleanup after catching the first forced-shutdown interrupt; a second interrupt would break this
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    interrupts.incrementAndGet();
+                    throw e;
+                }
+                java.util.Map<Long, Decision> out = new java.util.HashMap<>();
+                for (io.github.khopland.varde.Task<String> task : tasks) {
+                    out.put(task.id(), Decision.success());
+                }
+                return out;
+            })).build();
+        varde.start();
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(interrupts).as("batch handler must be interrupted exactly once").hasValue(1);
+        assertThat(query("SELECT count(*) FROM varde.task_outcome o JOIN varde.topic t ON t.id = o.topic_id "
+            + "WHERE t.name = '" + topic + "' AND o.outcome = 1")).isEqualTo(batchSize);
+        assertThat(query("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id "
+            + "WHERE t.name = '" + topic + "'")).isZero();
+    }
+
+    /** Multi-task virtual-thread handlers that finish cleanly on forced shutdown must not have ClaimContext interrupted. */
+    @Test
+    void aForcedShutdownWithMultiTaskBatchAndClaimContextCommitsCleanly() throws Exception {
+        String topic = "life-forced-multi-context";
+        int batchSize = 4;
+        TopicOptions options = onlyAttempt().toBuilder().concurrency(batchSize).batchSize(batchSize)
+            .succeededRetentionDays(1).build();
+        TestDb.seed(ds, topic, options, keys(batchSize));
+        CountDownLatch running = new CountDownLatch(batchSize);
+        AtomicBoolean contextSawInterrupt = new AtomicBoolean();
+        AtomicBoolean contextApplied = new AtomicBoolean();
+        ClaimContextRegistration<ClaimContext> reg = ClaimContextRegistration.<ClaimContext>builder("ctx-multi", (_, _) -> new ClaimContext() {
+            @Override
+            public java.util.Map<Long, Decision> apply(List<? extends io.github.khopland.varde.Task<?>> tasks, java.util.Map<Long, Decision> decisions)
+                    throws Exception {
+                if (Thread.currentThread().isInterrupted()) {
+                    contextSawInterrupt.set(true);
+                    throw new InterruptedException("ClaimContext interrupted after virtual-thread handlers finished");
+                }
+                contextApplied.set(true);
+                return java.util.Map.of();
+            }
+        }).bind(ClaimContext.class).topicNames(topic).build();
+        Varde varde = builder(topic).shutdownDrainTimeout(Duration.ofMillis(100))
+            .claimContext(reg)
+            .internalTopic(InternalTopic.of(topic, TestDb.STRING, options, _ -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException _) {
+                    // Handler finishes cleanly on shutdown interrupt
+                }
+                return Decision.success();
+            })).build();
+        varde.start();
+        assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+        varde.close();
+        assertThat(contextSawInterrupt).isFalse();
+        assertThat(contextApplied).isTrue();
+        assertThat(query("SELECT count(*) FROM varde.task_outcome o JOIN varde.topic t ON t.id = o.topic_id "
+            + "WHERE t.name = '" + topic + "' AND o.outcome = 1")).isEqualTo(batchSize);
+    }
+
     @Test
     void aFailureBeforeTheForcedShutdownStillCounts() throws Exception {
         CountDownLatch running = new CountDownLatch(1);

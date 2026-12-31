@@ -7,8 +7,8 @@
 
     <!-- Partial index on cancelled batches for housekeeping recovery. -->
 
-    <changeSet id="varde-006-task-batch-cancelled-idx" author="varde" dbms="postgresql">
-        <sqlFile path="../../V006__task_batch_cancelled_idx.sql"
+    <changeSet id="varde-006-varde-batch-cancelled-idx" author="varde" dbms="postgresql">
+        <sqlFile path="../../V006__varde_batch_cancelled_idx.sql"
                  relativeToChangelogFile="true"
                  splitStatements="false"
                  stripComments="false"/>

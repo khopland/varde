@@ -158,7 +158,11 @@ public final class RetryPolicy {
         return maxAttempts == FOREVER && budget == null;
     }
 
-    /** Gives up after {@code maxAttempts} counted failures (clearing any time budget). */
+    /**
+     * Gives up after {@code maxAttempts} counted failures (clearing any time budget).
+     * Repeated node crashes without cursor/{@code task.once} progress are still capped at 100 lease requeues even when
+     * {@code maxAttempts} is larger.
+     */
     public RetryPolicy attempts(int maxAttempts) {
         return new RetryPolicy(initialDelay, multiplier, maxDelay, jitter, maxAttempts, null, notCounting, deadLetter);
     }

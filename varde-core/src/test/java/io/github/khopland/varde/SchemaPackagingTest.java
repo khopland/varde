@@ -28,7 +28,7 @@ class SchemaPackagingTest {
         // Only the core is on this module's class path; the starter's VardeSchemaMigrationTest covers every module
         assertThat(SchemaMigrator.scriptNames()).containsExactly(
             "V001__varde_schema.sql",
-            "V006__task_batch_cancelled_idx.sql");
+            "V006__varde_batch_cancelled_idx.sql");
     }
 
     @Test

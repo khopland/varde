@@ -373,9 +373,9 @@ Tasks that are not in a batch never touch the batch table. [`examples/import`](.
 
 `RetryPolicy.standard()` makes 5 attempts, starting at 1 second and doubling up to 5 minutes with 20% jitter. Change it
 with `attempts(n)`, `giveUpAfter(duration)`, `forever()`, `withBackoff(...)`, `deadLetterAt(ValidationException.class)`
-and `notCounting(ConnectException.class)`. Even with `giveUpAfter(...)` or `forever()`, a task whose node crashes
-repeatedly without making progress (`saveCursor`/`once`) is dead-lettered after at most 100 lease requeues so a poison
-task cannot crash-loop the cluster indefinitely.
+and `notCounting(ConnectException.class)`. Even with `attempts(n)` above 100, `giveUpAfter(...)`, or `forever()`, a
+task whose node crashes repeatedly without making progress (`saveCursor`/`once`) is dead-lettered after at most 100
+lease requeues so a poison task cannot crash-loop the cluster indefinitely.
 
 **Payloads that can't be read.** During a rolling deploy, an old node may claim a task whose payload only the new version can
 read. In the first hour after its push, such a task is put back without using up an attempt, for as long as it has waited,

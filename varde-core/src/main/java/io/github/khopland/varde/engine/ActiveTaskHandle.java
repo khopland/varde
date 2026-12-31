@@ -54,7 +54,9 @@ final class ActiveTaskHandle<T> implements Task<T> {
     // guarded by this
     private @Nullable Thread thread;
     private boolean interruptOnCancel;
+    private boolean separateThread;
     private boolean interrupted;
+    private boolean interruptedForForcedStop;
     private boolean interruptedForDeadline;
 
     /** Threads that have the execution scope open; it opens once per thread. */
@@ -76,9 +78,22 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     /** From here on, {@code thread} is interrupted when the deadline passes, or on a cancel request if it wants that. */
     synchronized void attach(Thread thread, boolean interruptOnCancel) {
+        attach(thread, interruptOnCancel, false);
+    }
+
+    /**
+     * Attaches the thread running this task. Pass {@code separateThread = true} only for dedicated per-task virtual
+     * threads not owned by the slot executor (so forced shutdown interrupts them once without double-interrupting
+     * slot-thread handlers or post-handler {@code ClaimContext} work).
+     */
+    synchronized void attach(Thread thread, boolean interruptOnCancel, boolean separateThread) {
         this.thread = thread;
         this.interruptOnCancel = interruptOnCancel;
+        this.separateThread = separateThread;
         if (interrupted) {
+            thread.interrupt();
+        } else if (separateThread && engine.lifecycle.forcedStop && !interruptedForForcedStop) {
+            interruptedForForcedStop = true;
             thread.interrupt();
         } else if (deadline.isPassed()) {
             interruptedForDeadline = true;
@@ -90,6 +105,7 @@ final class ActiveTaskHandle<T> implements Task<T> {
 
     synchronized void detach() {
         thread = null;
+        separateThread = false;
     }
 
     synchronized boolean runsHere() {
@@ -103,9 +119,14 @@ final class ActiveTaskHandle<T> implements Task<T> {
         }
     }
 
-    /** Interrupts the handler thread only if it is currently attached, without flagging post-handler commit work. */
-    synchronized void interruptIfRunning() {
-        if (thread != null) {
+    /**
+     * Interrupts a handler running on its own virtual thread at most once during a forced shutdown. Slot-thread
+     * handlers are already interrupted once by {@code slots.shutdownNow()}, and post-handler commit work runs on the
+     * slot thread with {@code separateThread = false}.
+     */
+    synchronized void interruptForForcedStop() {
+        if (separateThread && thread != null && !interruptedForForcedStop) {
+            interruptedForForcedStop = true;
             thread.interrupt();
         }
     }

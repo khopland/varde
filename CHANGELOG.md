@@ -23,15 +23,15 @@ schema; the release's section says what changed and what to do about it.
   thread), and respects partial savepoint rollbacks.
 - `varde-core`: capped crash-loop `lease_requeues` dead-lettering at 100 so `RetryPolicy.FOREVER` (or high
   `maxAttempts`) still dead-letters crash loops instead of overflowing `smallint`; ordered `task/copy.sql`'s batch
-  rejoin updates by `batch_id`; and forced shutdown now interrupts running handler threads directly without flagging
-  already-finished tasks before `ClaimContext` commit.
+  rejoin updates by `batch_id`; and forced shutdown now interrupts per-task virtual threads at most once without
+  double-interrupting slot-thread handlers or interrupting post-handler `ClaimContext` work.
 - `varde-concurrency`: `AdaptiveConcurrency.isDefaultBackpressureCause` now recognizes transient PostgreSQL/JDBC
   SQLStates (`08*`, `40001`, `40P01`, `53200`, `53300`, `53400`, `55P03`, `57014`, `57P01`, `57P02`, `57P03`), and
   clearing a runtime `globalMax` override now stops the background cluster-refresh executor when no topic needs it.
 
 ### Schema
 
-- `V006__task_batch_cancelled_idx.sql` (`varde-core`, `needs = 1`): adds partial index `task_batch_cancelled_idx` on
+- `V006__varde_batch_cancelled_idx.sql` (`varde-core`, `needs = 1`): adds partial index `task_batch_cancelled_idx` on
   `varde.task_batch (batch_id) WHERE state = 3` so housekeeping finds cancelled batches without scanning completed ones.
   Compatible with 0.4.0 nodes running side by side.
 

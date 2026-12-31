@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -598,5 +599,22 @@ class EngineLifecycleTest {
             assertThatThrownBy(() -> varde.push(TaskDraft.ofInternal("text", TypeRef.of(byte[].class), "sub", new byte[1])))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith("Payload type mismatch for topic 'text'");
         }
+    }
+
+    /** Its loops are told, and need not be interrupted after a second. */
+    @Test
+    void aNodeWithNothingToDoStopsAtOnce() throws Exception {
+        long fastest = Long.MAX_VALUE;
+        for (int i = 0; i < 5 && fastest > TimeUnit.MILLISECONDS.toNanos(900); i++) { // the machine may be slow now and then
+            VardeEngine varde = (VardeEngine) node().internalTopic(InternalTopic.of("quiet", TestDb.STRING,
+                TopicOptions.builder().pollInterval(Duration.ofHours(1)).build(), _ -> Decision.success())).build();
+            varde.start();
+            Thread poll = Objects.requireNonNull(varde.lifecycle.idlePoll);
+            TestDb.await(() -> varde.workers.values().stream().noneMatch(TopicWorker::isBusy) && poll.getState() == Thread.State.TIMED_WAITING);
+            long start = System.nanoTime();
+            varde.close();
+            fastest = Math.min(fastest, System.nanoTime() - start);
+        }
+        assertThat(Duration.ofNanos(fastest)).isLessThan(Duration.ofMillis(900));
     }
 }

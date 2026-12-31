@@ -200,10 +200,6 @@ TaskStore.groups: removed call to Map::clear [seen.clear();]
 EngineAdmin.counts: replaced Long return value with 0L [.merge(Codes.outcome(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
     Nobody looks at it: the rows are read into the map.
 
-EngineBatches.cancel: removed call to EngineBatches::requestCancel [requestCancel(conn, batchId);]
-EngineBatches.cancelByKey: removed call to EngineBatches::requestCancel [requestCancel(conn, id);]
-    The second call, once the batch takes no more members, asks the same tasks. The first only tells them a little sooner.
-
 EngineDiagnosis.cleanup: changed conditional boundary [if (blocker.hidden && blocker.transactions < limits.manyTransactions) {]
     It makes no difference to anyone whether the last of 500,000 transactions counts.
 
@@ -243,14 +239,9 @@ TaskStore.saveOnce: replaced Boolean return with False [.set("created", held.cre
 Signals.read: changed conditional boundary [if (type < 0) {]
     What is stored begins with a mark, so there is never a space at 0.
 
-NodeLease.register: changed conditional boundary [for (int attempt = 1; attempt <= REGISTER_ATTEMPTS; attempt++) {]
-    The last attempt throws, so the loop never gets there.
-
 NodeLease.isFenced: changed conditional boundary [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {]
-NodeLease.isFenced: Replaced long subtraction with addition [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {]
 NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {]
 NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {] #2
-NodeLease.fenceIfSilent: Replaced long subtraction with addition [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {]
     isFenced asks without the lock, and fenceIfSilent asks the same again with it. What only one of them gets wrong counts only
     if a heartbeat comes in between.
 
@@ -269,17 +260,11 @@ EngineLifecycle.startNode: negated conditional [if (config.debugging()) { // bef
 WakeUps.announce: changed conditional boundary [if (left > 0) {]
     It then asks the database to tell no node.
 
-TopicWorker.Slot.run: removed call to TopicWorker::passOnIfStuck [passOnIfStuck(false);]
-    Only for a wake-up that comes while the node stops. The other nodes look by themselves a second later.
-
 VardeEngine.setTopics: removed call to PushPath::forgetInterceptors [pushes.forgetInterceptors();]
     Only for a push on another thread while the node starts, which may ask for interceptors before the topics are known.
 
 VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.processingEnabled() && housekeeper.until(runAt).toMillis() <= Housekeeper.MAX_SLEEP_MS) {]
     Of a task that is due in exactly that time, the others may learn either way.
-
-VardeEngine.wakeAll: removed call to IdlePoll::dueAt [idlePoll.dueAt(System.nanoTime());]
-    Every slot that it wakes looks for tasks itself, and tells the poll when to look next.
 
 PushPath.announce: negated conditional [int ready = pushed.wake.ready ? 1 : 0;]
     What is ready also has a time that has passed, which counts below, unless the clock of this node is behind.

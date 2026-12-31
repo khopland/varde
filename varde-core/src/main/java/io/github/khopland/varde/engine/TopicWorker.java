@@ -696,7 +696,10 @@ final class TopicWorker<T> {
                         changed.awaitNanos(left);
                     }
                 }
-            } catch (InterruptedException e) { // a forced shutdown, which interrupts the handlers too
+            } catch (InterruptedException e) {
+                if (engine.lifecycle.forcedStop) { // also those that the node gave up on when it lost its lease
+                    running.forEach(ActiveTaskHandle::interruptForForcedStop);
+                }
             } finally {
                 parked = false;
                 stuck = false;

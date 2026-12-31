@@ -11,7 +11,8 @@ schema; the release's section says what changed and what to do about it.
 
 - An extension whose `onConcurrencyOverrideChanged` listener failed with a `LinkageError`, such as a missing class, ended the
   heartbeats of its node. The node then lost its lease and ran nothing until it was restarted. The failure is now logged like
-  any other. So is one in the timers of `PoolBackpressure` and `AdaptiveConcurrency`, which had stopped just as quietly.
+  any other. The same goes for the timers of `PoolBackpressure` and `AdaptiveConcurrency`, which had stopped just as quietly, and
+  for a `backpressureOn` predicate, whose `LinkageError` had replaced what the handler returned.
 - A duration too long to count, such as `Duration.ofSeconds(Long.MAX_VALUE)`, means "no limit" in the options of `Varde`, topics and
   retries. As `executionTimeout` it kept a topic's tasks from running, as `shutdownDrainTimeout` it made the shutdown stop at once
   and halfway, and others kept the node from starting.

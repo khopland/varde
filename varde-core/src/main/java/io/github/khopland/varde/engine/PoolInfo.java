@@ -201,7 +201,7 @@ final class PoolInfo {
             ClassLoader cl = dataSource.getClass().getClassLoader();
             Class<?> type = Class.forName(name, false, cl);
             return dataSource.isWrapperFor(type) ? Optional.of(dataSource.unwrap(type)) : Optional.empty();
-        } catch (ClassNotFoundException | SQLException | LinkageError e) {
+        } catch (ClassNotFoundException | SQLException | RuntimeException | LinkageError e) {
             return Optional.empty();
         }
     }

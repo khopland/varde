@@ -77,7 +77,7 @@ final class EngineLifecycle {
     private volatile @Nullable ScheduledExecutorService scheduler;
     private @Nullable ExecutorService slots;
     private @Nullable Thread housekeeper;
-    private @Nullable Thread idlePoll;
+    @Nullable Thread idlePoll;
 
     EngineLifecycle(VardeEngine engine) {
         this.engine = engine;

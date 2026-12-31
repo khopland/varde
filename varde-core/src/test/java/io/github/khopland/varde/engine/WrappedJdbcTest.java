@@ -189,5 +189,9 @@ class WrappedJdbcTest {
             throw new SQLException("simulated");
         });
         assertThat(PoolInfo.maximumSize(broken)).isEmpty();
+        DataSource worse = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, _, _) -> {
+            throw new IllegalStateException("simulated");
+        });
+        assertThat(PoolInfo.snapshot(worse, new ConnectionWaits(worse))).isEmpty();
     }
 }

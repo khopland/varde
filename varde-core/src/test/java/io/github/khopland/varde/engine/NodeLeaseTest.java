@@ -14,6 +14,7 @@ import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
@@ -21,6 +22,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -335,7 +338,7 @@ class NodeLeaseTest {
     @Test
     void nodeRegistrationRetriesOnRandomIdCollision() throws Exception {
         JdbcProbe probe = new JdbcProbe();
-        java.util.concurrent.atomic.AtomicInteger collisionsLeft = new java.util.concurrent.atomic.AtomicInteger(2);
+        AtomicInteger collisionsLeft = new AtomicInteger(7); // the eighth attempt is the last
         probe.before = sql -> {
             if (sql.contains("INSERT INTO varde.node") && collisionsLeft.getAndDecrement() > 0) {
                 throw new SQLException("duplicate key value violates unique constraint \"node_pkey\"", "23505");
@@ -393,5 +396,58 @@ class NodeLeaseTest {
             varde.lease.heartbeat();
             assertThat(heard).containsExactly(five, five, "mail none");
         }
+    }
+
+    /** The clock may count from anywhere, also from below zero. */
+    @Test
+    void aNodeIsFencedOnceItWasSilentForTooLong() {
+        AtomicLong nanos = new AtomicLong(-Duration.ofDays(1).toNanos());
+        NanoClock clock = new NanoClock() {
+            @Override
+            public long nanoTime() {
+                return nanos.get();
+            }
+
+            @Override
+            public Instant now() {
+                return Instant.now();
+            }
+        };
+        NodeLease lease = new NodeLease((VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false)
+            .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE).build(), clock);
+        lease.id = 1;
+        lease.renewed(nanos.get());
+        nanos.addAndGet(NodeLease.maxSilentNanos(Duration.ofMinutes(1), LEASE));
+        assertThat(lease.isFenced()).isFalse();
+        nanos.addAndGet(1);
+        assertThat(lease.isFenced()).isTrue();
+    }
+
+    /** The node no longer counts it as its own, but its slot still has it. */
+    @Test
+    void aForcedShutdownAlsoInterruptsAHandlerThatOutlivedTheLease() throws Exception {
+        AtomicInteger interrupts = new AtomicInteger();
+        VardeEngine varde = node(true);
+        try {
+            handler = task -> {
+                while (!task.isShuttingDown()) {
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException _) {
+                        interrupts.incrementAndGet();
+                    }
+                }
+                return Decision.success();
+            };
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "k", "v"));
+            assertRuns("k");
+            handler = _ -> Decision.success();
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
+            varde.lease.heartbeat();
+            TestDb.await(() -> interrupts.get() == 1);
+        } finally {
+            varde.close();
+        }
+        TestDb.await(() -> interrupts.get() == 2);
     }
 }

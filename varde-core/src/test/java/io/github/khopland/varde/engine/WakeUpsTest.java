@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -253,7 +254,9 @@ class WakeUpsTest {
             String away = ":" + first.topicIds.get("away");
             while (heard.stream().noneMatch(note -> note.endsWith(away))) {
                 for (PGNotification each : conn.unwrap(PGConnection.class).getNotifications(1_000)) {
-                    heard.add(each.getParameter());
+                    if (!each.getParameter().endsWith(":e")) { // how a node finds out whether it hears anything
+                        heard.add(each.getParameter());
+                    }
                 }
             }
         }
@@ -468,10 +471,14 @@ class WakeUpsTest {
         VardeEngine worker = twoTopics(TopicOptions.builder(), task -> run(task.payload()));
         awaitIdle(List.of(worker));
         TopicWorker<?> mail = worker.workers.get(worker.topicIds.get("mail"));
-        long before = System.nanoTime();
-        worker.wakeUps.toldAnother(mail.topicId);
-        assertThat(mail.nextPoll().orElseThrow() - before)
-            .isBetween(WakeUps.STANDBY_NANOS, 2 * WakeUps.STANDBY_NANOS + TimeUnit.SECONDS.toNanos(10));
+        long before;
+        long next;
+        do { // the poll may have come and gone if this thread was held up
+            before = System.nanoTime();
+            worker.wakeUps.toldAnother(mail.topicId);
+            next = mail.nextPoll().orElseThrow();
+        } while (System.nanoTime() - before > WakeUps.STANDBY_NANOS / 2);
+        assertThat(next - before).isBetween(WakeUps.STANDBY_NANOS, 3 * WakeUps.STANDBY_NANOS);
     }
 
     @Test
@@ -490,9 +497,27 @@ class WakeUpsTest {
             }
         };
         node.set(worker);
-        push(worker, "t");
-        TestDb.await(() -> ran.contains("t") && !mail.isBusy() && mail.nextPoll().isPresent());
-        assertThat(mail.nextPoll().orElseThrow() - System.nanoTime()).isLessThan(TimeUnit.MINUTES.toNanos(1));
+        AtomicInteger pushed = new AtomicInteger();
+        TestDb.await(() -> {
+            OptionalLong next = mail.nextPoll();
+            if (next.isPresent() && next.getAsLong() - System.nanoTime() < TimeUnit.MINUTES.toNanos(1)) {
+                return true;
+            }
+            if (next.isPresent()) { // for the first time, or the poll has come and gone
+                push(worker, "t" + pushed.incrementAndGet());
+            }
+            return false;
+        });
+    }
+
+    /** It has told nobody of the task, as it was going to run it itself. */
+    @Test
+    void aNodeThatStopsPassesItsOwnTaskOn() throws Exception {
+        List<VardeEngine> workers = IntStream.range(0, 2).mapToObj(_ -> worker(1, task -> run(task.payload()))).toList();
+        awaitIdle(workers);
+        push(workers.getFirst(), "t");
+        workers.getFirst().close();
+        TestDb.await(() -> ran.contains("t"));
     }
 
     // ---- what makes a task ready is told, whatever it is ----

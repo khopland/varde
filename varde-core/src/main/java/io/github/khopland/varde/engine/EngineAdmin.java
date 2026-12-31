@@ -229,7 +229,7 @@ final class EngineAdmin implements VardeAdmin {
     @Override
     public List<AttemptError> attemptErrors(long taskId) {
         return list(db.sql(ATTEMPT_ERRORS).set("task", taskId), rs -> AttemptError.builder(
-                rs.getInt("attempt"), Db.time(rs, "failed_at"), AttemptKind.fromCode(rs.getShort("kind")))
+                rs.getInt("attempt"), Db.time(rs, "failed_at"), Codes.attemptKind(rs.getShort("kind")))
             .node(rs.getString("node"))
             .error(rs.getString("error"))
             .trace(rs.getString("trace"))
@@ -288,7 +288,7 @@ final class EngineAdmin implements VardeAdmin {
         Map<String, Map<Outcome, Long>> byTopic = new LinkedHashMap<>();
         list(db.sql(OUTCOME_COUNTS).set("topic", topic).set("from", from).set("to", to), rs ->
             byTopic.computeIfAbsent(rs.getString("name"), _ -> new EnumMap<>(Outcome.class))
-                .merge(Outcome.fromCode(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));
+                .merge(Codes.outcome(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));
         return byTopic.entrySet().stream().map(e -> new OutcomeCounts(e.getKey(), from, to, e.getValue())).toList();
     }
 

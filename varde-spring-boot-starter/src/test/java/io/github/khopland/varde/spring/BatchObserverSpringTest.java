@@ -123,6 +123,6 @@ class BatchObserverSpringTest {
     }
 
     private static TaskEvent.Run run(String topic, long id, int failures, Instant createdAt, Instant claimedAt) {
-        return new TaskEvent.Run(topic, id, "id-" + id, 1, failures, createdAt, claimedAt, null, null, Map.of(), Map.of());
+        return TaskEvent.Run.builder(topic, id, "id-" + id, createdAt, claimedAt).failures(failures).build();
     }
 }

@@ -134,7 +134,7 @@ class MicrometerPolishRegressionTest {
         SimpleMeterRegistry reg = new SimpleMeterRegistry();
         MicrometerVardeObserver observer = new MicrometerVardeObserver(reg);
         Instant now = Instant.now();
-        TaskEvent.Run run = new TaskEvent.Run("jobs", 7L, "k1", 1, 0, now, now, null, null, Map.of(), Map.of());
+        TaskEvent.Run run = TaskEvent.Run.builder("jobs", 7L, "k1", now, now).build();
 
         observer.onEvent(new TaskEvent.Cancelled(run, Duration.ofMillis(3), Duration.ofMillis(1)));
 

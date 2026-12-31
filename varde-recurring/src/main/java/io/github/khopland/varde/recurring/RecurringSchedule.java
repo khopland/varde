@@ -182,8 +182,8 @@ public final class RecurringSchedule<T> {
             + ", topicName=" + topicName
             + ", payloadType=" + payloadType
             + ", identifier=" + identifier
-            + ", payload=" + payload
-            + ", headers=" + headers
+            + ", payload=" + (payload == null ? "null" : "...")
+            + ", headers=" + headers.keySet()
             + ", cron=" + cron
             + ", interval=" + interval
             + ", zone=" + zone

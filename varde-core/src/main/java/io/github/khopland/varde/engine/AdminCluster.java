@@ -1,8 +1,6 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.ClusterAdmin;
-import io.github.khopland.varde.LaneBlocking;
-import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskProgress;
 import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
@@ -45,7 +43,7 @@ final class AdminCluster implements ClusterAdmin {
         Set<String> local = admin.engine.processingTopicNames();
         return admin.list(admin.db.sql(TOPICS), rs -> {
             Integer[] days = (Integer[]) rs.getArray("retention").getArray();
-            return TopicInfo.builder(rs.getString("name"), Ordering.fromCode(rs.getShort("ordering")),
+            return TopicInfo.builder(rs.getString("name"), Codes.ordering(rs.getShort("ordering")),
                     Retention.defaults()
                         .withSucceeded(Duration.ofDays(days[0]))
                         .withFiltered(Duration.ofDays(days[4]))
@@ -57,7 +55,7 @@ final class AdminCluster implements ClusterAdmin {
                 .processingLocally(local.contains(rs.getString("name")))
                 .pausedReason(rs.getString("paused_reason"))
                 .pausedBy(rs.getString("paused_by"))
-                .laneBlocking(LaneBlocking.fromCode(rs.getShort("lane_blocking")))
+                .laneBlocking(Codes.laneBlocking(rs.getShort("lane_blocking")))
                 .build();
         });
     }

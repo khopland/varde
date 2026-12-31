@@ -229,7 +229,7 @@ class ClaimStatementsTest {
 
     private TaskStore.Committed claimAfter(int topic, Ordering ordering, int limit, long after, @Nullable Long oldestAfter)
             throws SQLException {
-        TaskStore.Claim claim = new TaskStore.Claim(topic, ordering.code(), false, node, limit, "").from("", after, oldestAfter);
+        TaskStore.Claim claim = new TaskStore.Claim(topic, Codes.of(ordering), false, node, limit, "").from("", after, oldestAfter);
         return engine.tasks.commit(conn, List.of(), claim, true);
     }
 

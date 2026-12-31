@@ -14,9 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 
-import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.engine.Codes;
 import io.github.khopland.varde.engine.EncodedPusher;
 import io.github.khopland.varde.engine.ExtensionJdbc;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -366,7 +366,7 @@ final class UiQueries {
             """;
         return queryList(dataSource, sql, rs -> {
             String name = rs.getString(1);
-            String ordering = Ordering.fromCode(rs.getShort(2)).name();
+            String ordering = Codes.ordering(rs.getShort(2)).name();
             return new UiJson.TopicRow(
                 name, ordering, rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getBoolean(8));
         }, "Failed to list topics");

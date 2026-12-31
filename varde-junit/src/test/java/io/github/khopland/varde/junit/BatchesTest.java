@@ -34,6 +34,8 @@ class BatchesTest {
 
     static final TopicRef<String> OTHER_TOPIC = TopicRef.of("batch-other", String.class);
 
+    static final TopicRef<Void> KEY_ONLY_TOPIC = TopicRef.of("batch-key-only", Void.class);
+
     static final TopicRef<String> DONE_TOPIC = TopicRef.of("batch-done", String.class);
 
     static final TopicRef<String> EPHEMERAL_TOPIC = TopicRef.of("batch-ephemeral", String.class);
@@ -68,6 +70,7 @@ class BatchesTest {
             memberRuns.add(task.identifier());
             return failOthers.get() ? Decision.deadLetter(new IllegalStateException("other")) : Decision.success();
         })
+        .topic(KEY_ONLY_TOPIC, _ -> Decision.success())
         .topic(DONE_TOPIC, task -> {
             completions.add(task);
             return Decision.success();
@@ -321,17 +324,35 @@ class BatchesTest {
         Batches.Pushed pushed = batches().pushAll("one-shot", List.of(
                 TaskDraft.of(MEMBER_TOPIC, "m1", "ok"),
                 TaskDraft.of(OTHER_TOPIC, "o1", "ok"),
+                TaskDraft.of(KEY_ONLY_TOPIC, "k1"),
                 TaskDraft.of(MEMBER_TOPIC, "m2", "ok")),
             TaskDraft.of(DONE_TOPIC, "one-shot-done", "p"));
-        assertThat(pushed.results()).hasSize(3).allSatisfy(r ->
+        assertThat(pushed.results()).hasSize(4).allSatisfy(r ->
             assertThat(r.status()).isEqualTo(PushResult.Status.ENQUEUED));
-        VardeAssertions.assertThat(ext).batch(pushed.batchId()).isSealed().hasTotal(3);
+        VardeAssertions.assertThat(ext).batch(pushed.batchId()).isSealed().hasTotal(4);
 
         ext.tester().drain(MEMBER_TOPIC);
         ext.tester().drain(OTHER_TOPIC);
+        ext.tester().drain(KEY_ONLY_TOPIC);
         ext.tester().drain(DONE_TOPIC);
         assertThat(completions).hasSize(1);
-        assertThat(identifiersOf(pushed.results())).containsExactly("m1", "o1", "m2");
+        assertThat(identifiersOf(pushed.results())).containsExactly("m1", "o1", "k1", "m2");
+    }
+
+    /** The compiler lets a batch have drafts with different payload types, also for one topic. */
+    @Test
+    void checksThePayloadTypeOfEachMember() {
+        TaskDraft<Void> keyOnly = TaskDraft.of(TopicRef.of(MEMBER_TOPIC.name(), Void.class), "key-only");
+        TaskDraft<String> text = TaskDraft.of(MEMBER_TOPIC, "text", "ok");
+        TaskDraft<String> done = TaskDraft.of(DONE_TOPIC, "mixed-done", "p");
+        for (List<TaskDraft<?>> drafts : List.of(List.<TaskDraft<?>>of(text, keyOnly), List.<TaskDraft<?>>of(keyOnly, text))) {
+            assertThat(batches().pushAll("mixed", drafts, done).results()).hasSize(2);
+        }
+
+        TaskDraft<Integer> number = TaskDraft.of(TopicRef.of(MEMBER_TOPIC.name(), Integer.class), "number", 7);
+        assertThatThrownBy(() -> batches().pushAll("wrong", List.of(text, number), done))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Payload type mismatch");
+        assertThat(ext.varde().admin().batches().list(false, null, 10)).extracting(BatchInfo::name).containsOnly("mixed");
     }
 
     @Test

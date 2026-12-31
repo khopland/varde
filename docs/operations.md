@@ -545,7 +545,7 @@ For recurring schedules, pass `new MicrometerSchedulerObserver(registry)` to `Va
 | `varde.queue.oldest.failing.seconds`, `varde.queue.failing` | Tasks that keep failing. Dead letters are in `varde.queue.tasks` with `state=dead_letter` |
 | `varde.queue.tasks` | Queue depth |
 | `varde.queue.wait`, `varde.task.duration` | Time from push to start, and handler time |
-| `varde.task.commit.duration` | Time to save the outcome, with what `task.onCommit` hooks do. Tasks that commit together each count the whole time |
+| `varde.task.commit.duration` | Time of the transaction that saved the outcome, with what `task.onCommit` hooks do in it. Tasks that commit together each count the whole time. An attempt whose hook failed counts only the transaction that saved the failure |
 | `varde.tasks.pushed`, `varde.tasks.claimed`, `varde.tasks.handled` | Throughput and outcomes |
 | `varde.pipeline.step.duration` | Time of each step of a [pipeline](pipelines.md) |
 | `varde.housekeep.promoted`, `varde.housekeep.requeued`, `varde.housekeep.expired_ttl` | Delayed tasks that came due, tasks taken back from lost nodes, and tasks that expired |
@@ -565,7 +565,8 @@ shows average times. For percentiles, turn histograms on for `varde.queue.wait` 
 `management.metrics.distribution.percentiles-histogram.varde.queue.wait=true`.
 
 More than one node may report the whole queue, so take the highest value of a gauge over the nodes in queries of your own, and
-not the sum.
+not the sum. The dashboard counts a topic once, also when several applications use the same queue. If they have databases of their
+own and topics with the same names, choose one application at a time.
 
 `ObservationVardeObserver` carries a trace from the push to the handler. Its spans are called `push orders` and
 `process orders`, and have the `messaging.*` attributes that OpenTelemetry has for queues.

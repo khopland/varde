@@ -212,7 +212,7 @@ public final class MicrometerVardeObserver implements VardeObserver {
         ).record(duration);
     }
 
-    /** How long each task waited for its outcome to be saved, with the commit hooks and follow-up pushes. */
+    /** Time of the transaction that saved the outcome, with the commit hooks and follow-up pushes. */
     private void recordCommit(String topic, Duration duration) {
         timers.computeIfAbsent("commit:" + topic, _ ->
             Timer.builder("varde.task.commit.duration")

@@ -57,8 +57,25 @@ tests:
         values: '_x30 1x30'
       - series: 'varde_queue_tasks{job="started", instance="b", topic="old", state="dead_letter"}'
         values: '_x30 7x30'
+      # The leader stops, and the next one leads a minute later
+      - series: 'varde_queue_topics{job="deployed", instance="c"}'
+        values: '1x28 stale'
+      - series: 'varde_queue_tasks{job="deployed", instance="c", topic="old", state="dead_letter"}'
+        values: '7x28 stale'
+      - series: 'varde_queue_topics{job="deployed", instance="d"}'
+        values: '_x29 NaN 1x30'
+      - series: 'varde_queue_tasks{job="deployed", instance="d", topic="old", state="dead_letter"}'
+        values: '_x30 7x30'
     alert_rule_test:
       - eval_time: 32m
+        alertname: VardeDeadLetters
+        exp_alerts:
+          - exp_labels: {severity: warning, job: shop, topic: new}
+            exp_annotations:
+              summary: New dead letters in new, now 2
+              description: These tasks won't run again until someone revives them, and are deleted when their retention ends.
+      # 15 minutes earlier, nobody led in "deployed"
+      - eval_time: 44m
         alertname: VardeDeadLetters
         exp_alerts:
           - exp_labels: {severity: warning, job: shop, topic: new}

@@ -151,6 +151,7 @@ class ContextCaptureTest {
             thread.start();
             thread.join();
             assertThat(seen).hasValue("acme");
+            assertThat(empty.<Integer, RuntimeException>call(() -> TopicScope.headers().size())).as("not those of this thread").isZero();
         });
     }
 

@@ -25,13 +25,14 @@ groups:
 
       - alert: VardeDeadLetters
         # The gauge and not the counter: the first increment of a counter that has no samples yet goes unseen. The second part is
-        # for a topic that is new, unless the whole application is, whose dead letters may be old
+        # for a topic that is new, unless nobody told of any topic 15 minutes ago: dead letters may be old then. The gauges are
+        # NaN on a node that does not lead, as when one has stopped and the next does not lead yet
         expr: >-
           max by (job, topic) (varde_queue_tasks{state="dead_letter"})
           > max by (job, topic) (varde_queue_tasks{state="dead_letter"} offset 15m)
           or (max by (job, topic) (varde_queue_tasks{state="dead_letter"}) > 0
           unless max by (job, topic) (varde_queue_tasks{state="dead_letter"} offset 15m))
-          and on (job) max by (job) (varde_queue_topics offset 15m)
+          and on (job) max by (job) (varde_queue_topics offset 15m) > 0
         labels:
           severity: warning
         annotations:

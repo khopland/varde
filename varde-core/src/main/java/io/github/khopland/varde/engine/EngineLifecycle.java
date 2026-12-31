@@ -229,6 +229,10 @@ final class EngineLifecycle {
         var _ = timers.scheduleWithFixedDelay(engine.housekeeper::sweepDeadlines, deadlineMs, deadlineMs, TimeUnit.MILLISECONDS);
         long flushMs = FailureLog.INTERVAL.toMillis();
         var _ = timers.scheduleWithFixedDelay(engine.failures::flush, flushMs, flushMs, TimeUnit.MILLISECONDS);
+        long lookMs = FreezeGuard.INTERVAL.toMillis();
+        PoolInfo.hikariPool(config.dataSource()).ifPresent(pool -> {
+            var _ = timers.scheduleWithFixedDelay(new FreezeGuard(pool)::look, lookMs, lookMs, TimeUnit.MILLISECONDS);
+        });
         housekeeper = Thread.ofVirtual().name("varde-housekeeper-" + id).start(engine.housekeeper::loop);
         List<TopicWorker<?>> workers = new ArrayList<>();
         for (String topic : workerTopics.keySet()) {

@@ -18,7 +18,7 @@ curl localhost:8080/orders/ord-1
 ```
 
 The dashboard is at <http://localhost:8080/varde>. It lets anyone in, because `application.yml` sets `varde.ui.mode: dev`;
-[Who may do what](../../docs/operations.md#who-may-do-what) says how to protect it.
+[Who may do what](../../docs/dashboard.md#who-may-do-what) says how to protect it.
 
 `docker compose down -v` removes everything again.
 

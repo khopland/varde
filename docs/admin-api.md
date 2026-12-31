@@ -10,7 +10,7 @@ varde.admin.query-timeout=10s          # default; PT0S disables the per-query ti
 ```
 
 The full machine-readable contract is in [admin-openapi.yaml](admin-openapi.yaml) (OpenAPI 3.1.0). For Actuator
-endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](operations.md#http-endpoints).
+endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](dashboard.md#http-endpoints).
 
 > [!WARNING]
 > `/varde/admin` has no authentication or authorization of its own. Protect the path with Spring Security or your

@@ -9,7 +9,7 @@ What you can rely on, what you can't, and how each promise is checked.
 | A push whose transaction committed | Is never lost, and a push that rolled back never runs | [`aPushRunsIfItsTransactionCommitsAndOnlyThen`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | A handler | Runs **at least once** for each task | [`whatADeadNodeLeftRunsOnAnother`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | What a task commits: `task.onCommit`, follow-up pushes, batch counters, its outcome, and the transaction that calls `task.complete()` | Happens **once**, all of it or nothing | [`whatATaskCommitsHappensOnceAllOfItOrNothing`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`onlyTheNodeWithTheClaimFinishesATask`](../varde-core/src/test/java/io/github/khopland/varde/engine/FailoverTest.java) |
-| A [signal](tasks.md#wait-for-a-signal) that a task got, by what `varde.signal` returned | Is there in every later attempt, however it met with the start, the wait or a crash. It never comes after a timeout | [`aSignalThatComesWhileTheTaskRunsIsNotLost`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`itSurvivesEveryCrash`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`aSignalThatComesAfterTheTimeoutIsRefused`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java) |
+| A [signal](long-tasks.md#wait-for-a-signal) that a task got, by what `varde.signal` returned | Is there in every later attempt, however it met with the start, the wait or a crash. It never comes after a timeout | [`aSignalThatComesWhileTheTaskRunsIsNotLost`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`itSurvivesEveryCrash`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java), [`aSignalThatComesAfterTheTimeoutIsRefused`](../varde-junit/src/test/java/io/github/khopland/varde/junit/SignalTest.java) |
 | `SINGULAR` | One task of a key at a time, in order | [`singularRunsOneTaskOfAKeyAtATimeInOrder`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java) |
 | `FAIR` with `maxConcurrencyPerKey` | At most that many tasks of a key at a time, on all nodes together | [`theLimitHoldsAcrossNodes`](../varde-junit/src/test/java/io/github/khopland/varde/junit/FairOrderingTest.java) |
 | A delayed task or a retry | Never starts early | [`nothingStartsBeforeItIsDue`](../varde-junit/src/test/java/io/github/khopland/varde/junit/GuaranteesTest.java), [`aRetryIsOnTimeAfterTheClocksHaveMovedApart`](../varde-core/src/test/java/io/github/khopland/varde/engine/WrongClockTest.java) |
@@ -22,22 +22,22 @@ A handler runs again after a failure that you let Varde retry. It can also run a
 
 - its node crashed, or was killed, before the task's outcome was committed
 - its node could not reach the database, or stood still, for longer than `varde.node-lease`, so that another node took over.
-  A [breakpoint](tasks.md#breakpoints) stops a node as well, which Varde allows for
+  A [breakpoint](long-tasks.md#breakpoints) stops a node as well, which Varde allows for
 - a shutdown took longer than `varde.shutdown-drain-timeout`, and the handler was interrupted
 - Postgres crashed within a fraction of a second after a claim ([what is flushed](tasks.md#options))
 
 None of these uses up an attempt of the retry policy. But a task that has lost its node 5 times, or as often as it has attempts
 if that is more, becomes a dead letter: it may be what brings the nodes down. The count starts over when a
-[long task](tasks.md#long-tasks) saves a new cursor or the result of a [step](tasks.md#steps-that-run-once).
+[long task](long-tasks.md#long-tasks) saves a new cursor or the result of a [step](long-tasks.md#steps-that-run-once).
 
 **In your database**, use `task.onCommit(conn -> ...)`. It commits together with the task's outcome, and an attempt that has
 lost its task can't commit. So these writes happen once. The same goes for a transaction of your own, with JPA or anything else,
-that ends with [`task.complete()`](tasks.md#finish-in-your-own-transaction). A [long task](tasks.md#long-tasks) can commit them in parts, each together
+that ends with [`task.complete()`](tasks.md#finish-in-your-own-transaction). A [long task](long-tasks.md#long-tasks) can commit them in parts, each together
 with how far it has come.
 
 **In other systems**, send `task.idempotencyKey()`, and have them ignore what they have already done. It stays the same however
 often the task is retried or revived. To not even repeat a call whose answer was saved, use
-[`task.once(...)`](tasks.md#steps-that-run-once).
+[`task.once(...)`](long-tasks.md#steps-that-run-once).
 
 **Two attempts can overlap.** A node that stood still doesn't know that another one has taken over its task. As soon as it finds
 out, it interrupts the handler, and the attempt can't commit. But a call that it has already sent to another system goes
@@ -74,7 +74,7 @@ And if the task from the time before still waits, the new one merges into it.
 ## Versions
 
 - **The API** is everything public outside `io.github.khopland.varde.engine`. So are the `varde.*` properties, the metrics in
-  [Operations](operations.md#metrics-and-tracing-varde-micrometer) and the view `varde.task_view`.
+  [Operations](monitoring.md#metrics-and-tracing-varde-micrometer) and the view `varde.task_view`.
 - **Before 1.0**, a minor version may break it. The [changelog](../CHANGELOG.md) marks that as **Breaking** and says what to do.
   A patch version never does.
 - **From 1.0 on**, only a major version may break it.

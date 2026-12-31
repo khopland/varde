@@ -86,7 +86,7 @@ java -jar varde-bench/target/varde-bench.jar report --out=docs/benchmark-report.
 Intel Core i5-8500T @ 2.10 GHz, 22 GiB RAM) against PostgreSQL 17.12 (CloudNativePG) on a dedicated SSD, with a 10 GiB
 memory limit, `shared_buffers` 2 GB, `effective_cache_size` 8 GB, `max_wal_size` 16 GB, `maintenance_work_mem` 512 MB,
 and `fsync`, `full_page_writes` and `synchronous_commit` on. 0.4.0 has since changed how nodes wake each other and share the
-upkeep, which these runs don't show; [operations](operations.md#what-it-costs-on-kubernetes-and-azure) has numbers for that:
+upkeep, which these runs don't show; [operations](database.md#what-it-costs-on-kubernetes-and-azure) has numbers for that:
 
 | Run | What ran | Result |
 |---|---|---|

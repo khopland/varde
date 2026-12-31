@@ -225,26 +225,6 @@ public class VardeAdminController {
             .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
-    /**
-     * Whether the payloads of the selected dead letters decode with the codec of this node's handler, changing nothing.
-     * 409 if this node does not run the topic's handler.
-     */
-    @PostMapping("/topics/{topic}/dead-letters/decode-check")
-    public ResponseEntity<?> decodeCheck(
-        @PathVariable String topic,
-        @RequestBody(required = false) @Nullable BulkActionRequest body
-    ) {
-        if (body != null && body.taskIds() != null) {
-            throw new IllegalArgumentException("decode-check takes filters, not taskIds");
-        }
-        try {
-            return ResponseEntity.ok(admin.checkDecode(VardeAdminRequests.toSelector(topic, body)));
-        } catch (IllegalStateException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "unknown_codec")));
-        }
-    }
-
     @PostMapping("/topics/{topic}/dead-letters/discard")
     public Map<String, Integer> discardDeadLetters(
         @PathVariable String topic,
@@ -446,6 +426,23 @@ public class VardeAdminController {
         long count = admin.count(body.scope(), selector);
         List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);
+    }
+
+    /** Whether the payloads of the selected tasks decode, changing nothing. 409 if this node has no handler for the topic. */
+    @PostMapping("/topics/{topic}/decode-check")
+    public ResponseEntity<?> decodeCheck(
+        @PathVariable String topic,
+        @RequestBody DryRunRequest body
+    ) {
+        if (body == null || body.scope() == null) {
+            throw new IllegalArgumentException("scope is required (QUEUE, DEAD_LETTER, or OUTCOME)");
+        }
+        try {
+            return ResponseEntity.ok(admin.checkDecode(body.scope(), VardeAdminRequests.toSelector(topic, body, 50)));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "unknown_codec")));
+        }
     }
 
     @GetMapping("/concurrency")

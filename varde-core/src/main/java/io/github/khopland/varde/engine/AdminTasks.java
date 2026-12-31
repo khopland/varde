@@ -13,6 +13,7 @@ import io.github.khopland.varde.VardeAdmin.ReviveResult;
 import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.VardeAdmin.TaskSummary;
 import io.github.khopland.varde.engine.ActionLog.Changed;
+import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
@@ -93,8 +94,6 @@ final class AdminTasks {
     private static final Sql REPLAY = EngineAdmin.target("task/copy", "task_outcome", "{{> admin/finished}}",
         "source", "{{> admin/replay_source}}");
     private static final Sql NEW_PAYLOAD = Sql.load("admin/new_payload");
-    private static final Sql DEAD_PAYLOADS = EngineAdmin.target("admin/dead_payloads", "task_outcome",
-        "q.outcome = 6 AND {{> admin/finished}}");
 
     private final EngineAdmin admin;
 
@@ -288,25 +287,24 @@ final class AdminTasks {
         }));
     }
 
-    List<DecodeCheck> checkDecode(TaskSelector selector) {
+    List<DecodeCheck> checkDecode(SelectorScope scope, TaskSelector selector) {
+        Objects.requireNonNull(scope, "scope");
         PayloadCodec<?> codec = localCodec(Objects.requireNonNull(selector, "selector").topic());
         if (codec == null) {
-            throw new IllegalStateException("This node does not run the handler of topic '" + selector.topic()
+            throw new IllegalStateException("This node has no handler for topic '" + selector.topic()
                 + "', so it does not know how to read its payloads");
         }
-        AdminTarget target = AdminTarget.of(SelectorScope.DEAD_LETTER, selector);
-        return admin.list(target.bind(admin.db.sql(DEAD_PAYLOADS)), rs -> {
+        return admin.list(AdminTarget.of(scope, selector).bind(admin.db.sql(EngineAdmin.payloadsSql(scope))), rs -> {
             byte[] payload = rs.getBytes("payload");
             String contentType = rs.getString("content_type");
             return new DecodeCheck(rs.getLong("task_id"), contentType, payload == null ? null : decodeError(codec, payload, contentType));
         });
     }
 
-    /** The codec that this node's handler for the topic reads payloads with, or null if this node does not run it. */
+    /** The codec that this node's handler for the topic reads payloads with, also if it does not run it, or null without one. */
     private @Nullable PayloadCodec<?> localCodec(String topic) {
-        Integer id = admin.engine.topicIds.get(topic);
-        TopicWorker<?> worker = id != null ? admin.engine.workers.get(id) : null;
-        return worker != null ? worker.codec() : null;
+        InternalTopic<?> registered = admin.engine.topics.get(topic);
+        return registered != null && registered.hasWorker() ? admin.engine.pushes.codec(topic, registered.payloadType()) : null;
     }
 
     private static @Nullable String decodeError(PayloadCodec<?> codec, byte[] payload, String contentType) {

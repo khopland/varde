@@ -589,8 +589,7 @@ class OnceTransactionIsolationTest {
     /** The topic does without waiting for the disk, but the handler's own writes are in the same transaction. */
     @Test
     void aSavedCursorLeavesItToTheHandlersTransactionWhetherItWaitsForTheDisk() throws Exception {
-        TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
-        ds.getHikariPoolMXBean().softEvictConnections();
+        ds = TestDb.waitingForTheDisk(ds);
         BlockingQueue<String> waits = new LinkedBlockingQueue<>();
         try (Varde varde = started(node().internalTopic(InternalTopic.of("mail", TestDb.STRING,
                 options().synchronousCommit(false).build(), task -> {

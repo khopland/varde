@@ -404,8 +404,7 @@ class CommitterTest {
             + "INSERT INTO waits VALUES (NEW.topic_id, current_setting('synchronous_commit')); RETURN NULL; END $$");
         TestDb.update(ds, "CREATE TRIGGER waits AFTER UPDATE ON varde.run_queue FOR EACH ROW WHEN (NEW.node_id IS NOT NULL) "
             + "EXECUTE FUNCTION waits()");
-        TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
-        ds.getHikariPoolMXBean().softEvictConnections();
+        ds = TestDb.waitingForTheDisk(ds);
         try {
             assertThat(waitsForTheDisk("disk-fifo", options(o -> o))).isFalse();
             assertThat(waitsForTheDisk("disk-fair", options(o -> o.ordering(Ordering.FAIR)))).isFalse();

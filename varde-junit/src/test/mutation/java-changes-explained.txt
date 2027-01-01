@@ -50,7 +50,6 @@ WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length
 FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
 IdlePoll.loop: changed conditional boundary [while (wakeAt - clock.nanoTime() > 0 && !engine.isStopping()) {]
 Housekeeper.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
-Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt >= 0) {]
     It makes no difference to anyone whether a time that has just come counts as past.
 
 ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
@@ -59,6 +58,7 @@ ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).c
 NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 NodeLease.followTopics: replaced Integer return value with 0 [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
+TopicStore.realign: replaced Integer return value with 0 [db.sql(REALIGN).set("after", 0L).set("limit", null).list(conn, rs -> rs.getInt("updated"));]
 Committer.join: replaced return value with Collections.emptyList [return pushed;]
 Committer.saveOnce: replaced Boolean return with False [return true;]
 Committer.saveOnce: replaced Boolean return with False [caller.run(true, (conn, _) -> work.run(conn));]
@@ -94,8 +94,10 @@ Housekeeper.Tick.isFull: changed conditional boundary [return Math.max(promoted,
     What is left is overdue, so the next round then comes after 20 ms instead of at once.
 
 Housekeeper.loop: Replaced long addition with subtraction [long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;]
-Housekeeper.loop: Replaced long addition with subtraction [sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1);] #2
     It then looks a little too early, and again when the task is due.
+
+Housekeeper.loop: Replaced long division with multiplication [sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1) + standbyMs();]
+    It then looks up to a tenth of a second later than it could.
 
 Housekeeper.purgeBatch: replaced Integer return value with 0 [return outcome;]
 Housekeeper.purgeDeletedTopics: replaced Integer return value with 0 [.set("topic", topic).set("limit", PURGE_BATCH).list(conn, rs -> rs.getInt(1))).size();]
@@ -271,3 +273,9 @@ VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.proc
 TaskRunner.openContexts: replaced boolean return with true [return true;]
 TaskRunner.openContexts: replaced boolean return with false [return false;]
     It returns that already.
+
+FreezeGuard.free: changed conditional boundary [for (long quiet = 0; !stuck.await(LET_RUN_MS, TimeUnit.MILLISECONDS) && quiet < INTERVAL.toMillis(); quiet += LET_RUN_MS) {]
+    It waits 50 ms longer before it gives up.
+
+FreezeGuard.free: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
+    A thread of its own, which nobody interrupts and which ends right after.

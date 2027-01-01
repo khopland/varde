@@ -1,11 +1,14 @@
 package io.github.khopland.varde.mutation;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -16,7 +19,8 @@ import java.util.stream.Stream;
 
 /**
  * Stops the Postgres servers of test JVMs that were killed because a change made them hang. The embedded Postgres does so by
- * itself after ten minutes, which would be too many servers. Its JVM holds a lock on a file in the data directory.
+ * itself after ten minutes, which would be too many servers. Its JVM holds a lock on a file in the data directory. PIT also
+ * ends JVMs that are done without waiting for their shutdown hooks, so almost every one of them can leave a server behind.
  *
  * <p>It never kills a server the hard way. That would leave the server's shared memory segment behind, and macOS has only 32 for
  * the whole machine: once they are gone, no Postgres starts anymore, and every change looks as if a test had noticed it.
@@ -29,7 +33,7 @@ final class LeftServers implements AutoCloseable {
     /** Looks for them in {@code tmp}, the {@code java.io.tmpdir} of the test JVMs. */
     LeftServers(Path tmp) {
         this.tmp = tmp;
-        every.scheduleWithFixedDelay(() -> stopAll(30_000), 20, 20, TimeUnit.SECONDS);
+        every.scheduleWithFixedDelay(() -> stopAll(2_000), 1, 1, TimeUnit.SECONDS);
         Runtime.getRuntime().addShutdownHook(new Thread(this::stopRun)); // for a run that is cut short
     }
 
@@ -42,7 +46,7 @@ final class LeftServers implements AutoCloseable {
     }
 
     /** How often Postgres could not start: initdb then empties the data directory. What tests say about a change is void then. */
-    long failedStarts() throws IOException {
+    synchronized long failedStarts() throws IOException {
         try (Stream<Path> dirs = Files.list(tmp)) {
             return dirs.filter(LeftServers::isData).filter(dir -> Objects.requireNonNull(dir.toFile().list()).length == 0).count();
         }
@@ -70,18 +74,40 @@ final class LeftServers implements AutoCloseable {
     }
 
     private synchronized void stopAll(long minAgeMs) {
-        if (!Files.isDirectory(tmp)) {
-            return;
-        }
-        try (Stream<Path> dirs = Files.list(tmp)) {
-            for (Path dir : dirs.filter(LeftServers::isData).toList()) {
+        List<Path> left = new ArrayList<>();
+        for (Path dir : Files.isDirectory(tmp) ? dataDirs() : List.<Path>of()) {
+            tryTo(dir, () -> {
                 Path lock = dir.resolve("epg-lock");
                 if (Files.exists(lock) && System.currentTimeMillis() - Files.getLastModifiedTime(lock).toMillis() >= minAgeMs && isLeft(lock)) {
                     stop(dir);
+                    left.add(dir);
                 }
-            }
-        } catch (IOException e) {
+            });
+        }
+        left.forEach(dir -> tryTo(dir, () -> delete(dir))); // takes a while, and the servers should go first
+    }
+
+    private List<Path> dataDirs() {
+        try (Stream<Path> dirs = Files.list(tmp)) {
+            return dirs.filter(LeftServers::isData).toList();
+        } catch (IOException | UncheckedIOException e) {
             System.err.println("Could not look for servers that were left running: " + e);
+            return List.of();
+        }
+    }
+
+    private interface Step {
+        void run() throws IOException;
+    }
+
+    /** What goes wrong with one must not end the search for the others: its JVM may delete the same directory just then. */
+    private static void tryTo(Path dir, Step step) {
+        try {
+            step.run();
+        } catch (NoSuchFileException e) {
+            // its JVM was faster
+        } catch (IOException | RuntimeException e) {
+            System.err.println("Could not clean up the server in " + dir + ": " + e);
         }
     }
 
@@ -105,7 +131,6 @@ final class LeftServers implements AutoCloseable {
                 }
             }
         }
-        delete(dir);
     }
 
     static void delete(Path dir) throws IOException {

@@ -178,12 +178,13 @@ class WakeUpBusThrottleTest {
             throw new SQLException("the pool has closed", "XX000");
         });
         WakeUpBus other = new WakeUpBus(fails, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { });
+        other.tellSome(new WakeUpBus.Some(2, false), 1); // first, so that the flush that fails has it
         other.announce(1, false);
         assertThat(asked.await(20, TimeUnit.SECONDS)).isTrue();
         other.close();
         closed.countDown();
         other.flushLast(ds);
-        TestDb.await(() -> topics().equals(List.of("1")));
+        TestDb.await(() -> new HashSet<>(topics()).equals(Set.of("1", "2")));
     }
 
     @Test
@@ -244,6 +245,18 @@ class WakeUpBusThrottleTest {
         announced.countDown();
         TestDb.await(() -> topics().equals(List.of("2")) && told.equals(List.of("[1] [3]")));
         assertThat(woken).isEmpty();
+    }
+
+    /** What names them has to fit in one payload. */
+    @Test
+    void tellsAllNodesOfTheTopicsThatAreTooMany() throws Exception {
+        CountDownLatch announced = new CountDownLatch(1);
+        var _ = scheduler.submit(() -> announced.await(20, TimeUnit.SECONDS));
+        IntStream.rangeClosed(1, 501).forEach(id -> bus.tellSome(new WakeUpBus.Some(id, false), 1));
+        announced.countDown();
+        TestDb.await(() -> !told.isEmpty() && topics().size() == 1);
+        assertThat(told).hasSize(1);
+        assertThat(told.getFirst().chars().filter(c -> c == ',').count()).as("500 topics, and for each how many nodes").isEqualTo(2 * 499);
     }
 
     @Test

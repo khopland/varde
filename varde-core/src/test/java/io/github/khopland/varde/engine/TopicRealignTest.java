@@ -9,6 +9,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -344,5 +345,11 @@ class TopicRealignTest {
             assertThat(rs.next()).isTrue();
             return rs.getString(1);
         }
+    }
+
+    @Test
+    void aTopicThatIsGoneIsToldInWords() {
+        assertThat(TopicStore.driftComparisons(Map.of("mail", TopicOptions.defaults()), List.of()).get("mail"))
+            .singleElement().extracting(TopicStore::formatComparison).isEqualTo("topic row missing in DB");
     }
 }

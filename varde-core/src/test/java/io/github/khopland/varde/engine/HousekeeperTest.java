@@ -15,10 +15,13 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -304,6 +307,68 @@ class HousekeeperTest {
             TestDb.await(this::isQueueEmpty);
             assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(Housekeeper.STANDBY_MS));
         }
+    }
+
+    @Test
+    void theLeaderSweepsTwiceAMinuteAndTheOthersSeldom() {
+        long due = Duration.ofSeconds(30).toNanos();
+        assertThat(Housekeeper.isSweepDue(due - 1, true)).isFalse();
+        assertThat(Housekeeper.isSweepDue(due, true)).isTrue();
+        assertThat(Housekeeper.isSweepDue(due, false)).isFalse();
+        assertThat(Housekeeper.isSweepDue(10 * due - 1, false)).isFalse();
+        assertThat(Housekeeper.isSweepDue(10 * due, false)).isTrue();
+    }
+
+    /** It leaves what is due to the leader, and does not look before the leader had its chance. */
+    @Test
+    void anotherNodeSleepsLongerThanTheLeader() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            TestDb.await(() -> sweeps(statements) == 1);
+            queue(1, "stage", "2");
+            long due = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = now() + interval '2 seconds'");
+            follower.housekeeper.dueIn(Duration.ZERO); // sees when the task is due
+            TestDb.await(this::isQueueEmpty);
+            assertThat(Duration.ofNanos(System.nanoTime() - due)).isGreaterThanOrEqualTo(Duration.ofMillis(Housekeeper.STANDBY_MS));
+        }
+    }
+
+    /** As many as a node finds when it starts after others have pushed for a while with the old settings. */
+    @Test
+    void aSweepRealignsInAsManyRoundsAsItTakes() throws Exception {
+        queue(TopicStore.REALIGN_BATCH_SIZE + 1, "replaceable", "true");
+        TestDb.update(ds, "UPDATE varde.topic SET realigned_at = now() WHERE name = 'mail'");
+        varde.housekeeper.sweep();
+        assertThat(count("run_queue WHERE replaceable")).isZero();
+    }
+
+    /** The node that cancelled it may have died before it was done. */
+    @Test
+    void aSweepCancelsWhatIsLeftOfACancelledBatch() throws Exception {
+        long batch = varde.batches().create("b").open();
+        queue(BatchStore.CANCEL_LIMIT + 1, "batch_id", "" + batch);
+        TestDb.update(ds, "UPDATE varde.task_batch SET state = 3, total_count = 1001, pending_count = 1001, completed_at = now()");
+        varde.housekeeper.sweep();
+        assertThat(count("run_queue")).isZero();
+        assertThat(count("task_outcome WHERE outcome = 2")).isEqualTo(BatchStore.CANCEL_LIMIT + 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNodeThatStopsLeavesTheRestOfAPurgeToOthers(boolean sweeps) throws Exception {
+        finished(10_001, 1, "1 day");
+        AtomicReference<VardeEngine> stops = new AtomicReference<>();
+        try (VardeEngine purger = (VardeEngine) node().retentionPurgeCallback((_, _) -> stops.get().close()).build()) {
+            stops.set(purger);
+            if (sweeps) {
+                purger.housekeeper.sweep();
+            } else {
+                purger.purgeOnce();
+            }
+        }
+        assertThat(count("task_outcome")).isEqualTo(5_001);
     }
 
     /** A web pod does no housekeeping. Before it told the others, they found its task up to half a minute late. */

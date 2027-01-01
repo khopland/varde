@@ -26,6 +26,11 @@ class FreezeGuardRoundsTest {
         pulses.clear();
     }
 
+    /** Its thread stays until virtual threads run, or half a second. */
+    private static boolean isSteppingIn() {
+        return Thread.getAllStackTraces().keySet().stream().anyMatch(thread -> thread.getName().equals("varde-unfreeze"));
+    }
+
     @Test
     void leavesThePoolAloneWhileVirtualThreadsRun() throws Exception {
         pool.use(3, 1, 1);
@@ -40,11 +45,14 @@ class FreezeGuardRoundsTest {
 
     @Test
     void takesOnlyWhatLiesInThePoolWhileSomebodyWaits() throws Exception {
+        TestDb.await(() -> !isSteppingIn()); // the one of the test before
         guard.look();
         pool.use(3, 1, 0);
         guard.look();
+        assertThat(isSteppingIn()).as("nobody waits").isFalse();
         pool.use(3, 3, 1);
         guard.look();
+        assertThat(isSteppingIn()).as("nothing lies there").isFalse();
         pool.use(3, 2, 1);
         guard.look();
         TestDb.await(() -> pool.taken.get() == 1);

@@ -65,6 +65,19 @@ class LeftServersTest {
         assertThat(servers.failedStarts()).isEqualTo(1);
     }
 
+    @Test
+    void goesOnWithTheOthersWhenOneCannotBeCleanedUp(@TempDir Path tmp) throws Exception {
+        for (String name : List.of("epg1", "epg2", "epg3")) {
+            Files.createFile(Files.createDirectory(tmp.resolve(name)).resolve("epg-lock"));
+        }
+        Files.createFile(tmp.resolve("epg2/postmaster.pid")); // its JVM died before the server had written its id
+        LeftServers servers = new LeftServers(tmp);
+        servers.close();
+        try (Stream<Path> dirs = Files.list(tmp)) {
+            assertThat(dirs).containsExactly(tmp.resolve("epg2"));
+        }
+    }
+
     /** Their ids, which are in the second column on both Linux and macOS. */
     private static List<String> segments() throws Exception {
         Process ipcs = new ProcessBuilder("ipcs", "-m").start();

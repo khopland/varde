@@ -28,7 +28,7 @@ class HeaderPropagationTest {
 
     static final TopicRef<String> HOP_TOPIC = TopicRef.of("headers-hop", String.class);
 
-    private static final class HopHandler implements TopicHandler<String> {
+    private final class HopHandler implements TopicHandler<String> {
         @Override public TopicRef<String> topic() { return HOP_TOPIC; }
         private final Map<String, Map<String, String>> seen = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -40,6 +40,10 @@ class HeaderPropagationTest {
                 case "2" -> task.pushAll(List.of(
                     TaskDraft.of(HOP_TOPIC, "3", "x"),
                     TaskDraft.of(HOP_TOPIC, "other", "x").toBuilder().header(HeaderKey.TENANT_ID, "globex").build()));
+                case "scoped" -> TopicScope.runWithHeader(LOCAL, 8L, () -> {
+                    ext.varde().push(TaskDraft.of(HOP_TOPIC, "by the node", "x"));
+                    task.push(HOP_TOPIC, "by the task", "x");
+                });
                 default -> { }
             }
             return Decision.success();
@@ -65,6 +69,16 @@ class HeaderPropagationTest {
         assertThat(hops.seen.get("2")).isEqualTo(inherited);
         assertThat(hops.seen.get("3")).isEqualTo(inherited);
         assertThat(hops.seen.get("other")).isEqualTo(Map.of("tenant-id", "globex", "request", request.toString()));
+    }
+
+    /** A push in a handler that does not go through the task belongs to the task all the same. */
+    @Test
+    void headersOfTheTaskAndOfTheScopeGoTogether() {
+        TopicScope.runWithHeader(HeaderKey.TENANT_ID, "acme", () -> ext.varde().push(HOP_TOPIC, "scoped", "x"));
+        ext.tester().drain(HOP_TOPIC);
+        for (String how : List.of("by the node", "by the task")) {
+            assertThat(hops.seen.get(how)).as(how).isEqualTo(Map.of("tenant-id", "acme", "local", "8"));
+        }
     }
 
     @Test

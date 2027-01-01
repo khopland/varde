@@ -15,11 +15,13 @@ import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -262,6 +264,46 @@ class WakeUpsTest {
         }
         assertThat(heard).hasSize(1);
         TestDb.await(() -> ran.contains("own"));
+    }
+
+    /** Only what nobody else was told of is passed on, and that once. */
+    @Test
+    void aNodeThatIsHeldBackPassesOnOnlyWhatItAloneWasTold() throws Exception {
+        ClosedGate closed = new ClosedGate();
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
+        VardeEngine node = start(Varde.builder(ds).nodeName("node").extension(closed)
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> run(task.payload()))));
+        awaitIdle(List.of(node));
+        TopicWorker<?> mail = node.workers.values().iterator().next();
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("LISTEN " + node.config.schema().notifyChannel());
+            lookTwice(mail, closed);
+            assertThat(toldOf(mail, node, conn, 1)).as("nobody told it anything").isZero();
+            mail.wakeAlone();
+            assertThat(toldOf(mail, node, conn, 2)).isOne();
+            lookTwice(mail, closed);
+            assertThat(toldOf(mail, node, conn, 3)).as("the others know").isZero();
+        }
+    }
+
+    private static void lookTwice(TopicWorker<?> worker, ClosedGate closed) throws InterruptedException {
+        for (int i = 0; i < 2; i++) {
+            int before = closed.asked.get();
+            worker.wakeAll();
+            TestDb.await(() -> closed.asked.get() > before && !worker.isBusy());
+        }
+    }
+
+    /** How often the node has told others of the topic until now. It sends the mark with that, or after it. */
+    private static long toldOf(TopicWorker<?> worker, VardeEngine node, Connection conn, int mark) throws SQLException {
+        Objects.requireNonNull(node.lifecycle.bus).announceDue(Instant.ofEpochMilli(mark));
+        List<String> tokens = new ArrayList<>();
+        while (!tokens.contains("d" + mark)) {
+            for (PGNotification each : conn.unwrap(PGConnection.class).getNotifications(1_000)) {
+                tokens.addAll(List.of(each.getParameter().substring(each.getParameter().indexOf(':') + 1).split(",")));
+            }
+        }
+        return tokens.stream().filter(token -> token.equals(String.valueOf(worker.topicId))).count();
     }
 
     /** A pod that was killed is picked until its lease ends. */

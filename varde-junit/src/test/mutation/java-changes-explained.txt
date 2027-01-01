@@ -81,6 +81,7 @@ Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().inte
     The thread ends right after it.
 
 TopicWorker.Slot.await: changed conditional boundary [if (pollBy != 0 && pollBy - nextPollAt < 0) {]
+TopicWorker.pollBy: changed conditional boundary [if (!idle.isEmpty() && pollBy - nextPollAt < 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
@@ -120,9 +121,6 @@ TopicWorker.Slot.turn: changed conditional boundary [if (limit > 0 || !ours.isEm
 TopicWorker.Slot.turn: changed conditional boundary [boolean more = limit > 0 && !turn.drained();]
     A turn that commits nothing and claims nothing does nothing, and never says that more is left.
 
-TopicWorker.Slot.turn: changed conditional boundary [boolean again = more && turn.claimed().size() < free;]
-    One round more, in which the slot finds that it is full.
-
 TopicWorker.Slot.turn: changed conditional boundary [claimingUpTo(free > 0 ? allowed : 0);]
     Without room, the slot runs as many as it may, or more. So that counts the same.
 
@@ -133,13 +131,10 @@ TopicWorker.roomLeft: replaced boolean return with true [slots.stream().filter(s
 TopicWorker.Slot.claimingUpTo: changed conditional boundary [if (uses() < before) {]
 TopicWorker.Slot.claimingUpTo: negated conditional [if (uses() < before) {]
     Slots that wait for room then wake themselves and each other all the time, until no more runs than a lowered limit allows.
-    They still start no more than they may. It costs CPU time, which no test measures.
+    They still start no more than they may. It costs CPU time, which no test measures, though one may time out because of it.
 
-TopicWorker.roomFor: changed conditional boundary [over |= uses > allowance(each.index);]
-    The worker then goes on to count what runs. Once no slot has more than its share, that gives each slot its share.
-
-TopicWorker.limit: changed conditional boundary [lowered |= limit < concurrency;]
-    An equal limit has returned before this.
+TopicWorker.applyOverride: changed conditional boundary [lowered |= newConcurrency < concurrency || newBatchSize != batchSize;]
+    With an equal concurrency, the batch size is another one, or the method has returned before this.
 
 TopicWorker.<init>: negated conditional [this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;]
     The worker follows what the database has, which the node reads before the first claim.
@@ -155,8 +150,6 @@ TopicWorker.Slot.run: removed call to ReentrantLock::lock [lock.lock();]
 TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
 
-TopicWorker.wake: Replaced long addition with subtraction [wakeUps++;]
-TopicWorker.wakeAll: Replaced long addition with subtraction [wakeUps++;]
 TopicWorker.wakeAll: Replaced long addition with subtraction [gateWakeUps++;]
 TopicWorker.roomLeft: Replaced long addition with subtraction [gateWakeUps++;]
     A slot only looks whether the number is another one than before.

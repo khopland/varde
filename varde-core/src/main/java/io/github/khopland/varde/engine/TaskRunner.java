@@ -62,10 +62,6 @@ final class TaskRunner<T> {
         this.taskThreads = Thread.ofVirtual().name("varde-" + topic + "-task-", 0).factory();
     }
 
-    PayloadCodec<T> codec() {
-        return codec;
-    }
-
     boolean takesBatches() {
         return batchHandler != null;
     }

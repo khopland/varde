@@ -10,7 +10,8 @@ varde.admin.query-timeout=10s          # default; PT0S disables the per-query ti
 ```
 
 The full machine-readable contract is in [admin-openapi.yaml](admin-openapi.yaml) (OpenAPI 3.1.0). For Actuator
-endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](operations.md#http-endpoints).
+endpoints and the web dashboard, see [Dashboard and endpoints](dashboard.md#http-endpoints), and for `VardeAdmin` from Java,
+[Operations](operations.md#vardeadmin).
 
 > [!WARNING]
 > `/varde/admin` has no authentication or authorization of its own. Protect the path with Spring Security or your
@@ -60,7 +61,6 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `POST` | `/topics/{topic}/pause` | Pause a topic cluster-wide (`{reason, pausedBy}` → `{"paused": bool}`) |
 | `POST` | `/topics/{topic}/resume` | Resume a paused topic (`{"resumed": bool}`) |
 | `POST` | `/topics/{topic}/dead-letters/revive` | Revive dead letters, all at once or at `ratePerSecond`, which `burst` and `startAt` need (`{"revived": int, "nextRunAt": instant}`) |
-| `POST` | `/topics/{topic}/dead-letters/decode-check` | Dry-run payload decoding on dead letters (filters only; `409` if handler not on this node) |
 | `POST` | `/topics/{topic}/dead-letters/discard` | Discard dead letters with optional `reason` and `discardedBy` (`{"discarded": int}`) |
 | `POST` | `/topics/{topic}/suspend` | Suspend queued tasks with optional `reason` (`{"suspended": int}`) |
 | `POST` | `/topics/{topic}/suspended/resume` | Resume suspended tasks (`{"resumed": int}`) |
@@ -69,6 +69,7 @@ endpoints, the web dashboard, and `VardeAdmin` from Java, see [Operations](opera
 | `POST` | `/topics/{topic}/reschedule` | Move waiting tasks to `runAt` (`{"rescheduled": int}`) |
 | `POST` | `/topics/{topic}/query` | Query tasks in `QUEUE`, `DEAD_LETTER`, or `OUTCOME` scope (`limit=50`, `descending=false`) |
 | `POST` | `/topics/{topic}/dry-run` | Count and preview tasks matching a selector (`{"count": long, "preview": [...]}`) |
+| `POST` | `/topics/{topic}/decode-check` | [Whether payloads decode](operations.md#check-payloads-before-a-deploy), in a scope as for `query` (`limit=50`; `409` if this node does not know the topic) |
 
 ### Tasks
 

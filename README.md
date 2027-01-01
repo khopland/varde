@@ -127,7 +127,9 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Is Varde for you?](docs/comparison.md) | When to use it, when not, and how it compares |
 | Moving from [db-scheduler](docs/from-db-scheduler.md), [JobRunr](docs/from-jobrunr.md) or [Quartz](docs/from-quartz.md) | How the concepts map, code before and after, and running both while the old queue drains |
 | [Guarantees](docs/guarantees.md) | Delivery, order, compatibility, and how they are checked |
-| [Tasks](docs/tasks.md) | Handlers, pushing, decisions, retries, ordering, retention, schedules, rate limits |
+| [Tasks](docs/tasks.md) | Handlers, pushing, transactions, batches, decisions, retries, ordering, retention |
+| [Long tasks, steps and signals](docs/long-tasks.md) | Timeouts, progress, steps that run once, waiting for a signal, shutdowns |
+| [Schedules and rate limits](docs/schedules.md) | Recurring schedules (`varde-recurring`) and calls per second (`varde-ratelimit`) |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
 | [Adaptive concurrency](docs/concurrency.md) | AIMD adaptive concurrency limits and DB pool headroom backpressure (`varde-concurrency`) |
 | [Kotlin](docs/kotlin.md) | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL builders (`varde-kotlin`) |
@@ -135,7 +137,10 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Testing](docs/testing.md) | `VardeExtension`, `@VardeTest` and the movable clock (`varde-junit`) |
 | [Configuration](docs/configuration.md) | Spring properties, schema migration, JDBC settings |
 | [Before production](docs/production.md) | A checklist: security, shutdown, probes, alerts, the database |
-| [Operations](docs/operations.md) | `VardeAdmin`, the dashboard, metrics and health |
+| [Operations](docs/operations.md) | Finding out what is wrong, `VardeAdmin`, producers and worker pools |
+| [Dashboard and endpoints](docs/dashboard.md) | The dashboard, who may do what in it, Actuator |
+| [Monitoring](docs/monitoring.md) | Logs, health, metrics, traces and alerts |
+| [Cost and database maintenance](docs/database.md) | What it costs, retention at high volume, bloat, long transactions, SQL |
 | [Admin HTTP API](docs/admin-api.md) | REST endpoints under `/varde/admin`, examples and OpenAPI 3.1 spec |
 | [Architecture](docs/architecture.md) | How it works, and deliberate limits |
 | [Development](docs/development.md) | Building, testing and CI |

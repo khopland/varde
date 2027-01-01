@@ -126,7 +126,7 @@ interceptors so users only register one extension:
   an extension needs post-commit `TaskEvent`s (such as `TaskEvent.Completed`, `TaskEvent.DeadLettered`, or
   `TaskEvent.LostClaim`) or `system_meta` propagation.
   An observer that keeps something on the thread, such as a trace, should implement `captureContext()`, so that
-  [`TopicScope.capture()`](tasks.md#several-threads-in-one-handler) takes it to other threads.
+  [`TopicScope.capture()`](long-tasks.md#several-threads-in-one-handler) takes it to other threads.
 - **`claimContext(topic, options)`** is queried per worker topic after `onStart(context)` when `appliesTo` is true, so
   the factory can use resources initialized at startup. Handlers reach it through `task.context(MyContext.class)`. See
   [pipelines and batches](pipelines.md#batch-contexts) for `ClaimContext` details.

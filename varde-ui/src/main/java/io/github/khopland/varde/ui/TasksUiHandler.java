@@ -306,7 +306,7 @@ final class TasksUiHandler {
     /** Whether the payloads of the dead letters that the parameters pick decode, changing nothing. */
     private static UiAnswer decodeCheck(VardeAdmin admin, UiCall call) {
         try {
-            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(selector(call, 500)), call.user().seesPayloads()));
+            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, selector(call, 500)), call.user().seesPayloads()));
         } catch (IllegalStateException e) {
             return UiAnswer.error(409, "unknown_codec");
         }

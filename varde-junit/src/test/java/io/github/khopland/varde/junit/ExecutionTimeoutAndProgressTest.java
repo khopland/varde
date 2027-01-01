@@ -280,7 +280,7 @@ class ExecutionTimeoutAndProgressTest {
         corruptPayload(bad, "{\"id\":\"bad\",\"amount\":\"lots\"}"); // as if the Order type had changed since
 
         List<VardeAdmin.DecodeCheck> checks =
-            ext.varde().admin().checkDecode(TaskSelector.builder(ORDERS_TOPIC).limit(10).build());
+            ext.varde().admin().checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, TaskSelector.builder(ORDERS_TOPIC).limit(10).build());
 
         assertThat(checks).extracting(VardeAdmin.DecodeCheck::taskId).containsExactly(good, bad);
         assertThat(checks.get(0).decodes()).isTrue();
@@ -288,7 +288,7 @@ class ExecutionTimeoutAndProgressTest {
         assertThat(checks.get(1).error()).isNotBlank();
         assertThat(ext.varde().admin().topic(ORDERS_TOPIC).deadLetters(5)).hasSize(2); // it changed nothing
 
-        assertThatThrownBy(() -> ext.varde().admin().checkDecode(TaskSelector.builder("nobody-runs-this").limit(1).build()))
+        assertThatThrownBy(() -> ext.varde().admin().checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, TaskSelector.builder("nobody-runs-this").limit(1).build()))
             .isInstanceOf(IllegalStateException.class);
     }
 }

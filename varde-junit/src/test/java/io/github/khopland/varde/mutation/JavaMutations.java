@@ -156,6 +156,8 @@ public final class JavaMutations {
             "--excludedTestClasses", TESTS_LEFT_OUT,
             "--jvmArgs", String.join(",", jvm),
             "--threads", options.get("threads", "2"),
+            // Without it, all of a class is one unit, and a unit runs on one thread
+            "--mutationUnitSize", "2",
             // A test that waits for another thread takes a while longer on a busy machine
             "--timeoutConst", "10000",
             "--reportDir", report.toString(), "--timestampedReports=false", "--outputFormats", "XML,HTML");

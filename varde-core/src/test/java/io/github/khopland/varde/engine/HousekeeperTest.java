@@ -327,11 +327,11 @@ class HousekeeperTest {
         try (VardeEngine follower = worker(statements)) {
             TestDb.await(() -> sweeps(statements) == 1);
             queue(1, "stage", "2");
-            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = now() + interval '1 second'");
-            long before = ticks(statements);
-            follower.housekeeper.dueIn(Duration.ZERO);
+            long due = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+            TestDb.update(ds, "UPDATE varde.run_queue SET run_at = now() + interval '2 seconds'");
+            follower.housekeeper.dueIn(Duration.ZERO); // sees when the task is due
             TestDb.await(this::isQueueEmpty);
-            assertThat(ticks(statements)).as("one that sees when the task is due, and one that makes it ready").isEqualTo(before + 2);
+            assertThat(Duration.ofNanos(System.nanoTime() - due)).isGreaterThanOrEqualTo(Duration.ofMillis(Housekeeper.STANDBY_MS));
         }
     }
 

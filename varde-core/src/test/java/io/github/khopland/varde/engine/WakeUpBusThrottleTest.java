@@ -178,8 +178,8 @@ class WakeUpBusThrottleTest {
             throw new SQLException("the pool has closed", "XX000");
         });
         WakeUpBus other = new WakeUpBus(fails, null, "bus", new Node(42), true, false, WakeUpBus.LISTEN_CHECK, scheduler, (_, _) -> { }, () -> { });
+        other.tellSome(new WakeUpBus.Some(2, false), 1); // first, so that the flush that fails has it
         other.announce(1, false);
-        other.tellSome(new WakeUpBus.Some(2, false), 1);
         assertThat(asked.await(20, TimeUnit.SECONDS)).isTrue();
         other.close();
         closed.countDown();

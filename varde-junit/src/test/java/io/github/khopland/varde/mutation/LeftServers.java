@@ -16,7 +16,8 @@ import java.util.stream.Stream;
 
 /**
  * Stops the Postgres servers of test JVMs that were killed because a change made them hang. The embedded Postgres does so by
- * itself after ten minutes, which would be too many servers. Its JVM holds a lock on a file in the data directory.
+ * itself after ten minutes, which would be too many servers. Its JVM holds a lock on a file in the data directory. PIT also
+ * ends JVMs that are done without waiting for their shutdown hooks, so almost every one of them can leave a server behind.
  *
  * <p>It never kills a server the hard way. That would leave the server's shared memory segment behind, and macOS has only 32 for
  * the whole machine: once they are gone, no Postgres starts anymore, and every change looks as if a test had noticed it.
@@ -29,7 +30,7 @@ final class LeftServers implements AutoCloseable {
     /** Looks for them in {@code tmp}, the {@code java.io.tmpdir} of the test JVMs. */
     LeftServers(Path tmp) {
         this.tmp = tmp;
-        every.scheduleWithFixedDelay(() -> stopAll(30_000), 20, 20, TimeUnit.SECONDS);
+        every.scheduleWithFixedDelay(() -> stopAll(2_000), 1, 1, TimeUnit.SECONDS);
         Runtime.getRuntime().addShutdownHook(new Thread(this::stopRun)); // for a run that is cut short
     }
 

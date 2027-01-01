@@ -46,7 +46,7 @@ final class LeftServers implements AutoCloseable {
     }
 
     /** How often Postgres could not start: initdb then empties the data directory. What tests say about a change is void then. */
-    long failedStarts() throws IOException {
+    synchronized long failedStarts() throws IOException {
         try (Stream<Path> dirs = Files.list(tmp)) {
             return dirs.filter(LeftServers::isData).filter(dir -> Objects.requireNonNull(dir.toFile().list()).length == 0).count();
         }

@@ -8,8 +8,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.varde.ConcurrencyOverride;
+import io.github.khopland.varde.SelectorScope;
 import io.github.khopland.varde.TaskSelector;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicAdmin;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -53,7 +58,7 @@ public class VardeActuatorEndpoint {
         Instant createdAt,
         @Nullable Instant completedAt
     ) {
-        static RedactedTask from(VardeAdmin.TaskSummary summary) {
+        static RedactedTask from(TaskSummary summary) {
             return new RedactedTask(
                 summary.taskId(),
                 summary.state(),
@@ -87,7 +92,7 @@ public class VardeActuatorEndpoint {
     @ReadOperation
     public Map<String, Object> overview() {
         VardeHealth health = varde.health();
-        List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
+        List<TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("schema", varde.schema());
         out.put("mode", health.producerOnly() ? "producer-only" : "worker");
@@ -108,7 +113,7 @@ public class VardeActuatorEndpoint {
 
     @ReadOperation
     public @Nullable Map<String, Object> topic(@Selector String topic) {
-        VardeAdmin.TopicInfo info = admin.cluster().topics().stream()
+        TopicInfo info = admin.cluster().topics().stream()
             .filter(t -> t.name().equals(topic))
             .findFirst()
             .orElse(null);
@@ -122,7 +127,7 @@ public class VardeActuatorEndpoint {
         out.put("stats", topicAdmin.stats());
         // Redacted summaries only: never expose raw payloads, headers, or exception text (PII) via Actuator.
         out.put("deadLetters", admin.query(
-                VardeAdmin.SelectorScope.DEAD_LETTER,
+                SelectorScope.DEAD_LETTER,
                 TaskSelector.builder(topic).limit(50).build(),
                 true)
             .stream()
@@ -138,7 +143,7 @@ public class VardeActuatorEndpoint {
         @Selector String topic,
         String action,
         @Nullable Integer limit,
-        VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable SelectorScope scope,
         @Nullable Integer perNode,
         @Nullable Integer globalMax,
         @Nullable Integer batchSize,
@@ -155,14 +160,14 @@ public class VardeActuatorEndpoint {
             case "discard" -> Map.of("discarded",
                 admin.tasks(TaskSelector.builder(topic).limit(effectiveLimit).build()).discard());
             case "dry-run" -> {
-                VardeAdmin.SelectorScope effectiveScope = scope != null ? scope : VardeAdmin.SelectorScope.DEAD_LETTER;
+                SelectorScope effectiveScope = scope != null ? scope : SelectorScope.DEAD_LETTER;
                 TaskSelector selector = TaskSelector.builder(topic).limit(effectiveLimit).build();
                 yield Map.of(
                     "count", admin.count(effectiveScope, selector),
                     "preview", admin.preview(effectiveScope, selector).stream().map(RedactedTask::from).toList());
             }
             case "concurrency" -> {
-                VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+                ConcurrencyOverride.Spec spec = ConcurrencyOverride.Spec.builder()
                     .perNode(perNode)
                     .globalMax(globalMax)
                     .batchSize(batchSize)
@@ -175,13 +180,13 @@ public class VardeActuatorEndpoint {
         };
     }
 
-    private static QueueTotals sumTotals(List<VardeAdmin.TopicQueueSnapshot> snapshots) {
+    private static QueueTotals sumTotals(List<TopicQueueSnapshot> snapshots) {
         long ready = 0;
         long active = 0;
         long scheduled = 0;
         long suspended = 0;
         long deadLetters = 0;
-        for (VardeAdmin.TopicQueueSnapshot s : snapshots) {
+        for (TopicQueueSnapshot s : snapshots) {
             ready += s.ready();
             active += s.active();
             scheduled += s.scheduled();

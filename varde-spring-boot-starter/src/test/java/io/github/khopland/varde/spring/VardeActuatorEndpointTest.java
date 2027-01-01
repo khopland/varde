@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 
+import io.github.khopland.varde.SelectorScope;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.Map;
@@ -14,7 +15,6 @@ import io.github.khopland.varde.TopicAdmin;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 
 import org.jspecify.annotations.Nullable;

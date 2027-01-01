@@ -74,9 +74,9 @@ class PublicApiPolishTest {
             TaskDraft.builder(DEMO_TOPIC, "id-1").headers(nullValue));
 
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.ManualTask("id-1", "json", null, nullKey, Insertion.APPEND, null, false, null));
+            new ManualTask("id-1", "json", null, nullKey, Insertion.APPEND, null, false, null));
         assertThatIllegalArgumentException().isThrownBy(() ->
-            new VardeAdmin.ManualTask("id-1", "json", null, nullValue, Insertion.APPEND, null, false, null));
+            new ManualTask("id-1", "json", null, nullValue, Insertion.APPEND, null, false, null));
 
         assertThatIllegalArgumentException().isThrownBy(() ->
             TaskSelector.builder("   "));
@@ -192,7 +192,7 @@ class PublicApiPolishTest {
                 assertThat(crossPushResult.get()).isNotNull();
                 assertThat(engineBReceived.get()).isEqualTo("hello-b");
                 // engineA never created cross.target in its own schema
-                assertThat(engineA.admin().cluster().topics().stream().map(VardeAdmin.TopicInfo::name))
+                assertThat(engineA.admin().cluster().topics().stream().map(TopicInfo::name))
                     .doesNotContain("cross.target");
             }
         }
@@ -280,14 +280,14 @@ class PublicApiPolishTest {
     void evolvingPublicValueTypesAreFinalClassesWithoutPublicConstructorsAndSerializeWithJackson() throws Exception {
         java.util.List<Class<?>> types = java.util.List.of(
             Retention.class,
-            VardeAdmin.ReviveOptions.class,
-            VardeAdmin.ManualTask.class,
-            VardeAdmin.QueuedTask.class,
-            VardeAdmin.AttemptError.class,
-            VardeAdmin.TopicInfo.class,
-            VardeAdmin.TopicQueueSnapshot.class,
-            VardeAdmin.TaskSummary.class,
-            VardeAdmin.NodeInfo.class,
+            ReviveOptions.class,
+            ManualTask.class,
+            QueuedTask.class,
+            AttemptError.class,
+            TopicInfo.class,
+            TopicQueueSnapshot.class,
+            TaskSummary.class,
+            NodeInfo.class,
             VardeHealth.class,
             Diagnosis.Finding.class,
             io.github.khopland.varde.extension.PoolUsage.class
@@ -322,7 +322,7 @@ class PublicApiPolishTest {
         assertThat(retentionJson.has("deadLetters")).isTrue();
         assertThat(retentionJson.has("longestOutcome")).isFalse();
 
-        VardeAdmin.TopicInfo topicInfo = VardeAdmin.TopicInfo.builder("orders", Ordering.FIFO, retention)
+        TopicInfo topicInfo = TopicInfo.builder("orders", Ordering.FIFO, retention)
             .processingLocally(true)
             .laneBlocking(LaneBlocking.ON_DEAD_LETTER)
             .build();
@@ -331,7 +331,7 @@ class PublicApiPolishTest {
         assertThat(topicInfoJson.get("retention").has("succeeded")).isTrue();
         assertThat(topicInfoJson.has("paused")).isFalse();
 
-        VardeAdmin.TaskSummary summary = VardeAdmin.TaskSummary.builder(1L, "orders", "k", "succeeded", now)
+        TaskSummary summary = TaskSummary.builder(1L, "orders", "k", "succeeded", now)
             .lastError("ok")
             .build();
         var summaryJson = mapper.readTree(mapper.writeValueAsString(summary));
@@ -351,26 +351,26 @@ class PublicApiPolishTest {
         assertThat(findingJson.get("problem").asString()).isEqualTo("BACKLOG");
         assertThat(findingJson.get("topic").asString()).isEqualTo("orders");
 
-        VardeAdmin.QueuedTask queued = VardeAdmin.QueuedTask.builder(2L, "orders", "k", VardeAdmin.QueueState.READY, now, now)
+        QueuedTask queued = QueuedTask.builder(2L, "orders", "k", QueueState.READY, now, now)
             .priority(3)
             .build();
         assertThat(mapper.readTree(mapper.writeValueAsString(queued)).get("taskId").asLong()).isEqualTo(2L);
 
-        VardeAdmin.AttemptError attemptError = VardeAdmin.AttemptError.builder(1, now, VardeAdmin.AttemptKind.RETRY)
+        AttemptError attemptError = AttemptError.builder(1, now, AttemptKind.RETRY)
             .error("boom")
             .build();
         assertThat(mapper.readTree(mapper.writeValueAsString(attemptError)).get("attempt").asInt()).isEqualTo(1);
 
-        VardeAdmin.TopicQueueSnapshot snapshot = VardeAdmin.TopicQueueSnapshot.builder("orders", now).ready(5).build();
+        TopicQueueSnapshot snapshot = TopicQueueSnapshot.builder("orders", now).ready(5).build();
         assertThat(mapper.readTree(mapper.writeValueAsString(snapshot)).get("ready").asLong()).isEqualTo(5L);
 
-        VardeAdmin.NodeInfo node = VardeAdmin.NodeInfo.builder(1L, "n1", now, now, now).alive(true).build();
+        NodeInfo node = NodeInfo.builder(1L, "n1", now, now, now).alive(true).build();
         assertThat(mapper.readTree(mapper.writeValueAsString(node)).get("name").asString()).isEqualTo("n1");
 
-        VardeAdmin.ReviveOptions reviveOpts = VardeAdmin.ReviveOptions.atRate(5.0, 2).withStartAt(now);
+        ReviveOptions reviveOpts = ReviveOptions.atRate(5.0, 2).withStartAt(now);
         assertThat(mapper.readTree(mapper.writeValueAsString(reviveOpts)).get("burst").asInt()).isEqualTo(2);
 
-        VardeAdmin.ManualTask manual = VardeAdmin.ManualTask.builder("id-1").contentType("json").build();
+        ManualTask manual = ManualTask.builder("id-1").contentType("json").build();
         assertThat(mapper.readTree(mapper.writeValueAsString(manual)).get("identifier").asString()).isEqualTo("id-1");
     }
 
@@ -379,7 +379,7 @@ class PublicApiPolishTest {
         assertThat(Varde.class.getMethod("batches").isDefault()).isFalse();
         assertThat(Varde.Pusher.class.getMethod("batches").isDefault()).isFalse();
         assertThat(TopicAdmin.class.getMethod("deadLetterGroups", int.class).isDefault()).isFalse();
-        assertThat(TaskAdmin.class.getMethod("revive", VardeAdmin.ReviveOptions.class).isDefault()).isFalse();
+        assertThat(TaskAdmin.class.getMethod("revive", ReviveOptions.class).isDefault()).isFalse();
     }
 
     @Test

@@ -1,13 +1,13 @@
 package io.github.khopland.varde.ui;
 
 
+import io.github.khopland.varde.ManualTask;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.recurring.RecurringSchedule;
 import io.github.khopland.varde.recurring.VardeScheduler;

@@ -1,6 +1,14 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.ManualTask;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskOutcome;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -20,13 +28,9 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
-import io.github.khopland.varde.VardeAdmin.TaskSummary;
 import io.github.khopland.varde.VardeObserver;
 
 import org.junit.jupiter.api.Test;
@@ -163,17 +167,17 @@ class SuspendedDetailHeadersAndAdminTest {
         admin().topic(WORK_TOPIC).resume();
 
         // Inspect stats, snapshots, suspendedTasks, find, query, observer
-        VardeAdmin.TopicStats stats = admin().topic(WORK_TOPIC).stats();
+        TopicStats stats = admin().topic(WORK_TOPIC).stats();
         assertThat(stats.suspended()).isEqualTo(4);
         assertThat(stats.ready()).isZero();
 
-        VardeAdmin.TopicQueueSnapshot snap = admin().cluster().queueSnapshots().stream()
+        TopicQueueSnapshot snap = admin().cluster().queueSnapshots().stream()
             .filter(s -> s.topic().equals(WORK_TOPIC.name()))
             .findFirst().orElseThrow();
         assertThat(snap.suspended()).isEqualTo(4);
 
-        List<VardeAdmin.QueuedTask> suspendedList = admin().topic(WORK_TOPIC).queuedTasks(QueueState.SUSPENDED, 0L, 10);
-        assertThat(suspendedList).extracting(VardeAdmin.QueuedTask::identifier)
+        List<QueuedTask> suspendedList = admin().topic(WORK_TOPIC).queuedTasks(QueueState.SUSPENDED, 0L, 10);
+        assertThat(suspendedList).extracting(QueuedTask::identifier)
             .containsExactly("push-parked", "handler-parked", "admin-parked", "cancel-parked");
         assertThat(suspendedList.get(0).suspendReason()).isEqualTo("awaiting approval");
         assertThat(suspendedList.get(1).suspendReason()).isEqualTo("handler-parked:handler-parked");
@@ -237,7 +241,7 @@ class SuspendedDetailHeadersAndAdminTest {
         String workName = WORK_TOPIC.name();
         // Pause with metadata
         assertThat(admin().topic(WORK_TOPIC).pause("deploy window", "ops-bot")).isTrue();
-        VardeAdmin.TopicInfo pausedInfo = admin().cluster().topics().stream()
+        TopicInfo pausedInfo = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
         assertThat(pausedInfo.paused()).isTrue();
@@ -278,7 +282,7 @@ class SuspendedDetailHeadersAndAdminTest {
 
         // Resume clears pause metadata and drains WorkTopic -> test header filtering on OUTCOME + replay
         assertThat(admin().topic(WORK_TOPIC).resume()).isTrue();
-        VardeAdmin.TopicInfo resumedInfo = admin().cluster().topics().stream()
+        TopicInfo resumedInfo = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(workName))
             .findFirst().orElseThrow();
         assertThat(resumedInfo.paused()).isFalse();
@@ -288,7 +292,7 @@ class SuspendedDetailHeadersAndAdminTest {
 
         ext.awaitIdle(WORK_TOPIC, Duration.ofSeconds(5));
         TaskSelector northOutcome = TaskSelector.builder(WORK_TOPIC)
-            .header("tenant", "north").outcome(Outcome.SUCCEEDED).limit(10).build();
+            .header("tenant", "north").outcome(TaskOutcome.SUCCEEDED).limit(10).build();
         assertThat(admin().count(SelectorScope.OUTCOME, northOutcome)).isEqualTo(2);
         assertThat(admin().query(SelectorScope.OUTCOME, northOutcome, true))
             .extracting(TaskSummary::identifier).containsExactly("h3", "h1");
@@ -324,7 +328,7 @@ class SuspendedDetailHeadersAndAdminTest {
     @Test
     void startPausedAppliesToNewTopicsOnlyAndPreservesResumedStateAcrossRestart() {
         // Per-topic startPaused(true) registered on ext started paused
-        VardeAdmin.TopicInfo perTopic = admin().cluster().topics().stream()
+        TopicInfo perTopic = admin().cluster().topics().stream()
             .filter(t -> t.name().equals(PAUSED_START_TOPIC.name()))
             .findFirst().orElseThrow();
         assertThat(perTopic.paused()).isTrue();
@@ -350,7 +354,7 @@ class SuspendedDetailHeadersAndAdminTest {
                 .handler(freshHandler)
                 .build()) {
             v1.start();
-            VardeAdmin.TopicInfo info = v1.admin().cluster().topics().stream()
+            TopicInfo info = v1.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals(freshName))
                 .findFirst().orElseThrow();
             assertThat(info.paused()).isTrue();
@@ -364,7 +368,7 @@ class SuspendedDetailHeadersAndAdminTest {
                 .handler(freshHandler)
                 .build()) {
             v2.start();
-            VardeAdmin.TopicInfo info = v2.admin().cluster().topics().stream()
+            TopicInfo info = v2.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals(freshName))
                 .findFirst().orElseThrow();
             assertThat(info.paused()).isFalse();

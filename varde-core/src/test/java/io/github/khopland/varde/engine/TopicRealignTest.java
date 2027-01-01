@@ -18,12 +18,12 @@ import java.util.concurrent.TimeUnit;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.ReviveOptions;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterAll;
@@ -80,7 +80,7 @@ class TopicRealignTest {
 
                 // Paced revive creates a scheduled (stage=2, claims=0) task with lane_slot = -copy_id
                 var revived = varde.admin().tasks(TaskSelector.builder(topic).limit(10).build())
-                    .revive(VardeAdmin.ReviveOptions.atRate(1.0)
+                    .revive(ReviveOptions.atRate(1.0)
                         .withStartAt(Instant.now().plus(Duration.ofHours(1))));
                 assertThat(revived.revived()).isEqualTo(1);
                 long pacedId = queryLong("SELECT task_id FROM varde.run_queue WHERE identifier = 'dead-key'");

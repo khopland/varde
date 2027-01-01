@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -19,6 +21,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 
@@ -221,10 +224,10 @@ class VardeTesterTest {
 
         for (TopicRef<String> topic : List.of(
             RETRY_DELAY_TOPIC, ALWAYS_DEAD_TOPIC, STEP1_TOPIC, STEP2_TOPIC)) {
-            assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(admin.topic(topic).stats()).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
-        assertThat(admin.cluster().topics()).noneMatch(VardeAdmin.TopicInfo::paused);
+        assertThat(admin.cluster().topics()).noneMatch(TopicInfo::paused);
         assertThat(admin.cluster().concurrencies()).isEmpty();
         assertThat(tester.captured()).isEmpty();
         assertThat(ext.clockOffset()).isZero();
@@ -249,10 +252,10 @@ class VardeTesterTest {
             .delay(Duration.ofHours(1))
             .build());
 
-        VardeAdmin.TopicStats stats = ext.tester().drain(RETRY_DELAY_TOPIC, Duration.ofSeconds(10));
+        TopicStats stats = ext.tester().drain(RETRY_DELAY_TOPIC, Duration.ofSeconds(10));
         Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
-        assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        assertThat(stats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
         assertThat(retryDelayCalls.get()).isEqualTo(3);
         // 1h delay + 30s backoff + 60s backoff simulated well under real-time
         assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));
@@ -262,14 +265,14 @@ class VardeTesterTest {
     @Test
     void drainStopsCleanlyOnDeadLettersAndPausedTopics() {
         ext.varde().push(TaskDraft.of(ALWAYS_DEAD_TOPIC, "d-1", "boom"));
-        VardeAdmin.TopicStats deadStats = ext.tester().drain(ALWAYS_DEAD_TOPIC, Duration.ofSeconds(5));
+        TopicStats deadStats = ext.tester().drain(ALWAYS_DEAD_TOPIC, Duration.ofSeconds(5));
         assertThat(deadStats.deadLetter()).isEqualTo(1);
         assertThat(deadStats.ready()).isZero();
         assertThat(deadStats.scheduled()).isZero();
 
         ext.varde().admin().topic(STEP2_TOPIC).pause();
         ext.varde().push(TaskDraft.of(STEP2_TOPIC, "p-1", "held"));
-        VardeAdmin.TopicStats pausedStats = ext.tester().drain(STEP2_TOPIC, Duration.ofSeconds(5));
+        TopicStats pausedStats = ext.tester().drain(STEP2_TOPIC, Duration.ofSeconds(5));
         assertThat(pausedStats.ready()).isEqualTo(1);
     }
 
@@ -346,7 +349,7 @@ class VardeTesterTest {
         }
         VardeTester tester = ext.tester();
 
-        VardeAdmin.TaskSummary task = tester.assertIdempotent(IDEMPOTENT_TOPIC, "idem-2", "x",
+        TaskSummary task = tester.assertIdempotent(IDEMPOTENT_TOPIC, "idem-2", "x",
             () -> assertThat(ledgerRows("idem-2")).isEqualTo(1));
 
         assertThat(task.state()).isEqualTo("succeeded");

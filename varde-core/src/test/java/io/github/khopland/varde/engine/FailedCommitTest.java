@@ -1,6 +1,9 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.AttemptError;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.CommitHook;
@@ -12,9 +15,6 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.AttemptError;
-import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -72,7 +72,7 @@ class FailedCommitTest {
 
     private static void awaitDone(Varde varde, String topic) throws InterruptedException {
         TestDb.await(() -> {
-            VardeAdmin.TopicStats stats = varde.admin().topic(topic).stats();
+            TopicStats stats = varde.admin().topic(topic).stats();
             return stats.ready() + stats.active() + stats.scheduled() == 0;
         });
     }

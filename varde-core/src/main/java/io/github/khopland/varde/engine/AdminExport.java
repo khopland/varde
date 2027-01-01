@@ -1,9 +1,9 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.AttemptError;
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.ExportOptions;
 import io.github.khopland.varde.TaskExport;
-import io.github.khopland.varde.VardeAdmin.AttemptError;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;

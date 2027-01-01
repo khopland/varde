@@ -2,10 +2,10 @@ package io.github.khopland.varde.kotlin
 
 import io.github.khopland.varde.Decision
 import io.github.khopland.varde.HeaderKey
+import io.github.khopland.varde.QueueState
 import io.github.khopland.varde.RetryPolicy
 import io.github.khopland.varde.Retention
 import io.github.khopland.varde.TopicOptions
-import io.github.khopland.varde.VardeAdmin.QueueState
 import io.github.khopland.varde.junit.VardeExtension
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.days

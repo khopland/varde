@@ -1,6 +1,9 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
@@ -17,7 +20,6 @@ import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -217,10 +219,10 @@ class CrossNodeAdminWakeUpTest {
         assertThat(adminNode.admin().tasks(poison.taskId()).discard()).isEqualTo(1);
 
         awaitTrue(() -> worker.admin().topic(BLOCKED_NAME).recentOutcomes(10).stream()
-            .anyMatch(t -> t.outcome() == VardeAdmin.Outcome.SUCCEEDED));
+            .anyMatch(t -> t.outcome() == TaskOutcome.SUCCEEDED));
         assertThat(worker.admin().topic(BLOCKED_NAME).recentOutcomes(10))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .contains(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);
+            .extracting(CompletedTask::outcome)
+            .contains(TaskOutcome.DISCARDED, TaskOutcome.SUCCEEDED);
     }
 
     @Test
@@ -232,7 +234,7 @@ class CrossNodeAdminWakeUpTest {
         assertThat(adminNode.admin().tasks(first.taskId()).revive()).isEqualTo(1);
         awaitTrue(() -> revivableHandled.size() == 1);
 
-        VardeAdmin.CompletedTask succeeded = awaitSucceeded();
+        CompletedTask succeeded = awaitSucceeded();
         sleep(300);
         assertThat(adminNode.admin().replay(succeeded.taskId(), succeeded.completedAt())).isPresent();
         awaitTrue(() -> revivableHandled.size() == 2);
@@ -329,7 +331,7 @@ class CrossNodeAdminWakeUpTest {
                 localAdmin.push(TaskDraft.of(TTL_SINGULAR_TOPIC, "lane-ttl", "unblocked-after-ttl"));
 
                 // Wait until the first task is in SCHEDULED (waiting retry), blocking the second task
-                awaitTrue(() -> localWorker.admin().topic(TTL_SINGULAR_TOPIC).queuedTasks(VardeAdmin.QueueState.SCHEDULED, 0, 5)
+                awaitTrue(() -> localWorker.admin().topic(TTL_SINGULAR_TOPIC).queuedTasks(QueueState.SCHEDULED, 0, 5)
                     .stream().anyMatch(t -> t.taskId() == first.taskId()));
                 sleep(300);
                 assertThat(ttlHandled).isEmpty();
@@ -399,11 +401,11 @@ class CrossNodeAdminWakeUpTest {
         assertThat(gatedHandled).isEmpty();
     }
 
-    private VardeAdmin.CompletedTask awaitSucceeded() {
+    private CompletedTask awaitSucceeded() {
         long deadline = System.nanoTime() + WAKE_DEADLINE.toNanos();
         while (System.nanoTime() < deadline) {
-            for (VardeAdmin.CompletedTask t : worker.admin().topic(REVIVABLE_TOPIC).recentOutcomes(10)) {
-                if (t.outcome() == VardeAdmin.Outcome.SUCCEEDED) {
+            for (CompletedTask t : worker.admin().topic(REVIVABLE_TOPIC).recentOutcomes(10)) {
+                if (t.outcome() == TaskOutcome.SUCCEEDED) {
                     return t;
                 }
             }

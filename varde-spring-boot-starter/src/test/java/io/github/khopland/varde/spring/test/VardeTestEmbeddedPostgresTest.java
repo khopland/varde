@@ -15,8 +15,10 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -135,10 +137,10 @@ class VardeTestEmbeddedPostgresTest {
 
         VardeAdmin admin = varde.admin();
         for (TopicRef<String> topic : List.of(WORK, NEXT, TICK)) {
-            assertThat(admin.topic(topic).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(admin.topic(topic).stats()).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(admin.topic(topic).recentOutcomes(10)).isEmpty();
         }
-        assertThat(admin.cluster().topics()).noneMatch(VardeAdmin.TopicInfo::paused);
+        assertThat(admin.cluster().topics()).noneMatch(TopicInfo::paused);
         assertThat(tester.captured()).isEmpty();
         assertThat(clock.get()).isZero();
         assertThat(varde.isRunning()).isTrue();
@@ -170,7 +172,7 @@ class VardeTestEmbeddedPostgresTest {
         varde.push(TaskDraft.builder(WORK, "delayed").payload("ok").delay(Duration.ofHours(2)).build());
         varde.push(TaskDraft.of(WORK, "flaky", "retry-once"));
 
-        assertThat(tester.drain(WORK)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        assertThat(tester.drain(WORK)).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
 
         assertThat(WORK_CALLS.get("delayed").get()).isEqualTo(1);
         assertThat(WORK_CALLS.get("flaky").get()).isEqualTo(2);

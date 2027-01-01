@@ -141,13 +141,13 @@ final class TaskExportJson {
         w.endObject();
     }
 
-    private static void writeAttempts(Writer w, List<VardeAdmin.AttemptError> attempts) {
+    private static void writeAttempts(Writer w, List<AttemptError> attempts) {
         if (attempts.isEmpty()) {
             w.raw("[]");
             return;
         }
         w.beginArray();
-        for (VardeAdmin.AttemptError attempt : attempts) {
+        for (AttemptError attempt : attempts) {
             w.nextElement();
             w.beginObject();
             w.field("attempt", attempt.attempt());
@@ -326,18 +326,18 @@ final class TaskExportJson {
         return out;
     }
 
-    private static List<VardeAdmin.AttemptError> parseAttempts(@Nullable Object node) {
+    private static List<AttemptError> parseAttempts(@Nullable Object node) {
         if (node == null) {
             return List.of();
         }
         List<@Nullable Object> list = asArray(node, "attempts");
-        List<VardeAdmin.AttemptError> out = new ArrayList<>(list.size());
+        List<AttemptError> out = new ArrayList<>(list.size());
         for (int i = 0; i < list.size(); i++) {
             Map<String, @Nullable Object> obj = asObject(list.get(i), "attempts[" + i + "]");
-            out.add(VardeAdmin.AttemptError.builder(
+            out.add(AttemptError.builder(
                     requireInt(obj, "attempt"),
                     Instant.parse(requireString(obj, "failedAt")),
-                    VardeAdmin.AttemptKind.valueOf(requireString(obj, "kind")))
+                    AttemptKind.valueOf(requireString(obj, "kind")))
                 .node(optionalString(obj, "node"))
                 .error(optionalString(obj, "error"))
                 .trace(optionalString(obj, "trace"))

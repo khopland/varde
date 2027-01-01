@@ -2,7 +2,7 @@ package io.github.khopland.varde;
 
 /**
  * Head-of-line blocking policy for {@link Ordering#SINGULAR} topics when a task for an identifier
- * is a dead letter or {@link VardeAdmin.QueueState#SUSPENDED}.
+ * is a dead letter or {@link QueueState#SUSPENDED}.
  *
  * <p>A {@code SINGULAR} topic always serializes active and retrying tasks per identifier; this policy
  * controls whether a dead-lettered or suspended task continues to hold its identifier's lane so later
@@ -24,7 +24,7 @@ public enum LaneBlocking {
     ON_DEAD_LETTER,
 
     /**
-     * Any dead-lettered or {@link VardeAdmin.QueueState#SUSPENDED} task for an identifier blocks all
+     * Any dead-lettered or {@link QueueState#SUSPENDED} task for an identifier blocks all
      * queued tasks for that identifier until every blocking task is resolved (revived, discarded,
      * resumed, cancelled, or cleared by {@link Insertion#REPLACE}).
      */

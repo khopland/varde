@@ -5,7 +5,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import io.github.khopland.varde.AttemptError;
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.TaskExplanation;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
@@ -29,7 +36,7 @@ final class VardeDiagnostics {
         VardeAdmin admin,
         @Nullable VardeTester tester,
         @Nullable String focusTopic,
-        VardeAdmin.@Nullable TaskSummary focusTask
+        @Nullable TaskSummary focusTask
     ) {
         StringBuilder sb = new StringBuilder(512);
         sb.append("\n--- Varde State Snapshot ---");
@@ -53,18 +60,18 @@ final class VardeDiagnostics {
     }
 
     private static void appendQueueOverview(StringBuilder sb, VardeAdmin admin, @Nullable String focusTopic) {
-        List<VardeAdmin.TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
-        Map<String, VardeAdmin.TopicInfo> infoByName = new HashMap<>();
-        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
+        List<TopicQueueSnapshot> snapshots = admin.cluster().queueSnapshots();
+        Map<String, TopicInfo> infoByName = new HashMap<>();
+        for (TopicInfo info : admin.cluster().topics()) {
             infoByName.put(info.name(), info);
         }
         sb.append("\nQueue overview:");
         boolean anyPrinted = false;
-        for (VardeAdmin.TopicQueueSnapshot snap : snapshots) {
+        for (TopicQueueSnapshot snap : snapshots) {
             boolean isFocus = snap.topic().equals(focusTopic);
             boolean nonEmpty = snap.ready() > 0 || snap.active() > 0 || snap.scheduled() > 0
                 || snap.suspended() > 0 || snap.deadLetter() > 0;
-            VardeAdmin.TopicInfo info = infoByName.get(snap.topic());
+            TopicInfo info = infoByName.get(snap.topic());
             boolean paused = info != null && info.paused();
             if (!isFocus && !nonEmpty && !paused) {
                 continue;
@@ -89,7 +96,7 @@ final class VardeDiagnostics {
         }
     }
 
-    private static void appendTaskDetails(StringBuilder sb, VardeAdmin admin, VardeAdmin.TaskSummary task) {
+    private static void appendTaskDetails(StringBuilder sb, VardeAdmin admin, TaskSummary task) {
         if ("ready".equals(task.state()) || "active".equals(task.state())
             || "scheduled".equals(task.state()) || "suspended".equals(task.state())) {
             admin.explain(task.taskId()).ifPresent(explanation -> {
@@ -101,24 +108,24 @@ final class VardeDiagnostics {
             });
         }
 
-        List<VardeAdmin.AttemptError> errors = admin.attemptErrors(task.taskId());
+        List<AttemptError> errors = admin.attemptErrors(task.taskId());
         if (!errors.isEmpty()) {
             int shown = Math.min(errors.size(), MAX_ATTEMPT_ERRORS);
             sb.append("\nAttempt errors for ").append(task.topic()).append('/').append(task.identifier())
                 .append(" (taskId=").append(task.taskId()).append(", showing ").append(shown)
                 .append('/').append(errors.size()).append(", newest first):");
             for (int i = 0; i < shown; i++) {
-                VardeAdmin.AttemptError err = errors.get(i);
+                AttemptError err = errors.get(i);
                 sb.append("\n  #").append(err.attempt()).append(" [").append(err.kind()).append("] ")
                     .append(truncate(err.error()));
             }
         }
 
-        List<VardeAdmin.TaskSummary> lineage = admin.lineage(task.taskId(), MAX_LINEAGE);
+        List<TaskSummary> lineage = admin.lineage(task.taskId(), MAX_LINEAGE);
         if (!lineage.isEmpty()) {
             long rootId = task.rootId() != null ? task.rootId() : task.taskId();
             sb.append("\nLineage (rootId=").append(rootId).append(", ").append(lineage.size()).append(" task(s)):");
-            for (VardeAdmin.TaskSummary node : lineage) {
+            for (TaskSummary node : lineage) {
                 sb.append("\n  #").append(node.taskId()).append(' ').append(node.topic()).append('/')
                     .append(node.identifier()).append(" [").append(node.state()).append(']');
                 if (node.parentId() != null) {
@@ -133,19 +140,19 @@ final class VardeDiagnostics {
 
     private static void appendTopicTasks(StringBuilder sb, VardeAdmin admin, String topic) {
         var topicAdmin = admin.topic(topic);
-        List<VardeAdmin.QueuedTask> queued = topicAdmin.queuedTasks(null, 0, MAX_QUEUED);
+        List<QueuedTask> queued = topicAdmin.queuedTasks(null, 0, MAX_QUEUED);
         if (!queued.isEmpty()) {
             sb.append("\nQueued on '").append(topic).append("' (showing ").append(queued.size()).append("):");
-            for (VardeAdmin.QueuedTask q : queued) {
+            for (QueuedTask q : queued) {
                 sb.append("\n  #").append(q.taskId()).append(' ').append(q.identifier())
                     .append(" [").append(q.state().name().toLowerCase(Locale.ROOT)).append(']')
                     .append(" (claims=").append(q.claims()).append(", failures=").append(q.failures()).append(')');
             }
         }
-        List<VardeAdmin.DeadLetterTask> dead = topicAdmin.deadLetters(MAX_DEAD_LETTERS);
+        List<DeadLetterTask> dead = topicAdmin.deadLetters(MAX_DEAD_LETTERS);
         if (!dead.isEmpty()) {
             sb.append("\nDead letters on '").append(topic).append("' (showing ").append(dead.size()).append("):");
-            for (VardeAdmin.DeadLetterTask d : dead) {
+            for (DeadLetterTask d : dead) {
                 sb.append("\n  #").append(d.taskId()).append(' ').append(d.identifier())
                     .append(" (claims=").append(d.claims()).append(", failures=").append(d.failures()).append(')');
                 if (d.lastError() != null) {
@@ -153,10 +160,10 @@ final class VardeDiagnostics {
                 }
             }
         }
-        List<VardeAdmin.CompletedTask> outcomes = topicAdmin.recentOutcomes(MAX_OUTCOMES);
+        List<CompletedTask> outcomes = topicAdmin.recentOutcomes(MAX_OUTCOMES);
         if (!outcomes.isEmpty()) {
             sb.append("\nRecent outcomes on '").append(topic).append("' (showing ").append(outcomes.size()).append("):");
-            for (VardeAdmin.CompletedTask c : outcomes) {
+            for (CompletedTask c : outcomes) {
                 sb.append("\n  #").append(c.taskId()).append(' ').append(c.identifier())
                     .append(" [").append(c.outcome().name().toLowerCase(Locale.ROOT)).append(']')
                     .append(" (claims=").append(c.claims()).append(", failures=").append(c.failures()).append(')');

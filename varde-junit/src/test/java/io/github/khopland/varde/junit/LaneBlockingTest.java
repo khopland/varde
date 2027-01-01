@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
@@ -17,7 +19,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -279,7 +280,7 @@ class LaneBlockingTest {
 
     @Test
     void settingsVersionUpgradeEnablesLaneBlockingAndIsReportedByAdmin() {
-        VardeAdmin.TopicInfo before = ext.varde().admin().cluster().topics().stream()
+        TopicInfo before = ext.varde().admin().cluster().topics().stream()
             .filter(t -> t.name().equals("lb-upgrade")).findFirst().orElseThrow();
         assertThat(before.laneBlocking()).isEqualTo(LaneBlocking.NONE);
 
@@ -306,7 +307,7 @@ class LaneBlockingTest {
             .build()) {
             upgraded.start();
 
-            VardeAdmin.TopicInfo after = upgraded.admin().cluster().topics().stream()
+            TopicInfo after = upgraded.admin().cluster().topics().stream()
                 .filter(t -> t.name().equals("lb-upgrade")).findFirst().orElseThrow();
             assertThat(after.laneBlocking()).isEqualTo(LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED);
 
@@ -331,7 +332,7 @@ class LaneBlockingTest {
     private static void awaitState(Varde varde, long taskId, String expected) {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline) {
-            String cur = varde.admin().find(taskId).map(VardeAdmin.TaskSummary::state).orElse("");
+            String cur = varde.admin().find(taskId).map(TaskSummary::state).orElse("");
             if (expected.equals(cur)) {
                 return;
             }
@@ -343,7 +344,7 @@ class LaneBlockingTest {
                 throw new AssertionError(e);
             }
         }
-        assertThat(varde.admin().find(taskId).map(VardeAdmin.TaskSummary::state).orElse("<missing>"))
+        assertThat(varde.admin().find(taskId).map(TaskSummary::state).orElse("<missing>"))
             .as("task %d state", taskId)
             .isEqualTo(expected);
     }

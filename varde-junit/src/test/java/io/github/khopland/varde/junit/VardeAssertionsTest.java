@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.List;
@@ -16,7 +17,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -181,7 +181,7 @@ class VardeAssertionsTest {
             .isNotPaused()
             .task("o-1").succeeded();
 
-        VardeAdmin.TaskSummary summary = ext.tester().task(ORDERS_TOPIC, "o-1");
+        TaskSummary summary = ext.tester().task(ORDERS_TOPIC, "o-1");
         assertThat(summary)
             .succeeded()
             .withNoFailures()

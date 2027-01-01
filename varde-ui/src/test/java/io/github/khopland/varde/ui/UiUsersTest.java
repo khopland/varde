@@ -1,15 +1,16 @@
 package io.github.khopland.varde.ui;
 
 import io.github.khopland.varde.AdminAction;
+import io.github.khopland.varde.CompletedTask;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -158,10 +159,10 @@ class UiUsersTest {
                 assertThat(operator.post("/api/topics/mail/pause?reason=outage").body()).isEqualTo("{\"paused\":true}");
             }
         }
-        VardeAdmin.CompletedTask discarded = ext.varde().admin().topic("mail").recentOutcomes(1).getFirst();
+        CompletedTask discarded = ext.varde().admin().topic("mail").recentOutcomes(1).getFirst();
         assertThat(discarded.discardReason()).isEqualTo("duplicate");
         assertThat(discarded.discardedBy()).isEqualTo("anna");
-        VardeAdmin.TopicInfo mail =
+        TopicInfo mail =
             ext.varde().admin().cluster().topics().stream().filter(topic -> topic.name().equals("mail")).findFirst().orElseThrow();
         assertThat(mail.pausedReason()).isEqualTo("outage");
         assertThat(mail.pausedBy()).isEqualTo("anna");

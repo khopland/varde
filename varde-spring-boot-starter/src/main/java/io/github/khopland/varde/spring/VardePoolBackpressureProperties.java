@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -12,6 +13,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * {@link io.github.khopland.varde.concurrency.PoolBackpressure} extension under
  * {@code varde.pool-backpressure.*}.
  */
+@ApiStatus.Experimental
 @ConfigurationProperties(prefix = "varde.pool-backpressure")
 public class VardePoolBackpressureProperties {
 

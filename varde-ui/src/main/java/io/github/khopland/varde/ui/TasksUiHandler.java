@@ -14,9 +14,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.ExportOptions;
+import io.github.khopland.varde.OutcomeCursor;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.ReviveOptions;
+import io.github.khopland.varde.ReviveResult;
+import io.github.khopland.varde.SelectorScope;
 import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TaskSelector;
+import io.github.khopland.varde.TopicInUseException;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -101,8 +109,8 @@ final class TasksUiHandler {
             case "tasks/*/attempts" -> UiAnswer.json(admin.attemptErrors(call.id()));
             case "tasks/*/export" -> exportTask(admin, call);
             case "topics/*/preview" -> {
-                VardeAdmin.SelectorScope scope =
-                    VardeAdmin.SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
+                SelectorScope scope =
+                    SelectorScope.valueOf(call.param("scope", "dead_letter").toUpperCase(Locale.ROOT));
                 TaskSelector tasks = selector(call, 20);
                 long count = admin.count(scope, tasks);
                 yield UiAnswer.ok(UiJson.preview(count, count > 0 ? admin.preview(scope, tasks) : List.of()));
@@ -112,7 +120,7 @@ final class TasksUiHandler {
                 admin.topic(call.name()).deadLetterGroups(call.limit(100)));
             case "topics/*/dead-letters" -> {
                 if (call.param("errorSignature") != null) {
-                    List<UiJson.DeadLetterRow> rows = admin.query(VardeAdmin.SelectorScope.DEAD_LETTER, selector(call, 50), true)
+                    List<UiJson.DeadLetterRow> rows = admin.query(SelectorScope.DEAD_LETTER, selector(call, 50), true)
                         .stream()
                         .map(t -> new UiJson.DeadLetterRow(t.taskId(), t.identifier(), t.failures(),
                             Objects.requireNonNullElse(t.completedAt(), t.createdAt()), t.lastError()))
@@ -127,7 +135,7 @@ final class TasksUiHandler {
             case "topics/*/tasks" -> {
                 String state = call.param("state");
                 yield UiAnswer.ok(UiJson.queuedTasks(admin.topic(call.name()).queuedTasks(
-                    state == null ? null : VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)),
+                    state == null ? null : QueueState.valueOf(state.toUpperCase(Locale.ROOT)),
                     Long.parseLong(call.param("after", "0")), call.limit(50))));
             }
             default -> null;
@@ -158,7 +166,7 @@ final class TasksUiHandler {
     private UiAnswer outcomes(UiCall call) {
         String outcome = call.param("outcome");
         Instant beforeAt = call.instant("beforeAt");
-        VardeAdmin.OutcomeCursor before = beforeAt == null ? null : new VardeAdmin.OutcomeCursor(beforeAt,
+        OutcomeCursor before = beforeAt == null ? null : new OutcomeCursor(beforeAt,
             Long.parseLong(call.param("beforeId", Long.toString(Long.MAX_VALUE))));
         Instant to = call.instant("to");
         Instant anchor = Instant.now();
@@ -170,7 +178,7 @@ final class TasksUiHandler {
         }
         return UiAnswer.json(admin().topic(call.name()).outcomes(
             outcomesFrom(call.instant("from"), anchor, DEFAULT_OUTCOMES_WINDOW), Objects.requireNonNullElse(to, OPEN_END),
-            outcome == null ? null : VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50)));
+            outcome == null ? null : TaskOutcome.valueOf(outcome.toUpperCase(Locale.ROOT)), before, call.limit(50)));
     }
 
     /** What finished last in all topics: dead letters however old they are, and the others of the last days. */
@@ -178,7 +186,7 @@ final class TasksUiHandler {
         List<String> outcomes = List.of(call.param("outcome", DEAD_LETTER).toUpperCase(Locale.ROOT).split(",", -1));
         for (String outcome : outcomes) {
             if (!outcome.equals(DEAD_LETTER)) {
-                VardeAdmin.Outcome.valueOf(outcome); // throws for one that does not exist
+                TaskOutcome.valueOf(outcome); // throws for one that does not exist
             }
         }
         Instant from = outcomes.contains(DEAD_LETTER) ? Instant.EPOCH : Instant.now().minus(DEFAULT_OUTCOMES_WINDOW);
@@ -188,7 +196,7 @@ final class TasksUiHandler {
     private static UiAnswer queued(VardeAdmin admin, UiCall call) {
         String state = call.param("state");
         return UiAnswer.ok(UiJson.queuedTasks(admin.cluster().queuedTasks(
-            state == null ? null : VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)), 0L, call.limit(50))));
+            state == null ? null : QueueState.valueOf(state.toUpperCase(Locale.ROOT)), 0L, call.limit(50))));
     }
 
     /** Where a scan of outcomes that reads back from {@code anchor} ends. */
@@ -239,7 +247,7 @@ final class TasksUiHandler {
     }
 
     private static UiAnswer setConcurrency(VardeAdmin admin, UiCall call) {
-        VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+        ConcurrencyOverride.Spec spec = ConcurrencyOverride.Spec.builder()
             .perNode(optionalInt(call, "perNode"))
             .globalMax(optionalInt(call, "globalMax"))
             .batchSize(optionalInt(call, "batchSize"))
@@ -306,7 +314,8 @@ final class TasksUiHandler {
     /** Whether the payloads of the dead letters that the parameters pick decode, changing nothing. */
     private static UiAnswer decodeCheck(VardeAdmin admin, UiCall call) {
         try {
-            return UiAnswer.ok(UiJson.decodeChecks(admin.checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, selector(call, 500)), call.user().seesPayloads()));
+            return UiAnswer.ok(UiJson.decodeChecks(
+                admin.checkDecode(SelectorScope.DEAD_LETTER, selector(call, 500)), call.user().seesPayloads()));
         } catch (IllegalStateException e) {
             return UiAnswer.error(409, "unknown_codec");
         }
@@ -314,8 +323,8 @@ final class TasksUiHandler {
 
     private static UiAnswer reviveBulk(VardeAdmin admin, UiCall call) {
         try {
-            VardeAdmin.ReviveOptions options = reviveOptions(call);
-            VardeAdmin.ReviveResult result = admin.tasks(selector(call, 500)).revive(options);
+            ReviveOptions options = reviveOptions(call);
+            ReviveResult result = admin.tasks(selector(call, 500)).revive(options);
             return UiAnswer.ok(UiJson.write(Map.of(
                 "revived", result.revived(),
                 "nextRunAt", result.nextRunAt()
@@ -325,22 +334,22 @@ final class TasksUiHandler {
         }
     }
 
-    private static VardeAdmin.ReviveOptions reviveOptions(UiCall call) {
+    private static ReviveOptions reviveOptions(UiCall call) {
         String rateParam = call.param("ratePerSecond");
         if (rateParam == null || rateParam.isBlank()) {
-            return VardeAdmin.ReviveOptions.immediate();
+            return ReviveOptions.immediate();
         }
         double rate = Double.parseDouble(rateParam);
         int burst = Integer.parseInt(call.param("burst", "1"));
         Instant startAt = call.instant("startAt");
-        return VardeAdmin.ReviveOptions.atRate(rate, burst).withStartAt(startAt);
+        return ReviveOptions.atRate(rate, burst).withStartAt(startAt);
     }
 
     private static UiAnswer deleteTopic(VardeAdmin admin, String topic) {
         try {
             return found(admin.topic(topic).delete().map(deleted ->
                 UiJson.write(new UiJson.DeletedTopicDto(true, deleted.deadLetters(), deleted.outcomes()))));
-        } catch (VardeAdmin.TopicInUseException e) {
+        } catch (TopicInUseException e) {
             return UiAnswer.error(409, Objects.requireNonNullElse(e.getMessage(), "topic_in_use"));
         }
     }
@@ -366,11 +375,11 @@ final class TasksUiHandler {
         }
         String state = call.param("state");
         if (state != null) {
-            b.state(VardeAdmin.QueueState.valueOf(state.toUpperCase(Locale.ROOT)));
+            b.state(QueueState.valueOf(state.toUpperCase(Locale.ROOT)));
         }
         String outcome = call.param("outcome");
         if (outcome != null) {
-            b.outcome(VardeAdmin.Outcome.valueOf(outcome.toUpperCase(Locale.ROOT)));
+            b.outcome(TaskOutcome.valueOf(outcome.toUpperCase(Locale.ROOT)));
         }
         String error = call.param("errorContains");
         if (error != null) {

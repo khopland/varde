@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -23,7 +25,6 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -269,7 +270,7 @@ class ClaimContextAfterCommitTest {
         );
         assertThat(countAuditRows()).isEqualTo(2);
         assertThat(ext.varde().admin().topic(FALLBACK_TOPIC).recentOutcomes(10))
-            .extracting(VardeAdmin.CompletedTask::identifier)
+            .extracting(CompletedTask::identifier)
             .containsExactlyInAnyOrder("good-1", "good-2");
     }
 
@@ -287,8 +288,8 @@ class ClaimContextAfterCommitTest {
             "ctx1-close"
         );
         assertThat(ext.varde().admin().topic(ISOLATION_TOPIC).recentOutcomes(10))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
+            .extracting(CompletedTask::outcome)
+            .containsExactly(TaskOutcome.SUCCEEDED);
     }
 
     @Test

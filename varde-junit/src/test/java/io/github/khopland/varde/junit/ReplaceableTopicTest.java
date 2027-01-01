@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -17,7 +18,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -127,7 +127,7 @@ class ReplaceableTopicTest {
         assertThat(state(readyId)).isEqualTo("cancelled");
         assertThat(state(scheduledId)).isEqualTo("cancelled");
         assertThat(state(suspendedId)).isEqualTo("cancelled");
-        VardeAdmin.TaskSummary deadOutcome = varde.admin().find(deadId).orElseThrow();
+        TaskSummary deadOutcome = varde.admin().find(deadId).orElseThrow();
         assertThat(deadOutcome.state()).isEqualTo("cancelled");
         assertThat(deadOutcome.lastError()).contains("boom-err:sku-1");
         assertThat(deadOutcome.completedAt()).isBefore(Instant.now().plusSeconds(60)); // not when the dedup window ends

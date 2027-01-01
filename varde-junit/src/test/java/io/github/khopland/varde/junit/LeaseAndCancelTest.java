@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -188,7 +189,7 @@ class LeaseAndCancelTest {
         assertThat(retryAttempts.get()).isEqualTo(1);
         var outcomes = ext.varde().admin().topic(RETRY_CANCEL_TOPIC).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
-        assertThat(outcomes.getFirst().outcome()).isEqualTo(io.github.khopland.varde.VardeAdmin.Outcome.CANCELLED);
+        assertThat(outcomes.getFirst().outcome()).isEqualTo(TaskOutcome.CANCELLED);
     }
 
     @Test

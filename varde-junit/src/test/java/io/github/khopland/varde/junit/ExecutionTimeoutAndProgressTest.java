@@ -1,6 +1,13 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.DecodeCheck;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -142,7 +149,7 @@ class ExecutionTimeoutAndProgressTest {
         ext.varde().push(TaskDraft.of(DIES_TOPIC, "hung", "x"));
         ext.awaitIdle(DIES_TOPIC, Duration.ofSeconds(10));
 
-        List<VardeAdmin.DeadLetterTask> dead = ext.varde().admin().topic(DIES_TOPIC).deadLetters(5);
+        List<DeadLetterTask> dead = ext.varde().admin().topic(DIES_TOPIC).deadLetters(5);
         assertThat(dead).hasSize(1);
         assertThat(dead.getFirst().lastError()).contains(TaskTimeoutException.class.getName())
             .contains("Execution timeout of PT0.15S exceeded");
@@ -155,8 +162,8 @@ class ExecutionTimeoutAndProgressTest {
 
         assertThat(retriesCalls.get()).isEqualTo(2);
         assertThat(ext.varde().admin().topic(RETRIES_TOPIC).recentOutcomes(5))
-            .extracting(VardeAdmin.CompletedTask::outcome, VardeAdmin.CompletedTask::failures)
-            .containsExactly(org.assertj.core.groups.Tuple.tuple(VardeAdmin.Outcome.SUCCEEDED, 1));
+            .extracting(CompletedTask::outcome, CompletedTask::failures)
+            .containsExactly(org.assertj.core.groups.Tuple.tuple(TaskOutcome.SUCCEEDED, 1));
     }
 
     private void awaitOutcome(TopicRef<?> topic) throws InterruptedException {
@@ -194,7 +201,7 @@ class ExecutionTimeoutAndProgressTest {
         try {
             assertThat(reported.await(10, TimeUnit.SECONDS)).isTrue();
 
-            List<VardeAdmin.QueuedTask> active = ext.varde().admin().topic(PROGRESS_TOPIC).activeTasks(10);
+            List<QueuedTask> active = ext.varde().admin().topic(PROGRESS_TOPIC).activeTasks(10);
             assertThat(active).singleElement().satisfies(task -> {
                 assertThat(task.taskId()).isEqualTo(taskId);
                 TaskProgress progress = task.progress();
@@ -202,7 +209,7 @@ class ExecutionTimeoutAndProgressTest {
                 assertThat(progress.percent()).isEqualTo(40);
                 assertThat(progress.detail()).isEqualTo("halfway \"there\"");
             });
-            assertThat(ext.varde().admin().topic(PROGRESS_TOPIC).queuedTasks(VardeAdmin.QueueState.ACTIVE, 0, 10))
+            assertThat(ext.varde().admin().topic(PROGRESS_TOPIC).queuedTasks(QueueState.ACTIVE, 0, 10))
                 .singleElement().satisfies(task -> assertThat(task.progress()).isNotNull());
 
             String stored = awaitStoredProgress(taskId);
@@ -279,16 +286,17 @@ class ExecutionTimeoutAndProgressTest {
         ext.awaitIdle(ORDERS_TOPIC, Duration.ofSeconds(10));
         corruptPayload(bad, "{\"id\":\"bad\",\"amount\":\"lots\"}"); // as if the Order type had changed since
 
-        List<VardeAdmin.DecodeCheck> checks =
-            ext.varde().admin().checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, TaskSelector.builder(ORDERS_TOPIC).limit(10).build());
+        List<DecodeCheck> checks =
+            ext.varde().admin().checkDecode(SelectorScope.DEAD_LETTER, TaskSelector.builder(ORDERS_TOPIC).limit(10).build());
 
-        assertThat(checks).extracting(VardeAdmin.DecodeCheck::taskId).containsExactly(good, bad);
+        assertThat(checks).extracting(DecodeCheck::taskId).containsExactly(good, bad);
         assertThat(checks.get(0).decodes()).isTrue();
         assertThat(checks.get(1).decodes()).isFalse();
         assertThat(checks.get(1).error()).isNotBlank();
         assertThat(ext.varde().admin().topic(ORDERS_TOPIC).deadLetters(5)).hasSize(2); // it changed nothing
 
-        assertThatThrownBy(() -> ext.varde().admin().checkDecode(VardeAdmin.SelectorScope.DEAD_LETTER, TaskSelector.builder("nobody-runs-this").limit(1).build()))
+        assertThatThrownBy(() -> ext.varde().admin().checkDecode(SelectorScope.DEAD_LETTER,
+                TaskSelector.builder("nobody-runs-this").limit(1).build()))
             .isInstanceOf(IllegalStateException.class);
     }
 }

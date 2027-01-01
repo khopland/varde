@@ -6,6 +6,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.assertj.core.api.AbstractAssert;
@@ -59,7 +62,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
         Objects.requireNonNull(identifier, "identifier");
         String topic = topicName();
         VardeAdmin a = admin();
-        Optional<VardeAdmin.TaskSummary> found = findTask(a, topic, identifier);
+        Optional<TaskSummary> found = findTask(a, topic, identifier);
         if (found.isEmpty()) {
             failWithMessage("Expected task '%s' to exist on topic '%s', but none was found.%s",
                 identifier, topic, VardeDiagnostics.format(a, tester, topic, null));
@@ -72,17 +75,17 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
         Objects.requireNonNull(identifier, "identifier");
         String topic = topicName();
         VardeAdmin a = admin();
-        Optional<VardeAdmin.TaskSummary> found = findTask(a, topic, identifier);
+        Optional<TaskSummary> found = findTask(a, topic, identifier);
         if (found.isPresent()) {
-            VardeAdmin.TaskSummary task = found.get();
+            TaskSummary task = found.get();
             failWithMessage("Expected no task '%s' on topic '%s', but found #%d in state <%s>.%s",
                 identifier, topic, task.taskId(), task.state(), VardeDiagnostics.format(a, tester, topic, task));
         }
         return this;
     }
 
-    private static Optional<VardeAdmin.TaskSummary> findTask(VardeAdmin admin, String topicName, String identifier) {
-        for (VardeAdmin.TaskSummary t : admin.searchByIdentifier(identifier, 1_000)) {
+    private static Optional<TaskSummary> findTask(VardeAdmin admin, String topicName, String identifier) {
+        for (TaskSummary t : admin.searchByIdentifier(identifier, 1_000)) {
             if (t.topic().equals(topicName)) {
                 return Optional.of(t);
             }
@@ -93,7 +96,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     // ---- queue depth ----
 
     public TopicAssert<T> hasReady(long expected) {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.ready() != expected) {
             failWithMessage("Expected topic '%s' to have %d ready task(s), but had %d (%s).%s",
                 topicName(), expected, stats.ready(), stats, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -106,7 +109,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     }
 
     public TopicAssert<T> hasActive(long expected) {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.active() != expected) {
             failWithMessage("Expected topic '%s' to have %d active task(s), but had %d (%s).%s",
                 topicName(), expected, stats.active(), stats, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -119,7 +122,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     }
 
     public TopicAssert<T> hasScheduled(long expected) {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.scheduled() != expected) {
             failWithMessage("Expected topic '%s' to have %d scheduled task(s), but had %d (%s).%s",
                 topicName(), expected, stats.scheduled(), stats, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -132,7 +135,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     }
 
     public TopicAssert<T> hasSuspended(long expected) {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.suspended() != expected) {
             failWithMessage("Expected topic '%s' to have %d suspended task(s), but had %d (%s).%s",
                 topicName(), expected, stats.suspended(), stats, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -145,7 +148,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     }
 
     public TopicAssert<T> hasDeadLetters(long expected) {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.deadLetter() != expected) {
             failWithMessage("Expected topic '%s' to have %d dead letter(s), but had %d (%s).%s",
                 topicName(), expected, stats.deadLetter(), stats, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -159,7 +162,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
 
     /** Asserts that ready, active, scheduled, suspended, and dead-letter counts are all 0. */
     public TopicAssert<T> isEmpty() {
-        VardeAdmin.TopicStats stats = admin().topic(topicName()).stats();
+        TopicStats stats = admin().topic(topicName()).stats();
         if (stats.ready() != 0 || stats.active() != 0 || stats.scheduled() != 0
             || stats.suspended() != 0 || stats.deadLetter() != 0) {
             failWithMessage("Expected topic '%s' to be empty, but stats were %s.%s",
@@ -171,7 +174,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     // ---- pause state ----
 
     public TopicAssert<T> isPaused() {
-        VardeAdmin.TopicInfo info = findTopicInfo();
+        TopicInfo info = findTopicInfo();
         if (info == null || !info.paused()) {
             failWithMessage("Expected topic '%s' to be paused, but it was not paused.%s",
                 topicName(), VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -180,7 +183,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
     }
 
     public TopicAssert<T> isNotPaused() {
-        VardeAdmin.TopicInfo info = findTopicInfo();
+        TopicInfo info = findTopicInfo();
         if (info != null && info.paused()) {
             failWithMessage("Expected topic '%s' not to be paused, but it was paused (reason=%s, by=%s).%s",
                 topicName(), info.pausedReason(), info.pausedBy(), VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -190,7 +193,7 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
 
     public TopicAssert<T> isPausedWithReason(String expectedReason) {
         Objects.requireNonNull(expectedReason, "expectedReason");
-        VardeAdmin.TopicInfo info = findTopicInfo();
+        TopicInfo info = findTopicInfo();
         if (info == null || !info.paused()) {
             failWithMessage("Expected topic '%s' to be paused with reason '%s', but it was not paused.%s",
                 topicName(), expectedReason, VardeDiagnostics.format(admin(), tester, topicName(), null));
@@ -201,9 +204,9 @@ public final class TopicAssert<T> extends AbstractAssert<TopicAssert<T>, String>
         return this;
     }
 
-    private VardeAdmin.@Nullable TopicInfo findTopicInfo() {
+    private @Nullable TopicInfo findTopicInfo() {
         String topic = topicName();
-        for (VardeAdmin.TopicInfo info : admin().cluster().topics()) {
+        for (TopicInfo info : admin().cluster().topics()) {
             if (info.name().equals(topic)) {
                 return info;
             }

@@ -3,11 +3,13 @@ package io.github.khopland.varde.concurrency;
 import java.time.Duration;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Immutable point-in-time snapshot of an {@link AdaptiveConcurrency} limiter's state and counters.
  */
+@ApiStatus.Experimental
 public final class ConcurrencySnapshot {
 
     /** Operating mode of the adaptive concurrency controller at the time of the snapshot. */

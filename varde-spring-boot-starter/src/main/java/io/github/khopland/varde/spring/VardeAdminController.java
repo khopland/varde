@@ -10,13 +10,28 @@ import java.util.Objects;
 
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.AttemptError;
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.ConcurrencyOverride;
+import io.github.khopland.varde.DeadLetterGroup;
+import io.github.khopland.varde.DeadLetterTask;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.ExportOptions;
+import io.github.khopland.varde.IndexStats;
+import io.github.khopland.varde.NodeInfo;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.ReviveOptions;
+import io.github.khopland.varde.ReviveResult;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskSelector;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInUseException;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
@@ -117,7 +132,7 @@ public class VardeAdminController {
     }
 
     @GetMapping("/topics")
-    public List<VardeAdmin.TopicInfo> topics() {
+    public List<TopicInfo> topics() {
         return admin.cluster().topics();
     }
 
@@ -126,19 +141,19 @@ public class VardeAdminController {
     public ResponseEntity<?> deleteTopic(@PathVariable String topic) {
         try {
             return ResponseEntity.of(caller().topic(topic).delete());
-        } catch (VardeAdmin.TopicInUseException e) {
+        } catch (TopicInUseException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(Map.of("error", Objects.requireNonNullElse(e.getMessage(), "topic_in_use")));
         }
     }
 
     @GetMapping("/topics/{topic}/stats")
-    public VardeAdmin.TopicStats stats(@PathVariable String topic) {
+    public TopicStats stats(@PathVariable String topic) {
         return admin.topic(topic).stats();
     }
 
     @GetMapping("/topics/{topic}/dead-letters")
-    public List<VardeAdmin.DeadLetterTask> deadLetters(
+    public List<DeadLetterTask> deadLetters(
         @PathVariable String topic,
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
@@ -148,7 +163,7 @@ public class VardeAdminController {
 
     /** The dead letters by what went wrong, the most frequent first. The {@code signature} is a filter of the bulk actions. */
     @GetMapping("/topics/{topic}/dead-letters/groups")
-    public List<VardeAdmin.DeadLetterGroup> deadLetterGroups(
+    public List<DeadLetterGroup> deadLetterGroups(
         @PathVariable String topic,
         @RequestParam(defaultValue = "100") int limit
     ) {
@@ -156,16 +171,16 @@ public class VardeAdminController {
     }
 
     @GetMapping("/topics/{topic}/suspended")
-    public List<VardeAdmin.QueuedTask> suspendedTasks(
+    public List<QueuedTask> suspendedTasks(
         @PathVariable String topic,
         @RequestParam(defaultValue = "0") long afterTaskId,
         @RequestParam(defaultValue = "50") int limit
     ) {
-        return admin.topic(topic).queuedTasks(VardeAdmin.QueueState.SUSPENDED, afterTaskId, requireLimit(limit, MAX_PAGE_LIMIT));
+        return admin.topic(topic).queuedTasks(QueueState.SUSPENDED, afterTaskId, requireLimit(limit, MAX_PAGE_LIMIT));
     }
 
     @GetMapping("/topics/{topic}/active")
-    public List<VardeAdmin.QueuedTask> activeTasks(
+    public List<QueuedTask> activeTasks(
         @PathVariable String topic,
         @RequestParam(defaultValue = "50") int limit
     ) {
@@ -198,12 +213,12 @@ public class VardeAdminController {
 
     /** All at once, or some each second if the body has {@code ratePerSecond}. */
     @PostMapping("/topics/{topic}/dead-letters/revive")
-    public VardeAdmin.ReviveResult reviveDeadLetters(
+    public ReviveResult reviveDeadLetters(
         @PathVariable String topic,
         @RequestBody(required = false) @Nullable ReviveRequest body
     ) {
         return tasks(topic, body == null ? null : body.taskIds(), body)
-            .revive(body == null ? VardeAdmin.ReviveOptions.immediate() : body.options());
+            .revive(body == null ? ReviveOptions.immediate() : body.options());
     }
 
     /**
@@ -285,7 +300,7 @@ public class VardeAdminController {
     }
 
     @GetMapping("/nodes")
-    public List<VardeAdmin.NodeInfo> nodes() {
+    public List<NodeInfo> nodes() {
         return admin.cluster().nodes();
     }
 
@@ -323,17 +338,17 @@ public class VardeAdminController {
     }
 
     @GetMapping("/index-stats")
-    public List<VardeAdmin.IndexStats> indexStats() {
+    public List<IndexStats> indexStats() {
         return admin.cluster().indexStats();
     }
 
     @GetMapping("/snapshots")
-    public List<VardeAdmin.TopicQueueSnapshot> snapshots() {
+    public List<TopicQueueSnapshot> snapshots() {
         return admin.cluster().queueSnapshots();
     }
 
     @GetMapping("/tasks/{taskId}")
-    public ResponseEntity<VardeAdmin.TaskSummary> task(@PathVariable long taskId) {
+    public ResponseEntity<TaskSummary> task(@PathVariable long taskId) {
         return admin.find(taskId)
             .map(ResponseEntity::ok)
             .orElseGet(() -> ResponseEntity.notFound().build());
@@ -348,7 +363,7 @@ public class VardeAdminController {
 
     /** The latest failed attempts, newest first. */
     @GetMapping("/tasks/{taskId}/attempts")
-    public List<VardeAdmin.AttemptError> attempts(@PathVariable long taskId) {
+    public List<AttemptError> attempts(@PathVariable long taskId) {
         return admin.attemptErrors(taskId);
     }
 
@@ -386,7 +401,7 @@ public class VardeAdminController {
     }
 
     @GetMapping("/tasks/{taskId}/lineage")
-    public List<VardeAdmin.TaskSummary> lineage(
+    public List<TaskSummary> lineage(
         @PathVariable long taskId,
         @RequestParam(defaultValue = "1000") int limit
     ) {
@@ -404,7 +419,7 @@ public class VardeAdminController {
     }
 
     @PostMapping("/topics/{topic}/query")
-    public List<VardeAdmin.TaskSummary> query(
+    public List<TaskSummary> query(
         @PathVariable String topic,
         @RequestBody QueryRequest body
     ) {
@@ -424,7 +439,7 @@ public class VardeAdminController {
         }
         TaskSelector selector = VardeAdminRequests.toSelector(topic, body, 50);
         long count = admin.count(body.scope(), selector);
-        List<VardeAdmin.TaskSummary> preview = admin.preview(body.scope(), selector);
+        List<TaskSummary> preview = admin.preview(body.scope(), selector);
         return new DryRunResponse(count, preview);
     }
 
@@ -446,21 +461,21 @@ public class VardeAdminController {
     }
 
     @GetMapping("/concurrency")
-    public List<VardeAdmin.ConcurrencyOverride> concurrencies() {
+    public List<ConcurrencyOverride> concurrencies() {
         return admin.cluster().concurrencies();
     }
 
     @GetMapping("/concurrency/{topic}")
-    public ResponseEntity<VardeAdmin.ConcurrencyOverride> concurrency(@PathVariable String topic) {
+    public ResponseEntity<ConcurrencyOverride> concurrency(@PathVariable String topic) {
         return ResponseEntity.of(admin.topic(topic).concurrency());
     }
 
     @PutMapping("/concurrency/{topic}")
-    public VardeAdmin.ConcurrencyOverride setConcurrency(@PathVariable String topic, @RequestBody ConcurrencyRequest body) {
+    public ConcurrencyOverride setConcurrency(@PathVariable String topic, @RequestBody ConcurrencyRequest body) {
         if (body == null) {
             throw new IllegalArgumentException("At least one of perNode, globalMax, or batchSize must be set");
         }
-        VardeAdmin.ConcurrencyOverride.Spec spec = VardeAdmin.ConcurrencyOverride.Spec.builder()
+        ConcurrencyOverride.Spec spec = ConcurrencyOverride.Spec.builder()
             .perNode(body.perNode())
             .globalMax(body.globalMax())
             .batchSize(body.batchSize())

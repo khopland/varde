@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -16,7 +18,7 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TopicStats;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -133,7 +135,7 @@ class ConcurrentRaceStressTest {
             assertThat(delayedHandled).contains(id);
         }
         assertThat(ext.varde().admin().topic(CLOCK_DELAYED_TOPIC).stats())
-            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            .isEqualTo(new TopicStats(0, 0, 0, 0, 0));
     }
 
     @Test
@@ -166,13 +168,13 @@ class ConcurrentRaceStressTest {
 
         ext.awaitIdle(CANCEL_RACE_TOPIC, Duration.ofSeconds(10));
         assertThat(ext.varde().admin().topic(CANCEL_RACE_TOPIC).stats())
-            .isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            .isEqualTo(new TopicStats(0, 0, 0, 0, 0));
         assertThat(ext.varde().admin().topic(CANCEL_RACE_TOPIC).deadLetters(10)).isEmpty();
 
-        List<VardeAdmin.CompletedTask> outcomes = ext.varde().admin().topic(CANCEL_RACE_TOPIC).recentOutcomes(total + 10);
+        List<CompletedTask> outcomes = ext.varde().admin().topic(CANCEL_RACE_TOPIC).recentOutcomes(total + 10);
         assertThat(outcomes).hasSize(total);
         assertThat(outcomes).allSatisfy(o ->
-            assertThat(o.outcome()).isIn(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.CANCELLED));
+            assertThat(o.outcome()).isIn(TaskOutcome.SUCCEEDED, TaskOutcome.CANCELLED));
         assertThat(ids).hasSize(total);
     }
 }

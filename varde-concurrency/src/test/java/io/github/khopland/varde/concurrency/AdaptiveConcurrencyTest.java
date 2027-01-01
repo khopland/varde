@@ -17,7 +17,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.NodeInfo;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskTimeoutException;
@@ -604,9 +606,9 @@ class AdaptiveConcurrencyTest {
         highRankLimiter.bindTopic("webhooks", false);
         try (ExtensionHarness h = ExtensionHarness.of(AdaptiveConcurrency.builder().build())
                 .topic("webhooks").liveNodes(5).start()) {
-            List<VardeAdmin.NodeInfo> nodes = new ArrayList<>();
+            List<NodeInfo> nodes = new ArrayList<>();
             for (long id = 1; id <= 5; id++) {
-                nodes.add(VardeAdmin.NodeInfo
+                nodes.add(NodeInfo
                     .builder(id, "n-" + id, h.now(), h.now(), h.now().plusSeconds(30))
                     .alive(true).topics(List.of("webhooks")).build());
             }
@@ -828,7 +830,7 @@ class AdaptiveConcurrencyTest {
             assertThat(adaptive.snapshot("webhooks").effectiveCeiling()).isEqualTo(6);
 
             // Runtime perNode override raises ceiling above startup maxConcurrency (6 -> 12)
-            h.concurrencyOverride("webhooks", VardeAdmin.ConcurrencyOverride.builder("webhooks", h.now())
+            h.concurrencyOverride("webhooks", ConcurrencyOverride.builder("webhooks", h.now())
                 .perNode(12).build());
             assertThat(adaptive.snapshot("webhooks").maxConcurrency()).isEqualTo(12);
             assertThat(adaptive.snapshot("webhooks").effectiveCeiling()).isEqualTo(12);
@@ -840,7 +842,7 @@ class AdaptiveConcurrencyTest {
             assertThat(adaptive.limit("webhooks")).isGreaterThan(6).isLessThanOrEqualTo(12);
 
             // Lowering perNode even below minConcurrency clamps immediately
-            h.concurrencyOverride("webhooks", VardeAdmin.ConcurrencyOverride.builder("webhooks", h.now())
+            h.concurrencyOverride("webhooks", ConcurrencyOverride.builder("webhooks", h.now())
                 .perNode(1).build());
             assertThat(adaptive.snapshot("webhooks").maxConcurrency()).isEqualTo(1);
             assertThat(adaptive.snapshot("webhooks").effectiveCeiling()).isEqualTo(1);
@@ -849,7 +851,7 @@ class AdaptiveConcurrencyTest {
             // Runtime globalMax override activates cluster fair-share even without startup globalMaxConcurrency
             // 3 live nodes, node id=1 (rank 0): 10 / 3 + 1 = 4, capped by startup maxConcurrency=6 -> 4
             assertThat(adaptive.isClusterRefreshRunning()).isFalse();
-            h.concurrencyOverride("webhooks", VardeAdmin.ConcurrencyOverride.builder("webhooks", h.now())
+            h.concurrencyOverride("webhooks", ConcurrencyOverride.builder("webhooks", h.now())
                 .globalMax(10).build());
             assertThat(adaptive.isClusterRefreshRunning()).isTrue();
             ConcurrencySnapshot withGlobal = adaptive.snapshot("webhooks");
@@ -860,7 +862,7 @@ class AdaptiveConcurrencyTest {
             assertThat(adaptive.diagnostics().get("webhooks")).contains("global=10, nodes=3");
 
             // Combined perNode + globalMax takes min(perNode, fairShare)
-            h.concurrencyOverride("webhooks", VardeAdmin.ConcurrencyOverride.builder("webhooks", h.now())
+            h.concurrencyOverride("webhooks", ConcurrencyOverride.builder("webhooks", h.now())
                 .perNode(2).globalMax(10).build());
             assertThat(adaptive.snapshot("webhooks").effectiveCeiling()).isEqualTo(2);
 

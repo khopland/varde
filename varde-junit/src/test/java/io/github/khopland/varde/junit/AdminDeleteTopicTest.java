@@ -1,6 +1,10 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.DeletedTopic;
+import io.github.khopland.varde.TopicInUseException;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -75,14 +79,14 @@ class AdminDeleteTopicTest {
 
         VardeAdmin admin = ext.varde().admin();
         int oldId = topicId(RETIRED_NAME);
-        assertThat(admin.cluster().topics()).extracting(VardeAdmin.TopicInfo::name).contains(RETIRED_NAME);
+        assertThat(admin.cluster().topics()).extracting(TopicInfo::name).contains(RETIRED_NAME);
 
-        Optional<VardeAdmin.DeletedTopic> deleted = admin.topic(RETIRED_TOPIC).delete();
+        Optional<DeletedTopic> deleted = admin.topic(RETIRED_TOPIC).delete();
 
-        assertThat(deleted).contains(new VardeAdmin.DeletedTopic(RETIRED_NAME, 1, 1));
-        assertThat(admin.cluster().topics()).extracting(VardeAdmin.TopicInfo::name)
+        assertThat(deleted).contains(new DeletedTopic(RETIRED_NAME, 1, 1));
+        assertThat(admin.cluster().topics()).extracting(TopicInfo::name)
             .contains(LIVE_NAME).doesNotContain(RETIRED_NAME);
-        assertThat(admin.cluster().queueSnapshots()).extracting(VardeAdmin.TopicQueueSnapshot::topic)
+        assertThat(admin.cluster().queueSnapshots()).extracting(TopicQueueSnapshot::topic)
             .doesNotContain(RETIRED_NAME);
         assertThat(countWhere("varde.task_outcome", oldId)).isZero();
         assertThat(admin.searchByIdentifier("ok-1", 5)).isEmpty();
@@ -97,22 +101,22 @@ class AdminDeleteTopicTest {
             TaskDraft.builder(RETIRED_TOPIC, "q-2").payload("y").delay(Duration.ofHours(1)).build());
 
         assertThatThrownBy(() -> admin.topic(RETIRED_NAME).delete())
-            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .isInstanceOf(TopicInUseException.class)
             .hasMessageContaining("ready, scheduled or active");
         assertThat(admin.topic(RETIRED_TOPIC).stats().ready()).isEqualTo(1);
         assertThat(admin.topic(RETIRED_TOPIC).stats().scheduled()).isEqualTo(1);
 
         assertThat(admin.tasks(ready.taskId(), scheduled.taskId()).cancel()).isEqualTo(2);
         assertThat(admin.topic(RETIRED_NAME).delete())
-            .contains(new VardeAdmin.DeletedTopic(RETIRED_NAME, 0, 2));
+            .contains(new DeletedTopic(RETIRED_NAME, 0, 2));
     }
 
     @Test
     void refusesTopicRegisteredOnThisNode() {
         assertThatThrownBy(() -> ext.varde().admin().topic(LIVE_TOPIC).delete())
-            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .isInstanceOf(TopicInUseException.class)
             .hasMessageContaining("registered on this node");
-        assertThat(ext.varde().admin().cluster().topics()).extracting(VardeAdmin.TopicInfo::name).contains(LIVE_NAME);
+        assertThat(ext.varde().admin().cluster().topics()).extracting(TopicInfo::name).contains(LIVE_NAME);
     }
 
     @Test
@@ -121,7 +125,7 @@ class AdminDeleteTopicTest {
             .topic(RETIRED_TOPIC, _ -> Decision.success()).build()) {
             other.start();
             assertThatThrownBy(() -> ext.varde().admin().topic(RETIRED_NAME).delete())
-                .isInstanceOf(VardeAdmin.TopicInUseException.class)
+                .isInstanceOf(TopicInUseException.class)
                 .hasMessageContaining("handled by the running node other");
         }
         assertThat(ext.varde().admin().topic(RETIRED_NAME).delete()).isPresent();
@@ -136,7 +140,7 @@ class AdminDeleteTopicTest {
         execute("INSERT INTO varde.schedule (name, topic_name) VALUES ('nightly', '" + RETIRED_NAME + "')");
 
         assertThatThrownBy(() -> ext.varde().admin().topic(RETIRED_TOPIC).delete())
-            .isInstanceOf(VardeAdmin.TopicInUseException.class)
+            .isInstanceOf(TopicInUseException.class)
             .hasMessageContaining("nightly");
 
         execute("DELETE FROM varde.schedule");

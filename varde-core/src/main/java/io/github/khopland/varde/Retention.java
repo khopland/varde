@@ -150,7 +150,7 @@ public final class Retention {
     }
 
     /** The retention of one outcome. */
-    public Duration of(VardeAdmin.Outcome outcome) {
+    public Duration of(TaskOutcome outcome) {
         return switch (Objects.requireNonNull(outcome, "outcome")) {
             case SUCCEEDED -> succeeded;
             case FILTERED -> filtered;

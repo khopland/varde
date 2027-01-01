@@ -12,8 +12,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeTester;
 import io.github.khopland.varde.spring.VardeProperties;
@@ -69,7 +69,7 @@ class VardeTestExternalDataSourceTest {
     @Test
     void drainsDelayedWorkWithTheMovableClock() {
         varde.push(TaskDraft.builder(JOBS_HANDLER_TOPIC, "j-1").payload("hello").delay(Duration.ofDays(1)).build());
-        assertThat(tester.drain(JOBS_HANDLER_TOPIC)).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        assertThat(tester.drain(JOBS_HANDLER_TOPIC)).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
         assertThat(HANDLED).contains("hello");
     }
 

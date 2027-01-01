@@ -14,11 +14,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.VardeExtension;
 import io.github.khopland.varde.junit.VardeTester;
 
@@ -148,7 +148,7 @@ class DynamicTenantScheduleTest {
         }
     }
 
-    private List<VardeAdmin.QueuedTask> scheduledTasksFor(String tenantId) {
+    private List<QueuedTask> scheduledTasksFor(String tenantId) {
         return ext.varde().admin().topic(TENANT_REPORT).queuedTasks(null, 0, 100).stream()
             .filter(t -> t.identifier().equals(tenantId))
             .toList();
@@ -164,7 +164,7 @@ class DynamicTenantScheduleTest {
         assertThat(tester.step(TENANT_REPORT)).isZero();
 
         for (int tick = 1; tick <= 3; tick++) {
-            List<VardeAdmin.QueuedTask> waiting = scheduledTasksFor("tenant-a");
+            List<QueuedTask> waiting = scheduledTasksFor("tenant-a");
             assertThat(waiting).hasSize(1);
             Instant due = waiting.getFirst().runAt();
 
@@ -187,7 +187,7 @@ class DynamicTenantScheduleTest {
         Instant oldScheduledAt = scheduledTasksFor("tenant-a").getFirst().runAt();
         saveSchedule("tenant-a", "*/15 * * * *", utc, true);
 
-        List<VardeAdmin.QueuedTask> afterReplace = scheduledTasksFor("tenant-a");
+        List<QueuedTask> afterReplace = scheduledTasksFor("tenant-a");
         assertThat(afterReplace).hasSize(1);
         Instant replacedAt = afterReplace.getFirst().runAt();
         assertThat(replacedAt).isBefore(oldScheduledAt);

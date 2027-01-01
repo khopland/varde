@@ -1,6 +1,9 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -22,8 +25,8 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -297,8 +300,8 @@ class CoreRuntimePolishTest {
         assertThat(uncountedIdempotencyKeys.getFirst()).startsWith("uncounted:" + pushed.taskId() + ":");
         assertThat(ext.varde().admin().topic(UNCOUNTED_TOPIC).deadLetters(10)).isEmpty();
         assertThat(ext.varde().admin().topic(UNCOUNTED_TOPIC).recentOutcomes(10))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
+            .extracting(CompletedTask::outcome)
+            .containsExactly(TaskOutcome.SUCCEEDED);
     }
 
     @Test
@@ -326,7 +329,7 @@ class CoreRuntimePolishTest {
         ext.varde().push(TaskDraft.of(ABORTED_PUSH_TOPIC, "a1", "x"));
         ext.awaitIdle(ABORTED_PUSH_TOPIC, Duration.ofSeconds(5));
 
-        assertThat(ext.varde().admin().topic(HOP3_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+        assertThat(ext.varde().admin().topic(HOP3_TOPIC).stats()).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
         assertThat(ext.varde().admin().topic(HOP3_TOPIC).recentOutcomes(10)).isEmpty();
     }
 
@@ -338,11 +341,11 @@ class CoreRuntimePolishTest {
         ext.awaitIdle(DEADLINE_EXCEED_TOPIC, Duration.ofSeconds(5));
         ext.awaitIdle(DEADLINE_BATCH_TOPIC, Duration.ofSeconds(5));
 
-        List<VardeAdmin.DeadLetterTask> singleDl = ext.varde().admin().topic(DEADLINE_EXCEED_TOPIC).deadLetters(5);
+        List<DeadLetterTask> singleDl = ext.varde().admin().topic(DEADLINE_EXCEED_TOPIC).deadLetters(5);
         assertThat(singleDl).hasSize(1);
         assertThat(singleDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
 
-        List<VardeAdmin.DeadLetterTask> batchDl = ext.varde().admin().topic(DEADLINE_BATCH_TOPIC).deadLetters(5);
+        List<DeadLetterTask> batchDl = ext.varde().admin().topic(DEADLINE_BATCH_TOPIC).deadLetters(5);
         assertThat(batchDl).hasSize(1);
         assertThat(batchDl.getFirst().lastError()).contains("Batch deadline of PT0.12S exceeded");
     }
@@ -355,8 +358,8 @@ class CoreRuntimePolishTest {
         assertThat(extendSucceeded.get()).isTrue();
         assertThat(ext.varde().admin().topic(DEADLINE_EXTEND_TOPIC).deadLetters(5)).isEmpty();
         assertThat(ext.varde().admin().topic(DEADLINE_EXTEND_TOPIC).recentOutcomes(5))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactly(VardeAdmin.Outcome.SUCCEEDED);
+            .extracting(CompletedTask::outcome)
+            .containsExactly(TaskOutcome.SUCCEEDED);
     }
 
     @Test
@@ -372,8 +375,8 @@ class CoreRuntimePolishTest {
         assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
         assertThat(cancelSawInterrupt.get()).isTrue();
         assertThat(ext.varde().admin().topic(CANCEL_INTERRUPT_TOPIC).recentOutcomes(5))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactly(VardeAdmin.Outcome.CANCELLED);
+            .extracting(CompletedTask::outcome)
+            .containsExactly(TaskOutcome.CANCELLED);
     }
 
     @Test

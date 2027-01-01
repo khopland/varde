@@ -7,10 +7,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
-import io.github.khopland.varde.VardeAdmin.CompletedTask;
-import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.junit.jupiter.api.Test;
@@ -34,7 +30,7 @@ class ApiValueTypesTest {
     void theirJsonHasTheFieldsThatTheyHadAsRecords() {
         assertThat(fields(deadLetter().build())).containsExactly("taskId", "topic", "identifier", "claims", "failures",
             "createdAt", "deadAt", "contentType", "payload", "headers", "lastError");
-        assertThat(fields(CompletedTask.builder(1, "orders", "k", Outcome.SUCCEEDED, NOW, NOW).build())).containsExactly(
+        assertThat(fields(CompletedTask.builder(1, "orders", "k", TaskOutcome.SUCCEEDED, NOW, NOW).build())).containsExactly(
             "taskId", "topic", "identifier", "outcome", "claims", "failures", "createdAt", "completedAt", "lastError", "discardReason",
             "discardedBy");
         assertThat(fields(BatchInfo.builder(1, "import", BatchInfo.State.OPEN, NOW).build())).containsExactly("batchId", "name",

@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
@@ -107,15 +108,15 @@ public interface ExtensionContext {
      * or empty when no override is active in the database (or the topic is not processed locally).
      * Updated on startup before workers start and on every heartbeat.
      */
-    default Optional<VardeAdmin.ConcurrencyOverride> concurrencyOverride(String topic) {
+    default Optional<ConcurrencyOverride> concurrencyOverride(String topic) {
         return Optional.empty();
     }
 
     /**
-     * Registers a listener invoked whenever the persisted runtime {@link VardeAdmin.ConcurrencyOverride}
+     * Registers a listener invoked whenever the persisted runtime {@link ConcurrencyOverride}
      * followed for a locally processed topic is set, changed, or cleared (passed {@code null} when cleared).
      * Invoked outside heartbeat database transactions and locks.
      */
-    default void onConcurrencyOverrideChanged(BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener) {
+    default void onConcurrencyOverrideChanged(BiConsumer<String, @Nullable ConcurrencyOverride> listener) {
     }
 }

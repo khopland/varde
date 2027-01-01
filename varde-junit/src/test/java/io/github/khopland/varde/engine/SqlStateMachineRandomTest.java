@@ -32,6 +32,7 @@ import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.QueueState;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
@@ -429,10 +430,10 @@ class SqlStateMachineRandomTest {
             }
             int t = rnd.nextInt(topics.size());
             String ident = rnd.nextBoolean() ? pick(IDENTS) : null;
-            VardeAdmin.QueueState state = switch (rnd.nextInt(4)) {
-                case 0 -> VardeAdmin.QueueState.READY;
-                case 1 -> VardeAdmin.QueueState.SCHEDULED;
-                case 2 -> VardeAdmin.QueueState.ACTIVE;
+            QueueState state = switch (rnd.nextInt(4)) {
+                case 0 -> QueueState.READY;
+                case 1 -> QueueState.SCHEDULED;
+                case 2 -> QueueState.ACTIVE;
                 default -> null;
             };
             int limit = 1 + rnd.nextInt(3);

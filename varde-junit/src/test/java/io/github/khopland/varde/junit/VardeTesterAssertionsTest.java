@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.AttemptError;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,7 +18,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -135,8 +136,8 @@ class VardeTesterAssertionsTest {
         PushResult root = ext.varde().push(TaskDraft.of(ORDERS_TOPIC, "o1", "fine"));
         tester().drain(ORDERS_TOPIC);
 
-        List<VardeAdmin.TaskSummary> beforeShipping = tester().lineage(root.taskId());
-        assertThat(beforeShipping).extracting(VardeAdmin.TaskSummary::topic, VardeAdmin.TaskSummary::state)
+        List<TaskSummary> beforeShipping = tester().lineage(root.taskId());
+        assertThat(beforeShipping).extracting(TaskSummary::topic, TaskSummary::state)
             .containsExactly(
                 org.assertj.core.groups.Tuple.tuple(ORDERS_TOPIC.name(), "succeeded"),
                 org.assertj.core.groups.Tuple.tuple(SHIP_TOPIC.name(), "ready"));
@@ -144,7 +145,7 @@ class VardeTesterAssertionsTest {
         assertThat(beforeShipping.get(1).rootId()).isEqualTo(root.taskId());
 
         tester().drain(SHIP_TOPIC);
-        assertThat(tester().lineage(root.taskId())).extracting(VardeAdmin.TaskSummary::state)
+        assertThat(tester().lineage(root.taskId())).extracting(TaskSummary::state)
             .containsExactly("succeeded", "succeeded");
     }
 
@@ -180,11 +181,11 @@ class VardeTesterAssertionsTest {
 
         tester().drain(FLAKY_TOPIC);
 
-        VardeAdmin.TaskSummary done = tester().assertSucceeded(FLAKY_TOPIC, "f1");
+        TaskSummary done = tester().assertSucceeded(FLAKY_TOPIC, "f1");
         assertThat(done.failures()).isEqualTo(2);
         assertThat(flakyRuns).hasValue(1);
         assertThat(ext.varde().admin().attemptErrors(done.taskId()))
-            .extracting(VardeAdmin.AttemptError::error)
+            .extracting(AttemptError::error)
             .allMatch(e -> e != null && e.contains("downstream down"));
     }
 

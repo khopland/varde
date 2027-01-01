@@ -8,10 +8,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 
+import io.github.khopland.varde.DeadLetterTask;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -275,10 +278,10 @@ class VardePackagingAndAutoConfigPolishTest {
         assertThat(RuntimeHintsPredicates.reflection().onType(VardeHealth.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(Retention.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(Ordering.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TopicInfo.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TopicQueueSnapshot.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.TaskSummary.class)).accepts(hints);
-        assertThat(RuntimeHintsPredicates.reflection().onType(VardeAdmin.DeadLetterTask.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(TopicInfo.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(TopicQueueSnapshot.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(TaskSummary.class)).accepts(hints);
+        assertThat(RuntimeHintsPredicates.reflection().onType(DeadLetterTask.class)).accepts(hints);
         assertThat(RuntimeHintsPredicates.reflection().onType(
             TypeReference.of("io.github.khopland.varde.spring.VardeAdminRequests$DryRunResponse"))).accepts(hints);
     }

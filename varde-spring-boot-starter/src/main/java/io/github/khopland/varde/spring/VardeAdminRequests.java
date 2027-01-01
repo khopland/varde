@@ -7,8 +7,13 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.ManualTask;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.ReviveOptions;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TaskSelector;
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TaskSummary;
 
 import org.jspecify.annotations.Nullable;
 
@@ -19,14 +24,14 @@ final class VardeAdminRequests {
 
     private VardeAdminRequests() {}
 
-    static List<VardeAdmin.ManualTask> toManualTasks(@Nullable List<@Nullable ManualTaskRequest> body) {
+    static List<ManualTask> toManualTasks(@Nullable List<@Nullable ManualTaskRequest> body) {
         if (body == null || body.isEmpty()) {
             throw new IllegalArgumentException("At least one task is required");
         }
         if (body.size() > TaskSelector.MAX_LIMIT) {
             throw new IllegalArgumentException("At most " + TaskSelector.MAX_LIMIT + " tasks may be pushed per request");
         }
-        List<VardeAdmin.ManualTask> tasks = new ArrayList<>(body.size());
+        List<ManualTask> tasks = new ArrayList<>(body.size());
         for (ManualTaskRequest req : body) {
             if (req == null) {
                 throw new IllegalArgumentException("Task entries must not be null");
@@ -34,7 +39,7 @@ final class VardeAdminRequests {
             if (req.identifier() == null || req.identifier().isBlank()) {
                 throw new IllegalArgumentException("identifier is required and must not be blank");
             }
-            tasks.add(VardeAdmin.ManualTask.builder(req.identifier())
+            tasks.add(ManualTask.builder(req.identifier())
                 .contentType(req.contentType() != null ? req.contentType() : "json")
                 .payload(req.payload() != null ? req.payload().getBytes(StandardCharsets.UTF_8) : null)
                 .headers(req.headers() != null ? req.headers() : Map.of())
@@ -122,7 +127,7 @@ final class VardeAdminRequests {
     interface SelectorFields {
         @Nullable String identifier();
 
-        default VardeAdmin.@Nullable QueueState state() {
+        default @Nullable QueueState state() {
             return null;
         }
 
@@ -134,7 +139,7 @@ final class VardeAdminRequests {
             return null;
         }
 
-        default VardeAdmin.@Nullable Outcome outcome() {
+        default @Nullable TaskOutcome outcome() {
             return null;
         }
 
@@ -254,14 +259,14 @@ final class VardeAdminRequests {
         @Nullable Instant startAt
     ) implements SelectorFields {
 
-        VardeAdmin.ReviveOptions options() {
+        ReviveOptions options() {
             if (ratePerSecond == null) {
                 if (burst != null || startAt != null) {
                     throw new IllegalArgumentException((burst != null ? "burst" : "startAt") + " needs a ratePerSecond");
                 }
-                return VardeAdmin.ReviveOptions.immediate();
+                return ReviveOptions.immediate();
             }
-            return VardeAdmin.ReviveOptions.atRate(ratePerSecond, burst != null ? burst : 1).withStartAt(startAt);
+            return ReviveOptions.atRate(ratePerSecond, burst != null ? burst : 1).withStartAt(startAt);
         }
     }
 
@@ -291,12 +296,12 @@ final class VardeAdminRequests {
     }
 
     record QueryRequest(
-        VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable SelectorScope scope,
         @Nullable String identifier,
-        VardeAdmin.@Nullable QueueState state,
+        @Nullable QueueState state,
         @Nullable String errorContains,
         @Nullable String errorSignature,
-        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable TaskOutcome outcome,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
         @Nullable Instant createdBefore,
@@ -311,12 +316,12 @@ final class VardeAdminRequests {
     ) implements SelectorFields {}
 
     record DryRunRequest(
-        VardeAdmin.@Nullable SelectorScope scope,
+        @Nullable SelectorScope scope,
         @Nullable String identifier,
-        VardeAdmin.@Nullable QueueState state,
+        @Nullable QueueState state,
         @Nullable String errorContains,
         @Nullable String errorSignature,
-        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable TaskOutcome outcome,
         @Nullable Integer limit,
         @Nullable Map<String, String> headers,
         @Nullable Instant createdAfter,
@@ -329,11 +334,11 @@ final class VardeAdminRequests {
         @Nullable Long beforeTaskId
     ) implements SelectorFields {
         DryRunRequest(
-            VardeAdmin.@Nullable SelectorScope scope,
+            @Nullable SelectorScope scope,
             @Nullable String identifier,
-            VardeAdmin.@Nullable QueueState state,
+            @Nullable QueueState state,
             @Nullable String errorContains,
-            VardeAdmin.@Nullable Outcome outcome,
+            @Nullable TaskOutcome outcome,
             @Nullable Integer limit
         ) {
             this(scope, identifier, state, errorContains, null, outcome, limit,
@@ -343,6 +348,6 @@ final class VardeAdminRequests {
 
     record DryRunResponse(
         long count,
-        List<VardeAdmin.TaskSummary> preview
+        List<TaskSummary> preview
     ) {}
 }

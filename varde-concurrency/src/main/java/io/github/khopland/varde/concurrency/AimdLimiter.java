@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.NodeInfo;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 
@@ -359,13 +359,13 @@ final class AimdLimiter {
 
     private record ShareResult(int liveNodes, int share) {}
 
-    private ShareResult computeShare(int globalMax, List<VardeAdmin.NodeInfo> nodes, long myNodeId) {
-        List<VardeAdmin.NodeInfo> alive = nodes.stream().filter(VardeAdmin.NodeInfo::alive).toList();
+    private ShareResult computeShare(int globalMax, List<NodeInfo> nodes, long myNodeId) {
+        List<NodeInfo> alive = nodes.stream().filter(NodeInfo::alive).toList();
         boolean hasTopicLists = alive.stream().anyMatch(n -> !n.topics().isEmpty());
         Set<String> topics = boundTopics;
 
         List<Long> matchingIds = new ArrayList<>();
-        for (VardeAdmin.NodeInfo node : alive) {
+        for (NodeInfo node : alive) {
             if (!hasTopicLists || node.id() == myNodeId || handlesAny(node.topics(), topics)) {
                 matchingIds.add(node.id());
             }
@@ -384,7 +384,7 @@ final class AimdLimiter {
     void applyRuntimeOverride(
         @Nullable Integer perNode,
         @Nullable Integer globalMax,
-        @Nullable List<VardeAdmin.NodeInfo> nodes,
+        @Nullable List<NodeInfo> nodes,
         ExtensionContext context
     ) {
         List<String> toWake = List.of();
@@ -423,7 +423,7 @@ final class AimdLimiter {
         wakeTopics(context, toWake);
     }
 
-    void applyClusterNodes(List<VardeAdmin.NodeInfo> nodes, ExtensionContext context) {
+    void applyClusterNodes(List<NodeInfo> nodes, ExtensionContext context) {
         List<String> toWake = List.of();
         lock.lock();
         try {

@@ -220,7 +220,7 @@ public final class TaskExport {
     private final Map<String, ExportedSignal> signals;
     private final @Nullable String lastError;
     private final @Nullable String errorSignature;
-    private final List<VardeAdmin.AttemptError> attempts;
+    private final List<AttemptError> attempts;
     private final Redactions redactions;
 
     private TaskExport(Builder b) {
@@ -353,7 +353,7 @@ public final class TaskExport {
             signalsOmitted = true;
         }
         if (options.omitErrorTraces()) {
-            List<VardeAdmin.AttemptError> stripped = attempts.stream()
+            List<AttemptError> stripped = attempts.stream()
                 .map(a -> a.trace() == null ? a : a.toBuilder().trace(null).build())
                 .toList();
             b.attempts(stripped);
@@ -496,7 +496,7 @@ public final class TaskExport {
         return errorSignature;
     }
 
-    public List<VardeAdmin.AttemptError> attempts() {
+    public List<AttemptError> attempts() {
         return attempts;
     }
 
@@ -581,7 +581,7 @@ public final class TaskExport {
         private final Map<String, ExportedSignal> signals = new LinkedHashMap<>();
         private @Nullable String lastError;
         private @Nullable String errorSignature;
-        private final List<VardeAdmin.AttemptError> attempts = new ArrayList<>();
+        private final List<AttemptError> attempts = new ArrayList<>();
         private Redactions redactions = Redactions.NONE;
 
         private Builder(long taskId, String topic, String identifier, String state, Instant createdAt) {
@@ -706,7 +706,7 @@ public final class TaskExport {
             return this;
         }
 
-        public Builder attempts(List<VardeAdmin.AttemptError> attempts) {
+        public Builder attempts(List<AttemptError> attempts) {
             this.attempts.clear();
             this.attempts.addAll(Objects.requireNonNull(attempts, "attempts"));
             return this;

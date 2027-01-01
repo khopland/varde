@@ -3,7 +3,9 @@ package io.github.khopland.varde.ui;
 import java.time.Instant;
 import java.util.List;
 
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.DecodeCheck;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.TaskSummary;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -71,18 +73,18 @@ final class UiJson {
         @Nullable String lockedBy
     ) {}
 
-    record TaskDetailDto(VardeAdmin.TaskSummary summary, @Nullable TaskPayloadDto payload) {}
+    record TaskDetailDto(TaskSummary summary, @Nullable TaskPayloadDto payload) {}
 
     record DeletedTopicDto(boolean deleted, long deadLetters, long outcomes) {}
 
-    record PreviewDto(long count, List<VardeAdmin.TaskSummary> samples) {}
+    record PreviewDto(long count, List<TaskSummary> samples) {}
 
-    static String decodeChecks(List<VardeAdmin.DecodeCheck> checks, boolean seesPayloads) {
+    static String decodeChecks(List<DecodeCheck> checks, boolean seesPayloads) {
         return write(checks.stream().map(c -> new DecodeCheckDto(c.taskId(), c.contentType(), c.decodes(),
             seesPayloads ? c.error() : c.decodes() ? null : "does not decode")).toList());
     }
 
-    static String queuedTasks(List<VardeAdmin.QueuedTask> list) {
+    static String queuedTasks(List<QueuedTask> list) {
         return write(list.stream()
             .map(t -> new QueuedTaskDto(
                 t.topic(),
@@ -103,7 +105,7 @@ final class UiJson {
     }
 
     /** @param showPayload whether the payload may be seen, or only how large it is */
-    static String taskDetail(VardeAdmin.TaskSummary summary, UiQueries.@Nullable TaskPayload payload, boolean showPayload) {
+    static String taskDetail(TaskSummary summary, UiQueries.@Nullable TaskPayload payload, boolean showPayload) {
         TaskPayloadDto payloadDto = payload == null
             ? null
             : new TaskPayloadDto(
@@ -120,7 +122,7 @@ final class UiJson {
         return write(new TaskDetailDto(summary, payloadDto));
     }
 
-    static String preview(long count, List<VardeAdmin.TaskSummary> samples) {
+    static String preview(long count, List<TaskSummary> samples) {
         return write(new PreviewDto(count, samples));
     }
 

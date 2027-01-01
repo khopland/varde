@@ -1,5 +1,8 @@
 # Adaptive concurrency and pool backpressure (`varde-concurrency`)
 
+> This module is [experimental](../README.md#experimental-modules): its API and its settings may change in any release, also
+> after 1.0.
+
 Static per-node `concurrency(16)` is easy to get wrong: scaling pods multiplies downstream load,
 slow or rate-limiting downstreams trigger cascading timeouts, and background workers can saturate a
 connection pool shared with live web requests.

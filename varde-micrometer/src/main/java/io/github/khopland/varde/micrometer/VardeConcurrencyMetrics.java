@@ -13,6 +13,7 @@ import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import org.jetbrains.annotations.ApiStatus;
 
 /**
  * Micrometer {@link MeterBinder} for {@link AdaptiveConcurrency} and {@link PoolBackpressure}
@@ -23,6 +24,7 @@ import io.micrometer.core.instrument.binder.MeterBinder;
  * bounded-cardinality {@code topic} tag ({@code "shared"} in shared mode) and register
  * automatically as topics bind at startup.
  */
+@ApiStatus.Experimental
 public final class VardeConcurrencyMetrics implements MeterBinder {
 
     public static final String CONCURRENCY_LIMIT = "varde.concurrency.limit";

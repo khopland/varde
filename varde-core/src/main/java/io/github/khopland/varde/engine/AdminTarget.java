@@ -1,9 +1,9 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TaskSelector;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -82,7 +82,7 @@ final class AdminTarget {
     /** Sets the parameters of {@code admin/selector.sql}. */
     Db.Call bind(Db.Call call) {
         TaskSelector s = selector != null ? selector : TaskSelector.builder("any").limit(TaskSelector.MAX_LIMIT).build();
-        Outcome outcome = s.outcome();
+        TaskOutcome outcome = s.outcome();
         List<Short> outcomes = scope == SelectorScope.DEAD_LETTER ? List.of(DEAD)
             : outcome != null ? List.of(Codes.of(outcome)) : Codes.allOutcomes();
         return call.set("topic", topic).set("ids", ids).set("limit", selector != null ? s.limit() : null)

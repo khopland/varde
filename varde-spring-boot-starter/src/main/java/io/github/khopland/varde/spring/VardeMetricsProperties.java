@@ -2,7 +2,6 @@ package io.github.khopland.varde.spring;
 
 import java.time.Duration;
 
-import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** Micrometer gauge configuration under {@code varde.metrics.*}. */
@@ -15,9 +14,6 @@ public class VardeMetricsProperties {
     /** Minimum interval between index size/bloat catalog queries ({@code 0} disables index gauges). */
     private Duration indexRefreshInterval = Duration.ofMinutes(5);
     private Duration queueQueryTimeout = Duration.ofSeconds(5);
-    private double queueBackoffFactor = 4.0;
-    /** Upper bound for adaptive/failure backoff on queue gauge refreshes (defaults to 5m, or queue-refresh-interval if larger). */
-    private @Nullable Duration queueMaxRefreshInterval;
 
     public boolean isQueueGaugesEnabled() {
         return queueGaugesEnabled;
@@ -66,28 +62,5 @@ public class VardeMetricsProperties {
             throw new IllegalArgumentException("varde.metrics.queue-query-timeout must be >= 0");
         }
         this.queueQueryTimeout = queueQueryTimeout;
-    }
-
-    public double getQueueBackoffFactor() {
-        return queueBackoffFactor;
-    }
-
-    public void setQueueBackoffFactor(double queueBackoffFactor) {
-        if (!Double.isFinite(queueBackoffFactor) || queueBackoffFactor < 1.0) {
-            throw new IllegalArgumentException("varde.metrics.queue-backoff-factor must be >= 1.0");
-        }
-        this.queueBackoffFactor = queueBackoffFactor;
-    }
-
-    public @Nullable Duration getQueueMaxRefreshInterval() {
-        return queueMaxRefreshInterval;
-    }
-
-    public void setQueueMaxRefreshInterval(@Nullable Duration queueMaxRefreshInterval) {
-        if (queueMaxRefreshInterval != null
-            && (queueMaxRefreshInterval.isZero() || queueMaxRefreshInterval.isNegative())) {
-            throw new IllegalArgumentException("varde.metrics.queue-max-refresh-interval must be > 0");
-        }
-        this.queueMaxRefreshInterval = queueMaxRefreshInterval;
     }
 }

@@ -23,10 +23,10 @@ public interface TaskAdmin {
     int revive();
 
     /**
-     * Pushes dead letters again with optional rate-limiting / pacing. When {@link VardeAdmin.ReviveOptions#ratePerSecond()}
+     * Pushes dead letters again with optional rate-limiting / pacing. When {@link ReviveOptions#ratePerSecond()}
      * is set, revived copies are staggered into the future so downstream services are not flooded.
      */
-    VardeAdmin.ReviveResult revive(VardeAdmin.ReviveOptions options);
+    ReviveResult revive(ReviveOptions options);
 
     /** {@link #discard(String, String)} without saying why. */
     default int discard() {
@@ -34,7 +34,7 @@ public interface TaskAdmin {
     }
 
     /**
-     * Gives up on dead letters: they finish with outcome {@link VardeAdmin.Outcome#DISCARDED} and keep their payload and last
+     * Gives up on dead letters: they finish with outcome {@link TaskOutcome#DISCARDED} and keep their payload and last
      * error, so they can be {@linkplain VardeAdmin#replay(long) replayed} for as long as the topic keeps them. Accepts the
      * same filters as {@link #revive()}.
      *
@@ -47,7 +47,7 @@ public interface TaskAdmin {
     int runNow();
 
     /**
-     * Cancels tasks. Ready and scheduled ones finish with outcome {@link VardeAdmin.Outcome#CANCELLED}. A running one gets a
+     * Cancels tasks. Ready and scheduled ones finish with outcome {@link TaskOutcome#CANCELLED}. A running one gets a
      * request (see {@link Task#isCancelRequested()}) and finishes when its handler returns. Accepts identifier, headers,
      * created and state filters.
      */

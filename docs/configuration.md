@@ -59,8 +59,6 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes |
 | `varde.metrics.index-refresh-interval` | `5m` | How often the size and bloat of indexes are read; `0` publishes no gauges for them |
 | `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes; `0` turns it off |
-| `varde.metrics.queue-backoff-factor` | `4.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
-| `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |
 | `varde.admin.enabled` | `false` | Serve the [admin endpoints](dashboard.md#http-endpoints) from your own Spring MVC application |
 | `varde.admin.path` | `/varde/admin` | Their base path |
 | `varde.admin.query-timeout` | `10s` | Timeout for each query the admin endpoints run, as the dashboard's; `0` turns it off |
@@ -78,7 +76,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.test.observe-data-source` | `true` | With `@VardeTest`, let [crash tests and chaos](testing.md#crashes) see the statements on the application's `DataSource` beans |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods (in `varde.mode=producer-only`, the `VardeScheduler` bean stays available for inspection and dynamic registration without starting the polling loop or pruning) |
 | `varde.recurring.prune-unregistered` | `false` | Delete stored schedules that have no bean |
-| `varde.concurrency.enabled` | `false` | Auto-configure [`AdaptiveConcurrency`](concurrency.md) (`varde-concurrency`) |
+| `varde.concurrency.enabled` | `false` | Auto-configure [`AdaptiveConcurrency`](concurrency.md) (`varde-concurrency`). [Experimental](../README.md#experimental-modules), as are the other `varde.concurrency` settings |
 | `varde.concurrency.name` | `adaptive-concurrency` | Name shown in logs, metrics, and health diagnostics |
 | `varde.concurrency.topics` | `[]` | Topic names to govern (empty: all worker topics on this node) |
 | `varde.concurrency.shared` | `false` | Share one adaptive budget across all matching topics on this node |
@@ -95,7 +93,7 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.concurrency.honor-retry-after` | `true` | Pause new claims when a retry carries a positive `retryAfter` delay |
 | `varde.concurrency.defer-delay` | `100ms` | Defer delay when all adaptive permits are currently in flight |
 | `varde.concurrency.batch-backpressure-threshold` | `0.5` | Minimum fraction of a batch that must fail with backpressure causes to drop concurrency |
-| `varde.pool-backpressure.enabled` | `false` | Auto-configure [`PoolBackpressure`](concurrency.md#database-pool-headroom-protection) (`varde-concurrency`) |
+| `varde.pool-backpressure.enabled` | `false` | Auto-configure [`PoolBackpressure`](concurrency.md#database-pool-headroom-protection) (`varde-concurrency`). [Experimental](../README.md#experimental-modules), as are the other `varde.pool-backpressure` settings |
 | `varde.pool-backpressure.name` | `pool-backpressure` | Name shown in logs, metrics, and health diagnostics |
 | `varde.pool-backpressure.include-topics`, `.exclude-topics` | `[]` | Topics to shed under pool pressure, or urgent topics to exclude (mutually exclusive) |
 | `varde.pool-backpressure.max-utilization` | `0.75` | Pool `active / max` fraction at or above which shedding activates |

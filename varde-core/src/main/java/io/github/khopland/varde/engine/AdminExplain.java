@@ -3,7 +3,7 @@ package io.github.khopland.varde.engine;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExplanation.Cause;
 import io.github.khopland.varde.TaskExplanation.Reason;
-import io.github.khopland.varde.VardeAdmin.TaskSummary;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.ResultSet;
 import java.sql.SQLException;

@@ -3,6 +3,7 @@ package io.github.khopland.varde.concurrency;
 import java.time.Duration;
 import java.util.Objects;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -13,6 +14,7 @@ import org.jspecify.annotations.Nullable;
  * within Varde's 5-second wait window reaches {@link #maxWait()}), shedding activates and remains
  * active until utilization drops to or below {@link #resumeUtilization()} and wait pressure clears.
  */
+@ApiStatus.Experimental
 public final class PoolHeadroom {
 
     public static final double DEFAULT_MAX_UTILIZATION = 0.75;

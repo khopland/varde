@@ -1,6 +1,10 @@
 package io.github.khopland.varde.spring;
 
 
+import io.github.khopland.varde.ConcurrencyOverride;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.lang.reflect.Method;
 import java.security.Principal;
@@ -185,7 +189,7 @@ class VardeAdminEndpointsTest {
                 assertThat(actuator.action("admin-demo", "concurrency", null, null, 3, 12, 7, SecurityContext.NONE))
                     .extractingByKey("concurrency")
                     .satisfies(o -> {
-                        VardeAdmin.ConcurrencyOverride ov = (VardeAdmin.ConcurrencyOverride) o;
+                        ConcurrencyOverride ov = (ConcurrencyOverride) o;
                         assertThat(ov.perNode()).isEqualTo(3);
                         assertThat(ov.globalMax()).isEqualTo(12);
                         assertThat(ov.batchSize()).isEqualTo(7);
@@ -298,11 +302,11 @@ class VardeAdminEndpointsTest {
                 while (admin.lineage(parentId).size() < 2 && System.nanoTime() < deadline) {
                     Thread.sleep(25);
                 }
-                List<VardeAdmin.TaskSummary> tree = admin.lineage(parentId);
+                List<TaskSummary> tree = admin.lineage(parentId);
                 assertThat(tree).hasSize(2);
                 long childId = tree.get(1).taskId();
                 // Querying from child also returns the full tree
-                assertThat(admin.lineage(childId)).extracting(VardeAdmin.TaskSummary::taskId)
+                assertThat(admin.lineage(childId)).extracting(TaskSummary::taskId)
                     .containsExactly(parentId, childId);
 
                 mvc.perform(get("/varde/admin/tasks/" + childId + "/explain"))
@@ -323,8 +327,8 @@ class VardeAdminEndpointsTest {
                 varde.push(TaskDraft.of(BEAN_BACKLOG_HANDLER_TOPIC, "b3", "3"));
 
                 TaskSelector sel = TaskSelector.builder(BEAN_BACKLOG_HANDLER_TOPIC).limit(2).build();
-                assertThat(admin.count(VardeAdmin.SelectorScope.QUEUE, sel)).isEqualTo(3);
-                assertThat(admin.preview(VardeAdmin.SelectorScope.QUEUE, sel)).hasSize(2);
+                assertThat(admin.count(SelectorScope.QUEUE, sel)).isEqualTo(3);
+                assertThat(admin.preview(SelectorScope.QUEUE, sel)).hasSize(2);
 
                 mvc.perform(post("/varde/admin/topics/bean-backlog/dry-run")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -343,7 +347,7 @@ class VardeAdminEndpointsTest {
                     .andExpect(jsonPath("$.findings[?(@.problem == 'TOPIC_PAUSED' && @.topic == 'bean-backlog')].advice").isNotEmpty());
 
                 Map<String, Object> actDryRun = actuator.action(
-                    "bean-backlog", "dry-run", 2, VardeAdmin.SelectorScope.QUEUE, null, null, null, SecurityContext.NONE);
+                    "bean-backlog", "dry-run", 2, SelectorScope.QUEUE, null, null, null, SecurityContext.NONE);
                 assertThat(actDryRun.get("count")).isEqualTo(3L);
 
                 Health health = healthIndicator.health();
@@ -552,7 +556,7 @@ class VardeAdminEndpointsTest {
                 while (admin.find(id).filter(t -> t.state().equals("dead_letter")).isEmpty() && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                VardeAdmin.DeadLetterTask dead = admin.topic(DLQ_AUDIT_HANDLER_TOPIC).deadLetters(0, 10).stream()
+                DeadLetterTask dead = admin.topic(DLQ_AUDIT_HANDLER_TOPIC).deadLetters(0, 10).stream()
                     .filter(t -> t.taskId() == id).findFirst().orElseThrow();
                 String edited = dead.contentType().equals("json") ? "\"edited\"" : "edited";
 

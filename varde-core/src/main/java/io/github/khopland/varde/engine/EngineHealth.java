@@ -2,6 +2,7 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeHealth.IssueKind;
@@ -112,13 +113,13 @@ final class EngineHealth {
         if (max == null) {
             return null;
         }
-        List<VardeAdmin.TopicQueueSnapshot> queues = admin.cluster().queueSnapshots();
+        List<TopicQueueSnapshot> queues = admin.cluster().queueSnapshots();
         long total = queues.stream().mapToLong(EngineHealth::size).sum();
         return total <= max ? null : new TopicIssue(TopicIssue.ALL_TOPICS, IssueKind.TOTAL_QUEUE_SIZE,
             String.format(Locale.ROOT, "total queue size %d across %d topic(s) exceeds max %d", total, queues.size(), max));
     }
 
-    private static long size(VardeAdmin.TopicQueueSnapshot queue) {
+    private static long size(TopicQueueSnapshot queue) {
         return queue.ready() + queue.active() + queue.scheduled() + queue.suspended();
     }
 }

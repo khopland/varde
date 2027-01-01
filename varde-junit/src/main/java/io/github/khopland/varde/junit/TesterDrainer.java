@@ -10,6 +10,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.TopicInfo;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
 import org.jspecify.annotations.Nullable;
@@ -40,12 +42,12 @@ final class TesterDrainer {
         awaitIdleInternal(null, timeout);
     }
 
-    VardeAdmin.TopicStats drain(String topicName, Duration timeout) {
+    TopicStats drain(String topicName, Duration timeout) {
         Objects.requireNonNull(topicName, "topicName");
         return manualProcessing ? drainOnly(topicName, timeout) : drainUnheld(topicName, timeout);
     }
 
-    VardeAdmin.TopicStats drainOnly(String topicName, Duration timeout) {
+    TopicStats drainOnly(String topicName, Duration timeout) {
         Objects.requireNonNull(topicName, "topicName");
         long deadline = System.nanoTime() + timeout.toNanos();
         try (VardeTester.Hold _ = claimOnly(topicName, deadline, timeout)) {
@@ -173,7 +175,7 @@ final class TesterDrainer {
         return manualProcessing ? _ -> true : null;
     }
 
-    private VardeAdmin.TopicStats drainUnheld(String topicName, Duration timeout) {
+    private TopicStats drainUnheld(String topicName, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         VardeEngine primary = engines.getFirst();
         VardeAdmin admin = primary.admin();
@@ -182,7 +184,7 @@ final class TesterDrainer {
             long remainingNanos = Math.max(1L, deadline - System.nanoTime());
             awaitIdleInternal(topicName, Duration.ofNanos(remainingNanos));
 
-            VardeAdmin.TopicStats stats = admin.topic(topicName).stats();
+            TopicStats stats = admin.topic(topicName).stats();
             if (isPaused(admin, topicName)) {
                 return stats;
             }
@@ -193,7 +195,7 @@ final class TesterDrainer {
                 if (stats.ready() > 0 || stats.scheduled() > 0) {
                     // Ready tasks may have been claimed or completed between admin.stats() and
                     // hasClaimableReadyWork(), and scheduled ones promoted; re-read so we never return a stale snapshot.
-                    VardeAdmin.TopicStats recheck = admin.topic(topicName).stats();
+                    TopicStats recheck = admin.topic(topicName).stats();
                     if (!recheck.equals(stats)) {
                         continue;
                     }
@@ -349,7 +351,7 @@ final class TesterDrainer {
             if (isHeldEverywhere(focusedTopic) || isPaused(admin, focusedTopic)) {
                 return false;
             }
-            VardeAdmin.TopicStats stats = admin.topic(focusedTopic).stats();
+            TopicStats stats = admin.topic(focusedTopic).stats();
             if (stats.active() > 0) {
                 return true;
             }
@@ -363,11 +365,11 @@ final class TesterDrainer {
             }
             return hasClaimableOrClaimedWork(admin, focusedTopic);
         }
-        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
+        for (TopicInfo info : admin.cluster().topics()) {
             if (info.paused() || !hasUnheldWorker(info.name())) {
                 continue;
             }
-            VardeAdmin.TopicStats stats = admin.topic(info.name()).stats();
+            TopicStats stats = admin.topic(info.name()).stats();
             if (stats.active() > 0 || (stats.ready() > 0 && hasClaimableOrClaimedWork(admin, info.name()))) {
                 return true;
             }
@@ -430,13 +432,13 @@ final class TesterDrainer {
     }
 
     private static boolean isPaused(VardeAdmin admin, String topicName) {
-        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
+        for (TopicInfo info : admin.cluster().topics()) {
             if (info.name().equals(topicName)) {
                 return info.paused();
             }
         }
         throw new IllegalArgumentException("There is no topic " + topicName + ", only "
-            + admin.cluster().topics().stream().map(VardeAdmin.TopicInfo::name).sorted().toList());
+            + admin.cluster().topics().stream().map(TopicInfo::name).sorted().toList());
     }
 
     private boolean anyBusyUnheld(@Nullable String focusedTopic) {

@@ -14,7 +14,7 @@ import java.util.function.Function;
 
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.engine.EngineTestHooks;
 import io.github.khopland.varde.engine.TaskProbe;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -72,7 +72,7 @@ final class TesterFaults {
         updateLoseCommitPredicate();
     }
 
-    <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(
+    <T> TaskSummary runWithSimulatedCrashBeforeCommit(
         VardeTester tester,
         TesterAssertions assertions,
         TaskDraft<T> draft
@@ -94,7 +94,7 @@ final class TesterFaults {
                 deliverOnce(topic);
             }
         }
-        VardeAdmin.TaskSummary task = assertions.task(topic, draft.identifier());
+        TaskSummary task = assertions.task(topic, draft.identifier());
         if (!alreadyLostTaskIds.contains(pushed.taskId())) {
             throw new AssertionError("Task '" + draft.identifier() + "' on '" + topic + "' never reached its commit, so "
                 + "no crash could be simulated; it is " + task.state()
@@ -103,14 +103,14 @@ final class TesterFaults {
         return assertions.assertState(topic, draft.identifier(), "succeeded");
     }
 
-    <T> VardeAdmin.TaskSummary assertIdempotent(
+    <T> TaskSummary assertIdempotent(
         VardeTester tester,
         TesterAssertions assertions,
         TaskDraft<T> draft,
         Executable check
     ) {
         Objects.requireNonNull(check, "check");
-        VardeAdmin.TaskSummary task = runWithSimulatedCrashBeforeCommit(tester, assertions, draft);
+        TaskSummary task = runWithSimulatedCrashBeforeCommit(tester, assertions, draft);
         try {
             check.execute();
         } catch (Throwable failure) {

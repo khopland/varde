@@ -18,7 +18,9 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.EngineTestHooks;
@@ -186,42 +188,42 @@ public final class VardeTester implements AutoCloseable {
      * topics and tasks that {@link io.github.khopland.varde.Decision#waitFor wait for a signal} stay as they are: signal the
      * task, or {@link #advanceClock} past its timeout.
      */
-    public VardeAdmin.TopicStats drain(TopicRef<?> topic) {
+    public TopicStats drain(TopicRef<?> topic) {
         return drain(topicName(topic), DEFAULT_TIMEOUT);
     }
 
     /** Like {@link #drain(TopicRef)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drain(TopicRef<?> topic, Duration timeout) {
+    public TopicStats drain(TopicRef<?> topic, Duration timeout) {
         return drain(topicName(topic), timeout);
     }
 
     /** Drains the named topic until nothing runnable remains. */
-    public VardeAdmin.TopicStats drain(String topicName) {
+    public TopicStats drain(String topicName) {
         return drain(topicName, DEFAULT_TIMEOUT);
     }
 
     /** Drains the named topic until nothing runnable remains, within {@code timeout}. */
-    public VardeAdmin.TopicStats drain(String topicName, Duration timeout) {
+    public TopicStats drain(String topicName, Duration timeout) {
         return drainer.drain(topicName, timeout);
     }
 
     /** Drains only {@code topic}, holding all other topics back in memory so downstream pushes remain queued. */
-    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic) {
+    public TopicStats drainOnly(TopicRef<?> topic) {
         return drainOnly(topicName(topic), DEFAULT_TIMEOUT);
     }
 
     /** Like {@link #drainOnly(TopicRef)} with a custom real-time timeout. */
-    public VardeAdmin.TopicStats drainOnly(TopicRef<?> topic, Duration timeout) {
+    public TopicStats drainOnly(TopicRef<?> topic, Duration timeout) {
         return drainOnly(topicName(topic), timeout);
     }
 
     /** Drains only the named topic, holding all other topics back in memory. */
-    public VardeAdmin.TopicStats drainOnly(String topicName) {
+    public TopicStats drainOnly(String topicName) {
         return drainOnly(topicName, DEFAULT_TIMEOUT);
     }
 
     /** Drains only the named topic within {@code timeout}, holding all other topics back in memory. */
-    public VardeAdmin.TopicStats drainOnly(String topicName, Duration timeout) {
+    public TopicStats drainOnly(String topicName, Duration timeout) {
         return drainer.drainOnly(topicName, timeout);
     }
 
@@ -299,14 +301,14 @@ public final class VardeTester implements AutoCloseable {
      * @throws AssertionError if the push was deduplicated or coalesced, the task never reached its commit, or it did not
      *     succeed in the end
      */
-    public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(
+    public <T> TaskSummary runWithSimulatedCrashBeforeCommit(
         TopicRef<T> topic, String identifier, @Nullable T payload
     ) {
         return runWithSimulatedCrashBeforeCommit(TaskDraft.of(topic, identifier, payload));
     }
 
     /** Like {@link #runWithSimulatedCrashBeforeCommit(TopicRef, String, Object)}, for a draft with options of its own. */
-    public <T> VardeAdmin.TaskSummary runWithSimulatedCrashBeforeCommit(TaskDraft<T> draft) {
+    public <T> TaskSummary runWithSimulatedCrashBeforeCommit(TaskDraft<T> draft) {
         return faults.runWithSimulatedCrashBeforeCommit(this, assertions, draft);
     }
 
@@ -320,14 +322,14 @@ public final class VardeTester implements AutoCloseable {
      *     () -> assertThat(payments.chargesFor("order-42")).hasSize(1));
      * }
      */
-    public <T> VardeAdmin.TaskSummary assertIdempotent(
+    public <T> TaskSummary assertIdempotent(
         TopicRef<T> topic, String identifier, @Nullable T payload, Executable check
     ) {
         return assertIdempotent(TaskDraft.of(topic, identifier, payload), check);
     }
 
     /** Like {@link #assertIdempotent(TopicRef, String, Object, Executable)}, for a draft with options of its own. */
-    public <T> VardeAdmin.TaskSummary assertIdempotent(TaskDraft<T> draft, Executable check) {
+    public <T> TaskSummary assertIdempotent(TaskDraft<T> draft, Executable check) {
         return faults.assertIdempotent(this, assertions, draft, check);
     }
 
@@ -503,7 +505,7 @@ public final class VardeTester implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /** The most recent task with this identifier on {@code topic}. */
-    public VardeAdmin.TaskSummary task(TopicRef<?> topic, String identifier) {
+    public TaskSummary task(TopicRef<?> topic, String identifier) {
         return task(topicName(topic), identifier);
     }
 
@@ -513,97 +515,97 @@ public final class VardeTester implements AutoCloseable {
      *
      * @throws AssertionError if there is no such task
      */
-    public VardeAdmin.TaskSummary task(String topicName, String identifier) {
+    public TaskSummary task(String topicName, String identifier) {
         return assertions.task(topicName, identifier);
     }
 
     /** Like {@link #task(TopicRef, String)} but empty when there is no such task. */
-    public Optional<VardeAdmin.TaskSummary> findTask(TopicRef<?> topic, String identifier) {
+    public Optional<TaskSummary> findTask(TopicRef<?> topic, String identifier) {
         return findTask(topicName(topic), identifier);
     }
 
     /** Like {@link #task(String, String)} but empty when there is no such task. */
-    public Optional<VardeAdmin.TaskSummary> findTask(String topicName, String identifier) {
+    public Optional<TaskSummary> findTask(String topicName, String identifier) {
         return assertions.findTask(topicName, identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(TopicRef<?> topic, String identifier) {
+    public TaskSummary assertSucceeded(TopicRef<?> topic, String identifier) {
         return assertSucceeded(topicName(topic), identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic succeeded. */
-    public VardeAdmin.TaskSummary assertSucceeded(String topicName, String identifier) {
+    public TaskSummary assertSucceeded(String topicName, String identifier) {
         return assertions.assertState(topicName, identifier, "succeeded");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier) {
+    public TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier) {
         return assertDeadLettered(topicName(topic), identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic was dead-lettered. */
-    public VardeAdmin.TaskSummary assertDeadLettered(String topicName, String identifier) {
+    public TaskSummary assertDeadLettered(String topicName, String identifier) {
         return assertions.assertState(topicName, identifier, "dead_letter");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was dead-lettered with a matching error. */
-    public VardeAdmin.TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier, Predicate<String> error) {
+    public TaskSummary assertDeadLettered(TopicRef<?> topic, String identifier, Predicate<String> error) {
         return assertDeadLettered(topicName(topic), identifier, error);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic was dead-lettered with a matching error. */
-    public VardeAdmin.TaskSummary assertDeadLettered(String topicName, String identifier, Predicate<String> error) {
+    public TaskSummary assertDeadLettered(String topicName, String identifier, Predicate<String> error) {
         return assertions.assertDeadLettered(topicName, identifier, error);
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier) {
+    public TaskSummary assertFiltered(TopicRef<?> topic, String identifier) {
         return assertFiltered(topicName(topic), identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic was filtered. */
-    public VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier) {
+    public TaskSummary assertFiltered(String topicName, String identifier) {
         return assertions.assertState(topicName, identifier, "filtered");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was filtered with this reason. */
-    public VardeAdmin.TaskSummary assertFiltered(TopicRef<?> topic, String identifier, String reason) {
+    public TaskSummary assertFiltered(TopicRef<?> topic, String identifier, String reason) {
         return assertFiltered(topicName(topic), identifier, reason);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic was filtered with {@code reason}. */
-    public VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier, String reason) {
+    public TaskSummary assertFiltered(String topicName, String identifier, String reason) {
         return assertions.assertFiltered(topicName, identifier, reason);
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(TopicRef<?> topic, String identifier) {
+    public TaskSummary assertCancelled(TopicRef<?> topic, String identifier) {
         return assertCancelled(topicName(topic), identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic was cancelled. */
-    public VardeAdmin.TaskSummary assertCancelled(String topicName, String identifier) {
+    public TaskSummary assertCancelled(String topicName, String identifier) {
         return assertions.assertState(topicName, identifier, "cancelled");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended. */
-    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier) {
+    public TaskSummary assertSuspended(TopicRef<?> topic, String identifier) {
         return assertSuspended(topicName(topic), identifier);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic is suspended. */
-    public VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier) {
+    public TaskSummary assertSuspended(String topicName, String identifier) {
         return assertions.assertState(topicName, identifier, "suspended");
     }
 
     /** Asserts that the latest task {@code identifier} on {@code topic} is suspended with this reason. */
-    public VardeAdmin.TaskSummary assertSuspended(TopicRef<?> topic, String identifier, String reason) {
+    public TaskSummary assertSuspended(TopicRef<?> topic, String identifier, String reason) {
         return assertSuspended(topicName(topic), identifier, reason);
     }
 
     /** Asserts that the latest task {@code identifier} on the named topic is suspended with {@code reason}. */
-    public VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier, String reason) {
+    public TaskSummary assertSuspended(String topicName, String identifier, String reason) {
         return assertions.assertSuspended(topicName, identifier, reason);
     }
 
@@ -627,17 +629,17 @@ public final class VardeTester implements AutoCloseable {
      * ({@link Task#push} records the root), in id order, with their current state. Use it to assert
      * on a multi-hop task tree. Tasks whose body retention already dropped are missing.
      */
-    public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
+    public List<TaskSummary> lineage(long rootTaskId) {
         return assertions.lineage(rootTaskId);
     }
 
     /** Convenience overload for {@link #lineage(long)} starting from the latest task {@code identifier} on {@code topic}. */
-    public List<VardeAdmin.TaskSummary> lineage(TopicRef<?> topic, String identifier) {
+    public List<TaskSummary> lineage(TopicRef<?> topic, String identifier) {
         return lineage(task(topic, identifier).taskId());
     }
 
     /** Convenience overload for {@link #lineage(long)} starting from {@code identifier} on the named topic. */
-    public List<VardeAdmin.TaskSummary> lineage(String topicName, String identifier) {
+    public List<TaskSummary> lineage(String topicName, String identifier) {
         return lineage(task(topicName, identifier).taskId());
     }
 

@@ -1,6 +1,7 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -21,7 +22,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -291,7 +291,7 @@ class ReviewRegressionTest {
         ext.awaitIdle(CANCEL_DECISION_TOPIC, Duration.ofSeconds(5));
         var outcomes = ext.varde().admin().topic(CANCEL_DECISION_TOPIC).recentOutcomes(5);
         assertThat(outcomes).hasSize(1);
-        assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.CANCELLED);
+        assertThat(outcomes.getFirst().outcome()).isEqualTo(TaskOutcome.CANCELLED);
     }
 
     @Test

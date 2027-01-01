@@ -273,3 +273,9 @@ VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.proc
 TaskRunner.openContexts: replaced boolean return with true [return true;]
 TaskRunner.openContexts: replaced boolean return with false [return false;]
     It returns that already.
+
+FreezeGuard.free: changed conditional boundary [for (long quiet = 0; !stuck.await(LET_RUN_MS, TimeUnit.MILLISECONDS) && quiet < INTERVAL.toMillis(); quiet += LET_RUN_MS) {]
+    It waits 50 ms longer before it gives up.
+
+FreezeGuard.free: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
+    A thread of its own, which nobody interrupts and which ends right after.

@@ -1291,7 +1291,7 @@ components:
     QueueState:
       type: string
       enum: [READY, ACTIVE, SCHEDULED, SUSPENDED]
-    Outcome:
+    TaskOutcome:
       type: string
       enum: [SUCCEEDED, CANCELLED, EXPIRED, DISCARDED, FILTERED]
     SelectorScope:
@@ -2339,7 +2339,7 @@ components:
           description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         outcome:
           oneOf:
-            - $ref: '#/components/schemas/Outcome'
+            - $ref: '#/components/schemas/TaskOutcome'
             - type: 'null'
         headers:
           type: [object, 'null']
@@ -2395,7 +2395,7 @@ components:
           description: The `signature` of a group from `/topics/{topic}/dead-letters/groups`. For dead letters only
         outcome:
           oneOf:
-            - $ref: '#/components/schemas/Outcome'
+            - $ref: '#/components/schemas/TaskOutcome'
             - type: 'null'
         limit:
           type: [integer, 'null']

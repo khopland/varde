@@ -13,19 +13,18 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntFunction;
 
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.ManualTask;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -198,7 +197,7 @@ class PushOrderAndTopicIdTest {
             admin.start();
             assertThat(admin.admin().topic(topic).delete()).isPresent();
             admin.admin().topic(topic).pushRaw(
-                VardeAdmin.ManualTask.builder("k").contentType("text").build());
+                ManualTask.builder("k").contentType("text").build());
 
             assertThat(stale.cancelPending(topic, "k")).isEqualTo(1);
             assertThat(stale.cancelPending(topic, "k")).isZero();
@@ -407,7 +406,7 @@ class PushOrderAndTopicIdTest {
         try (Varde varde = producer("raw-refused", "raw-refused")) {
             varde.start();
             assertThatIllegalArgumentException().isThrownBy(() -> varde.admin().topic("raw-refused").pushRaw(
-                VardeAdmin.ManualTask.builder("k").contentType("text").insertion(Insertion.COALESCE).suspended().build()));
+                ManualTask.builder("k").contentType("text").insertion(Insertion.COALESCE).suspended().build()));
             assertThat(waiting("raw-refused", "k")).isEmpty();
         }
     }

@@ -6,10 +6,10 @@ import javax.sql.DataSource;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -113,7 +113,7 @@ class VardeExtendedSpringFeaturesTest {
                 assertThat(ctx).hasNotFailed();
                 Varde varde = ctx.getBean(Varde.class);
                 // Topic override start-paused=false wins over global start-new-topics-paused=true
-                VardeAdmin.TopicInfo info = varde.admin().cluster().topics().stream()
+                TopicInfo info = varde.admin().cluster().topics().stream()
                     .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isFalse();
@@ -135,7 +135,7 @@ class VardeExtendedSpringFeaturesTest {
             .run(ctx -> {
                 assertThat(ctx).hasNotFailed();
                 Varde varde = ctx.getBean(Varde.class);
-                VardeAdmin.TopicInfo info = varde.admin().cluster().topics().stream()
+                TopicInfo info = varde.admin().cluster().topics().stream()
                     .filter(t -> t.name().equals(ITEMS))
                     .findFirst().orElseThrow();
                 assertThat(info.paused()).isTrue();

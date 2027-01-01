@@ -12,7 +12,7 @@
 
   <artifactId>varde-concurrency</artifactId>
   <name>Varde Adaptive Concurrency</name>
-  <description>Adaptive concurrency limits and DB-pool headroom backpressure for Varde topics.</description>
+  <description>Experimental. Adaptive concurrency limits and DB-pool headroom backpressure for Varde topics.</description>
 
   <properties>
     <varde.module.name>io.github.khopland.varde.concurrency</varde.module.name>
@@ -26,6 +26,11 @@
     <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
+    </dependency>
+    <!-- @ApiStatus.Experimental. In compile scope, as IntelliJ warns only about annotations that the user's project has too -->
+    <dependency>
+      <groupId>org.jetbrains</groupId>
+      <artifactId>annotations</artifactId>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>

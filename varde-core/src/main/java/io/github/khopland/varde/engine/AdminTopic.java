@@ -1,23 +1,23 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.AdminAction.Kind;
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.ConcurrencyOverride;
+import io.github.khopland.varde.DeadLetterGroup;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.DeletedTopic;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.ManualTask;
+import io.github.khopland.varde.OutcomeCounts;
+import io.github.khopland.varde.OutcomeCursor;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.TaskAdmin;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicAdmin;
-import io.github.khopland.varde.VardeAdmin.CompletedTask;
-import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
-import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
-import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
-import io.github.khopland.varde.VardeAdmin.DeletedTopic;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
-import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.TopicInUseException;
-import io.github.khopland.varde.VardeAdmin.TopicStats;
+import io.github.khopland.varde.TopicInUseException;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.ActionLog.Changed;
 import java.sql.Connection;
@@ -133,7 +133,7 @@ final class AdminTopic implements TopicAdmin {
 
     @Override
     public List<CompletedTask> outcomes(
-        Instant from, Instant to, @Nullable Outcome outcome, @Nullable OutcomeCursor before, int limit
+        Instant from, Instant to, @Nullable TaskOutcome outcome, @Nullable OutcomeCursor before, int limit
     ) {
         EngineAdmin.checkWindow(from, to);
         List<Short> outcomes =

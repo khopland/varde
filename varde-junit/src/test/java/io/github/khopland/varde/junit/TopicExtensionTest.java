@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchTopicHandler;
@@ -32,7 +33,6 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.engine.VardeEngine;
@@ -180,7 +180,7 @@ class TopicExtensionTest {
             assertThat(ctx.dataSource()).isSameAs(db.dataSource());
             assertThat(ctx.nodeId()).isPositive();
             assertThat(ctx.workerTopics()).containsOnlyKeys(EXT_LIFE_WORK_TOPIC.name());
-            assertThat(ctx.admin().topic(EXT_LIFE_WORK_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(ctx.admin().topic(EXT_LIFE_WORK_TOPIC).stats()).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
 
             varde.push(TaskDraft.of(EXT_LIFE_WORK_TOPIC, "k1", "v1"));
             assertThat(handlerEntered.await(5, TimeUnit.SECONDS)).isTrue();
@@ -327,11 +327,11 @@ class TopicExtensionTest {
             h.varde().push(TaskDraft.of(EXT_RATE_UNGATED_TOPIC, "u-1", "fast"));
 
             long t0 = System.nanoTime();
-            VardeAdmin.TopicStats stats = h.tester().drain(EXT_RATE_LIMITED_TOPIC, Duration.ofSeconds(10));
+            TopicStats stats = h.tester().drain(EXT_RATE_LIMITED_TOPIC, Duration.ofSeconds(10));
             h.tester().awaitIdle(Duration.ofSeconds(5));
             Duration wallElapsed = Duration.ofNanos(System.nanoTime() - t0);
 
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(handled).hasSize(5);
             assertThat(ungatedHandled).containsExactly("u-1");
             assertThat(wallElapsed).isLessThan(Duration.ofSeconds(10));
@@ -384,7 +384,7 @@ class TopicExtensionTest {
             h.tester().awaitIdle(Duration.ofSeconds(5));
 
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.OPEN);
-            VardeAdmin.TopicStats openStats = h.varde().admin().topic(EXT_CB_PAYMENTS_TOPIC).stats();
+            TopicStats openStats = h.varde().admin().topic(EXT_CB_PAYMENTS_TOPIC).stats();
             // With concurrency(2) and threshold(2), up to 3 tasks may be claimed before the 2nd failure trips OPEN
             assertThat(openStats.ready()).isGreaterThanOrEqualTo(2);
             assertThat(openStats.active()).isZero();
@@ -406,9 +406,9 @@ class TopicExtensionTest {
             // Downstream recovers -> drain() advances virtual clock past 30s open window,
             // probes with 1 task in HALF_OPEN, closes circuit, wakes workers, and completes all 10 tasks
             downstreamDown.set(false);
-            VardeAdmin.TopicStats finalStats = h.tester().drain(EXT_CB_PAYMENTS_TOPIC, Duration.ofSeconds(10));
+            TopicStats finalStats = h.tester().drain(EXT_CB_PAYMENTS_TOPIC, Duration.ofSeconds(10));
 
-            assertThat(finalStats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(finalStats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(cb.state()).isEqualTo(SimpleCircuitBreakerExtension.State.CLOSED);
             assertThat(cb.halfOpenProbeCount()).isGreaterThanOrEqualTo(1);
             assertThat(cb.maxHalfOpenClaimLimit()).isEqualTo(1);
@@ -496,8 +496,8 @@ class TopicExtensionTest {
                 TaskDraft.of(EXT_GATE_COMPOSE_TOPIC, "b", "2")
             ));
 
-            VardeAdmin.TopicStats stats = h.tester().drain(EXT_GATE_COMPOSE_TOPIC, Duration.ofSeconds(10));
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            TopicStats stats = h.tester().drain(EXT_GATE_COMPOSE_TOPIC, Duration.ofSeconds(10));
+            assertThat(stats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(handled).containsExactlyInAnyOrder("a", "b");
 
             // Gate 1 narrowed 10 -> 3 before Gate 2 was ever called

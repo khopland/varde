@@ -1,6 +1,13 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.DeadLetterTask;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.ReplayResult;
+import io.github.khopland.varde.TaskOutcome;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -23,8 +30,8 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.QueueState;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -139,7 +146,7 @@ class AdminBulkSelectorTest {
         ext.awaitIdle(DL_TOPIC, Duration.ofSeconds(5));
         assertThat(dlHandled).containsExactlyInAnyOrder("timeout-0", "timeout-1", "timeout-2", "timeout-3", "timeout-4");
         // Other identifiers, other error texts, and other topics were left alone
-        assertThat(admin().topic(DL_TOPIC).deadLetters(0, 100)).extracting(VardeAdmin.DeadLetterTask::identifier)
+        assertThat(admin().topic(DL_TOPIC).deadLetters(0, 100)).extracting(DeadLetterTask::identifier)
             .containsExactlyInAnyOrder("acct-a", "acct-a", "acct-b", "acct-b");
         assertThat(admin().topic(DL_OTHER_TOPIC).stats().deadLetter()).isEqualTo(2);
     }
@@ -160,7 +167,7 @@ class AdminBulkSelectorTest {
         // Keyset pages in ascending task-id order
         List<Long> paged = new ArrayList<>();
         long after = 0;
-        List<VardeAdmin.DeadLetterTask> page;
+        List<DeadLetterTask> page;
         while (!(page = admin().topic(DL_TOPIC).deadLetters(after, 3)).isEmpty()) {
             assertThat(page.size()).isLessThanOrEqualTo(3);
             page.forEach(d -> paged.add(d.taskId()));
@@ -171,10 +178,10 @@ class AdminBulkSelectorTest {
         TaskSelector early = TaskSelector.builder("bulk-dl").deadBefore(boundary).limit(TaskSelector.MAX_LIMIT).build();
         assertThat(admin().tasks(early).discard()).isEqualTo(4);
         assertThat(admin().tasks(early).discard()).isZero();
-        assertThat(admin().topic(DL_TOPIC).deadLetters(0, 100)).extracting(VardeAdmin.DeadLetterTask::identifier)
+        assertThat(admin().topic(DL_TOPIC).deadLetters(0, 100)).extracting(DeadLetterTask::identifier)
             .containsOnly("late");
-        assertThat(admin().topic(DL_TOPIC).recentOutcomes(10)).extracting(VardeAdmin.CompletedTask::outcome)
-            .containsOnly(VardeAdmin.Outcome.DISCARDED).hasSize(4);
+        assertThat(admin().topic(DL_TOPIC).recentOutcomes(10)).extracting(CompletedTask::outcome)
+            .containsOnly(TaskOutcome.DISCARDED).hasSize(4);
     }
 
     @Test
@@ -202,10 +209,10 @@ class AdminBulkSelectorTest {
         assertThat(admin().tasks(ready).cancel()).isEqualTo(4);
         assertThat(admin().tasks(ready).cancel()).isEqualTo(2);
         assertThat(admin().tasks(ready).cancel()).isZero();
-        assertThat(admin().topic(Q_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(0, 0, 1, 0, 0));
+        assertThat(admin().topic(Q_TOPIC).stats()).isEqualTo(new TopicStats(0, 0, 1, 0, 0));
         assertThat(admin().topic(Q_TWIN_TOPIC).stats().ready()).isEqualTo(3);
-        assertThat(admin().topic(Q_TOPIC).recentOutcomes(10)).extracting(VardeAdmin.CompletedTask::outcome)
-            .containsOnly(VardeAdmin.Outcome.CANCELLED).hasSize(6);
+        assertThat(admin().topic(Q_TOPIC).recentOutcomes(10)).extracting(CompletedTask::outcome)
+            .containsOnly(TaskOutcome.CANCELLED).hasSize(6);
     }
 
     @Test
@@ -220,7 +227,7 @@ class AdminBulkSelectorTest {
         assertThat(admin().tasks(sel).reschedule(runAt)).isEqualTo(2);
         assertThat(admin().tasks(sel).reschedule(runAt)).isZero(); // already there: a bulk loop terminates
         assertThat(admin().topic(Q_TOPIC).queuedTasks(QueueState.SCHEDULED, 0, 10))
-            .extracting(VardeAdmin.QueuedTask::runAt).containsOnly(runAt);
+            .extracting(QueuedTask::runAt).containsOnly(runAt);
 
         admin().topic(Q_TOPIC).resume();
         sleep(200);
@@ -267,7 +274,7 @@ class AdminBulkSelectorTest {
             .hasMessageContaining("SINGULAR");
         assertThat(admin().tasks(sing.taskId()).reprioritize(9)).isZero();
         assertThat(admin().topic(SING_TOPIC).queuedTasks(null, 0, 10))
-            .extracting(VardeAdmin.QueuedTask::priority).containsOnly(0);
+            .extracting(QueuedTask::priority).containsOnly(0);
         admin().topic(SING_TOPIC).resume();
     }
 
@@ -331,13 +338,14 @@ class AdminBulkSelectorTest {
         // Pause Q so replayed tasks stay queued while paging and cannot race the completedBetween upper bound
         admin().topic(Q_TOPIC).pause();
         Instant until = Instant.now().plus(ext.clockOffset()).plus(Duration.ofMinutes(1));
-        TaskSelector sel = TaskSelector.builder(Q_TOPIC).outcome(VardeAdmin.Outcome.SUCCEEDED).completedBetween(null, until).limit(2).build();
-        VardeAdmin.ReplayResult first = admin().replay(sel);
+        TaskSelector sel = TaskSelector.builder(Q_TOPIC).outcome(TaskOutcome.SUCCEEDED)
+            .completedBetween(null, until).limit(2).build();
+        ReplayResult first = admin().replay(sel);
         assertThat(first.replayed()).isEqualTo(2);
-        VardeAdmin.ReplayResult second = admin().replay(sel.withAfterTaskId(first.lastTaskId()));
+        ReplayResult second = admin().replay(sel.withAfterTaskId(first.lastTaskId()));
         assertThat(second.replayed()).isEqualTo(1);
-        VardeAdmin.ReplayResult third = admin().replay(sel.withAfterTaskId(second.lastTaskId()));
-        assertThat(third).isEqualTo(new VardeAdmin.ReplayResult(0, second.lastTaskId()));
+        ReplayResult third = admin().replay(sel.withAfterTaskId(second.lastTaskId()));
+        assertThat(third).isEqualTo(new ReplayResult(0, second.lastTaskId()));
 
         admin().topic(Q_TOPIC).resume();
         ext.awaitIdle(Q_TOPIC, Duration.ofSeconds(5));
@@ -358,26 +366,26 @@ class AdminBulkSelectorTest {
         assertThat(admin().tasks(sel).discard("obsolete after migration", "carol@example.com")).isEqualTo(1);
         assertThat(admin().tasks(plain).discard()).isEqualTo(1);
 
-        VardeAdmin.TaskSummary idSummary = admin().find(byId).orElseThrow();
+        TaskSummary idSummary = admin().find(byId).orElseThrow();
         assertThat(idSummary.state()).isEqualTo("discarded");
         assertThat(idSummary.discardReason()).isEqualTo("duplicate invoice");
         assertThat(idSummary.discardedBy()).isEqualTo("alice@example.com");
         assertThat(idSummary.lastError()).contains("downstream err-id");
 
-        VardeAdmin.TaskSummary topicSummary = admin().find(byTopic).orElseThrow();
+        TaskSummary topicSummary = admin().find(byTopic).orElseThrow();
         assertThat(topicSummary.discardReason()).isEqualTo("fixed manually");
         assertThat(topicSummary.discardedBy()).isEqualTo("bob@example.com");
 
-        VardeAdmin.TaskSummary selSummary = admin().searchByIdentifier("audit-sel", 10).getFirst();
+        TaskSummary selSummary = admin().searchByIdentifier("audit-sel", 10).getFirst();
         assertThat(selSummary.discardReason()).isEqualTo("obsolete after migration");
         assertThat(selSummary.discardedBy()).isEqualTo("carol@example.com");
 
-        VardeAdmin.TaskSummary plainSummary = admin().find(plain).orElseThrow();
+        TaskSummary plainSummary = admin().find(plain).orElseThrow();
         assertThat(plainSummary.discardReason()).isNull();
         assertThat(plainSummary.discardedBy()).isNull();
 
-        List<VardeAdmin.CompletedTask> outcomes = admin().topic(DL_TOPIC).recentOutcomes(10);
-        VardeAdmin.CompletedTask byIdOutcome = outcomes.stream()
+        List<CompletedTask> outcomes = admin().topic(DL_TOPIC).recentOutcomes(10);
+        CompletedTask byIdOutcome = outcomes.stream()
             .filter(o -> o.taskId() == byId)
             .findFirst()
             .orElseThrow();

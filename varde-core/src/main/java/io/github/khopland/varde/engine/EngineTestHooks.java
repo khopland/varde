@@ -6,8 +6,8 @@ import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicScope;
-import io.github.khopland.varde.VardeAdmin;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -238,7 +238,7 @@ public final class EngineTestHooks {
         return engine.tx.auto(conn -> engine.db.sql(CLAIMABLE).set("topic", topic).exists(conn));
     }
 
-    public List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
+    public List<TaskSummary> lineage(long rootTaskId) {
         return new EngineAdmin(engine).lineageOf(rootTaskId, Integer.MAX_VALUE);
     }
 

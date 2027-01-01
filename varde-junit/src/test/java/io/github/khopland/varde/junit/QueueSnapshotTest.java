@@ -6,8 +6,8 @@ import java.time.Instant;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -35,7 +35,7 @@ class QueueSnapshotTest {
 
         ext.tester().advanceClock(Duration.ofDays(1).plusMinutes(5));
 
-        VardeAdmin.TopicQueueSnapshot snapshot = snapshot(REMINDERS);
+        TopicQueueSnapshot snapshot = snapshot(REMINDERS);
         assertThat(snapshot.ready()).isEqualTo(1);
         Instant since = snapshot.oldestReadyAt();
         assertThat(since).isNotNull();
@@ -57,7 +57,7 @@ class QueueSnapshotTest {
         assertThat(snapshot(BROKEN).oldestFailingAt()).isNull();
     }
 
-    private VardeAdmin.TopicQueueSnapshot snapshot(TopicRef<?> ref) {
+    private TopicQueueSnapshot snapshot(TopicRef<?> ref) {
         return ext.varde().admin().cluster().queueSnapshots().stream()
             .filter(topic -> topic.topic().equals(ref.name())).findFirst().orElseThrow();
     }

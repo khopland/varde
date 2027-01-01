@@ -204,7 +204,7 @@ public final class TaskDraft<T> {
         return headers;
     }
 
-    /** True when the task is inserted directly into {@link VardeAdmin.QueueState#SUSPENDED}. */
+    /** True when the task is inserted directly into {@link QueueState#SUSPENDED}. */
     public boolean suspended() {
         return suspended;
     }

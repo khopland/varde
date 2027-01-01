@@ -18,10 +18,10 @@ import io.github.khopland.varde.RetentionPurgeCallback;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -136,7 +136,7 @@ class RetentionPurgeCallbackTest {
             .containsExactlyInAnyOrder("purge-orders", "purge-other");
         assertThat(globalBatches).allSatisfy(batch -> {
             assertThat(batch.target()).isEqualTo(RetentionPurgeCallback.Target.OUTCOME);
-            assertThat(batch.outcome()).isEqualTo(VardeAdmin.Outcome.SUCCEEDED);
+            assertThat(batch.outcome()).isEqualTo(TaskOutcome.SUCCEEDED);
             assertThat(batch.cutoff()).isNotNull();
         });
         assertThat(ordersBatches)
@@ -214,10 +214,10 @@ class RetentionPurgeCallbackTest {
             "t", RetentionPurgeCallback.Target.OUTCOME, null, List.of(1L), now))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new RetentionPurgeCallback.PurgeBatch(
-            "t", RetentionPurgeCallback.Target.DEAD_LETTER, VardeAdmin.Outcome.SUCCEEDED, List.of(1L), now))
+            "t", RetentionPurgeCallback.Target.DEAD_LETTER, TaskOutcome.SUCCEEDED, List.of(1L), now))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new RetentionPurgeCallback.PurgeBatch(
-            "t", RetentionPurgeCallback.Target.OUTCOME, VardeAdmin.Outcome.SUCCEEDED, List.of(), now))
+            "t", RetentionPurgeCallback.Target.OUTCOME, TaskOutcome.SUCCEEDED, List.of(), now))
             .isInstanceOf(IllegalArgumentException.class);
     }
 

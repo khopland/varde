@@ -14,13 +14,13 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Signal;
 import io.github.khopland.varde.SignalRef;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -213,7 +213,7 @@ class DebounceTest {
         assertThat(second).isEqualTo(new PushResult(first.taskId(), PushResult.Status.COALESCED));
 
         // Priority kept the maximum (5)
-        VardeAdmin.QueuedTask queued = varde.admin().topic(REINDEX).queuedTasks(null, 0, 10).stream()
+        QueuedTask queued = varde.admin().topic(REINDEX).queuedTasks(null, 0, 10).stream()
             .filter(q -> q.taskId() == first.taskId()).findFirst().orElseThrow();
         assertThat(queued.priority()).isEqualTo(5);
 
@@ -291,7 +291,7 @@ class DebounceTest {
         assertThat(batch1.get(1).taskId()).isNotEqualTo(batch1.get(0).taskId());
 
         // k1 took the longer quietPeriod (15s) and highest priority (5); k2 has 10s
-        VardeAdmin.QueuedTask k1Queued = varde.admin().topic(REINDEX).queuedTasks(null, 0, 10).stream()
+        QueuedTask k1Queued = varde.admin().topic(REINDEX).queuedTasks(null, 0, 10).stream()
             .filter(q -> q.taskId() == batch1.get(0).taskId()).findFirst().orElseThrow();
         assertThat(k1Queued.priority()).isEqualTo(5);
 

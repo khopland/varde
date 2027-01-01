@@ -1,6 +1,10 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.OutcomeCounts;
+import io.github.khopland.varde.OutcomeCursor;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,10 +19,6 @@ import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.CompletedTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
-import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -77,7 +77,7 @@ class OutcomeHistoryTest {
             .containsExactlyInAnyOrder(boxed(ids));
         assertThat(seen).isSortedAccordingTo(
             Comparator.comparing(CompletedTask::completedAt).thenComparing(CompletedTask::taskId).reversed());
-        assertThat(seen).allSatisfy(o -> assertThat(o.outcome()).isEqualTo(Outcome.CANCELLED));
+        assertThat(seen).allSatisfy(o -> assertThat(o.outcome()).isEqualTo(TaskOutcome.CANCELLED));
     }
 
     @Test
@@ -92,7 +92,7 @@ class OutcomeHistoryTest {
 
         List<CompletedTask> all = admin.topic(WORKED_TOPIC).outcomes(BEGIN, END, null, null, 10);
         assertThat(all).hasSize(3);
-        assertThat(admin.topic(WORKED_TOPIC).outcomes(BEGIN, END, Outcome.FILTERED, null, 10))
+        assertThat(admin.topic(WORKED_TOPIC).outcomes(BEGIN, END, TaskOutcome.FILTERED, null, 10))
             .singleElement()
             .satisfies(o -> {
                 assertThat(o.identifier()).isEqualTo("skip-1");
@@ -113,11 +113,11 @@ class OutcomeHistoryTest {
         OutcomeCounts counts = admin.topic(WORKED_TOPIC).outcomeCounts(BEGIN, END);
         assertThat(counts.topic()).isEqualTo("history-worked");
         assertThat(counts.total()).isEqualTo(3);
-        assertThat(counts.count(Outcome.SUCCEEDED)).isEqualTo(1);
-        assertThat(counts.count(Outcome.FILTERED)).isEqualTo(1);
-        assertThat(counts.count(Outcome.CANCELLED)).isEqualTo(1);
-        assertThat(counts.count(Outcome.EXPIRED)).isZero();
-        assertThat(counts.counts()).containsOnlyKeys(Outcome.values());
+        assertThat(counts.count(TaskOutcome.SUCCEEDED)).isEqualTo(1);
+        assertThat(counts.count(TaskOutcome.FILTERED)).isEqualTo(1);
+        assertThat(counts.count(TaskOutcome.CANCELLED)).isEqualTo(1);
+        assertThat(counts.count(TaskOutcome.EXPIRED)).isZero();
+        assertThat(counts.counts()).containsOnlyKeys(TaskOutcome.values());
         assertThat(admin.topic(WORKED_TOPIC).outcomeCounts(END.minusSeconds(60), END).total()).isZero();
     }
 
@@ -131,7 +131,7 @@ class OutcomeHistoryTest {
         assertThat(admin.cluster().outcomeCounts(BEGIN, END))
             .filteredOn(c -> c.topic().equals("history-idle"))
             .singleElement()
-            .satisfies(c -> assertThat(c.count(Outcome.CANCELLED)).isEqualTo(2));
+            .satisfies(c -> assertThat(c.count(TaskOutcome.CANCELLED)).isEqualTo(2));
         assertThat(admin.cluster().outcomeCounts(BEGIN, END)).extracting(OutcomeCounts::topic).isSorted();
 
         assertThat(admin.topic("history-missing").outcomes(BEGIN, END, null, null, 10)).isEmpty();

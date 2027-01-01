@@ -17,11 +17,20 @@ import java.util.TreeSet;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.AdminAction;
+import io.github.khopland.varde.AttemptError;
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.ConcurrencyOverride;
+import io.github.khopland.varde.DeadLetterGroup;
+import io.github.khopland.varde.DeletedTopic;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.Diagnostic;
+import io.github.khopland.varde.IndexStats;
+import io.github.khopland.varde.NodeInfo;
+import io.github.khopland.varde.ReviveResult;
 import io.github.khopland.varde.TaskExplanation;
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.engine.SchemaScripts;
 
@@ -198,17 +207,17 @@ class VardeRuntimeHintsTest {
             AdminAction.class,
             TaskExplanation.class,
             BatchInfo.class,
-            VardeAdmin.AttemptError.class,
-            VardeAdmin.CompletedTask.class,
-            VardeAdmin.ConcurrencyOverride.class,
-            VardeAdmin.DeadLetterGroup.class,
-            VardeAdmin.DeletedTopic.class,
-            VardeAdmin.ReviveResult.class,
+            AttemptError.class,
+            CompletedTask.class,
+            ConcurrencyOverride.class,
+            DeadLetterGroup.class,
+            DeletedTopic.class,
+            ReviveResult.class,
             ScheduleInfo.class,
-            VardeAdmin.IndexStats.class,
-            VardeAdmin.NodeInfo.class,
-            VardeAdmin.TaskSummary.class,
-            VardeAdmin.TopicQueueSnapshot.class
+            IndexStats.class,
+            NodeInfo.class,
+            TaskSummary.class,
+            TopicQueueSnapshot.class
         ).forEach(type -> records.add(type.getName()));
         assertThat(records).contains(
             BatchInfo.class.getName(),

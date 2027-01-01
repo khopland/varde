@@ -34,7 +34,7 @@ import {
 /** The most that the server lists in one answer. */
 const MOST_ROWS = 500;
 
-/** The server outcomes (`VardeAdmin.Outcome`) each finished dashboard state stands for. */
+/** The server outcomes (`TaskOutcome`) each finished dashboard state stands for. */
 const OUTCOMES_BY_STATE = {
   DONE: ['SUCCEEDED', 'FILTERED'],
   CANCELED: ['CANCELLED', 'EXPIRED', 'DISCARDED'],

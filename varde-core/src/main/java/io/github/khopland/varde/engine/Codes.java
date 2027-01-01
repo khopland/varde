@@ -4,12 +4,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.ToIntFunction;
 
+import io.github.khopland.varde.AttemptKind;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.Ordering;
-import io.github.khopland.varde.VardeAdmin.AttemptKind;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.TaskOutcome;
 
 /** The numbers that the tables have for the enums of the API. The SQL uses them too, so they never change. */
 public final class Codes {
@@ -50,7 +50,7 @@ public final class Codes {
         };
     }
 
-    static short of(Outcome outcome) {
+    static short of(TaskOutcome outcome) {
         return switch (outcome) {
             case SUCCEEDED -> 1;
             case CANCELLED -> 2;
@@ -60,12 +60,12 @@ public final class Codes {
         };
     }
 
-    static Outcome outcome(int code) {
-        return find(Outcome.values(), Codes::of, code);
+    static TaskOutcome outcome(int code) {
+        return find(TaskOutcome.values(), Codes::of, code);
     }
 
     static List<Short> allOutcomes() {
-        return Arrays.stream(Outcome.values()).map(Codes::of).toList();
+        return Arrays.stream(TaskOutcome.values()).map(Codes::of).toList();
     }
 
     static AttemptKind attemptKind(int code) {

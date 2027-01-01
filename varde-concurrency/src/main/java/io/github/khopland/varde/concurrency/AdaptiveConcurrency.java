@@ -33,19 +33,21 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.NodeInfo;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskTimeoutException;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.BatchInterceptor;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TaskInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +84,7 @@ import org.slf4j.LoggerFactory;
  * is called. In {@link Builder#shared()} mode, the shared pool ceiling stays governed by the
  * extension configuration while each topic's worker enforces its own runtime override.
  */
+@ApiStatus.Experimental
 public final class AdaptiveConcurrency implements TopicExtension {
 
     static final String SHARED_KEY = "";
@@ -114,7 +117,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
     private final Object clusterRefreshLock = new Object();
     private volatile @Nullable ExtensionContext context;
     private volatile @Nullable ScheduledExecutorService clusterRefreshExecutor;
-    private volatile @Nullable List<VardeAdmin.NodeInfo> lastClusterNodes;
+    private volatile @Nullable List<NodeInfo> lastClusterNodes;
     private volatile @Nullable Duration lastRefreshClockOffset;
     private volatile boolean clusterRefreshFailed;
 
@@ -298,7 +301,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
     }
 
-    private void onConcurrencyOverrideChanged(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
+    private void onConcurrencyOverrideChanged(String topic, @Nullable ConcurrencyOverride override) {
         ExtensionContext active = context;
         if (active == null || shared) {
             return;
@@ -614,7 +617,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
 
     private void refreshClusterInternal(ExtensionContext active) {
         lastRefreshClockOffset = active.clockOffset();
-        List<VardeAdmin.NodeInfo> nodes;
+        List<NodeInfo> nodes;
         try {
             nodes = active.admin().cluster().nodes();
             if (clusterRefreshFailed) {
@@ -671,10 +674,10 @@ public final class AdaptiveConcurrency implements TopicExtension {
         });
         limiter.bindTopic(topic, batchTopic);
         gatedTopics.add(topic);
-        List<VardeAdmin.NodeInfo> knownNodes = lastClusterNodes;
+        List<NodeInfo> knownNodes = lastClusterNodes;
         ExtensionContext active = context;
         if (active != null) {
-            VardeAdmin.ConcurrencyOverride runtimeOverride = shared
+            ConcurrencyOverride runtimeOverride = shared
                 ? null
                 : active.concurrencyOverride(topic).orElse(null);
             if (runtimeOverride != null && (runtimeOverride.perNode() != null || runtimeOverride.globalMax() != null)) {

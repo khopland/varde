@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.khopland.varde.ClusterAdmin;
+import io.github.khopland.varde.IndexStats;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeException;
@@ -83,7 +85,7 @@ class VardeQueueMetricsTest {
                 refreshed.countDown();
                 return List.of(snapshot("payments", 7));
             },
-            () -> List.of(new VardeAdmin.IndexStats("run_queue_pkey", 4096L, 0.02, true)),
+            () -> List.of(new IndexStats("run_queue_pkey", 4096L, 0.02, true)),
             appliedTimeout
         );
         Varde varde = fakeVarde(running::get, admin);
@@ -195,7 +197,7 @@ class VardeQueueMetricsTest {
             },
             () -> {
                 int c = indexCalls.incrementAndGet();
-                return List.of(new VardeAdmin.IndexStats("run_queue_pkey", 4096L * c, 0.05, true));
+                return List.of(new IndexStats("run_queue_pkey", 4096L * c, 0.05, true));
             },
             new AtomicReference<>()
         );
@@ -257,23 +259,16 @@ class VardeQueueMetricsTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> VardeQueueMetrics.builder(varde).queryTimeout(Duration.ofSeconds(-1)).build())
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> VardeQueueMetrics.builder(varde).backoffFactor(0.5).build())
-            .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> VardeQueueMetrics.builder(varde)
-            .refreshInterval(Duration.ofSeconds(30))
-            .maxRefreshInterval(Duration.ofSeconds(10))
-            .build())
-            .isInstanceOf(IllegalArgumentException.class);
     }
 
-    private static VardeAdmin.TopicQueueSnapshot snapshot(String topic, long ready) {
+    private static TopicQueueSnapshot snapshot(String topic, long ready) {
         Instant now = Instant.now();
-        return VardeAdmin.TopicQueueSnapshot.builder(topic, now).ready(ready).oldestReadyAt(now).build();
+        return TopicQueueSnapshot.builder(topic, now).ready(ready).oldestReadyAt(now).build();
     }
 
     private static VardeAdmin fakeAdmin(
-        java.util.function.Supplier<List<VardeAdmin.TopicQueueSnapshot>> snapshots,
-        java.util.function.Supplier<List<VardeAdmin.IndexStats>> indexes,
+        java.util.function.Supplier<List<TopicQueueSnapshot>> snapshots,
+        java.util.function.Supplier<List<IndexStats>> indexes,
         AtomicReference<Duration> timeoutSink
     ) {
         ClusterAdmin cluster = (ClusterAdmin) Proxy.newProxyInstance(

@@ -2,6 +2,8 @@ package io.github.khopland.varde.junit;
 
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
@@ -28,7 +30,6 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 
 import org.junit.jupiter.api.Test;
@@ -241,9 +242,9 @@ class VardeEngineTest {
         }
 
         // Verify replay joins task_outcome + task_body and re-executes exact original generic payload
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
+        List<CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
         assertThat(outcomes).hasSize(1);
-        assertThat(outcomes.getFirst().outcome()).isEqualTo(VardeAdmin.Outcome.SUCCEEDED);
+        assertThat(outcomes.getFirst().outcome()).isEqualTo(TaskOutcome.SUCCEEDED);
 
         var replayedId = varde.varde().admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt());
         assertThat(replayedId).isPresent();
@@ -317,9 +318,9 @@ class VardeEngineTest {
 
         assertThat(receivedOrders).hasSize(1);
         assertThat(receivedOrders.getFirst().getFirst().sku()).isEqualTo("FUTURE");
-        List<VardeAdmin.CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
-        assertThat(outcomes).extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactlyInAnyOrder(VardeAdmin.Outcome.SUCCEEDED, VardeAdmin.Outcome.EXPIRED);
+        List<CompletedTask> outcomes = varde.varde().admin().topic(ORDERS_TOPIC).recentOutcomes(10);
+        assertThat(outcomes).extracting(CompletedTask::outcome)
+            .containsExactlyInAnyOrder(TaskOutcome.SUCCEEDED, TaskOutcome.EXPIRED);
     }
 
     @Test

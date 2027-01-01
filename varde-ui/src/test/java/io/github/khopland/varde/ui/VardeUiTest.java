@@ -1,6 +1,7 @@
 package io.github.khopland.varde.ui;
 
 
+import io.github.khopland.varde.DeadLetterTask;
 import io.github.khopland.varde.TopicRef;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -20,7 +21,6 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TypeRef;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.junit.VardeExtension;
 
@@ -245,7 +245,7 @@ class VardeUiTest {
                 .contains("\"discarded\":1");
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard?identifier=bulk-a").body())
                 .contains("\"discarded\":0");
-            assertThat(ext.varde().admin().topic(UI_TOPIC).deadLetters(0, 10)).extracting(VardeAdmin.DeadLetterTask::identifier)
+            assertThat(ext.varde().admin().topic(UI_TOPIC).deadLetters(0, 10)).extracting(DeadLetterTask::identifier)
                 .containsExactly("bulk-b");
             assertThat(post(client, base + "/api/topics/ui+orders/dead-letters/discard").body()).contains("\"discarded\":1");
             assertThat(post(client, base + "/api/topics/no-such/dead-letters/revive").body()).contains("\"revived\":0");

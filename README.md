@@ -157,11 +157,17 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-micrometer` | Metrics and tracing, with or without Spring |
 | `varde-recurring` | Cron and fixed-rate schedules |
 | `varde-ratelimit` | Rate limits that all nodes share |
-| `varde-concurrency` | Adaptive concurrency limits and DB pool headroom backpressure |
+| `varde-concurrency` | Adaptive concurrency limits and DB pool headroom backpressure ([experimental](#experimental-modules)) |
 | `varde-pipeline` | Step-by-step batch pipelines on top of `BatchHandler` |
 | `varde-kotlin` | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL extensions |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |
+
+### Experimental modules
+
+`varde-concurrency` is experimental. It is tested like the rest and fine to try, but its API, its settings and its behaviour may
+change in any release, also after 1.0, until it loses this label. The [changelog](CHANGELOG.md) says what changed. Its types are
+marked `@ApiStatus.Experimental`, so IntelliJ IDEA points out where you use them. The task queue itself does not depend on it.
 
 ## Contributing
 

@@ -187,17 +187,17 @@ abstract sealed class DraftOptions<T, SELF extends DraftOptions<T, SELF>> permit
         return self();
     }
 
-    /** Inserts this task directly in {@link VardeAdmin.QueueState#SUSPENDED} state. */
+    /** Inserts this task directly in {@link QueueState#SUSPENDED} state. */
     public SELF suspended() {
         return suspended(true, null);
     }
 
-    /** Inserts this task directly in {@link VardeAdmin.QueueState#SUSPENDED} state with a reason. */
+    /** Inserts this task directly in {@link QueueState#SUSPENDED} state with a reason. */
     public SELF suspended(@Nullable String reason) {
         return suspended(true, reason);
     }
 
-    /** Controls whether this task is inserted in {@link VardeAdmin.QueueState#SUSPENDED} state. */
+    /** Controls whether this task is inserted in {@link QueueState#SUSPENDED} state. */
     public SELF suspended(boolean suspended, @Nullable String reason) {
         this.suspended = suspended;
         this.suspendReason = suspended ? reason : null;

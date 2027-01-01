@@ -1,9 +1,9 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.DeletedTopic;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.DeletedTopic;
 import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.Connection;
 import java.sql.ResultSet;

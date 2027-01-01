@@ -1,6 +1,8 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TopicScope;
 import java.sql.Connection;
@@ -170,8 +172,8 @@ class LongTaskTest {
             closing.countDown();
         }
 
-        VardeAdmin.QueuedTask waiting = ext.varde().admin().topic(IMPORT_TOPIC)
-            .queuedTasks(VardeAdmin.QueueState.READY, 0, 10).getFirst();
+        QueuedTask waiting = ext.varde().admin().topic(IMPORT_TOPIC)
+            .queuedTasks(QueueState.READY, 0, 10).getFirst();
         assertThat(waiting.failures()).isZero();
         assertThat(imported()).containsExactly(0, 1, 2);
 

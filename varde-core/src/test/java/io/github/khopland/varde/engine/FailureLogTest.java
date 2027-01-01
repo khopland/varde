@@ -6,8 +6,8 @@ import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.io.IOException;
 import java.time.Duration;
@@ -48,7 +48,7 @@ class FailureLogTest {
     /** The node may not have logged the last task yet. It has when it is closed, or has logged a later task of the topic. */
     private static void awaitDone(Varde varde, String topic) throws InterruptedException {
         TestDb.await(() -> {
-            VardeAdmin.TopicStats stats = varde.admin().topic(topic).stats();
+            TopicStats stats = varde.admin().topic(topic).stats();
             return stats.ready() + stats.active() + stats.scheduled() == 0;
         });
     }

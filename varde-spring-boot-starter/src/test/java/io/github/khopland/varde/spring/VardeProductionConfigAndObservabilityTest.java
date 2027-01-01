@@ -424,9 +424,7 @@ class VardeProductionConfigAndObservabilityTest {
                 .withPropertyValues(
                     "varde.headers.propagate[0]=correlation-id",
                     "varde.metrics.queue-refresh-interval=50ms",
-                    "varde.metrics.queue-query-timeout=3s",
-                    "varde.metrics.queue-backoff-factor=2.5",
-                    "varde.metrics.queue-max-refresh-interval=2m"
+                    "varde.metrics.queue-query-timeout=3s"
                 )
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed();

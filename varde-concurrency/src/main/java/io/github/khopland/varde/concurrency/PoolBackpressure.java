@@ -23,6 +23,7 @@ import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.TopicExtension;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +46,7 @@ import org.slf4j.LoggerFactory;
  * Varde.builder(dataSource).extension(poolGuard)...
  * }</pre>
  */
+@ApiStatus.Experimental
 public final class PoolBackpressure implements TopicExtension {
 
     private static final Logger log = LoggerFactory.getLogger(PoolBackpressure.class);

@@ -4,21 +4,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
 
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TaskSummary;
 
 import org.assertj.core.api.AbstractAssert;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Fluent AssertJ assertions for a standalone {@link VardeAdmin.TaskSummary}.
+ * Fluent AssertJ assertions for a standalone {@link TaskSummary}.
  */
-public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, VardeAdmin.TaskSummary> {
+public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, TaskSummary> {
 
-    TaskSummaryAssert(VardeAdmin.@Nullable TaskSummary actual) {
+    TaskSummaryAssert(@Nullable TaskSummary actual) {
         super(actual, TaskSummaryAssert.class);
     }
 
-    private VardeAdmin.TaskSummary task() {
+    private TaskSummary task() {
         isNotNull();
         return Objects.requireNonNull(actual);
     }
@@ -30,7 +30,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     public TaskSummaryAssert succeededWithDetail(String expectedDetail) {
         Objects.requireNonNull(expectedDetail, "expectedDetail");
         succeeded();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedDetail.equals(t.detail())) {
             failWithMessage("Expected task '%s' on '%s' to succeed with detail '%s', but was '%s'",
                 t.identifier(), t.topic(), expectedDetail, t.detail());
@@ -49,7 +49,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     public TaskSummaryAssert filteredWithReason(String expectedReason) {
         Objects.requireNonNull(expectedReason, "expectedReason");
         filtered();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedReason.equals(t.lastError())) {
             failWithMessage("Expected task '%s' on '%s' to be filtered with reason '%s', but was '%s'",
                 t.identifier(), t.topic(), expectedReason, t.lastError());
@@ -64,7 +64,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     public TaskSummaryAssert suspendedWithReason(String expectedReason) {
         Objects.requireNonNull(expectedReason, "expectedReason");
         suspended();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedReason.equals(t.lastError())) {
             failWithMessage("Expected task '%s' on '%s' to be suspended with reason '%s', but was '%s'",
                 t.identifier(), t.topic(), expectedReason, t.lastError());
@@ -87,7 +87,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     public TaskSummaryAssert discardedWithReason(String expectedReason) {
         Objects.requireNonNull(expectedReason, "expectedReason");
         discarded();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedReason.equals(t.discardReason())) {
             failWithMessage("Expected task '%s' on '%s' to be discarded with reason '%s', but was '%s'",
                 t.identifier(), t.topic(), expectedReason, t.discardReason());
@@ -108,7 +108,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     }
 
     private TaskSummaryAssert hasState(String expectedState) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedState.equals(t.state())) {
             failWithMessage("Expected task '%s' on '%s' to be <%s>, but was <%s> (claims=%d, failures=%d, lastError=%s)",
                 t.identifier(), t.topic(), expectedState, t.state(), t.claims(), t.failures(), t.lastError());
@@ -118,7 +118,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
 
     public TaskSummaryAssert withError(Class<? extends Throwable> exceptionType) {
         Objects.requireNonNull(exceptionType, "exceptionType");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!TaskAssert.matchesExceptionType(t.lastError(), exceptionType)) {
             failWithMessage("Expected task '%s' on '%s' to have error of type <%s>, but lastError was <%s>",
                 t.identifier(), t.topic(), exceptionType.getName(), t.lastError());
@@ -134,7 +134,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
 
     public TaskSummaryAssert withErrorContaining(String substring) {
         Objects.requireNonNull(substring, "substring");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String err = t.lastError();
         if (err == null || !err.contains(substring)) {
             failWithMessage("Expected task '%s' on '%s' to have error containing <%s>, but lastError was <%s>",
@@ -145,7 +145,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
 
     public TaskSummaryAssert withErrorMatching(Predicate<String> predicate) {
         Objects.requireNonNull(predicate, "predicate");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String err = t.lastError();
         if (err == null || !predicate.test(err)) {
             failWithMessage("Expected task '%s' on '%s' to have error matching predicate, but lastError was <%s>",
@@ -155,7 +155,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     }
 
     public TaskSummaryAssert withFailures(int expectedFailures) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (t.failures() != expectedFailures) {
             failWithMessage("Expected task '%s' on '%s' to have %d failure(s), but had %d",
                 t.identifier(), t.topic(), expectedFailures, t.failures());
@@ -168,7 +168,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     }
 
     public TaskSummaryAssert withClaims(int expectedClaims) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (t.claims() != expectedClaims) {
             failWithMessage("Expected task '%s' on '%s' to have %d claim(s), but had %d",
                 t.identifier(), t.topic(), expectedClaims, t.claims());
@@ -179,7 +179,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
     public TaskSummaryAssert withHeader(String key, String expectedValue) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(expectedValue, "expectedValue");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String actualValue = t.headers().get(key);
         if (!expectedValue.equals(actualValue)) {
             failWithMessage("Expected task '%s' on '%s' to have header '%s'='%s', but was '%s'",
@@ -190,7 +190,7 @@ public final class TaskSummaryAssert extends AbstractAssert<TaskSummaryAssert, V
 
     public TaskSummaryAssert withHeaders(Map<String, String> expectedHeaders) {
         Objects.requireNonNull(expectedHeaders, "expectedHeaders");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         for (Map.Entry<String, String> entry : expectedHeaders.entrySet()) {
             if (!entry.getValue().equals(t.headers().get(entry.getKey()))) {
                 failWithMessage("Expected task '%s' on '%s' to contain headers %s, but actual headers were %s",

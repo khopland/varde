@@ -3,10 +3,10 @@ package io.github.khopland.varde.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TaskSelector;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.time.Instant;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
@@ -23,7 +23,7 @@ class AdminTargetTest {
         only(SelectorScope.DEAD_LETTER, "deadAfter/deadBefore", b -> b.deadBefore(NOW));
         only(SelectorScope.OUTCOME, "completedBetween", b -> b.completedAfter(NOW));
         only(SelectorScope.OUTCOME, "completedBetween", b -> b.completedBefore(NOW));
-        only(SelectorScope.OUTCOME, "outcome", b -> b.outcome(Outcome.CANCELLED));
+        only(SelectorScope.OUTCOME, "outcome", b -> b.outcome(TaskOutcome.CANCELLED));
     }
 
     private static void only(SelectorScope scope, String filter, UnaryOperator<TaskSelector.Builder> set) {

@@ -6,7 +6,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import io.github.khopland.varde.BatchInfo;
+import io.github.khopland.varde.DeadLetterTask;
 import io.github.khopland.varde.Topic;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -102,9 +104,9 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     public VardeAssert hasNoDeadLetters() {
         VardeAdmin a = admin();
         List<String> found = new ArrayList<>();
-        for (VardeAdmin.TopicQueueSnapshot snap : a.cluster().queueSnapshots()) {
+        for (TopicQueueSnapshot snap : a.cluster().queueSnapshots()) {
             if (snap.deadLetter() > 0) {
-                for (VardeAdmin.DeadLetterTask d : a.topic(snap.topic()).deadLetters(10)) {
+                for (DeadLetterTask d : a.topic(snap.topic()).deadLetters(10)) {
                     found.add(snap.topic() + "/" + d.identifier() + " (" + VardeDiagnostics.truncate(d.lastError()) + ")");
                 }
             }
@@ -119,7 +121,7 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     /** Asserts that no topic has any ready tasks. */
     public VardeAssert hasNoReadyTasks() {
         VardeAdmin a = admin();
-        long ready = a.cluster().queueSnapshots().stream().mapToLong(VardeAdmin.TopicQueueSnapshot::ready).sum();
+        long ready = a.cluster().queueSnapshots().stream().mapToLong(TopicQueueSnapshot::ready).sum();
         if (ready > 0) {
             failWithMessage("Expected no ready tasks across any topic, but found %d.%s",
                 ready, VardeDiagnostics.format(a, tester, null, null));
@@ -130,7 +132,7 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     /** Asserts that no topic has any active tasks. */
     public VardeAssert hasNoActiveTasks() {
         VardeAdmin a = admin();
-        long active = a.cluster().queueSnapshots().stream().mapToLong(VardeAdmin.TopicQueueSnapshot::active).sum();
+        long active = a.cluster().queueSnapshots().stream().mapToLong(TopicQueueSnapshot::active).sum();
         if (active > 0) {
             failWithMessage("Expected no active tasks across any topic, but found %d.%s",
                 active, VardeDiagnostics.format(a, tester, null, null));
@@ -141,9 +143,9 @@ public final class VardeAssert extends AbstractAssert<VardeAssert, VardeAdmin> {
     /** Asserts that no topic has any ready or active tasks. */
     public VardeAssert isIdle() {
         VardeAdmin a = admin();
-        List<VardeAdmin.TopicQueueSnapshot> snapshots = a.cluster().queueSnapshots();
-        long ready = snapshots.stream().mapToLong(VardeAdmin.TopicQueueSnapshot::ready).sum();
-        long active = snapshots.stream().mapToLong(VardeAdmin.TopicQueueSnapshot::active).sum();
+        List<TopicQueueSnapshot> snapshots = a.cluster().queueSnapshots();
+        long ready = snapshots.stream().mapToLong(TopicQueueSnapshot::ready).sum();
+        long active = snapshots.stream().mapToLong(TopicQueueSnapshot::active).sum();
         if (ready > 0 || active > 0) {
             failWithMessage("Expected Varde to be idle (ready=0, active=0), but found ready=%d, active=%d.%s",
                 ready, active, VardeDiagnostics.format(a, tester, null, null));

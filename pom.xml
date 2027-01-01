@@ -75,6 +75,7 @@
     <hikari.version>7.1.0</hikari.version>
     <slf4j.version>2.0.20</slf4j.version>
     <jspecify.version>1.0.1</jspecify.version>
+    <jetbrains-annotations.version>26.1.0</jetbrains-annotations.version>
     <checker-qual.version>4.5.0</checker-qual.version>
     <junit.version>6.1.3</junit.version>
     <pitest.version>1.31.1</pitest.version>
@@ -187,6 +188,11 @@
         <groupId>org.jspecify</groupId>
         <artifactId>jspecify</artifactId>
         <version>${jspecify.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jetbrains</groupId>
+        <artifactId>annotations</artifactId>
+        <version>${jetbrains-annotations.version}</version>
       </dependency>
       <dependency>
         <groupId>org.checkerframework</groupId>
@@ -465,8 +471,8 @@
     </profile>
     <!--
       Compares the public API with the release before, and writes what changed to target/japicmp in each module. From 1.0
-      on, the build fails if a minor or patch version breaks it. The engine package may change at any
-      time.
+      on, the build fails if a minor or patch version breaks it. The engine package and what is marked
+      @ApiStatus.Experimental may change at any time. A type that only got the mark after the release counts as removed.
     -->
     <profile>
       <id>api-check</id>
@@ -487,6 +493,7 @@
                 <onlyModified>true</onlyModified>
                 <excludes>
                   <exclude>io.github.khopland.varde.engine</exclude>
+                  <exclude>@org.jetbrains.annotations.ApiStatus$Experimental</exclude>
                 </excludes>
                 <breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
                 <ignoreMissingOldVersion>true</ignoreMissingOldVersion>

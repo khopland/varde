@@ -140,7 +140,7 @@ public final class AdminAction {
         RESUME_TOPIC,
         /** {@link TopicAdmin#delete()}. */
         DELETE_TOPIC,
-        /** {@link TopicAdmin#setConcurrency(int)} or {@link TopicAdmin#setConcurrency(VardeAdmin.ConcurrencyOverride.Spec)}. */
+        /** {@link TopicAdmin#setConcurrency(int)} or {@link TopicAdmin#setConcurrency(ConcurrencyOverride.Spec)}. */
         SET_CONCURRENCY,
         /** {@link TopicAdmin#clearConcurrency()}. */
         CLEAR_CONCURRENCY,

@@ -82,16 +82,14 @@ Varde varde = Varde.builder(ds).observer(new MicrometerVardeObserver(registry)).
 VardeQueueMetrics queueMetrics = VardeQueueMetrics.builder(varde)
     .refreshInterval(Duration.ofSeconds(10))
     .queryTimeout(Duration.ofSeconds(5))
-    .backoffFactor(2.0)
-    .maxRefreshInterval(Duration.ofMinutes(5))
     .build();
 queueMetrics.bindTo(registry);
 // close queueMetrics on shutdown to stop its background refresh thread
 ```
 
 `VardeQueueMetrics` refreshes on a daemon background thread and serves scrapes from the cached snapshot, so slow queue
-queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off automatically up to
-`maxRefreshInterval` and resets once a refresh succeeds. The sizes of indexes change slowly
+queries cannot stall `/actuator/prometheus`. When a refresh runs slow or fails, the delay backs off by itself, up to 5
+minutes, and resets once a refresh succeeds. The sizes of indexes change slowly
 and are read every 5 minutes (`indexRefreshInterval`; `0` turns them off). The ages of the oldest tasks are measured against the database's clock when
 the snapshot was taken, not the JVM's. Under Spring, the `varde.metrics.*` properties set all of this.
 

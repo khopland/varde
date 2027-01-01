@@ -252,7 +252,7 @@ class ClaimContextTest {
             awaitEmpty("bc-override-src");
             assertThat(engine.admin().topic(BC_OVERRIDE_SRC).deadLetters(10))
                 .singleElement()
-                .extracting(VardeAdmin.DeadLetterTask::identifier)
+                .extracting(DeadLetterTask::identifier)
                 .isEqualTo("bad");
             assertThat(commitHookCalls.get()).isEqualTo(1);
             assertThat(queuedCount("bc-override-dst")).isEqualTo(1);

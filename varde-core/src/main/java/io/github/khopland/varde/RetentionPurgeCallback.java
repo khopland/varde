@@ -48,7 +48,7 @@ public interface RetentionPurgeCallback {
     record PurgeBatch(
         String topic,
         Target target,
-        VardeAdmin.@Nullable Outcome outcome,
+        @Nullable TaskOutcome outcome,
         List<Long> taskIds,
         Instant cutoff
     ) {

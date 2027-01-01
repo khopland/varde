@@ -1,6 +1,10 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.CompletedTask;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.TaskOutcome;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -162,8 +166,8 @@ class AdminAndSqlCompletenessTest {
 
         assertThat(ext.varde().admin().topic(BLOCKED_TOPIC).deadLetters(5)).isEmpty();
         assertThat(ext.varde().admin().topic(BLOCKED_TOPIC).recentOutcomes(10))
-            .extracting(VardeAdmin.CompletedTask::outcome)
-            .containsExactlyInAnyOrder(VardeAdmin.Outcome.DISCARDED, VardeAdmin.Outcome.SUCCEEDED);
+            .extracting(CompletedTask::outcome)
+            .containsExactlyInAnyOrder(TaskOutcome.DISCARDED, TaskOutcome.SUCCEEDED);
     }
 
     @Test
@@ -233,21 +237,21 @@ class AdminAndSqlCompletenessTest {
         try {
             assertThat(activeStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            List<VardeAdmin.QueuedTask> active = ext.varde().admin().topic(ACTIVE_INSPECT_TOPIC).activeTasks(10);
+            List<QueuedTask> active = ext.varde().admin().topic(ACTIVE_INSPECT_TOPIC).activeTasks(10);
             assertThat(active).hasSize(1);
             assertThat(active.getFirst().taskId()).isEqualTo(p2.taskId());
 
             // find() + cross-topic searchByIdentifier()
-            Optional<VardeAdmin.TaskSummary> found1 = ext.varde().admin().find(p1.taskId());
+            Optional<TaskSummary> found1 = ext.varde().admin().find(p1.taskId());
             assertThat(found1).isPresent();
             assertThat(found1.get().state()).isEqualTo("succeeded");
 
-            Optional<VardeAdmin.TaskSummary> found2 = ext.varde().admin().find(p2.taskId());
+            Optional<TaskSummary> found2 = ext.varde().admin().find(p2.taskId());
             assertThat(found2).isPresent();
             assertThat(found2.get().state()).isEqualTo("active");
 
-            List<VardeAdmin.TaskSummary> search = ext.varde().admin().searchByIdentifier("shared-ident", 10);
-            assertThat(search).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());
+            List<TaskSummary> search = ext.varde().admin().searchByIdentifier("shared-ident", 10);
+            assertThat(search).extracting(TaskSummary::taskId).containsExactly(p2.taskId(), p1.taskId());
 
             // nodes()
             assertThat(ext.varde().admin().cluster().nodes()).anySatisfy(n -> assertThat(n.alive()).isTrue());

@@ -100,7 +100,7 @@ try-with-resources) when you make several on one long-lived engine.
 
 When `org.assertj:assertj-core` is on the test classpath (included by `spring-boot-starter-test`),
 `VardeAssertions.assertThat(...)` provides fluent assertions over `Varde`, `VardeTester`, `VardeExtension`, `Topic`,
-`VardeAdmin.TaskSummary`, `BatchInfo`, `BatchSummary`, `TestTask`, and `Decision`:
+`TaskSummary`, `BatchInfo`, `BatchSummary`, `TestTask`, and `Decision`:
 
 ```java
 import static io.github.khopland.varde.junit.VardeAssertions.assertThat;

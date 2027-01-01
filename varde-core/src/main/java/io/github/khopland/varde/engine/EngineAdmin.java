@@ -1,16 +1,25 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.AdminHistory;
+import io.github.khopland.varde.AttemptError;
 import io.github.khopland.varde.BatchAdmin;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.ClusterAdmin;
+import io.github.khopland.varde.DecodeCheck;
 import io.github.khopland.varde.Diagnosis;
 import io.github.khopland.varde.ExportOptions;
+import io.github.khopland.varde.OutcomeCounts;
+import io.github.khopland.varde.OutcomeCursor;
+import io.github.khopland.varde.ReplayResult;
+import io.github.khopland.varde.SelectorScope;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskExplanation;
 import io.github.khopland.varde.TaskExport;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TaskSelector;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicAdmin;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 import java.sql.ResultSet;
@@ -291,9 +300,9 @@ final class EngineAdmin implements VardeAdmin {
 
     List<OutcomeCounts> counts(@Nullable String topic, Instant from, Instant to) {
         checkWindow(from, to);
-        Map<String, Map<Outcome, Long>> byTopic = new LinkedHashMap<>();
+        Map<String, Map<TaskOutcome, Long>> byTopic = new LinkedHashMap<>();
         list(db.sql(OUTCOME_COUNTS).set("topic", topic).set("from", from).set("to", to), rs ->
-            byTopic.computeIfAbsent(rs.getString("name"), _ -> new EnumMap<>(Outcome.class))
+            byTopic.computeIfAbsent(rs.getString("name"), _ -> new EnumMap<>(TaskOutcome.class))
                 .merge(Codes.outcome(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));
         return byTopic.entrySet().stream().map(e -> new OutcomeCounts(e.getKey(), from, to, e.getValue())).toList();
     }

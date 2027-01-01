@@ -13,8 +13,9 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.IntStream;
 
+import io.github.khopland.varde.DecodeCheck;
+import io.github.khopland.varde.DeletedTopic;
 import io.github.khopland.varde.TaskExport;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -50,7 +51,6 @@ class AdminOpenApiSyncTest {
     /** Where the types of the schemas are. A nested one has the name of its owner in front, unless it is in the first ones. */
     private static final List<String> TYPES = List.of(
         "io.github.khopland.varde.spring.VardeAdminRequests$%s",
-        "io.github.khopland.varde.VardeAdmin$%s",
         "io.github.khopland.varde.spring.VardeRateLimitController$%s",
         "io.github.khopland.varde.%s",
         "io.github.khopland.varde.ratelimit.%s",
@@ -59,8 +59,8 @@ class AdminOpenApiSyncTest {
 
     /** What the methods answer whose return type doesn't tell. */
     private static final Map<String, Class<?>> UNTYPED_ANSWERS = Map.of(
-        "deleteTopic", VardeAdmin.DeletedTopic.class,
-        "decodeCheck", VardeAdmin.DecodeCheck[].class,
+        "deleteTopic", DeletedTopic.class,
+        "decodeCheck", DecodeCheck[].class,
         "export", TaskExport.class
     );
 

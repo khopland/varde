@@ -49,7 +49,7 @@ class TaskExportJsonTest {
             .lastError("IllegalStateException: downstream 503")
             .errorSignature("IllegalStateException@Client.java:42")
             .attempts(List.of(
-                VardeAdmin.AttemptError.builder(3, completed, VardeAdmin.AttemptKind.DEAD_LETTER)
+                AttemptError.builder(3, completed, AttemptKind.DEAD_LETTER)
                     .node("worker-1")
                     .error("IllegalStateException: downstream 503")
                     .trace("java.lang.IllegalStateException: downstream 503\n\tat com.example.Client.call(Client.java:42)")
@@ -80,7 +80,7 @@ class TaskExportJsonTest {
             .once(Map.of("charge", TaskExport.OnceResult.of(TaskExport.EncodedValue.ofUtf8("text", "ch_1"))))
             .signals(Map.of("paid", TaskExport.ExportedSignal.received(TaskExport.EncodedValue.ofUtf8("text", "yes"))))
             .attempts(List.of(
-                VardeAdmin.AttemptError.builder(1, now, VardeAdmin.AttemptKind.RETRY)
+                AttemptError.builder(1, now, AttemptKind.RETRY)
                     .error("boom")
                     .trace("stack trace line")
                     .build()))

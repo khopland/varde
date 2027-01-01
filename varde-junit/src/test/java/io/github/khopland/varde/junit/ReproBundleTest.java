@@ -7,7 +7,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,6 +23,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskExport;
 import io.github.khopland.varde.TaskHandler;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
@@ -382,7 +382,7 @@ class ReproBundleTest {
         long seededId = ext.tester().seedExport(bundleJson);
         ext.tester().drain(ORDERS);
         assertThat(ext.varde().admin().find(seededId)).get()
-            .extracting(VardeAdmin.TaskSummary::state)
+            .extracting(TaskSummary::state)
             .isEqualTo("succeeded");
         assertThat(replayChargeCalls.get()).isZero();
 

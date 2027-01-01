@@ -1,13 +1,13 @@
 package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.BatchHandler;
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.LaneBlocking;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ClaimGate;

@@ -3,6 +3,7 @@ package io.github.khopland.varde.junit;
 import java.util.List;
 import java.util.Objects;
 
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
 
@@ -12,7 +13,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Fluent AssertJ assertions over a task lineage tree returned by {@link TaskAssert#lineage()}.
  */
-public final class LineageAssert extends AbstractAssert<LineageAssert, List<VardeAdmin.TaskSummary>> {
+public final class LineageAssert extends AbstractAssert<LineageAssert, List<TaskSummary>> {
 
     private final VardeAdmin admin;
     private final @Nullable VardeTester tester;
@@ -20,7 +21,7 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
     private final @Nullable VardeAssert parentVarde;
 
     LineageAssert(
-        List<VardeAdmin.TaskSummary> lineage,
+        List<TaskSummary> lineage,
         VardeAdmin admin,
         @Nullable VardeTester tester,
         TaskAssert parentTask,
@@ -33,19 +34,19 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
         this.parentVarde = parentVarde;
     }
 
-    private List<VardeAdmin.TaskSummary> tree() {
+    private List<TaskSummary> tree() {
         isNotNull();
         return Objects.requireNonNull(actual);
     }
 
     private String diagnostics() {
-        List<VardeAdmin.TaskSummary> nodes = tree();
-        VardeAdmin.TaskSummary focus = nodes.isEmpty() ? null : nodes.getFirst();
+        List<TaskSummary> nodes = tree();
+        TaskSummary focus = nodes.isEmpty() ? null : nodes.getFirst();
         return VardeDiagnostics.format(admin, tester, focus == null ? null : focus.topic(), focus);
     }
 
     public LineageAssert hasSize(int expectedSize) {
-        List<VardeAdmin.TaskSummary> nodes = tree();
+        List<TaskSummary> nodes = tree();
         if (nodes.size() != expectedSize) {
             failWithMessage("Expected lineage to contain %d task(s), but contained %d.%s",
                 expectedSize, nodes.size(), diagnostics());
@@ -54,7 +55,7 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
     }
 
     public LineageAssert allSucceeded() {
-        List<VardeAdmin.TaskSummary> nodes = tree();
+        List<TaskSummary> nodes = tree();
         if (nodes.isEmpty()) {
             failWithMessage("Expected non-empty lineage with all tasks succeeded, but lineage was empty.%s", diagnostics());
         }
@@ -70,7 +71,7 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
     }
 
     public LineageAssert hasNoDeadLetters() {
-        List<VardeAdmin.TaskSummary> nodes = tree();
+        List<TaskSummary> nodes = tree();
         List<String> dead = nodes.stream()
             .filter(t -> "dead_letter".equals(t.state()))
             .map(t -> t.topic() + "/" + t.identifier() + " (" + VardeDiagnostics.truncate(t.lastError()) + ")")
@@ -94,7 +95,7 @@ public final class LineageAssert extends AbstractAssert<LineageAssert, List<Vard
     /** Asserts that the lineage's topic names (in task-id order) match {@code expectedTopicNames}. */
     public LineageAssert containsTopicNames(String... expectedTopicNames) {
         Objects.requireNonNull(expectedTopicNames, "expectedTopicNames");
-        List<String> actualTopics = tree().stream().map(VardeAdmin.TaskSummary::topic).toList();
+        List<String> actualTopics = tree().stream().map(TaskSummary::topic).toList();
         List<String> expected = List.of(expectedTopicNames);
         if (!actualTopics.equals(expected)) {
             failWithMessage("Expected lineage topics to be %s, but were %s.%s",

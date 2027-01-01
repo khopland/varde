@@ -1,6 +1,8 @@
 package io.github.khopland.varde.micrometer;
 
 
+import io.github.khopland.varde.IndexStats;
+import io.github.khopland.varde.TopicQueueSnapshot;
 import io.github.khopland.varde.TopicRef;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -52,7 +54,7 @@ class MicrometerPolishRegressionTest {
                     if (err != null) {
                         throw err;
                     }
-                    yield List.of(VardeAdmin.TopicQueueSnapshot.builder("orders", Instant.now())
+                    yield List.of(TopicQueueSnapshot.builder("orders", Instant.now())
                         .ready(3)
                         .active(1)
                         .scheduled(2)
@@ -60,10 +62,10 @@ class MicrometerPolishRegressionTest {
                         .build());
                 }
                 case "indexStats" -> List.of(
-                    new VardeAdmin.IndexStats("run_queue_pkey", 1024L, 0.05, true),
-                    new VardeAdmin.IndexStats("run_queue_pkey_ccnew", 2048L, 0.01, false),
-                    new VardeAdmin.IndexStats("run_queue_pkey_ccnew1", 2048L, 0.01, false),
-                    new VardeAdmin.IndexStats("run_queue_pkey_ccold", 512L, 0.2, false)
+                    new IndexStats("run_queue_pkey", 1024L, 0.05, true),
+                    new IndexStats("run_queue_pkey_ccnew", 2048L, 0.01, false),
+                    new IndexStats("run_queue_pkey_ccnew1", 2048L, 0.01, false),
+                    new IndexStats("run_queue_pkey_ccold", 512L, 0.2, false)
                 );
                 default -> throw new UnsupportedOperationException(method.getName());
             });

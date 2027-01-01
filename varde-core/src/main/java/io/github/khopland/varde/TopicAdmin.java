@@ -6,20 +6,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 
-import io.github.khopland.varde.VardeAdmin.CompletedTask;
-import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
-import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
-import io.github.khopland.varde.VardeAdmin.DeadLetterTask;
-import io.github.khopland.varde.VardeAdmin.DeletedTopic;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.OutcomeCounts;
-import io.github.khopland.varde.VardeAdmin.OutcomeCursor;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.TopicInUseException;
-import io.github.khopland.varde.VardeAdmin.TopicStats;
-
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -88,10 +74,11 @@ public interface TopicAdmin {
      * @param outcome only this outcome, or {@code null} for any
      * @throws IllegalArgumentException if {@code from} is after {@code to} or {@code limit < 1}
      */
-    List<CompletedTask> outcomes(Instant from, Instant to, @Nullable Outcome outcome, @Nullable OutcomeCursor before, int limit);
+    List<CompletedTask> outcomes(
+        Instant from, Instant to, @Nullable TaskOutcome outcome, @Nullable OutcomeCursor before, int limit);
 
     /**
-     * Counts the topic's finished tasks by outcome with {@code from <= completedAt < to}. Every {@link Outcome} is there, with
+     * Counts the topic's finished tasks by outcome with {@code from <= completedAt < to}. Every {@link TaskOutcome} is there, with
      * zero when there was none.
      */
     OutcomeCounts outcomeCounts(Instant from, Instant to);

@@ -37,6 +37,14 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** the 25 types that were nested in `VardeAdmin` are in the package `io.github.khopland.varde` itself, as
+  `TaskSelector` already is: `VardeAdmin.NodeInfo` is `NodeInfo`, and so on. `VardeAdmin.Outcome` is
+  now `TaskOutcome`. Change the imports; nothing else about them is different.
+- **Breaking:** the settings `varde.metrics.queue-backoff-factor` and `varde.metrics.queue-max-refresh-interval` are gone, and
+  `backoffFactor` and `maxRefreshInterval` of `VardeQueueMetrics.Builder` with them, as are `DEFAULT_BACKOFF_FACTOR` and
+  `DEFAULT_MAX_REFRESH_INTERVAL` of `VardeQueueMetrics`. Queue gauges always do what the defaults did.
+- `varde-concurrency` is [experimental](README.md#experimental-modules), with its settings and `VardeConcurrencyMetrics`: it may
+  change in any release, also after 1.0.
 - **Breaking:** `TransactionBinding.ActiveTransaction.rolledBackPartly()` is gone. A binding of your own, for a framework with
   savepoints, tells the actions of `afterCompletion` instead that their part of the transaction is undone. See
   [Other frameworks](docs/configuration.md#other-frameworks).
@@ -49,8 +57,8 @@ schema; the release's section says what changed and what to do about it.
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the
   name of a step nor a cursor may have the character 0. The result of a step is written and read back with those codecs, or
   the built-in ones for `String`, `byte[]` and the like, so a later call gets a copy of a `byte[]`.
-- **Breaking:** `BatchInfo`, `AdminAction`, `Diagnostic`, `TaskEvent.Run`, `VardeAdmin.DeadLetterTask` and
-  `VardeAdmin.CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. The accessors are
+- **Breaking:** `BatchInfo`, `AdminAction`, `Diagnostic`, `TaskEvent.Run`, `DeadLetterTask` and
+  `CompletedTask` are classes and no longer records, so that they can get more fields after 1.0. The accessors are
   the same. Use their builders instead of `new`, and accessors instead of record patterns. Jackson writes the same JSON, but no
   longer reads it back into them, and a naming strategy no longer changes the names of their fields.
 - **Breaking:** `code()` and `fromCode(...)` are gone from `Ordering`, `LaneBlocking`, `BatchInfo.State`,

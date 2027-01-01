@@ -6,6 +6,8 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.AttemptError;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeAdmin;
@@ -18,7 +20,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Fluent AssertJ assertions for a single task looked up via {@link VardeAssert} or {@link TopicAssert}.
  */
-public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.TaskSummary> {
+public final class TaskAssert extends AbstractAssert<TaskAssert, TaskSummary> {
 
     private final VardeAdmin admin;
     private final @Nullable VardeTester tester;
@@ -26,7 +28,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     private final @Nullable VardeAssert parentVarde;
 
     TaskAssert(
-        VardeAdmin.TaskSummary task,
+        TaskSummary task,
         VardeAdmin admin,
         @Nullable VardeTester tester,
         @Nullable TopicAssert<?> parentTopic,
@@ -39,13 +41,13 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
         this.parentVarde = parentVarde;
     }
 
-    private VardeAdmin.TaskSummary task() {
+    private TaskSummary task() {
         isNotNull();
         return Objects.requireNonNull(actual);
     }
 
     private String diagnostics() {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         return VardeDiagnostics.format(admin, tester, t.topic(), t);
     }
 
@@ -58,7 +60,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     public TaskAssert succeededWithDetail(String expectedDetail) {
         Objects.requireNonNull(expectedDetail, "expectedDetail");
         succeeded();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedDetail.equals(t.detail())) {
             failWithMessage("Expected task '%s' on topic '%s' to succeed with detail '%s', but detail was '%s'.%s",
                 t.identifier(), t.topic(), expectedDetail, t.detail(), diagnostics());
@@ -105,7 +107,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     public TaskAssert discardedWithReason(String expectedReason) {
         Objects.requireNonNull(expectedReason, "expectedReason");
         discarded();
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedReason.equals(t.discardReason())) {
             failWithMessage("Expected task '%s' on topic '%s' to be discarded with reason '%s', but discardReason was '%s'.%s",
                 t.identifier(), t.topic(), expectedReason, t.discardReason(), diagnostics());
@@ -126,7 +128,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     }
 
     private TaskAssert hasState(String expectedState) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedState.equals(t.state())) {
             String errorPart = t.lastError() != null ? "\n  lastError: " + VardeDiagnostics.truncate(t.lastError()) : "";
             failWithMessage("Expected task '%s' on topic '%s' to be <%s>\n  but was <%s> (claims=%d, failures=%d)%s%s",
@@ -136,7 +138,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     }
 
     private TaskAssert hasDetail(String expectedReason, String stateLabel) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!expectedReason.equals(t.lastError())) {
             failWithMessage("Expected task '%s' on topic '%s' to be %s with reason '%s', but reason was '%s'.%s",
                 t.identifier(), t.topic(), stateLabel, expectedReason, t.lastError(), diagnostics());
@@ -149,7 +151,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     /** Asserts that the task's {@code lastError} references the given exception type. */
     public TaskAssert withError(Class<? extends Throwable> exceptionType) {
         Objects.requireNonNull(exceptionType, "exceptionType");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (!matchesExceptionType(t.lastError(), exceptionType)) {
             failWithMessage("Expected task '%s' on topic '%s' to have error of type <%s>, but lastError was <%s>.%s",
                 t.identifier(), t.topic(), exceptionType.getName(), t.lastError(), diagnostics());
@@ -167,7 +169,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     /** Asserts that the task's {@code lastError} contains {@code substring}. */
     public TaskAssert withErrorContaining(String substring) {
         Objects.requireNonNull(substring, "substring");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String err = t.lastError();
         if (err == null || !err.contains(substring)) {
             failWithMessage("Expected task '%s' on topic '%s' to have error containing <%s>, but lastError was <%s>.%s",
@@ -179,7 +181,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     /** Asserts that the task's {@code lastError} is non-null and matches {@code predicate}. */
     public TaskAssert withErrorMatching(Predicate<String> predicate) {
         Objects.requireNonNull(predicate, "predicate");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String err = t.lastError();
         if (err == null || !predicate.test(err)) {
             failWithMessage("Expected task '%s' on topic '%s' to have error matching predicate, but lastError was <%s>.%s",
@@ -197,7 +199,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     }
 
     public TaskAssert withFailures(int expectedFailures) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (t.failures() != expectedFailures) {
             failWithMessage("Expected task '%s' on topic '%s' to have %d failure(s), but had %d.%s",
                 t.identifier(), t.topic(), expectedFailures, t.failures(), diagnostics());
@@ -210,7 +212,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     }
 
     public TaskAssert withClaims(int expectedClaims) {
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         if (t.claims() != expectedClaims) {
             failWithMessage("Expected task '%s' on topic '%s' to have %d claim(s), but had %d.%s",
                 t.identifier(), t.topic(), expectedClaims, t.claims(), diagnostics());
@@ -218,8 +220,8 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
         return this;
     }
 
-    /** Runs custom AssertJ checks against the task's recorded {@link VardeAdmin.AttemptError}s (newest first). */
-    public TaskAssert withAttemptErrors(Consumer<ListAssert<VardeAdmin.AttemptError>> checks) {
+    /** Runs custom AssertJ checks against the task's recorded {@link AttemptError}s (newest first). */
+    public TaskAssert withAttemptErrors(Consumer<ListAssert<AttemptError>> checks) {
         Objects.requireNonNull(checks, "checks");
         checks.accept(Assertions.assertThat(admin.attemptErrors(task().taskId())));
         return this;
@@ -230,7 +232,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     public TaskAssert withHeader(String key, String expectedValue) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(expectedValue, "expectedValue");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         String actualValue = t.headers().get(key);
         if (!expectedValue.equals(actualValue)) {
             failWithMessage("Expected task '%s' on topic '%s' to have header '%s'='%s', but was '%s' (headers=%s).%s",
@@ -241,7 +243,7 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
 
     public TaskAssert withHeaders(Map<String, String> expectedHeaders) {
         Objects.requireNonNull(expectedHeaders, "expectedHeaders");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         for (Map.Entry<String, String> entry : expectedHeaders.entrySet()) {
             String actualValue = t.headers().get(entry.getKey());
             if (!entry.getValue().equals(actualValue)) {
@@ -277,8 +279,8 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     /** Asserts that this task directly pushed at least one child task to {@code downstreamTopicName}. */
     public TaskAssert andPushed(String downstreamTopicName) {
         Objects.requireNonNull(downstreamTopicName, "downstreamTopicName");
-        VardeAdmin.TaskSummary t = task();
-        List<VardeAdmin.TaskSummary> children = directChildrenOn(t, downstreamTopicName);
+        TaskSummary t = task();
+        List<TaskSummary> children = directChildrenOn(t, downstreamTopicName);
         if (children.isEmpty()) {
             failWithMessage("Expected task '%s' (#%d) on topic '%s' to push at least one child to '%s', but none was pushed.%s",
                 t.identifier(), t.taskId(), t.topic(), downstreamTopicName, diagnostics());
@@ -290,9 +292,9 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
     public TaskAssert andPushed(String downstreamTopicName, String... childIdentifiers) {
         Objects.requireNonNull(downstreamTopicName, "downstreamTopicName");
         Objects.requireNonNull(childIdentifiers, "childIdentifiers");
-        VardeAdmin.TaskSummary t = task();
+        TaskSummary t = task();
         List<String> actualIdents = directChildrenOn(t, downstreamTopicName).stream()
-            .map(VardeAdmin.TaskSummary::identifier)
+            .map(TaskSummary::identifier)
             .toList();
         List<String> expected = List.of(childIdentifiers);
         if (!actualIdents.equals(expected)) {
@@ -304,8 +306,8 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
 
     /** Asserts that this task did not directly push any child tasks. */
     public TaskAssert andPushedNothing() {
-        VardeAdmin.TaskSummary t = task();
-        List<VardeAdmin.TaskSummary> children = directChildren(t);
+        TaskSummary t = task();
+        List<TaskSummary> children = directChildren(t);
         if (!children.isEmpty()) {
             List<String> desc = children.stream().map(c -> c.topic() + "/" + c.identifier()).toList();
             failWithMessage("Expected task '%s' (#%d) on topic '%s' not to push any child tasks, but pushed %s.%s",
@@ -316,19 +318,19 @@ public final class TaskAssert extends AbstractAssert<TaskAssert, VardeAdmin.Task
 
     /** Returns a {@link LineageAssert} over the full lineage tree containing this task. */
     public LineageAssert lineage() {
-        VardeAdmin.TaskSummary t = task();
-        List<VardeAdmin.TaskSummary> tree = admin.lineage(t.taskId());
+        TaskSummary t = task();
+        List<TaskSummary> tree = admin.lineage(t.taskId());
         return new LineageAssert(tree, admin, tester, this, parentVarde);
     }
 
-    private List<VardeAdmin.TaskSummary> directChildren(VardeAdmin.TaskSummary parent) {
+    private List<TaskSummary> directChildren(TaskSummary parent) {
         long parentId = parent.taskId();
         return admin.lineage(parentId).stream()
             .filter(node -> Long.valueOf(parentId).equals(node.parentId()))
             .toList();
     }
 
-    private List<VardeAdmin.TaskSummary> directChildrenOn(VardeAdmin.TaskSummary parent, String downstreamTopic) {
+    private List<TaskSummary> directChildrenOn(TaskSummary parent, String downstreamTopic) {
         long parentId = parent.taskId();
         return admin.lineage(parentId).stream()
             .filter(node -> Long.valueOf(parentId).equals(node.parentId()) && node.topic().equals(downstreamTopic))

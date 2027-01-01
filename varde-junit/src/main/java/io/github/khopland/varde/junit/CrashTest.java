@@ -3,7 +3,7 @@ package io.github.khopland.varde.junit;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
-import io.github.khopland.varde.VardeAdmin;
+import io.github.khopland.varde.TaskSummary;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -116,7 +116,7 @@ public final class CrashTest {
     }
 
     private String end(String topic, String identifier) {
-        VardeAdmin.TaskSummary task = tester.findTask(topic, identifier).orElse(null);
+        TaskSummary task = tester.findTask(topic, identifier).orElse(null);
         return task == null ? "gone, as the topic keeps no outcomes"
             : task.state().equals("succeeded") || task.lastError() == null ? task.state() : task.state() + ": " + task.lastError();
     }

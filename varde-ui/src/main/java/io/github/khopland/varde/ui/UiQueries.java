@@ -306,7 +306,7 @@ final class UiQueries {
      * What finished last in all topics together, latest first. It takes the first rows of each topic and outcome from the index,
      * and does not read payloads and headers.
      *
-     * @param outcomes names of {@code VardeAdmin.Outcome}, or {@code DEAD_LETTER}
+     * @param outcomes names of {@code TaskOutcome}, or {@code DEAD_LETTER}
      */
     static List<UiJson.FinishedRow> listLatestFinished(DataSource dataSource, List<String> outcomes, Instant from, int limit) {
         String sql = """

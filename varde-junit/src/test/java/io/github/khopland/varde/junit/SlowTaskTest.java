@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.Decision;
@@ -21,7 +22,6 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.TopicExtension;
 
@@ -275,7 +275,7 @@ class SlowTaskTest {
         ext.varde().admin().topic(name).resume();
     }
 
-    private VardeAdmin.TopicStats stats(String topic) {
+    private TopicStats stats(String topic) {
         return ext.varde().admin().topic(topic).stats();
     }
 

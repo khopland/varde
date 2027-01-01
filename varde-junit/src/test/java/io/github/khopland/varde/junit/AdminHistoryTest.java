@@ -1,25 +1,25 @@
 package io.github.khopland.varde.junit;
 
 
+import io.github.khopland.varde.ManualTask;
+import io.github.khopland.varde.TopicInUseException;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.AdminAction;
 import io.github.khopland.varde.AdminAction.Kind;
 import io.github.khopland.varde.AdminHistory;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
 import io.github.khopland.varde.engine.VardeEngine;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -200,7 +200,7 @@ class AdminHistoryTest {
         assertThat(admin().searchByIdentifier("a", 1).getFirst().discardedBy()).isEqualTo("kari");
         kari().topic(MAIL).pause(null, "ola");
         assertThat(admin().cluster().topics()).filteredOn(topic -> topic.pausedAt() != null)
-            .extracting(VardeAdmin.TopicInfo::name, VardeAdmin.TopicInfo::pausedBy)
+            .extracting(TopicInfo::name, TopicInfo::pausedBy)
             .containsExactlyInAnyOrder(tuple("hist-orders", "kari"), tuple("hist-mail", "ola"));
         assertThatThrownBy(() -> admin().by(" ")).isInstanceOf(IllegalArgumentException.class);
     }
@@ -238,7 +238,7 @@ class AdminHistoryTest {
     @Test
     void anActionThatFailsLeavesNothing() {
         long task = later("a");
-        assertThatThrownBy(() -> kari().topic(ORDERS).delete()).isInstanceOf(VardeAdmin.TopicInUseException.class);
+        assertThatThrownBy(() -> kari().topic(ORDERS).delete()).isInstanceOf(TopicInUseException.class);
         assertThatThrownBy(() -> kari().tasks(task).reprioritize(100_000)).isInstanceOf(IllegalArgumentException.class);
         assertThat(all()).isEmpty();
     }

@@ -56,10 +56,7 @@ class VardeAdminAndUiPropertiesTest {
         "varde.metrics.queue-refresh-interval=0s",
         "varde.metrics.queue-refresh-interval=-1s",
         "varde.metrics.queue-query-timeout=-1s",
-        "varde.metrics.queue-backoff-factor=0.5",
-        "varde.metrics.queue-backoff-factor=NaN",
-        "varde.metrics.queue-max-refresh-interval=0s",
-        "varde.metrics.queue-max-refresh-interval=-1s"
+        "varde.metrics.index-refresh-interval=-1s"
     })
     void refusesAValueThatMakesNoSense(String property) {
         String name = property.substring(0, property.indexOf('='));

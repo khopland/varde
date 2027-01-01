@@ -24,6 +24,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.PayloadCodec;
 import io.github.khopland.varde.PushResult;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Signal;
 import io.github.khopland.varde.SignalRef;
@@ -32,9 +33,9 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.PushInterceptor;
 import io.github.khopland.varde.extension.TopicExtension;
@@ -479,7 +480,7 @@ class CoalesceMergeTest {
             .isInstanceOf(IllegalStateException.class)
             .hasMessage("merge failed: original/bad");
 
-        VardeAdmin.QueuedTask queued = varde.admin().topic(STRINGS).queuedTasks(null, 0, 10).stream()
+        QueuedTask queued = varde.admin().topic(STRINGS).queuedTasks(null, 0, 10).stream()
             .filter(q -> q.taskId() == first.taskId()).findFirst().orElseThrow();
         assertThat(queued.priority()).isEqualTo(2);
 
@@ -513,10 +514,10 @@ class CoalesceMergeTest {
         assertThat(second).isEqualTo(new PushResult(first.taskId(), PushResult.Status.COALESCED));
 
         // Promoted to READY immediately with GREATEST priority (5)
-        VardeAdmin.TopicStats stats = varde.admin().topic(STRINGS).stats();
+        TopicStats stats = varde.admin().topic(STRINGS).stats();
         assertThat(stats.ready()).isEqualTo(1);
         assertThat(stats.scheduled()).isZero();
-        VardeAdmin.QueuedTask queued = varde.admin().topic(STRINGS).queuedTasks(null, 0, 10).stream()
+        QueuedTask queued = varde.admin().topic(STRINGS).queuedTasks(null, 0, 10).stream()
             .filter(q -> q.taskId() == first.taskId()).findFirst().orElseThrow();
         assertThat(queued.priority()).isEqualTo(5);
 

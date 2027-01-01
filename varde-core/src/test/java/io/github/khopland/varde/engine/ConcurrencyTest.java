@@ -2,12 +2,13 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.AdminAction;
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
@@ -377,7 +378,7 @@ class ConcurrencyTest {
             varde.admin().topic("mail").setConcurrency(3);
             await("three batches", () -> running.get() == 3);
             ends.release(40);
-            await("all tasks", () -> varde.admin().topic("mail").stats().equals(new io.github.khopland.varde.VardeAdmin.TopicStats(0, 0, 0, 0, 0)));
+            await("all tasks", () -> varde.admin().topic("mail").stats().equals(new TopicStats(0, 0, 0, 0, 0)));
             assertThat(most).hasValue(3);
         }
     }

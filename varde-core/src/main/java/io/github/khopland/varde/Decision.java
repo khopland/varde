@@ -168,7 +168,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
     }
 
     /**
-     * Parks the task in {@link VardeAdmin.QueueState#SUSPENDED} state without retrying or consuming
+     * Parks the task in {@link QueueState#SUSPENDED} state without retrying or consuming
      * failure budget. Suspended tasks stay idle until released via {@link TaskAdmin#resume}
      * or cancelled, and do not block {@link Ordering#SINGULAR} lanes.
      */
@@ -176,7 +176,7 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
         return new Suspend(null);
     }
 
-    /** Parks the task in {@link VardeAdmin.QueueState#SUSPENDED} state with an optional reason. */
+    /** Parks the task in {@link QueueState#SUSPENDED} state with an optional reason. */
     static Decision suspend(@Nullable String reason) {
         return new Suspend(reason);
     }

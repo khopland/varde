@@ -1,6 +1,7 @@
 package io.github.khopland.varde.spring;
 
 
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.TopicRef;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -269,7 +271,7 @@ class VardeAdminControllerSecurityAndValidationTest {
     @Test
     void anEmptyListOfTaskIdsTouchesNoTask() {
         withAlphaAndBeta((varde, mvc) -> {
-            VardeAdmin.TopicStats before = pushOneReadyOneDelayedOneSuspended(varde);
+            TopicStats before = pushOneReadyOneDelayedOneSuspended(varde);
             for (String action : new String[] {"dead-letters/revive", "dead-letters/discard", "suspend", "suspended/resume",
                 "cancel", "run-now"}) {
                 mvc.perform(post("/varde/admin/topics/sec.alpha/" + action)
@@ -296,7 +298,7 @@ class VardeAdminControllerSecurityAndValidationTest {
                 .andExpect(jsonPath("$.rescheduled").value(1));
             assertThat(varde.admin().topic("sec.alpha").queuedTasks(null, 0, 10))
                 .filteredOn(task -> task.runAt().equals(Instant.parse("2100-01-01T00:00:00Z")))
-                .extracting(VardeAdmin.QueuedTask::taskId).containsExactly(moved);
+                .extracting(QueuedTask::taskId).containsExactly(moved);
         });
     }
 
@@ -304,7 +306,7 @@ class VardeAdminControllerSecurityAndValidationTest {
         return varde.push(TaskDraft.builder(ALPHA_HANDLER_TOPIC, identifier).payload("p").delay(Duration.ofHours(1)).build()).taskId();
     }
 
-    private static VardeAdmin.TopicStats pushOneReadyOneDelayedOneSuspended(Varde varde) {
+    private static TopicStats pushOneReadyOneDelayedOneSuspended(Varde varde) {
         varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "ready", "p"));
         pushDelayed(varde, "delayed");
         varde.admin().tasks(varde.push(TaskDraft.of(ALPHA_HANDLER_TOPIC, "suspended", "p")).taskId()).suspend("wait");

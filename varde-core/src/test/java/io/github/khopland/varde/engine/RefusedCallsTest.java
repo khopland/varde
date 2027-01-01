@@ -6,25 +6,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.ClusterAdmin;
 import io.github.khopland.varde.Insertion;
+import io.github.khopland.varde.ManualTask;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.TaskAdmin;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskOutcome;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicAdmin;
+import io.github.khopland.varde.TopicInUseException;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
-import io.github.khopland.varde.VardeAdmin.ManualTask;
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
@@ -135,7 +134,7 @@ class RefusedCallsTest {
         List<ThrowingCallable> calls = List.of(() -> admin.lineage(1, 0), () -> admin.searchByIdentifier("first", 0),
             () -> mail.deadLetters(0), () -> mail.deadLetters(0, 0), () -> mail.queuedTasks(null, 0, 0), () -> mail.activeTasks(0),
             () -> admin.cluster().queuedTasks(null, 0, 0),
-            () -> mail.recentOutcomes(0), () -> mail.outcomes(now.minusSeconds(1), now, Outcome.SUCCEEDED, null, 0));
+            () -> mail.recentOutcomes(0), () -> mail.outcomes(now.minusSeconds(1), now, TaskOutcome.SUCCEEDED, null, 0));
         assertThat(calls).allSatisfy(call -> refused("limit must be >= 1", call));
         assertThat(admin.searchByIdentifier("first", 1)).hasSize(1);
         assertThat(mail.queuedTasks(null, 0, 1)).hasSize(1);
@@ -163,7 +162,7 @@ class RefusedCallsTest {
     void anUnknownTaskHasNoLineage() {
         assertThat(admin.lineage(4711, 10)).isEmpty();
         long root = admin.searchByIdentifier("first", 1).getFirst().taskId();
-        assertThat(admin.lineage(root, 10)).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(root);
+        assertThat(admin.lineage(root, 10)).extracting(TaskSummary::taskId).containsExactly(root);
     }
 
     @Test
@@ -172,7 +171,7 @@ class RefusedCallsTest {
         long child = varde.push(draft("child")).taskId();
         TestDb.update(ds, "UPDATE varde.run_queue SET root_id = " + root + ", parent_id = " + root + " WHERE task_id = " + child);
         for (long task : new long[] {root, child}) {
-            assertThat(admin.lineage(task, 10)).extracting(VardeAdmin.TaskSummary::taskId).containsExactly(root, child);
+            assertThat(admin.lineage(task, 10)).extracting(TaskSummary::taskId).containsExactly(root, child);
         }
         assertThat(admin.tasks(root, child).cancel()).isEqualTo(2);
     }
@@ -249,7 +248,7 @@ class RefusedCallsTest {
         later.pushRaw(ManualTask.builder("k").contentType("txt").build());
         long batch = varde.batches().create("b").onComplete(TaskDraft.ofInternal("later", TestDb.STRING, "done", "v")).open();
         assertThat(admin.searchByIdentifier("k", 1)).singleElement().satisfies(task -> admin.tasks(task.taskId()).cancel());
-        assertThatThrownBy(later::delete).isInstanceOf(VardeAdmin.TopicInUseException.class)
+        assertThatThrownBy(later::delete).isInstanceOf(TopicInUseException.class)
             .hasMessageContaining("receives the onComplete task of a batch");
         assertThat(varde.batches().cancel(batch)).isTrue();
         assertThat(later.delete()).isPresent();

@@ -5,9 +5,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
-import io.github.khopland.varde.VardeAdmin.Outcome;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -44,7 +41,7 @@ public final class TaskSelector {
     private final @Nullable Instant completedBefore;
     private final @Nullable String errorContains;
     private final @Nullable String errorSignature;
-    private final @Nullable Outcome outcome;
+    private final @Nullable TaskOutcome outcome;
     private final long afterTaskId;
     private final long beforeTaskId;
     private final Map<String, String> headers;
@@ -62,7 +59,7 @@ public final class TaskSelector {
         @Nullable Instant completedBefore,
         @Nullable String errorContains,
         @Nullable String errorSignature,
-        @Nullable Outcome outcome,
+        @Nullable TaskOutcome outcome,
         long afterTaskId,
         long beforeTaskId,
         Map<String, String> headers,
@@ -161,7 +158,7 @@ public final class TaskSelector {
     }
 
     /** Finished-task outcome. */
-    public @Nullable Outcome outcome() {
+    public @Nullable TaskOutcome outcome() {
         return outcome;
     }
 
@@ -300,7 +297,7 @@ public final class TaskSelector {
         private @Nullable Instant completedBefore;
         private @Nullable String errorContains;
         private @Nullable String errorSignature;
-        private @Nullable Outcome outcome;
+        private @Nullable TaskOutcome outcome;
         private long afterTaskId;
         private long beforeTaskId;
         private final Map<String, String> headers = new LinkedHashMap<>();
@@ -370,7 +367,7 @@ public final class TaskSelector {
             return this;
         }
 
-        public Builder outcome(@Nullable Outcome outcome) {
+        public Builder outcome(@Nullable TaskOutcome outcome) {
             this.outcome = outcome;
             return this;
         }

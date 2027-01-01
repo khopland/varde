@@ -3,9 +3,9 @@ package io.github.khopland.varde.junit;
 import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.BatchSummary;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.Topic;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 
 import org.jspecify.annotations.Nullable;
 
@@ -59,8 +59,8 @@ public final class VardeAssertions {
         return new TopicAssert<>(topic.name(), topic.varde().admin(), null, parent);
     }
 
-    /** Creates an assertion for a standalone {@link VardeAdmin.TaskSummary}. */
-    public static TaskSummaryAssert assertThat(VardeAdmin.@Nullable TaskSummary task) {
+    /** Creates an assertion for a standalone {@link TaskSummary}. */
+    public static TaskSummaryAssert assertThat(@Nullable TaskSummary task) {
         return new TaskSummaryAssert(task);
     }
 

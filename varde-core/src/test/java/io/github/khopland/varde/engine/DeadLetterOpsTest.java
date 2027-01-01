@@ -1,6 +1,13 @@
 package io.github.khopland.varde.engine;
 
 
+import io.github.khopland.varde.DeadLetterGroup;
+import io.github.khopland.varde.QueueState;
+import io.github.khopland.varde.QueuedTask;
+import io.github.khopland.varde.ReviveOptions;
+import io.github.khopland.varde.ReviveResult;
+import io.github.khopland.varde.SelectorScope;
+import io.github.khopland.varde.TaskSummary;
 import io.github.khopland.varde.TopicRef;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -12,15 +19,8 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.UnreadablePayloadException;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import tools.jackson.databind.json.JsonMapper;
-import io.github.khopland.varde.VardeAdmin.DeadLetterGroup;
-import io.github.khopland.varde.VardeAdmin.QueueState;
-import io.github.khopland.varde.VardeAdmin.QueuedTask;
-import io.github.khopland.varde.VardeAdmin.ReviveOptions;
-import io.github.khopland.varde.VardeAdmin.ReviveResult;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -91,7 +91,7 @@ class DeadLetterOpsTest {
                 .build();
             assertThat(varde.admin().count(SelectorScope.DEAD_LETTER, badOnly)).isEqualTo(2);
             assertThat(varde.admin().preview(SelectorScope.DEAD_LETTER, badOnly))
-                .extracting(VardeAdmin.TaskSummary::identifier)
+                .extracting(TaskSummary::identifier)
                 .containsExactlyInAnyOrder("bad-0", "bad-1");
 
             // Discarding only one signature leaves the other group intact

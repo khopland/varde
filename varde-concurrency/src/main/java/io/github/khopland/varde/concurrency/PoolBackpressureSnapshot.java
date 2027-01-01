@@ -4,11 +4,13 @@ import java.util.Objects;
 
 import io.github.khopland.varde.extension.PoolUsage;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Immutable snapshot of {@link PoolBackpressure}'s current pool-protection state and counters.
  */
+@ApiStatus.Experimental
 public final class PoolBackpressureSnapshot {
 
     private final boolean shedding;

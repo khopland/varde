@@ -150,7 +150,7 @@ class DmlOnlyAndFlywayParityTest {
                 while (System.nanoTime() < deadline && varde.admin().topic(dmlTopic).recentOutcomes(10).isEmpty()) {
                     Thread.sleep(20);
                 }
-                List<VardeAdmin.CompletedTask> outcomes = varde.admin().topic(dmlTopic).recentOutcomes(10);
+                List<CompletedTask> outcomes = varde.admin().topic(dmlTopic).recentOutcomes(10);
                 assertThat(outcomes).hasSize(1);
                 assertThat(varde.admin().replay(outcomes.getFirst().taskId(), outcomes.getFirst().completedAt())).isPresent();
                 deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();

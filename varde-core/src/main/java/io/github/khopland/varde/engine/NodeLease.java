@@ -1,7 +1,7 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.TaskProgress;
-import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.engine.TaskStore.Held;
 import java.sql.ResultSet;
 import java.sql.SQLException;

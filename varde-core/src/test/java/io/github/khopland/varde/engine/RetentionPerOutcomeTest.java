@@ -2,9 +2,9 @@ package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Retention;
+import io.github.khopland.varde.TaskOutcome;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.Outcome;
 import io.github.khopland.varde.VardeSetupException;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -28,8 +28,8 @@ class RetentionPerOutcomeTest {
         Retention r = Retention.allOutcomes(Duration.ofDays(3))
             .withDiscarded(Duration.ofDays(30))
             .withDeadLetters(Duration.ofDays(90));
-        assertThat(r.of(Outcome.SUCCEEDED)).isEqualTo(Duration.ofDays(3));
-        assertThat(r.of(Outcome.DISCARDED)).isEqualTo(Duration.ofDays(30));
+        assertThat(r.of(TaskOutcome.SUCCEEDED)).isEqualTo(Duration.ofDays(3));
+        assertThat(r.of(TaskOutcome.DISCARDED)).isEqualTo(Duration.ofDays(30));
         assertThat(r.longestOutcome()).isEqualTo(Duration.ofDays(30));
         assertThat(r.withDeadLetters(null).deadLetters()).isNull();
 
@@ -56,13 +56,13 @@ class RetentionPerOutcomeTest {
             try (Connection conn = ds.getConnection()) {
                 int first = engine.topicStore.ensure(conn, "first", options(days2.withFiltered(Duration.ofDays(10)).withDeadLetters(Duration.ofDays(3))));
                 int second = engine.topicStore.ensure(conn, "second", options(Retention.allOutcomes(Duration.ofDays(15))));
-                finished(ds, 1, first, Codes.of(Outcome.SUCCEEDED), 5);
-                finished(ds, 2, first, Codes.of(Outcome.SUCCEEDED), 1);
-                finished(ds, 3, first, Codes.of(Outcome.FILTERED), 5);
-                finished(ds, 4, first, Codes.of(Outcome.CANCELLED), 5);
+                finished(ds, 1, first, Codes.of(TaskOutcome.SUCCEEDED), 5);
+                finished(ds, 2, first, Codes.of(TaskOutcome.SUCCEEDED), 1);
+                finished(ds, 3, first, Codes.of(TaskOutcome.FILTERED), 5);
+                finished(ds, 4, first, Codes.of(TaskOutcome.CANCELLED), 5);
                 finished(ds, 5, first, TaskStore.DEAD, 5);
                 finished(ds, 6, first, TaskStore.DEAD, 1);
-                finished(ds, 7, second, Codes.of(Outcome.SUCCEEDED), 5);
+                finished(ds, 7, second, Codes.of(TaskOutcome.SUCCEEDED), 5);
                 finished(ds, 8, second, TaskStore.DEAD, 400);
 
                 assertThatThrownBy(() -> engine.topicStore.ensure(conn, "first", options(days2)))
@@ -82,9 +82,9 @@ class RetentionPerOutcomeTest {
             try (Connection conn = ds.getConnection()) {
                 int kept = engine.topicStore.ensure(conn, "kept", options(endless));
                 int purged = engine.topicStore.ensure(conn, "purged", options(Retention.allOutcomes(Duration.ofDays(1))));
-                finished(ds, 1, kept, Codes.of(Outcome.SUCCEEDED), 5);
+                finished(ds, 1, kept, Codes.of(TaskOutcome.SUCCEEDED), 5);
                 finished(ds, 2, kept, TaskStore.DEAD, 5);
-                finished(ds, 3, purged, Codes.of(Outcome.SUCCEEDED), 5);
+                finished(ds, 3, purged, Codes.of(TaskOutcome.SUCCEEDED), 5);
             }
             assertThat(engine.purgeOnce()).isEqualTo(1);
             assertThat(TestDb.query(ds, "SELECT sum(task_id) FROM varde.task_outcome")).isEqualTo(3);

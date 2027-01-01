@@ -7,8 +7,11 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
+import io.github.khopland.varde.DeadLetterTask;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskSummary;
+import io.github.khopland.varde.TopicInfo;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.engine.VardeEngine;
 import org.jspecify.annotations.Nullable;
@@ -88,15 +91,15 @@ final class TesterAssertions {
         captured.clear();
     }
 
-    VardeAdmin.TaskSummary task(String topicName, String identifier) {
+    TaskSummary task(String topicName, String identifier) {
         return findTask(topicName, identifier).orElseThrow(() -> new AssertionError(
             "No task '" + identifier + "' on topic '" + topicName + "'"));
     }
 
-    Optional<VardeAdmin.TaskSummary> findTask(String topicName, String identifier) {
+    Optional<TaskSummary> findTask(String topicName, String identifier) {
         Objects.requireNonNull(topicName, "topicName");
         Objects.requireNonNull(identifier, "identifier");
-        for (VardeAdmin.TaskSummary t : engines.getFirst().admin().searchByIdentifier(identifier, 1_000)) {
+        for (TaskSummary t : engines.getFirst().admin().searchByIdentifier(identifier, 1_000)) {
             if (t.topic().equals(topicName)) {
                 return Optional.of(t);
             }
@@ -104,8 +107,8 @@ final class TesterAssertions {
         return Optional.empty();
     }
 
-    VardeAdmin.TaskSummary assertState(String topicName, String identifier, String expected) {
-        VardeAdmin.TaskSummary t = task(topicName, identifier);
+    TaskSummary assertState(String topicName, String identifier, String expected) {
+        TaskSummary t = task(topicName, identifier);
         if (!expected.equals(t.state())) {
             throw new AssertionError("Expected task '" + identifier + "' on '" + topicName + "' to be " + expected
                 + " but it is " + t.state() + " (failures=" + t.failures() + ", claims=" + t.claims()
@@ -114,9 +117,9 @@ final class TesterAssertions {
         return t;
     }
 
-    VardeAdmin.TaskSummary assertDeadLettered(String topicName, String identifier, Predicate<String> error) {
+    TaskSummary assertDeadLettered(String topicName, String identifier, Predicate<String> error) {
         Objects.requireNonNull(error, "error");
-        VardeAdmin.TaskSummary t = assertState(topicName, identifier, "dead_letter");
+        TaskSummary t = assertState(topicName, identifier, "dead_letter");
         String lastError = t.lastError();
         if (lastError == null || !error.test(lastError)) {
             throw new AssertionError("Task '" + identifier + "' on '" + topicName
@@ -125,19 +128,19 @@ final class TesterAssertions {
         return t;
     }
 
-    VardeAdmin.TaskSummary assertFiltered(String topicName, String identifier, String reason) {
+    TaskSummary assertFiltered(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
         return assertReason(assertState(topicName, identifier, "filtered"), topicName, identifier, "was filtered", reason);
     }
 
-    VardeAdmin.TaskSummary assertSuspended(String topicName, String identifier, String reason) {
+    TaskSummary assertSuspended(String topicName, String identifier, String reason) {
         Objects.requireNonNull(reason, "reason");
         return assertReason(assertState(topicName, identifier, "suspended"), topicName, identifier, "is suspended", reason);
     }
 
     /** Checks the reason a filtered or suspended task keeps as its last error; {@code state} says which it is. */
-    private static VardeAdmin.TaskSummary assertReason(
-        VardeAdmin.TaskSummary t, String topicName, String identifier, String state, String reason
+    private static TaskSummary assertReason(
+        TaskSummary t, String topicName, String identifier, String state, String reason
     ) {
         if (!reason.equals(t.lastError())) {
             throw new AssertionError("Task '" + identifier + "' on '" + topicName
@@ -149,7 +152,7 @@ final class TesterAssertions {
     void assertNoDeadLetters() {
         VardeAdmin admin = engines.getFirst().admin();
         List<String> found = new ArrayList<>();
-        for (VardeAdmin.TopicInfo info : admin.cluster().topics()) {
+        for (TopicInfo info : admin.cluster().topics()) {
             collectDeadLetters(admin, info.name(), found);
         }
         if (!found.isEmpty()) {
@@ -166,12 +169,12 @@ final class TesterAssertions {
     }
 
     private static void collectDeadLetters(VardeAdmin admin, String topic, List<String> out) {
-        for (VardeAdmin.DeadLetterTask d : admin.topic(topic).deadLetters(10)) {
+        for (DeadLetterTask d : admin.topic(topic).deadLetters(10)) {
             out.add(topic + "/" + d.identifier() + " (" + d.lastError() + ")");
         }
     }
 
-    List<VardeAdmin.TaskSummary> lineage(long rootTaskId) {
+    List<TaskSummary> lineage(long rootTaskId) {
         return engines.getFirst().testHooks().lineage(rootTaskId);
     }
 }

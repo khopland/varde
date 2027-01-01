@@ -25,8 +25,8 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ClaimGate.ClaimPermit;
 import io.github.khopland.varde.extension.ExtensionContext;
@@ -446,9 +446,9 @@ class RateLimitTest {
                 ext.varde().push(TaskDraft.of(RL_EMAILS_TOPIC, "e" + i, "x"));
             }
 
-            VardeAdmin.TopicStats stats = ext.tester().drain(RL_EMAILS_TOPIC, Duration.ofSeconds(20));
+            TopicStats stats = ext.tester().drain(RL_EMAILS_TOPIC, Duration.ofSeconds(20));
 
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            assertThat(stats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(sentAt).hasSize(6);
             List<Instant> sorted = sentAt.stream().sorted().toList();
             // a burst of 2, then 2 more every 10 s (virtual time)
@@ -694,8 +694,8 @@ class RateLimitTest {
             for (int i = 0; i < 8; i++) {
                 ext.varde().push(TaskDraft.of(RL_ACROSS_TOPIC, "vclock-" + i, "x"));
             }
-            VardeAdmin.TopicStats stats = ext.tester().drain(RL_ACROSS_TOPIC, Duration.ofSeconds(15));
-            assertThat(stats).isEqualTo(new VardeAdmin.TopicStats(0, 0, 0, 0, 0));
+            TopicStats stats = ext.tester().drain(RL_ACROSS_TOPIC, Duration.ofSeconds(15));
+            assertThat(stats).isEqualTo(new TopicStats(0, 0, 0, 0, 0));
             assertThat(ranCount).hasValue(8);
             List<Instant> sorted = ranAt.stream().sorted().toList();
             // 4 burst immediately, then 4 more over the next 10s of virtual time

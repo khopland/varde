@@ -1,5 +1,6 @@
 package io.github.khopland.varde.engine;
 
+import io.github.khopland.varde.ConcurrencyOverride;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
@@ -65,7 +66,7 @@ final class EngineLifecycle {
     /** Who registered each topic, for the message when someone else does too. */
     private final Map<String, String> registeredBy = new HashMap<>();
     private final List<TopicExtension> extensions = new CopyOnWriteArrayList<>();
-    private final List<BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride>> overrideListeners = new CopyOnWriteArrayList<>();
+    private final List<BiConsumer<String, @Nullable ConcurrencyOverride>> overrideListeners = new CopyOnWriteArrayList<>();
     volatile Map<String, TopicOptions> workerTopics = Map.of();
     /** From the first start on; {@link #draining} tells whether the node has stopped since. */
     volatile boolean started;
@@ -467,8 +468,8 @@ final class EngineLifecycle {
         return all;
     }
 
-    void notifyOverrideChanged(String topic, VardeAdmin.@Nullable ConcurrencyOverride override) {
-        for (BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener : overrideListeners) {
+    void notifyOverrideChanged(String topic, @Nullable ConcurrencyOverride override) {
+        for (BiConsumer<String, @Nullable ConcurrencyOverride> listener : overrideListeners) {
             try {
                 listener.accept(topic, override);
             } catch (Throwable t) { // the heartbeat calls this, and its timer would not run it again
@@ -554,14 +555,14 @@ final class EngineLifecycle {
         }
 
         @Override
-        public Optional<VardeAdmin.ConcurrencyOverride> concurrencyOverride(String topic) {
+        public Optional<ConcurrencyOverride> concurrencyOverride(String topic) {
             Integer id = engine.topicIds.get(Objects.requireNonNull(topic, "topic"));
             TopicWorker<?> worker = id != null ? engine.workers.get(id) : null;
             return Optional.ofNullable(worker != null ? worker.runtimeOverride() : null);
         }
 
         @Override
-        public void onConcurrencyOverrideChanged(BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener) {
+        public void onConcurrencyOverrideChanged(BiConsumer<String, @Nullable ConcurrencyOverride> listener) {
             overrideListeners.add(Objects.requireNonNull(listener, "listener"));
         }
     }

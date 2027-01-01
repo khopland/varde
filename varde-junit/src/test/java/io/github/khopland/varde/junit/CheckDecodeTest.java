@@ -1,13 +1,13 @@
 package io.github.khopland.varde.junit;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.DecodeCheck;
 import io.github.khopland.varde.PayloadCodecs;
 import io.github.khopland.varde.RetryPolicy;
+import io.github.khopland.varde.SelectorScope;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
-import io.github.khopland.varde.VardeAdmin.DecodeCheck;
-import io.github.khopland.varde.VardeAdmin.SelectorScope;
 import io.github.khopland.varde.jackson.JacksonPayloadCodecs;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;

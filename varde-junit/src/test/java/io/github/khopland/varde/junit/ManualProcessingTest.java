@@ -14,6 +14,7 @@ import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicStats;
 import io.github.khopland.varde.VardeAdmin;
 
 import org.junit.jupiter.api.Test;
@@ -114,7 +115,7 @@ class ManualProcessingTest {
         Thread.sleep(300);
         ext.tester().awaitIdle();
         assertThat(handled).isEmpty();
-        assertThat(admin().topic(UP_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(UP_TOPIC).stats()).isEqualTo(new TopicStats(1, 0, 0, 0, 0));
     }
 
     @Test
@@ -125,7 +126,7 @@ class ManualProcessingTest {
 
         Thread.sleep(300);
         assertThat(handled).containsExactly("up:a");
-        assertThat(admin().topic(DOWN_TOPIC).stats()).isEqualTo(new VardeAdmin.TopicStats(1, 0, 0, 0, 0));
+        assertThat(admin().topic(DOWN_TOPIC).stats()).isEqualTo(new TopicStats(1, 0, 0, 0, 0));
 
         ext.tester().drain(DOWN_TOPIC);
         assertThat(handled).containsExactly("up:a", "down:a");

@@ -48,9 +48,10 @@ class SqlChangesTest {
             """);
         Explained explained = new Explained(file);
         Set<String> all = Set.of("one [a -> b]", "two [a -> b]", "three [a -> b]");
-        assertThat(explained.check(all, Set.of("one [a -> b]", "two [a -> b]"))).isTrue();
-        assertThat(explained.check(all, all)).isFalse();
-        assertThat(explained.check(all, Set.of("one [a -> b]"))).isFalse();
+        assertThat(explained.check(all, Set.of("one [a -> b]", "two [a -> b]"), Set.of())).isTrue();
+        assertThat(explained.check(all, all, Set.of())).isFalse();
+        assertThat(explained.check(all, Set.of("one [a -> b]"), Set.of())).isFalse();
+        assertThat(explained.check(all, Set.of("one [a -> b]"), Set.of("two [a -> b]"))).as("it may not do so elsewhere").isTrue();
         assertThat(explained.unknown(Set.of("one [a -> b]"))).containsExactly("two [a -> b]");
     }
 }

@@ -75,9 +75,9 @@ A change that survives needs one of two things:
 - **A reason**, in `sql-changes-explained.txt` or `java-changes-explained.txt` in `varde-junit/src/test/mutation`, if it doesn't:
   the result is the same, or only a bit slower.
 
-The script fails if a surviving change has no reason, and also if a reason is no longer needed. All of it takes hours, so no
-pull request runs it. Run it for the statement or class that you change, and start the workflow `mutation` before a release or
-after a larger change.
+The script fails if a surviving change has no reason, and also if a reason is no longer needed. A change that only times
+out keeps its reason, since another machine may be faster. All of it takes hours, so no pull request runs it. Run it for
+the statement or class that you change, and start the workflow `mutation` before a release or after a larger change.
 
 ## Schema changes
 

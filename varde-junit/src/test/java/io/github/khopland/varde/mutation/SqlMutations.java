@@ -123,7 +123,7 @@ public final class SqlMutations {
                 one.get();
             }
         }
-        return explained.check(new LinkedHashSet<>(mutants.stream().map(Mutant::name).toList()), survived);
+        return explained.check(new LinkedHashSet<>(mutants.stream().map(Mutant::name).toList()), survived, Set.of());
     }
 
     private record Verdict(@Nullable String killedBy, Duration took) {}
@@ -139,11 +139,12 @@ public final class SqlMutations {
             if (mutant != null) {
                 Files.writeString(file, mutant.sql);
             }
-            Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-XX:ActiveProcessorCount=2", "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn", "-Djava.io.tmpdir=" + tmp,
-                "-Dot.epg.working-dir=" + Path.of(System.getProperty("java.io.tmpdir"), "embedded-pg"),
-                "-cp", dir + File.pathSeparator + System.getProperty("java.class.path"), SqlMutations.class.getName(), "run-tests", tests)
-                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-XX:ActiveProcessorCount=2", "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn"));
+            command.addAll(LeftServers.jvmArgs(tmp));
+            command.addAll(List.of("-cp", dir + File.pathSeparator + System.getProperty("java.class.path"),
+                SqlMutations.class.getName(), "run-tests", tests));
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
             boolean ended = process.waitFor(limit.toMillis(), TimeUnit.MILLISECONDS);
             if (!ended) {
                 process.destroyForcibly().waitFor(); // LeftServers stops its Postgres

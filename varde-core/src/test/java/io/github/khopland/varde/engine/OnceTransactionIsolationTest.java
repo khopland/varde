@@ -575,6 +575,8 @@ class OnceTransactionIsolationTest {
                     task.onCommit(_ -> task.push(draft("next", "hook " + chunk)));
                     task.saveCursor(chunk);
                 }
+                task.onCommit(_ -> task.push(draft("next", "hook alone")));
+                task.saveCursor("3");
                 if (toASavepoint) {
                     tx.rollbackTo(before);
                     tx.commit();
@@ -587,8 +589,8 @@ class OnceTransactionIsolationTest {
             return Decision.success();
         });
         assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
-        assertThat(announced).containsExactly("handler 1", "handler 2", "hook 1", "hook 2");
-        assertThat(query(NEXT)).isEqualTo(4);
+        assertThat(announced).containsExactly("handler 1", "handler 2", "hook 1", "hook 2", "hook alone");
+        assertThat(query(NEXT)).isEqualTo(5);
         assertThat(openPushes).hasValue(0);
     }
 
@@ -625,6 +627,8 @@ class OnceTransactionIsolationTest {
             assertThat(other.join(Duration.ofSeconds(10))).isTrue();
             assertThat(failure.get()).isNull();
             assertThat(announced).isEmpty();
+            task.saveCursor("last");
+            assertThat(announced).as("written once, and not again at the end").containsExactly("first");
             return Decision.success();
         });
         assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
@@ -723,21 +727,24 @@ class OnceTransactionIsolationTest {
     /** The same transaction can still finish the task, with what went back to waiting. */
     @Test
     void aTaskCanFinishInTheTransactionThatWentBackToASavepoint() throws Exception {
-        TaskEvent.Outcome outcome = outcomeOf(task -> {
-            try (ManualTx tx = beginTx()) {
-                task.push(draft("next", "kept"));
-                task.saveCursor("1");
-                Savepoint before = tx.savepoint();
-                task.push(draft("next", "again"));
-                task.complete();
-                tx.rollbackTo(before);
-                assertThat(openPushes).hasValue(2);
-                task.complete();
-                tx.commit();
-            }
-            return Decision.success();
-        });
-        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        try (CapturedLog log = new CapturedLog()) {
+            TaskEvent.Outcome outcome = outcomeOf(task -> {
+                try (ManualTx tx = beginTx()) {
+                    task.push(draft("next", "kept"));
+                    task.saveCursor("1");
+                    Savepoint before = tx.savepoint();
+                    task.push(draft("next", "again"));
+                    task.complete();
+                    tx.rollbackTo(before);
+                    assertThat(openPushes).hasValue(2);
+                    task.complete();
+                    tx.commit();
+                }
+                return Decision.success();
+            });
+            assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(log.text()).as("nothing was lost").doesNotContain("is done without");
+        }
         assertThat(announced).containsExactly("kept", "again");
         assertThat(query(NEXT)).isEqualTo(2);
         assertThat(openPushes).hasValue(0);

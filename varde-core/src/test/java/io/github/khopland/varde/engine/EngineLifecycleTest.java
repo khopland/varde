@@ -236,6 +236,50 @@ class EngineLifecycleTest {
         }
     }
 
+    /** The slot would pass its interrupt on to them, but what it does for another task may have used that up. */
+    @Test
+    void aForcedStopInterruptsHandlersAlsoWhileTheirSlotSavesAnotherTask() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch saving = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        AtomicBoolean saved = new AtomicBoolean();
+        JdbcProbe probe = new JdbcProbe();
+        probe.before = sql -> {
+            if (sql.contains("width_bucket")) { // only in complete.sql
+                saving.countDown();
+                while (!saved.get()) {
+                    LockSupport.parkNanos(1_000_000);
+                    boolean _ = Thread.interrupted();
+                }
+            }
+        };
+        VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).listenNotifications(false)
+            .shutdownDrainTimeout(Duration.ofMillis(10)).internalTopic(InternalTopic.of("one-slot", TestDb.STRING,
+                TopicOptions.builder().concurrency(2).batchSize(2).build(), task -> {
+                    if (task.identifier().equals("waits")) {
+                        running.countDown();
+                        try {
+                            new CountDownLatch(1).await();
+                        } catch (InterruptedException e) {
+                            interrupted.countDown();
+                            throw e;
+                        }
+                    }
+                    return Decision.success();
+                })).build();
+        try (varde) {
+            varde.start();
+            varde.pushAll(List.of(TaskDraft.ofInternal("one-slot", TestDb.STRING, "waits", "v"),
+                TaskDraft.ofInternal("one-slot", TestDb.STRING, "done", "v")));
+            assertThat(running.await(20, TimeUnit.SECONDS)).isTrue();
+            assertThat(saving.await(20, TimeUnit.SECONDS)).isTrue();
+            varde.close();
+            assertThat(interrupted.await(0, TimeUnit.SECONDS)).as("before the slot is done with the other").isTrue();
+        } finally {
+            saved.set(true);
+        }
+    }
+
     /** They get a second for what they do, and are interrupted if that takes longer. */
     @Test
     void theLoopsOfANodeEndWithIt() throws Exception {

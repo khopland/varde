@@ -150,6 +150,7 @@ class WrappedJdbcTest {
                 assertThat(PoolInfo.maximumSize(either)).hasValue(7);
                 assertThat(PoolInfo.direct(either)).hasValue(new PoolInfo.Direct("jdbc:postgresql://db/app", all));
                 assertThat(PoolInfo.unpooled(either)).isFalse();
+                assertThat(PoolInfo.hikariPool(either)).as("without the wrapper").containsSame(pool);
             }
         }
     }
@@ -199,6 +200,7 @@ class WrappedJdbcTest {
         assertThat(PoolInfo.unpooled(plain)).isTrue();
         assertThat(PoolInfo.maximumSize(plain)).isEmpty();
         assertThat(PoolInfo.direct(plain)).isEmpty();
+        assertThat(PoolInfo.hikariPool(plain)).isEmpty();
         DataSource broken = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, _, _) -> {
             throw new SQLException("simulated");
         });

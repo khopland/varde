@@ -108,6 +108,9 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
+  what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
+  autovacuum, whose launcher it could take for a standby, while another transaction was open for long.
 - A follow-up task was lost if `task.saveCursor` had written it in the handler's transaction, and that went back to an earlier
   savepoint before it committed. Spring does so when a nested transaction (`PROPAGATION_NESTED`) rolls back. The follow-ups and
   `task.onCommit` hooks now wait again for the next save or the task's success.

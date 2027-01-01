@@ -12,7 +12,9 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
+import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -293,6 +295,73 @@ class ConcurrencyTest {
                 free.addAll(runs);
                 return unfinished(varde) == 0;
             });
+        }
+    }
+
+    /** What a slot is about to claim is not in any list of running tasks yet, and no other slot may use that room. */
+    @Test
+    void aClaimThatIsUnderWayCountsAsWell() {
+        HeldGate gate = new HeldGate();
+        try (VardeEngine varde = start(untilFree(options(9, 3)), builder -> builder.observer(observer).extension(gate))) {
+            push(varde, 20);
+            await("three full slots", () -> runs.size() == 9);
+            List<List<String>> old = List.of(tasksOf(0), tasksOf(1));
+            varde.admin().topic("mail").setConcurrency(6);
+            await("the new limit", () -> concurrency(varde) == 6);
+            free.addAll(old.get(0).subList(0, 2));
+            free.add(old.get(1).getFirst());
+            await("as many as the limit allows", () -> unfinished(varde) == 17);
+
+            gate.holds = true;
+            free.add(old.get(1).get(1));
+            await("a claim for the one that is done", () -> gate.held != null);
+            int other = "varde-mail-0".equals(gate.held) ? 1 : 0;
+            String last = old.get(other).getLast();
+            free.add(last);
+            // It commits that in the same transaction as its next claim
+            await("the other slot", () -> varde.admin().topic("mail").queuedTasks(null, 0, 200).stream()
+                .noneMatch(task -> task.identifier().equals(last)));
+            assertThat(gate.asked).as("one for each that is done").containsExactly(1, 1);
+            gate.holds = false;
+            await("the rest", () -> {
+                free.addAll(runs);
+                return unfinished(varde) == 0;
+            });
+        } finally {
+            gate.holds = false;
+        }
+    }
+
+    /** Keeps the first slot that asks waiting for as long as it holds. */
+    private static final class HeldGate implements TopicExtension {
+        private final List<Integer> asked = new CopyOnWriteArrayList<>();
+        private volatile boolean holds;
+        private volatile @Nullable String held;
+
+        @Override
+        public String name() {
+            return "held";
+        }
+
+        @Override
+        public ClaimGate claimGate(String topic, TopicOptions options) {
+            return max -> {
+                if (holds && isFirst(max)) {
+                    while (holds && !Thread.currentThread().isInterrupted()) {
+                        LockSupport.parkNanos(100_000);
+                    }
+                }
+                return ClaimGate.ClaimPermit.allow(max);
+            };
+        }
+
+        private synchronized boolean isFirst(int max) {
+            asked.add(max);
+            if (held != null) {
+                return false;
+            }
+            held = Thread.currentThread().getName();
+            return true;
         }
     }
 

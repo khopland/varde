@@ -4,7 +4,12 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin.DeletedTopic;
+import io.github.khopland.varde.extension.TopicExtension;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -63,6 +68,41 @@ class DeletedTopicHistoryTest {
                 assertThat(sweeps).hasPositiveValue();
                 assertThat(count(ds, "")).isZero();
             }
+        }
+    }
+
+    /** So its own tables always match the topics that there are. */
+    @Test
+    void anExtensionCleansUpInTheTransactionThatDeletesTheTopic() throws Exception {
+        AtomicInteger deleted = new AtomicInteger();
+        AtomicBoolean fails = new AtomicBoolean(true);
+        TopicExtension extension = new TopicExtension() {
+            @Override
+            public String name() {
+                return "cleans-up";
+            }
+
+            @Override
+            public void onTopicDeleted(Connection conn, String topic) throws SQLException {
+                assertThat(topic).isEqualTo("gone");
+                assertThat(conn.getAutoCommit()).isFalse();
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 1 FROM varde.topic WHERE name = 'gone'")) {
+                    assertThat(rs.next()).as("the transaction has deleted it").isFalse();
+                }
+                deleted.incrementAndGet();
+                if (fails.get()) {
+                    throw new SQLException("no luck");
+                }
+            }
+        };
+        try (HikariDataSource ds = TestDb.create(6);
+             Varde admin = Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false).extension(extension).build()) {
+            admin.start();
+            TestDb.seed(ds, "gone", TopicOptions.defaults());
+            assertThatThrownBy(() -> admin.admin().topic("gone").delete()).hasStackTraceContaining("no luck");
+            fails.set(false);
+            assertThat(admin.admin().topic("gone").delete()).as("still there").isPresent();
+            assertThat(deleted).hasValue(2);
         }
     }
 

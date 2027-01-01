@@ -13,6 +13,7 @@ import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -121,11 +122,10 @@ public final class TestDb {
             pg.setUser("postgres");
             pg.setPassword("");
             config.setDataSource(jitterDataSource(pg, jitterMs, Long.getLong("varde.test.jdbcJitterSeed", 0x56A2DE_42L)));
-        } else {
-            config.setJdbcUrl("jdbc:postgresql://localhost:" + server.getPort() + "/" + name);
-            config.setUsername("postgres");
-            config.setPassword("");
         }
+        config.setJdbcUrl("jdbc:postgresql://localhost:" + server.getPort() + "/" + name); // also for tests that ask for it
+        config.setUsername("postgres");
+        config.setPassword("");
         config.setMaximumPoolSize(poolSize);
         config.setMinimumIdle(Math.min(2, poolSize));
         return new HikariDataSource(config);
@@ -167,6 +167,9 @@ public final class TestDb {
                     parkJitter(maxNanos, state);
                 }
                 Object res = invokeUnwrapped(method, target, args);
+                if (res instanceof CallableStatement cs) {
+                    return jitterStatement(cs, CallableStatement.class, maxNanos, state);
+                }
                 if (res instanceof PreparedStatement ps) {
                     return jitterStatement(ps, PreparedStatement.class, maxNanos, state);
                 }

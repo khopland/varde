@@ -231,7 +231,7 @@ class NodeOutageTest {
             await(() -> outcome(old) == 1);
             TestDb.update(ds, "UPDATE varde.task_outcome SET completed_at = now() - interval '900 days' WHERE task_id = " + old);
             engine(varde).housekeeper.sweep();
-            assertThat(called).isTrue();
+            await(called::get); // the node's own first sweep may have got to the task before this one
             long delayed = varde.push(TaskDraft.builderInternal(topic, TestDb.STRING, "later").delay(Duration.ofMillis(200)).build()).taskId();
             await(() -> outcome(delayed) == 1);
         }

@@ -182,15 +182,11 @@ final class TaskStore {
         if (kind.customMerge) {
             return false;
         }
-        if (kind.dedup && items.size() > 1) {
+        if (kind.dedup) {
             // Multiple distinct dedup keys may retry only the unresolved subset after a concurrent completion,
             // so they need one explicit transaction rather than auto-commit to stay atomic.
             String firstKey = items.getFirst().dedupKey();
-            for (int i = 1; i < items.size(); i++) {
-                if (!Objects.equals(firstKey, items.get(i).dedupKey())) {
-                    return false;
-                }
-            }
+            return items.stream().allMatch(item -> Objects.equals(firstKey, item.dedupKey()));
         }
         return true;
     }
@@ -278,10 +274,7 @@ final class TaskStore {
             pushDedupGroup(conn, topicId, kind, items, indexes, synchronousCommit, results);
             return;
         }
-        Map<Object, EncodedPush> merged = new LinkedHashMap<>();
-        for (int i : indexes) {
-            merged.merge(kind.key(items.get(i), i), items.get(i), kind::merge);
-        }
+        Map<Object, EncodedPush> merged = merged(kind, items, indexes);
         List<EncodedPush> rows = List.copyOf(merged.values());
         List<Db.Call> calls = new ArrayList<>();
         if (!synchronousCommit) {
@@ -306,10 +299,6 @@ final class TaskStore {
                 : kind.insertion == Insertion.COALESCE ? PUSH_COALESCE : PUSH;
             calls.add(insert(sql, topicId, kind, rows));
         }
-        if (kind.dedup) {
-            calls.add(db.sql(DEDUP_RESOLVE).set("topic", topicId).column("dedup_keys", rows, EncodedPush::dedupKey)
-                .column("window_keys", rows, e -> e.dedupWindowMicros() != null ? e.dedupKey() : null));
-        }
         boolean joinedBatch = false;
         List<Pushed> pushed;
         try (Db.Results rs = db.run(conn, calls)) {
@@ -329,7 +318,7 @@ final class TaskStore {
                 pushed = rs.list(r -> new Pushed(r.getLong("task_id"), r.getString("identifier"), r.getBoolean("inserted"), false, null));
             }
         }
-        if (pushed.isEmpty() || (kind.dedup && pushed.stream().allMatch(p -> p.taskId == 0L))) {
+        if (pushed.isEmpty()) {
             throw refused(conn, topicId, kind, joinedBatch, rows.size());
         }
         if (kind.debounce && wake != null) {
@@ -345,6 +334,23 @@ final class TaskStore {
         }
         Map<Object, Pushed> byKey = new HashMap<>();
         pushed.forEach(p -> byKey.put(p.key, p));
+        answer(kind, items, indexes, merged, byKey, results);
+    }
+
+    /** Those of the pushes that become a task each, by {@link Kind#key}. */
+    private static Map<Object, EncodedPush> merged(Kind kind, List<EncodedPush> items, List<Integer> indexes) {
+        Map<Object, EncodedPush> merged = new LinkedHashMap<>();
+        for (int i : indexes) {
+            merged.merge(kind.key(items.get(i), i), items.get(i), kind::merge);
+        }
+        return merged;
+    }
+
+    /** The first push of a key gets what became of its task, and the others count as merged with it. */
+    private static void answer(
+        Kind kind, List<EncodedPush> items, List<Integer> indexes, Map<Object, EncodedPush> merged, Map<Object, Pushed> byKey,
+        PushResult[] results
+    ) {
         for (int i : indexes) {
             Object key = kind.key(items.get(i), i);
             Pushed p = Objects.requireNonNull(byKey.get(key));
@@ -361,10 +367,7 @@ final class TaskStore {
         Connection conn, int topicId, Kind kind, List<EncodedPush> items, List<Integer> indexes,
         boolean synchronousCommit, PushResult[] results
     ) throws SQLException {
-        Map<Object, EncodedPush> merged = new LinkedHashMap<>();
-        for (int i : indexes) {
-            merged.merge(kind.key(items.get(i), i), items.get(i), kind::merge);
-        }
+        Map<Object, EncodedPush> merged = merged(kind, items, indexes);
         Map<Object, Pushed> byKey = new HashMap<>();
         List<EncodedPush> pending = List.copyOf(merged.values());
         for (int attempt = 1; attempt <= DEDUP_RESOLVE_MAX_ATTEMPTS && !pending.isEmpty(); attempt++) {
@@ -407,11 +410,7 @@ final class TaskStore {
             throw new SQLException("Deduplicated push for topic " + topicId + " could not resolve after "
                 + DEDUP_RESOLVE_MAX_ATTEMPTS + " attempts due to concurrent completions");
         }
-        for (int i : indexes) {
-            Object key = kind.key(items.get(i), i);
-            Pushed p = Objects.requireNonNull(byKey.get(key));
-            results[i] = new PushResult(p.taskId, kind.status(p.inserted, merged.remove(key) != null));
-        }
+        answer(kind, items, indexes, merged, byKey, results);
     }
 
     private void pushCoalesceMergeGroup(
@@ -581,7 +580,7 @@ final class TaskStore {
         if (joinedBatch && kind.batchId != null) {
             db.sql(BATCH_UNJOIN).set("tasks", joinedTasks).set("batch", kind.batchId).update(conn);
         }
-        if (!topicExists || kind.dedup) {
+        if (!topicExists) {
             return new MissingTopicException(topicId);
         }
         if (kind.batchId == null) {

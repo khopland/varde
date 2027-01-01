@@ -221,8 +221,9 @@ class EngineLifecycleSafetyTest {
         assertThat(closer.get().isAlive()).isFalse();
 
         assertThat(handled).hasValue(3);
-        assertThat(gate.claimed).as("a batch and the prefetched one").hasValue(6);
-        assertThat(gate.finished).as("every claimed task gives its permit back").hasValue(6);
+        // Fewer than a whole batch when some of the first were not committed with the others
+        assertThat(gate.claimed).as("a batch and what was prefetched").hasValueBetween(4, 6);
+        assertThat(gate.finished).as("every claimed task gives its permit back").hasValue(gate.claimed.get());
         assertThat(query("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id"
             + " WHERE t.name = 'life-gate' AND q.stage = 0 AND q.node_id IS NULL")).isEqualTo(6);
     }

@@ -82,8 +82,9 @@ final class EngineDiagnostics {
         return Diagnostic.error("VRD-E203", "topic options configured for producer-only topic \"" + name + "\"")
             .location(Diagnostic.Location.Kind.PROPERTY, "varde.topics." + name + ".*")
             .note("This application only pushes to \"" + name + "\" and leaves its options to the node that handles it.")
-            .fix("Remove the override on this producer node, or declare options explicitly via registerProducer",
-                "varde.registerProducer(MY_TOPIC, options -> options.maxPayloadBytes(65_536))", "java")
+            .fix("Remove the override on this producer node")
+            .fix("Or, if this node has to create the topic, register it with the same options and settingsVersion as its handler",
+                "varde.registerProducer(MY_TOPIC, options -> options.ordering(Ordering.SINGULAR)) // all that the handler sets", "java")
             .doc("docs/configuration.md#topics")
             .build();
     }

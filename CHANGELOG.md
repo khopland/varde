@@ -41,6 +41,8 @@ schema; the release's section says what changed and what to do about it.
   `checkDecode(selector)` is `checkDecode(SelectorScope.DEAD_LETTER, selector)`. The admin API's
   `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body, and
   checks 50 tasks unless `limit` says otherwise.
+- `reviveWithPayload(taskId, contentType, payload)`, the admin API and the dashboard also refuse a payload that the topic's
+  handler can't read on a node that has the handler but does not run it, such as a producer-only one.
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
   in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the
@@ -132,6 +134,7 @@ schema; the release's section says what changed and what to do about it.
 - Retries and scheduled tasks no longer wait until housekeeping has purged everything there is to purge.
 - `deadLetterGroups()` no longer sorts all dead letters: 0.1 instead of 0.7 seconds for a million. The sample of a group is the
   task that was pushed last, not the one that died last.
+- The error for the settings of a producer-only topic no longer advises an option that topics don't have.
 - `varde-ratelimit`: deleting topic `mail` no longer refills the bucket of a topic such as `eu:mail`.
 - With Jackson, a `TopicRef<String>` reads tasks that were pushed as plain text before the application had Jackson. They
   became dead letters.

@@ -44,6 +44,10 @@ claim/fair: AND k.active + got.tasks < COALESCE((SELECT ctx.cap FROM ctx), [2147
 
 # ---- claim/fifo
 
+claim/fifo: WHERE [low < high -> true]) r,
+claim/fifo: WHERE low [< -> <=] high) r,
+    It only leaves out an empty range, which finds nothing either.
+
 claim/fifo: AND q.task_id - (q.priority::bigint << 47) >= r.low AND q.task_id - (q.priority::bigint << 47) [< -> <=] r.high
 claim/ready_topics: AND q.task_id - (q.priority::bigint << 47) [< -> <=] (p.cursor >> 47) << 47 OFFSET 0)
     Only a task with the id 0 could stand right at the boundary, and ids start at 1.

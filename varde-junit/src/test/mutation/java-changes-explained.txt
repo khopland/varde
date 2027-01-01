@@ -129,10 +129,10 @@ TopicWorker.roomLeft: replaced boolean return with true [slots.stream().filter(s
 TopicWorker.Slot.claimingUpTo: changed conditional boundary [if (uses() < before) {]
 TopicWorker.Slot.claimingUpTo: negated conditional [if (uses() < before) {]
     Slots that wait for room then wake themselves and each other all the time, until no more runs than a lowered limit allows.
-    They still start no more than they may. It costs CPU time, which no test measures.
+    They still start no more than they may. It costs CPU time, which no test measures, though one may time out because of it.
 
 TopicWorker.applyOverride: changed conditional boundary [lowered |= newConcurrency < concurrency || newBatchSize != batchSize;]
-    The slots then look once whether any of them runs more than it may.
+    With an equal concurrency, the batch size is another one, or the method has returned before this.
 
 TopicWorker.<init>: negated conditional [this.laneBlocking = options.laneBlocking() != LaneBlocking.NONE;]
     The worker follows what the database has, which the node reads before the first claim.

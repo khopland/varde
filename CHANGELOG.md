@@ -9,6 +9,10 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `TopicOptions.Builder.onDeadLetter(TopicRef)`: a follow-up task for each task that fails for good, pushed in the transaction that
+  makes it a dead letter, whatever the reason. So an application can undo what came before, or tell someone, also when the nodes that
+  ran the task kept dying. See [the guide](docs/tasks.md#when-a-task-fails-for-good). It is a stored setting, so raise
+  `settingsVersion` with it. Nodes of Varde 0.4 push no follow-ups, so turn it on once they are gone if each one counts.
 - `varde-spring-boot-starter`: the admin API can delete a topic, group dead letters by what went wrong, show the failed attempts
   of a task and export it, show the size of the indexes of the queue, and list, pause, resume and run schedules. Actions on dead
   letters take `errorSignature`, `deadAfter` and `deadBefore`, and reviving takes `ratePerSecond`, `burst` and `startAt`.

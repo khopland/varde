@@ -241,6 +241,33 @@ class GuaranteesTest {
     }
 
     @Test
+    void aDeadLetterPushesItsFollowUpOnce() throws Exception {
+        Varde varde = node(db.dataSource(), new PromisedTopic() {
+            @Override
+            public void configure(TopicOptions.Builder options) {
+                options.pollInterval(Duration.ofMillis(20)).retryPolicy(quick().attempts(3)).onDeadLetter(FOLLOW_UP_TOPIC);
+            }
+
+            @Override
+            public Decision handle(Task<String> task) {
+                return switch (task.payload()) {
+                    case "fails" -> throw new IllegalStateException("it always fails");
+                    case "recovers" -> task.failures() < 2 ? Decision.retry(new IllegalStateException("not yet")) : Decision.success();
+                    default -> Decision.deadLetter("no use");
+                };
+            }
+        }, (FollowUpTopic) task -> {
+            ran.add(task.identifier() + " " + task.payload());
+            return Decision.success();
+        });
+        List<String> payloads = List.of("fails", "recovers", "gives up");
+        varde.pushAll(IntStream.range(0, 30).mapToObj(i -> TaskDraft.of(PROMISED_TOPIC, "order-" + i, payloads.get(i % 3))).toList());
+        drain();
+        assertThat(ran).containsExactlyInAnyOrderElementsOf(IntStream.range(0, 30).filter(i -> i % 3 != 1)
+            .mapToObj(i -> "order-" + i + " " + payloads.get(i % 3)).toList());
+    }
+
+    @Test
     void singularRunsOneTaskOfAKeyAtATimeInOrder() throws Exception {
         Map<String, List<String>> succeeded = new ConcurrentHashMap<>();
         Set<String> running = ConcurrentHashMap.newKeySet();

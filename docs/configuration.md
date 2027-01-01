@@ -45,6 +45,8 @@ Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics 
 `jitter`, `max-attempts`, `budget`, `forever`) and `retention.*` (`succeeded`, `filtered`, `cancelled`, `expired`,
 `discarded`, `dead-letters`).
 
+[`onDeadLetter`](tasks.md#when-a-task-fails-for-good) has no property, since the topic that it names needs a handler in the code.
+
 A name or pattern that matches no topic fails at startup.
 
 What a node logs has no properties of its own. Set the level of its loggers, such as

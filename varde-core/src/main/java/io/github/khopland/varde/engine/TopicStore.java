@@ -4,6 +4,7 @@ import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.VardeSetupException;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -98,6 +99,10 @@ final class TopicStore {
         if (topic.version != null && version < topic.version) {
             return topic.id;
         }
+        TopicRef<?> onDeadLetter = options.onDeadLetter();
+        if (onDeadLetter != null) {
+            idOf(conn, onDeadLetter.name(), null); // settle.sql pushes only to a topic that exists
+        }
         Map<String, String> wanted = settings(options);
         if (topic.version != null && topic.version == version) {
             List<Diagnostic.Comparison> comparisons = diffComparisons(wanted, topic.settings);
@@ -183,6 +188,7 @@ final class TopicStore {
         put(settings, "lane_blocking", options.laneBlocking());
         put(settings, "max_concurrency_per_key", options.maxConcurrencyPerKey());
         put(settings, "replaceable", options.replaceable());
+        put(settings, "on_dead_letter", options.onDeadLetter() != null ? options.onDeadLetter().name() : null);
         put(settings, "retry_initial_ms", retry.initialDelay().toMillis());
         put(settings, "retry_multiplier", retry.multiplier());
         put(settings, "retry_max_ms", retry.maxDelay().toMillis());

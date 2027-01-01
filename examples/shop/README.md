@@ -2,7 +2,8 @@
 
 A Spring Boot application to run, look at and break. An order takes a piece from the stock and becomes a chain of
 tasks: one charges the customer at a payment provider that is away one time in five, the next packs the piece, and the last
-sends a mail. Each task pushes the next one as it completes. If the card is declined, the piece goes back.
+sends a mail. Each task pushes the next one as it completes. If the card is declined, or the provider
+stays away for 20 attempts, the piece goes back.
 
 You need Java 25, Maven and Docker. The shop starts Postgres, Prometheus and Grafana in Docker by itself:
 
@@ -57,6 +58,7 @@ SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5433/shop SPRING_DATASOURCE_US
 - [`OrderController`](src/main/java/com/example/shop/OrderController.java): an order and its first task in one transaction
 - [`Checkout`](src/main/java/com/example/shop/Checkout.java): a call to someone else, with retries and a timeout, and what
   happens after it
+- [`Refusal`](src/main/java/com/example/shop/Refusal.java): what follows when a task has failed for good
 - [`Warehouse`](src/main/java/com/example/shop/Warehouse.java): a topic that works on one piece of each product at a time
 - [`SalesReport`](src/main/java/com/example/shop/SalesReport.java): a schedule
 - [`ShopTest`](src/test/java/com/example/shop/ShopTest.java): tests with a clock that they move themselves

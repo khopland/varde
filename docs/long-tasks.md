@@ -97,8 +97,8 @@ The next attempt gets the saved results instead of running these steps again, af
   result, change the step's name too.
 
 For more steps than this, or to wait between them, let each step be a task that pushes the next one. If a step fails for
-good, its handler can undo what came before, in `task.onCommit` or with a task of its own. [`examples/shop`](../examples/shop)
-gives the piece back that way when a card is declined.
+good, a task on its [`onDeadLetter`](tasks.md#when-a-task-fails-for-good) topic can undo what came before. [`examples/shop`](../examples/shop)
+gives the piece back that way.
 
 ## Wait for a signal
 

@@ -10,6 +10,7 @@ import io.github.khopland.varde.SchemaMigrator;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
@@ -390,6 +391,7 @@ final class EngineLifecycle {
             }
             resolved.put(name, topic.withOptions(options));
         });
+        resolved.values().forEach(topic -> checkOnDeadLetter(topic, resolved));
         if (!engine.config.processingEnabled()
                 && (!engine.config.includeTopicGlobs().isEmpty() || !engine.config.excludeTopicGlobs().isEmpty())) {
             throw new VardeSetupException(EngineDiagnostics.producerOnlyWithGlobs(
@@ -406,6 +408,29 @@ final class EngineLifecycle {
         });
         engine.setTopics(resolved);
         workerTopics = Collections.unmodifiableMap(worked);
+    }
+
+    /** The handler of its dead letters' topic must be able to read them, and may not lead back here with its own dead letters. */
+    private static void checkOnDeadLetter(InternalTopic<?> topic, Map<String, InternalTopic<?>> topics) {
+        TopicRef<?> target = onDeadLetter(topic);
+        if (target == null) {
+            return;
+        }
+        if (!target.payloadType().type().equals(Void.class) && !target.payloadType().equals(topic.payloadType())) {
+            throw new VardeSetupException(EngineDiagnostics.onDeadLetterPayload(topic.name(), topic.payloadType(), target));
+        }
+        List<String> path = new ArrayList<>(List.of(topic.name()));
+        for (TopicRef<?> next = target; next != null; next = onDeadLetter(topics.get(next.name()))) {
+            boolean circle = path.contains(next.name());
+            path.add(next.name());
+            if (circle) {
+                throw new VardeSetupException(EngineDiagnostics.onDeadLetterCircle(topic.name(), path));
+            }
+        }
+    }
+
+    private static @Nullable TopicRef<?> onDeadLetter(@Nullable InternalTopic<?> topic) {
+        return topic == null || topic.options() == null ? null : topic.options().onDeadLetter();
     }
 
     @SuppressWarnings("ReferenceEquality") // Retention.defaults() is a singleton that stands for "not set"

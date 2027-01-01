@@ -106,7 +106,8 @@ public void saveSchedule(String tenantId, String cron, ZoneId zone, boolean enab
   in flight, and staging the next task with `.replace()` ensures a concurrent schedule edit never leaves two waiting tasks.
 - **Dead letters.** If a firing exhausts retries and becomes a dead letter, the chain pauses until an operator revives it
   (which resumes the chain once it succeeds) or the tenant saves their schedule again (since `.replace()` clears the dead
-  letter and schedules the next firing).
+  letter and schedules the next firing). To go on by yourself, set [`onDeadLetter`](tasks.md#when-a-task-fails-for-good) to a
+  topic whose handler pushes the tenant's next run, without `.replace()` if the dead letter should stay.
 
 ## Rate limits (`varde-ratelimit`)
 

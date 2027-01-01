@@ -391,6 +391,37 @@ task, by the topic's retry policy. To give up on such tasks at once instead, use
 Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same when a task is retried, and
 when a dead letter is revived. A replayed task has a new one, and so has one that is revived with another payload.
 
+### When a task fails for good
+
+A dead letter waits for a person. What the application has to do itself, such as giving a reserved piece back, belongs in a
+follow-up task. `onDeadLetter` names the topic that gets it:
+
+```java
+public static final TopicRef<Order> CHECKOUT = TopicRef.of("checkout", Order.class);
+public static final TopicRef<Order> CHECKOUT_FAILED = TopicRef.of("checkout-failed", Order.class);
+
+.topic(CHECKOUT, opts -> opts.onDeadLetter(CHECKOUT_FAILED), checkout)
+.topic(CHECKOUT_FAILED, task -> {
+    task.onCommit(conn -> giveBack(conn, task.payload()));
+    return Decision.success();
+})
+```
+
+- **It is pushed once for each dead letter, in the transaction that makes it one**, whatever the reason: the attempts are used up,
+  the handler returned `deadLetter`, the payload can't be read, or the nodes that ran it kept dying. A handler can't see to
+  the last two itself, and its commit hooks and follow-up tasks only count if it succeeds.
+- **It has what the dead letter had:** identifier, payload, headers and fairness key. `task.parentId()` is the id of the dead
+  letter, for `admin.attemptErrors(...)` or a link to the dashboard. The topic needs the same payload type, or none
+  (`TopicRef.keyOnly(...)`), and a codec that reads what the first topic writes.
+- **The dead letter stays**, and someone may revive it after the follow-up has undone its work. So let the handler check first
+  whether its work is still wanted. If it fails for good again, it gets another follow-up.
+- **A batch doesn't wait for it.** It counts the dead letter as finished.
+- A [stored setting](#options): raise `settingsVersion` when you change it. Dead letters from before get no follow-up, nor do those
+  that a node of Varde 0.4 makes during the upgrade.
+
+For a task that is no longer wanted, rather than failed, return `filtered(reason)`. [`examples/shop`](../examples/shop) uses
+`onDeadLetter` for orders that could not be charged.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -404,6 +435,7 @@ when a dead letter is revived. A replayed task has a new one, and so has one tha
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
 | `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see [timeouts](long-tasks.md#timeouts-and-progress) |
 | `retryPolicy` | `standard()` | See above |
+| `onDeadLetter` | unset | The topic that gets a follow-up task for each dead letter; see [when a task fails for good](#when-a-task-fails-for-good) |
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | How often to look for tasks while the node's `LISTEN` connection is down. One statement looks for all idle topics that are due |
 | `listeningPollInterval` | 15 s | The same while it is up, as a safety net |
@@ -472,10 +504,9 @@ returns, so a Postgres crash loses neither. A claim alone is not waited for on `
 while the first run is still going. The second run then counts, and the first one's commit is refused. `SINGULAR`
 topics and `maxConcurrencyPerKey` promise more, so their claims are flushed.
 
-**Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention and
-`replaceable` are stored in `varde.topic`. Bump `settingsVersion`
-when you change them: newer nodes then upgrade the row, and older nodes restarting during a rolling deploy leave it alone
-and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup, and the error names the
+**Changing stored settings.** Ordering, `laneBlocking`, `maxConcurrencyPerKey`, retry policy, retention, `replaceable` and
+`onDeadLetter` are stored in `varde.topic`. Bump `settingsVersion` when you change them: newer nodes then upgrade the row,
+and older nodes restarting during a rolling deploy leave it alone and report `DEGRADED` in `health()`. Two nodes that disagree at the same version fail at startup, and the error names the
 settings that differ. Changing the ordering moves the topic's queued tasks to the new ordering's lanes in the upgrading
 node's transaction (one `UPDATE` over every task of the topic, so expect it to take a while on a large backlog), and
 follow-up housekeeping sweeps realign any late pushes in bounded `SKIP LOCKED` batches for the next 15 minutes.

@@ -53,7 +53,7 @@ and plain text in logs.
 | Range | Subsystem | Examples |
 |---|---|---|
 | `VRD-E101`–`VRD-E199` | Database, Postgres & Schema | `E101` DB unreachable, `E102` Postgres < 15, `E103` missing schema scripts, `E104` schema newer than app, `E105` pre-0.4 schema, `E106` missing DB privileges |
-| `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic |
+| `VRD-E201`–`VRD-E299` | Topic Options & Drift | `E201` topic options drift at same `settingsVersion`, `E202` unknown topic override, `E203` producer-only override, `E204` producer-only with globs, `E205` unmatched glob, `E206` `REPLACE` on non-replaceable topic, `E207` `onDeadLetter` with another payload type, `E208` `onDeadLetter` in a circle |
 | `VRD-E301`–`VRD-E399` | Registration & Spring | `E301` duplicate topic registration, `E304` `@VardeScheduled` signature mismatch, `E307` late bean registration, `E308` missing `varde-recurring` |
 | `VRD-E401`–`VRD-E499` | Codecs & Payloads | `E401` no `PayloadCodec` registered, `E402` unreadable payload, `E403` payload exceeds `maxPayloadBytes` |
 | `VRD-E501`–`VRD-E599` | Transactions | `E501` active transaction bound to a different `DataSource` |
@@ -275,9 +275,10 @@ deletes batches that finished more than `batchRetention` (default 30 days) ago.
 
 `admin.topic("old-orders").delete()` removes the topic, its dead letters, its outcomes, its `dedupKey(key, window)` windows, its rate-limit
 override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
-registers the topic, while another running node handles it, while tasks are queued, while a schedule targets it, or while
-a batch that has not completed would push its `onComplete` task to it. Postgres does not know which nodes only push to a
-topic, so redeploy those without it first: a node that still pushes to it creates it again.
+registers the topic, while another running node handles it, while tasks are queued, while a schedule targets it, while
+a batch that has not completed would push its `onComplete` task to it, or while another topic names it in `onDeadLetter`.
+Postgres does not know which nodes only push to a topic, so redeploy those without it first: a node that still pushes to
+it creates it again.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own workers,
 which claim on their own. To share one topic's workers fairly between tenants, use
 [`Ordering.FAIR`](tasks.md#fair-ordering) with the tenant as the fairness key.

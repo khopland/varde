@@ -2,6 +2,8 @@ package io.github.khopland.varde.engine;
 
 import io.github.khopland.varde.Diagnostic;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
+import io.github.khopland.varde.TypeRef;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -113,6 +115,28 @@ final class EngineDiagnostics {
         }
         return b.fix("Update or remove the pattern in " + kind + "Topics(...) or varde.worker." + kind + "-topics")
             .doc("docs/operations.md#producers-and-worker-pools")
+            .build();
+    }
+
+    static Diagnostic onDeadLetterPayload(String topic, TypeRef<?> payloadType, TopicRef<?> target) {
+        return Diagnostic.error("VRD-E207", "onDeadLetter of topic \"" + topic + "\" names a topic with another payload type")
+            .location(Diagnostic.Location.Kind.SOURCE, "topic: " + topic)
+            .comparison("payload type", "\"" + topic + "\"", payloadType.type().getTypeName(),
+                "\"" + target.name() + "\"", target.payloadType().type().getTypeName())
+            .note("The follow-up task has the payload of the dead letter.")
+            .fix("Give both topics the same payload type, or make the second one key-only",
+                "TopicRef.keyOnly(\"" + target.name() + "\")", "java")
+            .doc("docs/tasks.md#when-a-task-fails-for-good")
+            .build();
+    }
+
+    static Diagnostic onDeadLetterCircle(String topic, List<String> path) {
+        return Diagnostic.error("VRD-E208", "onDeadLetter of topic \"" + topic + "\" goes in a circle")
+            .location(Diagnostic.Location.Kind.SOURCE, "topics: " + String.join(" -> ", path))
+            .note("A task that always fails would go round it for ever.")
+            .fix("Leave out onDeadLetter on the last of them. If it comes from the defaults for all topics, take it away there",
+                "options.onDeadLetter(null)", "java")
+            .doc("docs/tasks.md#when-a-task-fails-for-good")
             .build();
     }
 

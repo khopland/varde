@@ -45,9 +45,11 @@ import org.jspecify.annotations.Nullable;
  *       {@link Ordering#FIFO} topics. Stored in {@code varde.topic}.</li>
  *   <li>{@code maxConcurrencyPerKey}: for {@link Ordering#FAIR} topics, the most tasks of one fairness key that run
  *       at once across the cluster ({@code null}: no limit). Stored in {@code varde.topic}.</li>
+ *   <li>{@code onDeadLetter}: the topic that gets a follow-up task for each task of this one that becomes a dead letter
+ *       ({@code null}: none). See {@link Builder#onDeadLetter(TopicRef)}. Stored in {@code varde.topic}.</li>
  *   <li>{@code settingsVersion}: monotonic version for stored topic settings in {@code varde.topic}.
- *       Bump this whenever changing persisted settings (ordering, laneBlocking, maxConcurrencyPerKey, replaceable, retry
- *       policy or retention) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
+ *       Bump this whenever changing persisted settings (ordering, laneBlocking, maxConcurrencyPerKey, replaceable, onDeadLetter,
+ *       retry policy or retention) so newer nodes upgrade the row while restarting older nodes never overwrite it.</li>
  *   <li>{@code synchronousCommit}: optional per-topic override for Postgres {@code synchronous_commit} on
  *       Varde-owned transactions and auto-commit queue operations ({@code null} inherits
  *       {@link Varde.Builder#synchronousCommit(boolean)}).</li>
@@ -75,6 +77,7 @@ public final class TopicOptions {
     private final @Nullable Integer maxConcurrencyPerKey;
     private final @Nullable Duration executionTimeout;
     private final Duration batchWait;
+    private final @Nullable TopicRef<?> onDeadLetter;
 
     TopicOptions(
         Ordering ordering,
@@ -92,7 +95,8 @@ public final class TopicOptions {
         LaneBlocking laneBlocking,
         @Nullable Integer maxConcurrencyPerKey,
         @Nullable Duration executionTimeout,
-        Duration batchWait
+        Duration batchWait,
+        @Nullable TopicRef<?> onDeadLetter
     ) {
         this.ordering = Objects.requireNonNull(ordering, "ordering");
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
@@ -127,6 +131,7 @@ public final class TopicOptions {
         if (batchWait.isNegative() || batchWait.compareTo(MAX_BATCH_WAIT) > 0) {
             throw new IllegalArgumentException("batchWait must be between 0 and " + MAX_BATCH_WAIT.toSeconds() + " seconds, got " + batchWait);
         }
+        this.onDeadLetter = onDeadLetter;
     }
 
     public Duration batchWait() {
@@ -193,6 +198,10 @@ public final class TopicOptions {
         return executionTimeout;
     }
 
+    public @Nullable TopicRef<?> onDeadLetter() {
+        return onDeadLetter;
+    }
+
     /** The idle poll interval in effect while this node's {@code LISTEN} connection is up. */
     public Duration effectiveListeningPollInterval() {
         return pollInterval.compareTo(listeningPollInterval) >= 0 ? pollInterval : listeningPollInterval;
@@ -224,7 +233,8 @@ public final class TopicOptions {
             .laneBlocking(laneBlocking)
             .maxConcurrencyPerKey(maxConcurrencyPerKey)
             .executionTimeout(executionTimeout)
-            .batchWait(batchWait);
+            .batchWait(batchWait)
+            .onDeadLetter(onDeadLetter);
     }
 
     @Override
@@ -248,7 +258,8 @@ public final class TopicOptions {
             && laneBlocking == other.laneBlocking
             && Objects.equals(maxConcurrencyPerKey, other.maxConcurrencyPerKey)
             && Objects.equals(executionTimeout, other.executionTimeout)
-            && batchWait.equals(other.batchWait);
+            && batchWait.equals(other.batchWait)
+            && Objects.equals(onDeadLetter, other.onDeadLetter);
     }
 
     @Override
@@ -256,7 +267,7 @@ public final class TopicOptions {
         return Objects.hash(
             ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
             batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable,
-            laneBlocking, maxConcurrencyPerKey, executionTimeout, batchWait
+            laneBlocking, maxConcurrencyPerKey, executionTimeout, batchWait, onDeadLetter
         );
     }
 
@@ -279,6 +290,7 @@ public final class TopicOptions {
             + ", maxConcurrencyPerKey=" + maxConcurrencyPerKey
             + ", executionTimeout=" + executionTimeout
             + ", batchWait=" + batchWait
+            + ", onDeadLetter=" + (onDeadLetter == null ? null : onDeadLetter.name())
             + ']';
     }
 
@@ -299,6 +311,7 @@ public final class TopicOptions {
         private @Nullable Integer maxConcurrencyPerKey;
         private @Nullable Duration executionTimeout;
         private Duration batchWait = Duration.ZERO;
+        private @Nullable TopicRef<?> onDeadLetter;
 
         public Builder ordering(Ordering ordering) {
             this.ordering = Objects.requireNonNull(ordering, "ordering");
@@ -438,10 +451,33 @@ public final class TopicOptions {
             return this;
         }
 
+        /**
+         * Pushes a follow-up task to {@code topic} for each task of this topic that becomes a dead letter, so that its handler
+         * can undo what came before, or tell someone. {@code null}, the default, pushes none.
+         *
+         * {@snippet :
+         * options.onDeadLetter(CHECKOUT_FAILED)
+         * }
+         *
+         * <p>It is pushed once for each dead letter, in the transaction that makes it one, whatever the reason: the attempts are used
+         * up, the handler asked for it, the payload can't be read, or every node that ran the task died. A task that is revived and
+         * becomes a dead letter again gets another.
+         *
+         * <p>The follow-up has the identifier, payload, headers and fairness key of the dead letter, whose id is its
+         * {@link Task#parentId()}. So {@code topic} has the payload type of this topic, or is {@linkplain TopicRef#keyOnly key-only}.
+         * It belongs to no batch.
+         *
+         * <p>A stored setting: bump {@link #settingsVersion} when changing it. Dead letters from before the change get no follow-up.
+         */
+        public Builder onDeadLetter(@Nullable TopicRef<?> topic) {
+            this.onDeadLetter = topic;
+            return this;
+        }
+
         public TopicOptions build() {
             return new TopicOptions(ordering, retryPolicy, concurrency, batchSize, pollInterval, retention, settingsVersion,
                 batchDeadline, listeningPollInterval, synchronousCommit, startPaused, replaceable, laneBlocking,
-                maxConcurrencyPerKey, executionTimeout, batchWait);
+                maxConcurrencyPerKey, executionTimeout, batchWait, onDeadLetter);
         }
     }
 }

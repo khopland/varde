@@ -225,6 +225,12 @@ class HotStatementPlanTest {
                 c -> assertThat(engine.tasks.signal(c, fifo, "k50000", "paid", "1 text eA==").tasks()).isOne()));
             hot.put("retry", new Hot(Settings.BOTH, 350, c -> settle(engine, c, node, running, 0, false)));
             hot.put("dead-letter", new Hot(Settings.BOTH, 410, c -> settle(engine, c, node, running, 6, false)));
+            hot.put("dead-letter with a follow-up", new Hot(Settings.BOTH, 560, c -> {
+                try (Statement set = c.createStatement()) {
+                    set.execute("UPDATE varde.topic SET settings = settings || '{\"on_dead_letter\": \"kept\"}' WHERE id = " + fifo);
+                }
+                settle(engine, c, node, running, 6, false);
+            }));
             hot.put("dead-letter groups", new Hot(Settings.DEFAULT, 20, c -> engine.db.sql(Sql.load("admin/dead_letter_groups"))
                 .set("topic", "singular").set("limit", 100).list(c, rs -> rs.getString("signature"))));
             // Postgres 15 and 16 go down the index once for each task

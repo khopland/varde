@@ -615,11 +615,14 @@ final class TaskStore {
         }
     }
 
-    /** What became of the task: its outcome, or 0 when it went back to the queue until {@code runAt}. */
-    record Settled(long taskId, int topicId, int outcome, @Nullable Instant runAt, List<Long> readyBatches) {
+    /**
+     * What became of the task: its outcome, or 0 when it went back to the queue until {@code runAt}. {@code followUp} is the topic
+     * that got a task because this one is now a dead letter, or 0.
+     */
+    record Settled(long taskId, int topicId, int outcome, @Nullable Instant runAt, int followUp, List<Long> readyBatches) {
         static Settled read(ResultSet rs) throws SQLException {
             return new Settled(rs.getLong("task_id"), rs.getInt("topic_id"), rs.getInt("outcome"), Db.instant(rs, "run_at"),
-                Db.ids(rs, "ready_batches"));
+                rs.getInt("follow_up"), Db.ids(rs, "ready_batches"));
         }
     }
 
@@ -689,7 +692,7 @@ final class TaskStore {
                 rs.skip();
             }
             if (!lean.isEmpty()) {
-                rs.list(r -> r.getLong(1)).forEach(id -> settled.put(id, new Settled(id, 0, 1, null, List.of())));
+                rs.list(r -> r.getLong(1)).forEach(id -> settled.put(id, new Settled(id, 0, 1, null, 0, List.of())));
             }
             if (!others.isEmpty()) {
                 rs.list(Settled::read).forEach(s -> settled.put(s.taskId, s));

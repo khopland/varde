@@ -5,11 +5,11 @@ What to look at before real work depends on Varde. Most of it is fine as it come
 ## You have to do these
 
 - [ ] **Handlers may run twice.** A node that dies in the middle leaves its tasks to another one. Give calls to other systems an
-  idempotency key, `task.idempotencyKey()`, or keep their results with [`task.once`](tasks.md#steps-that-run-once).
+  idempotency key, `task.idempotencyKey()`, or keep their results with [`task.once`](long-tasks.md#steps-that-run-once).
   [Guarantees](guarantees.md#running-more-than-once) lists when it happens.
 - [ ] **Decide who sees the dashboard and the admin API.** Both are off until you turn them on.
   - With Spring Security, **everyone who can sign in to your application may look at the
-    [dashboard](operations.md#who-may-do-what)**, unless you limit `/varde/**` to a role or register a `VardeUiUserResolver`.
+    [dashboard](dashboard.md#who-may-do-what)**, unless you limit `/varde/**` to a role or register a `VardeUiUserResolver`.
   - In a Spring MVC application without Spring Security, it refuses to start until you register a `VardeUiUserResolver`.
   - In an application without Spring MVC, or with `varde.ui.standalone=true`, it has a server of its own on `127.0.0.1:8085`.
     **Anyone who reaches that port may look, also at payloads**, until you name its users with a `VardeUiConfigurer`.
@@ -21,11 +21,11 @@ What to look at before real work depends on Varde. Most of it is fine as it come
   `varde.shutdown-drain-timeout` (30 seconds). Set `terminationGracePeriodSeconds` to more than both: 70 with these defaults,
   where Kubernetes gives 30. Tasks of a pod that is killed wait for `varde.node-lease`, another 30.
 - [ ] **Leave Varde out of the liveness probe.** It is `DOWN` while the database is, and gets well by itself. A restart only
-  makes the [outage longer](operations.md#health). Spring Boot's own liveness group doesn't have it unless you add it.
+  makes the [outage longer](monitoring.md#health). Spring Boot's own liveness group doesn't have it unless you add it.
 - [ ] **Be told when something is wrong.** Add `varde-micrometer`, load [the alerts](../monitoring/prometheus-alerts.yml) and
   [the Grafana dashboard](../monitoring/grafana-dashboard.json), and set the limits to what your topics promise. Check that
   Prometheus has `varde_queue_tasks`: without the metrics no alert ever fires. Without Prometheus, watch the [age of the oldest
-  ready task and the number of dead letters](operations.md#metrics-and-tracing-varde-micrometer).
+  ready task and the number of dead letters](monitoring.md#metrics-and-tracing-varde-micrometer).
 
 ## The database
 
@@ -38,7 +38,7 @@ What to look at before real work depends on Varde. Most of it is fine as it come
   more to listen, and in Spring with HikariCP up to two for its heartbeats. Count them for all pods, also those of a rolling
   deploy, against `max_connections`.
 - [ ] **Long transactions** keep vacuum from cleaning up, and claims get slower. Set `idle_in_transaction_session_timeout`, and
-  run reports on [a replica without `hot_standby_feedback`](operations.md#long-transactions).
+  run reports on [a replica without `hot_standby_feedback`](database.md#long-transactions).
 - [ ] **Let Varde see them:** `GRANT pg_read_all_stats TO <Varde's user>`. Otherwise
   [`diagnose`](operations.md#something-is-wrong) can't tell how long the sessions of other users have been open.
 - [ ] **Backups** have the queue in them, in step with your own tables. Stop all nodes before you
@@ -49,7 +49,7 @@ What to look at before real work depends on Varde. Most of it is fine as it come
 - [ ] **How long finished tasks are kept.** Those that succeeded are kept only if you ask for it, and dead letters until someone
   revives or discards them. [Retention](tasks.md#retention) changes both, for each topic.
 - [ ] **Time limits.** A handler is interrupted after 30 minutes (`batchDeadline`). Set an
-  [`executionTimeout`](tasks.md#timeouts-and-progress) that fits, and time limits on your HTTP clients too.
+  [`executionTimeout`](long-tasks.md#timeouts-and-progress) that fits, and time limits on your HTTP clients too.
 - [ ] **What is in a task.** Payloads and headers are stored as they are, and viewers of the dashboard see identifiers, headers
   and errors. Keep personal data out of those three. Store large documents elsewhere and push their name.
 - [ ] **A web tier of its own?** Set `varde.mode=producer-only` where nothing but pushing should happen. See

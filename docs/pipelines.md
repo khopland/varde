@@ -132,7 +132,7 @@ public class OrdersHandler implements PipelineHandler<Order> {
   `concurrency`, use `with` / `prefetch`, or use `withEachConcurrent` / `doEachConcurrent` when a step waits on a slow
   service.
 - **Steps are not durable.** A retry starts from the first step. When a finished step must not run
-  again, use [`task.once`](tasks.md#steps-that-run-once) in it, or push a follow-up task for what comes after it.
+  again, use [`task.once`](long-tasks.md#steps-that-run-once) in it, or push a follow-up task for what comes after it.
 - **Testing needs no database.**
   `Pipeline.of(handler).handle(List.of(TestTask.of("order-1", order)))` runs the steps, including pipeline-local
   `context(...)` lifecycles.

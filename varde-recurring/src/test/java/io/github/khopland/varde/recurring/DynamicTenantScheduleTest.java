@@ -30,7 +30,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * End-to-end test of the dynamic / per-tenant recurring schedule pattern documented in {@code docs/tasks.md}:
+ * End-to-end test of the dynamic / per-tenant recurring schedule pattern documented in {@code docs/schedules.md}:
  * a {@link Ordering#SINGULAR} + {@code replaceable(true)} topic where each tenant's cron config lives in an
  * application table and each firing schedules the next in {@link Task#onCommit}.
  */

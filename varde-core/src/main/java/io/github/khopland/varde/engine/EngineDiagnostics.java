@@ -265,7 +265,7 @@ final class EngineDiagnostics {
         } else {
             b.fix(advice);
         }
-        return b.doc("docs/operations.md#long-transactions").build();
+        return b.doc("docs/database.md#long-transactions").build();
     }
 
     static Diagnostic noHandler(String topic, String summary, Collection<String> localTopics, @Nullable Instant since) {

@@ -80,7 +80,7 @@ class OrderFlowTest {
 
 | Method | What it does |
 |---|---|
-| `drain` | Runs a topic until nothing is left, skipping delays and backoffs in simulated time. Tasks that [wait for a signal](tasks.md#wait-for-a-signal) stay |
+| `drain` | Runs a topic until nothing is left, skipping delays and backoffs in simulated time. Tasks that [wait for a signal](long-tasks.md#wait-for-a-signal) stay |
 | `drainOnly`, `claimOnly` | Let only one topic run, to check one hop at a time |
 | `step` | Runs one batch of a topic's ready tasks |
 | `failNext` | Makes a topic's next tasks fail |
@@ -132,7 +132,7 @@ assertThat(task)
 
 ## Breakpoints
 
-You can stop at a [breakpoint](tasks.md#breakpoints) in a handler without losing the task, when your IDE runs the test in debug
+You can stop at a [breakpoint](long-tasks.md#breakpoints) in a handler without losing the task, when your IDE runs the test in debug
 mode. The time still counts against the timeout of a `drain`, so give it a longer one if the pause makes the test fail.
 
 ## Crashes
@@ -182,7 +182,7 @@ it, spread evenly if there are more. The report that a test returns has the ones
 What a crash is here: an error is thrown at that place, and all that the attempt does after it on the database, or in a call that
 you marked, is refused. Its open transactions roll back. Two things differ from a node that really dies: `catch` and `finally`
 blocks still run, and the other tasks on the node go on. The kit sees threads that the handler starts only if they use
-[`TopicScope.capture()`](tasks.md#several-threads-in-one-handler).
+[`TopicScope.capture()`](long-tasks.md#several-threads-in-one-handler).
 
 Embedded databases and the `DataSource` beans of a `@VardeTest` are seen by themselves. If you give an extension or an engine a
 `DataSource` of your own, wrap it with `CrashPoints.observe(dataSource)` first, and give your handlers the same one.
@@ -258,7 +258,7 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
   `TestTask.encoded(codec, identifier, payload)` (or `TestTask.encoded(topic, codecs, identifier, payload)`) to
   round-trip the payload through its codec first and catch serialization bugs without a database.
 - `TestTask` also has `withHeader(...)`, and `withOnce(step, result)` and `onceResults()` for
-  [steps that run once](tasks.md#steps-that-run-once). Give it your application's codecs with `withCodecs(...)`, and the
+  [steps that run once](long-tasks.md#steps-that-run-once). Give it your application's codecs with `withCodecs(...)`, and the
   result of a step is written and read back with them, so that one that can't be stored fails the test.
 - `TestTask` refuses what the engine refuses, such as a signal of another topic, or `once` in a commit hook.
 - `Pipeline.of(handler).handle(tasks)` runs a [pipeline](pipelines.md).
@@ -268,7 +268,7 @@ rather than sleeping. Recurring schedules also fire on real time, so give them i
 
 A task that failed in production can become a test. Download it with **Export repro** in the dashboard's panel for the task, or
 with `varde.admin().exportTask(taskId)`. The JSON has its payload, headers, cursor, signals and errors, and the results of its
-[steps that run once](tasks.md#steps-that-run-once):
+[steps that run once](long-tasks.md#steps-that-run-once):
 
 ```java
 @Test

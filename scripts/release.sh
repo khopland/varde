@@ -60,7 +60,7 @@ prepare() {
   set_version '(varde-bom:)[^"]*' README.md
   set_version '(<varde\.version>)[^<]*' examples/*/pom.xml
   set_version '(^  version: )\S+' docs/admin-openapi.yaml
-  set_version '(^Varde )\S+(?= is running as node)' docs/operations.md
+  set_version '(^Varde )\S+(?= is running as node)' docs/monitoring.md
   set_version '(placeholder: Varde )[^,]+' .github/ISSUE_TEMPLATE/bug.yml
 }
 

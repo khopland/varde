@@ -44,6 +44,7 @@
     <module>varde-ratelimit</module>
     <module>varde-concurrency</module>
     <module>varde-pipeline</module>
+    <module>varde-tidemark</module>
     <module>varde-kotlin</module>
     <module>varde-ui</module>
     <module>varde-bench</module>
@@ -88,6 +89,7 @@
     <nullaway.version>0.14.4</nullaway.version>
     <agroal.version>3.3</agroal.version>
     <micrometer.version>1.18.1</micrometer.version>
+    <tidemark.version>0.1.0</tidemark.version>
     <kotlin.version>2.4.21</kotlin.version>
     <kotlinx-coroutines.version>1.11.0</kotlinx-coroutines.version>
   </properties>
@@ -112,6 +114,13 @@
         <groupId>io.micrometer</groupId>
         <artifactId>micrometer-bom</artifactId>
         <version>${micrometer.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.tidemark</groupId>
+        <artifactId>tidemark-bom</artifactId>
+        <version>${tidemark.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -167,6 +176,11 @@
       <dependency>
         <groupId>io.github.khopland.varde</groupId>
         <artifactId>varde-pipeline</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.varde</groupId>
+        <artifactId>varde-tidemark</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

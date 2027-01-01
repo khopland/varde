@@ -9,6 +9,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Added
 
+- `varde-tidemark`: helpers and Spring Boot 4 auto-configuration for using Varde with [Tidemark](https://github.com/khopland/tidemark)
+  in the same Postgres database — `VardeFeedExtension` and page-batched `VardeFeedTasks` on `FeedContext`, `VardeTaskSink`
+  and `VardeSignalSink` `TransactionalSink`s for `FeedSpec.to(...)` and published-feed relays, and `VardePublishedFeeds` for
+  staging `PublishedFeed` appends onto Varde task completions via `TopicScope` or `VardePublishedFeeds.onCommit(task, feed)`.
+  See [the guide](docs/tidemark.md).
 - `TopicOptions.Builder.onDeadLetter(TopicRef)`: a follow-up task for each task that fails for good, pushed in the transaction that
   makes it a dead letter, whatever the reason. So an application can undo what came before, or tell someone, also when the nodes that
   ran the task kept dying. See [the guide](docs/tasks.md#when-a-task-fails-for-good). It is a stored setting, so raise

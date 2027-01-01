@@ -19,17 +19,32 @@ class LeftServersTest {
         public static void main(String[] args) throws Exception {
             EmbeddedPostgres server = EmbeddedPostgres.start();
             System.out.println(server.getPort());
-            Runtime.getRuntime().halt(1);
+            Runtime.getRuntime().halt(0);
         }
     }
 
+    /** The directory of such a server. One may fail to start when the server of another test takes its port first. */
+    private static Path leaveServer(Path parent) throws Exception {
+        String output = "";
+        for (int i = 0; i < 3; i++) {
+            Path tmp = Files.createDirectory(parent.resolve("run" + i));
+            Path log = parent.resolve("run" + i + ".log");
+            Process jvm = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Djava.io.tmpdir=" + tmp,
+                "-Dot.epg.working-dir=" + Path.of(System.getProperty("java.io.tmpdir"), "embedded-pg"),
+                "-cp", System.getProperty("java.class.path"), Dies.class.getName())
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            assertThat(jvm.waitFor(60, TimeUnit.SECONDS)).isTrue();
+            if (jvm.exitValue() == 0) {
+                return tmp;
+            }
+            output = Files.readString(log);
+        }
+        throw new AssertionError("No server has started: " + output);
+    }
+
     @Test
-    void stopsAServerWithoutLeavingItsSharedMemoryBehind(@TempDir Path tmp) throws Exception {
-        Process jvm = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Djava.io.tmpdir=" + tmp,
-            "-Dot.epg.working-dir=" + Path.of(System.getProperty("java.io.tmpdir"), "embedded-pg"),
-            "-cp", System.getProperty("java.class.path"), Dies.class.getName())
-            .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        assertThat(jvm.waitFor(60, TimeUnit.SECONDS)).isTrue();
+    void stopsAServerWithoutLeavingItsSharedMemoryBehind(@TempDir Path parent) throws Exception {
+        Path tmp = leaveServer(parent);
         Path data;
         try (Stream<Path> dirs = Files.list(tmp)) {
             data = dirs.filter(dir -> dir.getFileName().toString().startsWith("epg")).findFirst().orElseThrow();

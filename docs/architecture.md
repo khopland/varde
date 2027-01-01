@@ -26,7 +26,7 @@ Modules bring tables of their own, created when the module is on the class path:
 **A row in `run_queue`** runs while `node_id` is set. Otherwise `stage` says where it waits: ready, scheduled or
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
 while it holds that key back. The unique index `run_queue_lane_uq` over key and slot is what keeps two tasks of a key
-apart, whatever claims run at the same time. A task that [waits for a signal](tasks.md#wait-for-a-signal) is a scheduled one that is
+apart, whatever claims run at the same time. A task that [waits for a signal](long-tasks.md#wait-for-a-signal) is a scheduled one that is
 due at the timeout, with the signal's name in `suspend_reason`. The signals it has got are in `system_meta`.
 
 **A row in `task_outcome`** has an `outcome` from 1 to 6, where 6 is a dead letter. Outcome 0 is no task to show: it only
@@ -49,7 +49,7 @@ statement may include a part it shares with others: `{{> claim/context}}` stands
 | `KeyedCursor` | Which key the next claim on a `SINGULAR` or `FAIR` topic starts with, and what it leaves out when claims are slow |
 | `Housekeeper` | Makes due tasks ready, takes over from dead nodes, removes what has expired |
 | `NodeLease` | Heartbeats, fencing when they stop, and a new lease when they work again |
-| `Debugger` | [Longer timings](tasks.md#breakpoints) while somebody debugs the node |
+| `Debugger` | [Longer timings](long-tasks.md#breakpoints) while somebody debugs the node |
 | `DatabaseClock` | What time it is by the database's clock, which each heartbeat tells |
 | `WakeUpBus` | Wakes workers across nodes |
 | `FailureLog`, `StoredTrace` | Log failures, and shorten the stack traces that are stored |
@@ -153,7 +153,7 @@ statistics of a queue change faster than `ANALYZE` runs. `HotStatementPlanTest` 
   happen once. [Guarantees](guarantees.md) lists every case.
 - **No stored results.** Write results with `task.onCommit`, or push them to the next topic.
 - **No workflow engine.** A task can push the next one, with a delay if it should wait,
-  [save what its steps gave](tasks.md#steps-that-run-once), and [wait for a signal](tasks.md#wait-for-a-signal). For processes with
+  [save what its steps gave](long-tasks.md#steps-that-run-once), and [wait for a signal](long-tasks.md#wait-for-a-signal). For processes with
   many steps and versions of them, use an engine made for that, such as those in [the comparison](comparison.md).
 - **Three orderings.** There are no groups, lanes or priority classes beyond `FIFO`, `SINGULAR`, `FAIR` and a task's
   `priority`.

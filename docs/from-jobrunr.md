@@ -33,8 +33,8 @@ Checked with the open source edition of JobRunr 9.1. *Pro* below marks what its 
 | [`delete(jobId)`](https://www.jobrunr.io/en/documentation/scheduler/deleting-jobs/) | `varde.cancelPending(WORK, id)`, by your own id |
 | [`@Job(retries = 2)`](https://www.jobrunr.io/en/documentation/executor/dealing-with-exceptions/) | `RetryPolicy.standard().attempts(3)`, which counts the first try too |
 | A job in `FAILED` | A dead letter. Both stay until someone does something about them, and both can be started again in the dashboard |
-| [`@Recurring(cron = ...)`](https://www.jobrunr.io/en/documentation/scheduler/recurring-jobs/) | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring), with the same five fields |
-| Dynamic `scheduleRecurrently` per customer or tenant | [Dynamic and per-tenant schedules](tasks.md#dynamic-and-per-tenant-schedules), using `CronExpression` and `replace` |
+| [`@Recurring(cron = ...)`](https://www.jobrunr.io/en/documentation/scheduler/recurring-jobs/) | [`RecurringSchedule.cron(...)`](schedules.md#recurring-schedules-varde-recurring), with the same five fields |
+| Dynamic `scheduleRecurrently` per customer or tenant | [Dynamic and per-tenant schedules](schedules.md#dynamic-and-per-tenant-schedules), using `CronExpression` and `replace` |
 | `@Recurring(interval = "PT10M")` | `RecurringSchedule.fixedRate(..., Duration.ofMinutes(10))` |
 | [A recurring job never overlaps itself](https://www.jobrunr.io/en/documentation/scheduler/recurring-jobs/) | Give its handler `Ordering.SINGULAR`, if a run can take longer than the time to the next |
 | [Runs missed while everything was down](https://www.jobrunr.io/en/documentation/scheduler/recurring-jobs/) are skipped | One run makes up for all that were missed |

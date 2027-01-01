@@ -88,7 +88,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                 .location(Diagnostic.Location.Kind.SOURCE, type.getName(), "bean: " + beanName)
                 .note("Beans with @VardeScheduled methods must be created before Varde starts so their handlers can run.")
                 .fix("Make bean \"" + beanName + "\" a standard singleton bean (not prototype/request scoped)")
-                .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                .doc("docs/schedules.md#recurring-schedules-varde-recurring")
                 .build());
         }
         for (Map.Entry<Method, VardeScheduled> entry : scheduled.entrySet()) {
@@ -111,7 +111,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                     .comparison("schedule name", "first method", other, "second method", schedule.method())
                     .fix("Set a distinct name on one of the @VardeScheduled methods",
                         "@VardeScheduled(name = \"" + schedule.name() + "-2\", ...)", "java")
-                    .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                    .doc("docs/schedules.md#recurring-schedules-varde-recurring")
                     .build());
             }
         }
@@ -122,7 +122,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                     schedules.stream().map(ScheduledMethod::name).toList().toString())
                 .fix("Add the varde-recurring dependency to your build",
                     "io.github.khopland.varde:varde-recurring", null)
-                .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                .doc("docs/schedules.md#recurring-schedules-varde-recurring")
                 .build());
         }
         scheduledTopics.forEach(varde::registerInternal);
@@ -203,7 +203,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
                     .comparison("parameter[" + i + "]", "method", parameters[i].getName(), "expected", "none or Task<Void>")
                     .fix("Remove the payload parameter or accept Task<Void>",
                         "@VardeScheduled\nvoid " + method.getName() + "() { ... }", "java")
-                    .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+                    .doc("docs/schedules.md#recurring-schedules-varde-recurring")
                     .build());
             }
         }
@@ -259,7 +259,7 @@ final class VardeMethodHandlers implements BeanPostProcessor, BeanFactoryAware, 
         return new VardeSetupException(Diagnostic.error("VRD-E304", describe(method) + " " + problem)
             .location(Diagnostic.Location.Kind.SOURCE, describeSignature(method))
             .fix(action)
-            .doc("docs/tasks.md#recurring-schedules-varde-recurring")
+            .doc("docs/schedules.md#recurring-schedules-varde-recurring")
             .build());
     }
 }

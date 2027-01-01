@@ -23,12 +23,12 @@ run after the properties are applied, in `@Order`.
 | `varde.start-new-topics-paused` | `false` | Create new topics paused |
 | `varde.heartbeat-interval` | `5s` | How often a node renews its lease |
 | `varde.node-lease` | `30s` | How long until other nodes take over a silent node's tasks; at least twice the heartbeat interval |
-| `varde.debugging` | auto | Longer defaults for `node-lease` and for the deadlines of handlers, so that a handler can [wait at a breakpoint](tasks.md#breakpoints). Unset, they apply if a debugger started the JVM, or with DevTools if one can connect |
+| `varde.debugging` | auto | Longer defaults for `node-lease` and for the deadlines of handlers, so that a handler can [wait at a breakpoint](long-tasks.md#breakpoints). Unset, they apply if a debugger started the JVM, or with DevTools if one can connect |
 | `varde.dedicated-heartbeat-pool` | `true` | Give heartbeats their own two connections. A `producer-only` node has no heartbeat, and gets none |
 | `varde.node-retention` | `7d` | How long rows of stopped nodes are kept |
 | `varde.batch-retention` | `30d` | How long batches are kept after they completed or were cancelled |
 | `varde.admin-history-retention` | `30d` | How long the history of [who did what](operations.md#who-did-what) is kept; `0` writes none |
-| `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers before it [interrupts them](tasks.md#shutdowns-and-outages) |
+| `varde.shutdown-drain-timeout` | `30s` | How long shutdown waits for running handlers before it [interrupts them](long-tasks.md#shutdowns-and-outages) |
 | `varde.health.max-total-queue-size` | unset | Maximum total live tasks (`ready + active + scheduled + suspended`) across all topics before `Varde.health()` reports `DEGRADED` |
 
 ## Topics
@@ -48,23 +48,23 @@ Both take `ordering`, `lane-blocking`, `max-concurrency-per-key` (`FAIR` topics 
 A name or pattern that matches no topic fails at startup.
 
 What a node logs has no properties of its own. Set the level of its loggers, such as
-`logging.level.io.github.khopland.varde.failures=error`; see [operations](operations.md#logging).
+`logging.level.io.github.khopland.varde.failures=error`; see [monitoring](monitoring.md#logging).
 
 ## Modules
 
 | Property | Default | Description |
 |---|---|---|
 | `varde.metrics.queue-gauges-enabled` | `true` | Publish queue gauges |
-| `varde.metrics.queue-gauges-leader-only` | `true` | One node asks the database for queue and index gauges, and [those of the others are `NaN`](operations.md#metrics-and-tracing-varde-micrometer). `false` makes every node ask |
+| `varde.metrics.queue-gauges-leader-only` | `true` | One node asks the database for queue and index gauges, and [those of the others are `NaN`](monitoring.md#metrics-and-tracing-varde-micrometer). `false` makes every node ask |
 | `varde.metrics.queue-refresh-interval` | `10s` | Base delay between background gauge refreshes |
 | `varde.metrics.index-refresh-interval` | `5m` | How often the size and bloat of indexes are read; `0` publishes no gauges for them |
 | `varde.metrics.queue-query-timeout` | `5s` | Per-query JDBC timeout for background gauge refreshes; `0` turns it off |
 | `varde.metrics.queue-backoff-factor` | `4.0` | Adaptive delay multiplier (`max(refresh-interval, last-duration * factor)`) |
 | `varde.metrics.queue-max-refresh-interval` | `5m` | Ceiling for adaptive and error backoff between gauge refreshes |
-| `varde.admin.enabled` | `false` | Serve the [admin endpoints](operations.md#http-endpoints) from your own Spring MVC application |
+| `varde.admin.enabled` | `false` | Serve the [admin endpoints](dashboard.md#http-endpoints) from your own Spring MVC application |
 | `varde.admin.path` | `/varde/admin` | Their base path |
 | `varde.admin.query-timeout` | `10s` | Timeout for each query the admin endpoints run, as the dashboard's; `0` turns it off |
-| `varde.ui.enabled` | auto | Enable the [dashboard](operations.md#dashboard-varde-ui); unset auto-enables when Spring Boot DevTools is on the classpath and disables otherwise |
+| `varde.ui.enabled` | auto | Enable the [dashboard](dashboard.md#dashboard-varde-ui); unset auto-enables when Spring Boot DevTools is on the classpath and disables otherwise |
 | `varde.ui.mode` | `auto` | Access mode: `auto` (`dev` with DevTools, `protected` otherwise), `dev` (anonymous local operator), or `protected` (fail-closed; requires auth) |
 | `varde.ui.path` | `/varde` | Mount path when embedded in Spring MVC |
 | `varde.ui.operator-roles` | empty | Servlet roles (`isUserInRole`) granted operator rights when using the default `Principal` resolver in `protected` mode |
@@ -72,8 +72,8 @@ What a node logs has no properties of its own. Set the level of its loggers, suc
 | `varde.ui.host`, `varde.ui.port` | `127.0.0.1`, `8085` | Where the standalone server listens |
 | `varde.ui.request-timeout` | `30s` | How long one dashboard API request may run before it is given up with 503 |
 | `varde.ui.max-concurrent-requests` | `8` | Dashboard API requests served at once; another waits up to 2 s for a slot, then gets 503 |
-| `varde.ui.allowed-hosts` | empty | Further hosts the standalone server is [opened at](operations.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
-| `varde.devtools.fast-lifecycle` | `true` | When Spring Boot DevTools is on the classpath, apply shorter unset local defaults (`shutdown-drain-timeout=2s`, `heartbeat-interval=2s`, `node-lease=6s`) so hot reloads never wait on stale leases. While the application is [being debugged](tasks.md#breakpoints), the lease is five minutes instead |
+| `varde.ui.allowed-hosts` | empty | Further hosts the standalone server is [opened at](dashboard.md#dashboard-varde-ui), such as `varde.example.com`; needed behind a proxy and with the host `0.0.0.0` or `::` |
+| `varde.devtools.fast-lifecycle` | `true` | When Spring Boot DevTools is on the classpath, apply shorter unset local defaults (`shutdown-drain-timeout=2s`, `heartbeat-interval=2s`, `node-lease=6s`) so hot reloads never wait on stale leases. While the application is [being debugged](long-tasks.md#breakpoints), the lease is five minutes instead |
 | `management.info.varde.enabled` | `true` | Contribute zero-query Varde metadata (`version`, `schema`, `mode`, `running`, `healthy`, `topics`, `modules`) to `/actuator/info` |
 | `varde.test.observe-data-source` | `true` | With `@VardeTest`, let [crash tests and chaos](testing.md#crashes) see the statements on the application's `DataSource` beans |
 | `varde.recurring.enabled` | `true` | Run `RecurringSchedule` beans and `@VardeScheduled` methods (in `varde.mode=producer-only`, the `VardeScheduler` bean stays available for inspection and dynamic registration without starting the polling loop or pruning) |
@@ -193,7 +193,7 @@ which it lets Spring call. What only appears inside a method, you register yours
 class OrdersConfiguration { ... }
 ```
 
-These are the results of [steps that run once](tasks.md#steps-that-run-once), handlers registered via
+These are the results of [steps that run once](long-tasks.md#steps-that-run-once), handlers registered via
 `VardeConfigurer`, and payloads of topics that this application only pushes to.
 
 Without Spring, register all of these with your framework, or in

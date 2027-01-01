@@ -100,7 +100,7 @@ class MonitoringFilesTest {
     @Test
     void theDocsNameTheMetersAsTheyAre() throws IOException {
         Set<String> meters = registry.getMeters().stream().map(meter -> meter.getId().getName()).collect(Collectors.toSet());
-        String docs = Files.readString(Path.of("../docs/operations.md"));
+        String docs = Files.readString(Path.of("../docs/monitoring.md"));
         String table = docs.substring(docs.indexOf("| Meter |"), docs.indexOf("\n\n", docs.indexOf("| Meter |")));
         List<MatchResult> named = METER.matcher(table).results().toList();
         assertThat(named).hasSizeGreaterThan(15);

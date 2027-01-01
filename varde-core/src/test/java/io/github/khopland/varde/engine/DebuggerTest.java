@@ -9,6 +9,7 @@ import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import java.lang.management.ManagementFactory;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -107,5 +108,27 @@ class DebuggerTest {
             assertThat(varde.config.nodeLease()).isEqualTo(Duration.ofSeconds(30));
             assertThat(varde.lifecycle.workerTopics.get("usual").batchDeadline()).isEqualTo(TopicOptions.DEFAULT_BATCH_DEADLINE);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "-agentlib:jdwp=server=y,suspend=n,transport=dt_socket",
+        "-Xrunjdwp:server=y,suspend=n,transport=dt_socket",
+        "-agentlib:jdwp=onthrow,transport=dt_socket,server=n"
+    })
+    void theOrderOfTheOptionsDoesNotMatter(String argument) {
+        assertThat(Debugger.started(List.of(argument))).isFalse();
+    }
+
+    @Test
+    void anAgentWithoutOptionsConnectsByItself() {
+        assertThat(Debugger.started(List.of("-agentlib:jdwp"))).isTrue();
+    }
+
+    @Test
+    void thisJvmIsDebuggedOnlyIfItsArgumentsSaySo() {
+        List<String> arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
+        assertThat(Debugger.isPossible()).isEqualTo(arguments.stream().anyMatch(argument -> argument.contains("jdwp")));
+        assertThat(Debugger.startedThisJvm()).isEqualTo(Debugger.started(arguments));
     }
 }

@@ -117,6 +117,20 @@ class WrappedJdbcTest {
     }
 
     @Test
+    void aPoolWithoutASizeIsNotOneThatIsFull() {
+        for (int none : new int[] {-1, 0}) {
+            try (HikariDataSource pool = new HikariDataSource() {
+                @Override
+                public int getMaximumPoolSize() {
+                    return none;
+                }
+            }) {
+                assertThat(PoolInfo.maximumSize(pool)).isEmpty();
+            }
+        }
+    }
+
+    @Test
     void knowsAPoolAlsoInsideAWrapper() {
         try (HikariDataSource pool = new HikariDataSource()) {
             pool.setMaximumPoolSize(7);
@@ -158,6 +172,20 @@ class WrappedJdbcTest {
         }
     }
 
+    /** Of its connections, one is in use and one is not. */
+    @Test
+    void countsAllConnectionsOfAnAgroalPool() throws Exception {
+        try (HikariDataSource database = TestDb.createEmpty(1);
+             AgroalDataSource pool = AgroalDataSource.from(new AgroalDataSourceConfigurationSupplier().metricsEnabled(true)
+                 .connectionPoolConfiguration(config -> config.initialSize(2).maxSize(2).connectionFactoryConfiguration(factory -> factory
+                     .jdbcUrl(database.getJdbcUrl()).principal(new NamePrincipal("postgres")).credential(new SimplePassword("")))));
+             Connection _ = pool.getConnection()) {
+            TestDb.await(() -> PoolInfo.use(pool).orElseThrow().open() == 2);
+            assertThat(PoolInfo.use(pool)).hasValue(new PoolInfo.Use(2, 1, 0));
+            assertThat(PoolInfo.hasRoom(pool)).isFalse();
+        }
+    }
+
     private static AgroalDataSource agroal(Object credential, boolean metrics) throws SQLException {
         return AgroalDataSource.from(new AgroalDataSourceConfigurationSupplier().metricsEnabled(metrics)
             .connectionPoolConfiguration(pool -> pool.maxSize(7).connectionFactoryConfiguration(factory -> factory
@@ -175,5 +203,9 @@ class WrappedJdbcTest {
             throw new SQLException("simulated");
         });
         assertThat(PoolInfo.maximumSize(broken)).isEmpty();
+        DataSource worse = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (_, _, _) -> {
+            throw new IllegalStateException("simulated");
+        });
+        assertThat(PoolInfo.snapshot(worse, new ConnectionWaits(worse))).isEmpty();
     }
 }

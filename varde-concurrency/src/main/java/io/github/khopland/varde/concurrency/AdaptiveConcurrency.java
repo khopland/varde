@@ -326,10 +326,7 @@ public final class AdaptiveConcurrency implements TopicExtension {
         }
         try {
             refreshClusterInternal(active);
-        } catch (Throwable t) {
-            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                throw t;
-            }
+        } catch (Throwable t) { // the timer would not run it again
             if (context != null && !Thread.currentThread().isInterrupted()) {
                 log.warn("Cluster membership refresh failed for '{}': {}", name, t.toString());
             }
@@ -837,9 +834,6 @@ public final class AdaptiveConcurrency implements TopicExtension {
         try {
             action.run();
         } catch (Throwable t) {
-            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                throw t;
-            }
             log.warn("AdaptiveConcurrency '{}' observation failed (handler outcome preserved): {}", name, t.toString());
         }
     }

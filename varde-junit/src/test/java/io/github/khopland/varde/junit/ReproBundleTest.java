@@ -179,6 +179,7 @@ class ReproBundleTest {
 
         assertThat(exported.schemaVersion()).isEqualTo(TaskExport.SCHEMA_VERSION);
         assertThat(exported.state()).isEqualTo("dead_letter");
+        assertThat(exported.priority()).as("an outcome has none").isNull();
         assertThat(exported.topic()).isEqualTo(ORDERS.name());
         assertThat(exported.identifier()).isEqualTo("ord-42");
         assertThat(exported.idempotencyKey()).isEqualTo(prodIdempotencyKey.get());
@@ -318,6 +319,7 @@ class ReproBundleTest {
         long queuedId = ext.varde().push(TaskDraft.builder(ORDERS, "ord-queued")
             .payload(new OrderPayload("ord-queued", 500))
             .header("x-env", "prod")
+            .priority(3)
             .suspended("waiting on manual review")
             .build()).taskId();
 
@@ -326,6 +328,7 @@ class ReproBundleTest {
         assertThat(queued.lastError()).isEqualTo("waiting on manual review");
         assertThat(queued.headers()).containsEntry("x-env", "prod");
         assertThat(queued.completedAt()).isNull();
+        assertThat(queued.priority()).isEqualTo(3);
 
         assertThat(ext.varde().admin().exportTask(999_999_999L)).isEmpty();
     }

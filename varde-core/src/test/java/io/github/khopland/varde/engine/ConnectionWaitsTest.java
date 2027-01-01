@@ -6,6 +6,7 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -138,5 +139,34 @@ class ConnectionWaitsTest {
                 assertThat(snapshot.longestWait()).isEqualTo(Duration.ZERO);
             }
         }
+    }
+
+    @Test
+    void aSpikeCountsFromItsLimitUntilTheWindowEnds() throws SQLException {
+        Duration window = Duration.ofSeconds(5);
+        waitFor(waits, ConnectionWaits.SPIKE);
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(ConnectionWaits.SPIKE);
+        nanos.addAndGet(window.toNanos());
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(ConnectionWaits.SPIKE);
+        nanos.addAndGet(1);
+        assertThat(waits.longestWaitWithin(window)).isEqualTo(Duration.ZERO);
+    }
+
+    @Test
+    void aCallThatStillWaitsIsASpikeUnlessThePoolHasRoom() throws SQLException {
+        Duration window = Duration.ofSeconds(5);
+        ConnectionWaits unpooled = new ConnectionWaits(new PGSimpleDataSource(), nanos::get);
+        List<Duration> seen = new ArrayList<>();
+        waits.connect(source(() -> {
+            nanos.addAndGet(ConnectionWaits.SPIKE.toNanos() - 1);
+            seen.add(waits.longestWaitWithin(window));
+            nanos.addAndGet(1);
+            seen.add(waits.longestWaitWithin(window));
+        }));
+        unpooled.connect(source(() -> {
+            nanos.addAndGet(ConnectionWaits.SPIKE.toNanos());
+            seen.add(unpooled.longestWaitWithin(window));
+        }));
+        assertThat(seen).containsExactly(Duration.ZERO, ConnectionWaits.SPIKE, Duration.ZERO);
     }
 }

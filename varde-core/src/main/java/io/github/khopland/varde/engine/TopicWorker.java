@@ -693,7 +693,9 @@ final class TopicWorker<T> {
                     }
                 }
             } catch (InterruptedException e) {
-                running.forEach(ActiveTaskHandle::interruptForForcedStop); // a forced shutdown
+                if (engine.lifecycle.forcedStop) { // also those that the node gave up on when it lost its lease
+                    running.forEach(ActiveTaskHandle::interruptForForcedStop);
+                }
             } finally {
                 parked = false;
                 stuck = false;

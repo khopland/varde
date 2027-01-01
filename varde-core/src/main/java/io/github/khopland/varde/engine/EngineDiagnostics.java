@@ -41,7 +41,8 @@ final class EngineDiagnostics {
             .comparisons(comparisons)
             .note("Varde refuses to overwrite stored topic options without a higher settingsVersion so rolling deploys "
                 + "cannot silently clobber another version's settings.")
-            .fix("Bump settingsVersion to " + nextVersion + " to store this node's options",
+            .fix("If the options of this node are the right ones, set settingsVersion to " + nextVersion
+                    + ". They then replace all stored options of the topic, for every node",
                 "Java:   TopicOptions.builder()...settingsVersion(" + nextVersion + ").build()\n"
                     + "Spring: varde.topics." + topic + ".settings-version=" + nextVersion, "properties")
             .fix("Otherwise, align this node's options with the stored database values above")

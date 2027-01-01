@@ -5,6 +5,7 @@ EngineSupport.micros: changed conditional boundary [Duration d = delay.compareTo
 EngineSupport.formatText: changed conditional boundary [return clean.length() > MAX_TEXT ? clean.substring(0, MAX_TEXT) : clean;]
 EncodedPush.coalesce: changed conditional boundary [delay != null && (nextDelay == null || delay < nextDelay) ? delay : nextDelay, next.ttlMicros,]
 FifoCursor.claimed: changed conditional boundary [last = position(row) > position(last) ? row : last;]
+FifoCursor.claimed: changed conditional boundary [if (from == START && rows.size() == limit && reached < position && reachedBand == positionBand) {]
     At the boundary, both sides give the same.
 
 HeadersJson.decode: changed conditional boundary [if (json == null || json.length() <= 2) {]
@@ -15,38 +16,37 @@ SchemaJdbc.Handler.invoke: negated conditional [if (name.equals("hashCode") && (
 QueryTimeouts.Handler.invoke: negated conditional [if (method.getName().equals("hashCode") && (args == null || args.length == 0)) {] #3
     A JDK proxy gets null, never an empty array, when a method takes no arguments.
 
-PoolInfo.maximumSize: changed conditional boundary [return size instanceof Integer value && value > 0 ? OptionalInt.of(value) : OptionalInt.empty();]
-    HikariCP refuses a size of 0, and has -1 until one is set.
-
 SqlSchema.render: changed conditional boundary [if (cache.size() < CACHE_LIMIT) {]
 TransientSql.unreachable: changed conditional boundary [for (Throwable cur = throwable; cur != null && depth++ < 32; cur = cur.getCause()) {]
 TransientSql.matches: changed conditional boundary [while (cur != null && depth++ < 32) {]
+NodeLease.isUniqueViolation: changed conditional boundary [while (current != null && depth++ < 16) {]
+NodeLease.isUniqueViolation: Changed increment from 1 to -1 [while (current != null && depth++ < 16) {]
+EngineBatches.createKeyedBatch: changed conditional boundary [for (int i = 0; i < OPEN_OR_GET_ATTEMPTS; i++) {]
 TransientSql.matches: changed conditional boundary [while (next != null && chain++ < 32) {]
     One more or less makes no difference. The limit is only there so that it ends.
 
 SqlSchema.hashCode: replaced int return with 0 [return name.hashCode();]
     Any number is right, if it is the same for equal schemas.
 
-FifoCursor.<init>: removed call to FifoCursor::startOver [startOver();]
-    The position is the start anyway until the first claim has found something.
-
-EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [String[] all = Arrays.copyOf(slots, slots.length + 2);]
-EngineAdmin.Op.deadSql: Replaced integer addition with subtraction [all[slots.length + 1] = wait;]
+AdminTasks.Op.deadSql: Replaced integer addition with subtraction [String[] all = Arrays.copyOf(slots, slots.length + 2);]
+AdminTasks.Op.deadSql: Replaced integer addition with subtraction [all[slots.length + 1] = wait;]
 Sql.include: replaced return value with "" [return m.find() ? include(owner, m.replaceAll(r -> Matcher.quoteReplacement(read(owner, r.group(1))))) : text;]
     Runs while the class is loaded, which has happened by the time PIT makes the change. Otherwise no statement would work.
 
-EngineAdmin.reschedule: changed conditional boundary [if (changed > 0) {]
+AdminTasks.reschedule: changed conditional boundary [if (changed > 0) {]
+PushPath.announce: changed conditional boundary [if (ready > 0) {]
 VardeEngine.announce: changed conditional boundary [if (id > 0) {]
+VardeEngine.announce: changed conditional boundary [if (id > 0) {] #2
     Only wakes a thread that finds nothing to do. No topic has the id 0.
 
 NodeLease.fence: removed call to VardeEngine::wakeAll [engine.wakeAll();]
+NodeLease.fenceIfSilent: removed call to VardeEngine::wakeAll [engine.wakeAll();]
     Whoever claims or commits asks whether the node is fenced. This only makes slots that wait for tasks notice sooner, and once
     the node has a lease again, it wakes them all.
 
 EngineTx.retrying: changed conditional boundary [&& System.nanoTime() - start < outage.toNanos();]
 IdlePoll.isDue: changed conditional boundary [return at.isPresent() && at.getAsLong() - now <= 0;]
 WakeUpBus.listenLoop: changed conditional boundary [boolean check = notes.length == 0 && System.nanoTime() - heard >= listenCheck.toNanos();]
-NodeLease.isFenced: changed conditional boundary [&& clock.nanoTime() - renewedNanos > maxSilentNanos(engine.config.heartbeatInterval(), engine.config.nodeLease())) {]
 FailureLog.again: changed conditional boundary [return wait.toMillis() > 0 ? "again in " + format(wait) : "again now";]
 IdlePoll.loop: changed conditional boundary [while (wakeAt - clock.nanoTime() > 0 && !engine.isStopping()) {]
 Housekeeper.loop: changed conditional boundary [while (wakeAt - System.nanoTime() > 0 && !engine.isStopping()) {]
@@ -56,11 +56,14 @@ Housekeeper.loop: changed conditional boundary [if (System.nanoTime() - sweepAt 
 ActionLog.tasks: removed call to Db$Results::close [engine.db.run(conn, calls).close();]
     The statement is closed with the connection, or when a pool takes the connection back.
 
-NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, this::follow));]
+NodeLease.followTopics: replaced return value with Collections.emptyList [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
+NodeLease.followTopics: replaced Integer return value with 0 [engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));]
 ExtensionJdbc.inTransactionVoid: replaced Boolean return with False [return Boolean.TRUE;]
     Nobody looks at it.
 
-VardeEngine.announce: removed call to TopicWorker::startOver [worker.startOver();]
+VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);]
+VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);] #2
+VardeEngine.startOver: removed call to TopicWorker::startOver [worker.startOver();]
 TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
 Committer.commit: removed call to Committer::startOver [startOver();]
 Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> isReadyAgain(task.decision))) {]
@@ -74,6 +77,7 @@ IdlePoll.loop: removed call to Thread::interrupt [Thread.currentThread().interru
 Housekeeper.loop: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     The thread ends right after it.
 
+TopicWorker.Slot.await: changed conditional boundary [if (pollBy != 0 && pollBy - nextPollAt < 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (at - wakeAt >= 0) {]
 IdlePoll.dueAt: changed conditional boundary [if (!backingOff && at - wakeAt < 0) {]
 Housekeeper.dueIn: changed conditional boundary [if (at - wakeAt < 0) {]
@@ -145,17 +149,6 @@ TopicWorker.moveTo: removed call to TopicWorker::wakeAll [wakeAll();]
 TopicWorker.Slot.run: removed call to ReentrantLock::lock [lock.lock();]
     The slot is done: it says so all the same, and the exception from unlock() ends a thread that was about to end.
 
-TopicWorker.Slot.unreadable: changed conditional boundary [if (decision instanceof Decision.Retry retry && retry.counted() && age.compareTo(UNREADABLE_WAIT) < 0) {]
-    A task that is exactly that old may wait once more or not. The limit is a round number.
-
-TopicWorker.Slot.openContexts: replaced boolean return with true [return true;]
-TopicWorker.Slot.openContexts: replaced boolean return with false [return false;]
-    That is what it returns.
-
-TopicWorker.Slot.openContexts: removed call to List::forEach [tasks.forEach(ActiveTaskHandle::detach);]
-    The handlers, or applyContexts if there is nothing to run, attach their own thread right after this, and detach it. Only
-    an interrupt in the moment between would reach the slot.
-
 TopicWorker.stop: removed call to TopicWorker::wakeAll [wakeAll();]
     The slots of a node that has stopped are gone, except for one whose handler goes on. It looks when that is done.
 
@@ -204,14 +197,8 @@ WakeUpBus.close: removed call to Thread::interrupt [thread.interrupt();] #2
 TaskStore.groups: removed call to Map::clear [seen.clear();]
     Costs a statement more than needed. What each of them writes stays the same.
 
-EngineAdmin.counts: replaced Long return value with 0L [.merge(Outcome.fromCode(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
+EngineAdmin.counts: replaced Long return value with 0L [.merge(Codes.outcome(rs.getShort("outcome")), rs.getLong("tasks"), Long::sum));]
     Nobody looks at it: the rows are read into the map.
-
-EngineBatches.cancel: removed call to EngineBatches::requestCancel [requestCancel(conn, batchId);]
-    The second call, once the batch takes no more members, asks the same tasks. The first only tells them a little sooner.
-
-EngineAdmin.OneTopic.queuedTasks: replaced boolean return with true [.filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());]
-    Then it asks about tasks that don't run as well. No node runs them, so it finds nothing about them.
 
 EngineDiagnosis.cleanup: changed conditional boundary [if (blocker.hidden && blocker.transactions < limits.manyTransactions) {]
     It makes no difference to anyone whether the last of 500,000 transactions counts.
@@ -234,7 +221,7 @@ PushPath.writeChunks: changed conditional boundary [for (int from = 0; from < it
 PushPath.announce: changed conditional boundary [if (item.delayMicros() != null && (delay == null || item.delayMicros() < delay)) {]
     Of two equal delays, it doesn't matter which one counts.
 
-PushPath.announce: Replaced long multiplication with division [engine.housekeeper.dueIn(Duration.ofNanos(delay * 1_000L));]
+PushPath.announce: Replaced long multiplication with division [engine.dueAt(engine.now().plusNanos(delay * 1_000L));]
     The housekeeper then looks too early, and learns from the database when the next task is due.
 
 TaskStore.commit: replaced boolean return with true [List<Decided> others = decisions.stream().filter(d -> !d.lean).toList();]
@@ -251,3 +238,31 @@ TaskStore.saveOnce: replaced Boolean return with False [.set("created", held.cre
 
 Signals.read: changed conditional boundary [if (type < 0) {]
     What is stored begins with a mark, so there is never a space at 0.
+
+NodeLease.isFenced: changed conditional boundary [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {]
+NodeLease.isFenced: changed conditional boundary [if (!fenced && id > 0 && !engine.closed && clock.nanoTime() - renewedNanos > maxSilent) {] #2
+NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {]
+NodeLease.fenceIfSilent: changed conditional boundary [if (fenced || id <= 0 || engine.closed || clock.nanoTime() - renewedNanos <= maxSilent) {] #2
+    isFenced asks without the lock, and fenceIfSilent asks the same again with it. What only one of them gets wrong counts only
+    if a heartbeat comes in between.
+
+Debugger.options: changed conditional boundary [for (String option : start < 0 ? new String[0] : argument.substring(start + 1).split(",", -1)) {]
+Debugger.options: changed conditional boundary [options.put(equals < 0 ? option : option.substring(0, equals), equals < 0 ? "" : option.substring(equals + 1));]
+Debugger.options: changed conditional boundary [options.put(equals < 0 ? option : option.substring(0, equals), equals < 0 ? "" : option.substring(equals + 1));] #2
+    No argument starts with that character, and an option without a name means nothing to the agent.
+
+Debugger.startedThisJvm: replaced boolean return with false [return started(Arguments.OF_THIS_JVM);]
+Debugger.isPossible: replaced boolean return with false [return Arguments.OF_THIS_JVM.stream().anyMatch(Debugger::loadsAgent);]
+    No debugger is attached to the JVM that runs the tests. BreakpointTest attaches one to another JVM, without the change.
+
+EngineLifecycle.startNode: negated conditional [if (config.debugging()) { // before any handler runs: a breakpoint can stop the whole JVM before the next line of it]
+    Only decides about a line in the log, at level INFO.
+
+WakeUps.announce: changed conditional boundary [if (left > 0) {]
+    It then asks the database to tell no node.
+
+VardeEngine.setTopics: removed call to PushPath::forgetInterceptors [pushes.forgetInterceptors();]
+    Only for a push on another thread while the node starts, which may ask for interceptors before the topics are known.
+
+VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.processingEnabled() && housekeeper.until(runAt).toMillis() <= Housekeeper.MAX_SLEEP_MS) {]
+    Of a task that is due in exactly that time, the others may learn either way.

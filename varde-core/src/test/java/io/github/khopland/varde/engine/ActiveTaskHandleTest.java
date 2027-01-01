@@ -336,4 +336,54 @@ class ActiveTaskHandleTest {
         assertThat(contexts.commitHooks(List.of())).isEmpty();
         assertThat(HEARD).containsExactly("asked about 1", "committed 1");
     }
+
+    @Test
+    void aThreadThatComesTooLateIsInterruptedAtOnce() {
+        ActiveTaskHandle<String> task = task(1, Map.of());
+        task.interrupt();
+        task.attach(Thread.currentThread(), false);
+        assertThat(Thread.interrupted()).isTrue();
+    }
+
+    /** The slots' own threads are interrupted together, when their executor is shut down. */
+    @Test
+    void aForcedShutdownInterruptsAThreadOfItsOwnOnce() {
+        ActiveTaskHandle<String> early = task(1, Map.of());
+        early.attach(Thread.currentThread(), false, true);
+        early.interruptForForcedStop();
+        assertThat(Thread.interrupted()).isTrue();
+        early.interruptForForcedStop();
+        assertThat(Thread.interrupted()).isFalse();
+
+        engine.lifecycle.forcedStop = true;
+        try {
+            early.attach(Thread.currentThread(), false, true);
+            assertThat(Thread.interrupted()).as("once is enough").isFalse();
+            ActiveTaskHandle<String> late = task(2, Map.of());
+            late.attach(Thread.currentThread(), false);
+            assertThat(Thread.interrupted()).as("the executor does it").isFalse();
+            late.attach(Thread.currentThread(), false, true);
+            assertThat(Thread.interrupted()).isTrue();
+            late.interruptForForcedStop();
+            assertThat(Thread.interrupted()).isFalse();
+        } finally {
+            engine.lifecycle.forcedStop = false;
+        }
+    }
+
+    @Test
+    void knowsWhetherItRunsOnThisThread() throws Exception {
+        ActiveTaskHandle<String> task = task(1, Map.of());
+        assertThat(task.runsHere()).isFalse();
+        task.attach(Thread.currentThread(), false);
+        assertThat(task.runsHere()).isTrue();
+        task.attach(Thread.ofVirtual().unstarted(() -> { }), false);
+        assertThat(task.runsHere()).isFalse();
+    }
+
+    @Test
+    void knowsWhatItWasScheduledFor() {
+        assertThat(task(1, Map.of()).scheduledFor()).isNull();
+        assertThat(task(1, Map.of(EncodedPusher.SCHEDULED_FOR, NOW.toString())).scheduledFor()).isEqualTo(NOW);
+    }
 }

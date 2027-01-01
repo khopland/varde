@@ -9,15 +9,23 @@ import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
+import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
+import io.github.khopland.varde.extension.TopicExtension;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,9 +53,20 @@ class NodeLeaseTest {
     }
 
     private VardeEngine node(boolean processes) {
+        return node(processes, null);
+    }
+
+    private VardeEngine node(boolean processes, @Nullable TopicExtension extension) {
         TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
         VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
-            .configure(b -> { if (!processes) b.producerOnly(); })
+            .configure(b -> {
+                if (!processes) {
+                    b.producerOnly();
+                }
+                if (extension != null) {
+                    b.extension(extension);
+                }
+            })
             .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
             .shutdownDrainTimeout(Duration.ofMillis(10))
             .observer(new VardeObserver() {
@@ -319,7 +338,7 @@ class NodeLeaseTest {
     @Test
     void nodeRegistrationRetriesOnRandomIdCollision() throws Exception {
         JdbcProbe probe = new JdbcProbe();
-        java.util.concurrent.atomic.AtomicInteger collisionsLeft = new java.util.concurrent.atomic.AtomicInteger(2);
+        AtomicInteger collisionsLeft = new AtomicInteger(7); // the eighth attempt is the last
         probe.before = sql -> {
             if (sql.contains("INSERT INTO varde.node") && collisionsLeft.getAndDecrement() > 0) {
                 throw new SQLException("duplicate key value violates unique constraint \"node_pkey\"", "23505");
@@ -333,5 +352,102 @@ class NodeLeaseTest {
             assertThat(varde.nodeId()).isPositive();
             assertThat(collisionsLeft.get()).isLessThanOrEqualTo(0);
         }
+    }
+
+    @Test
+    void anExtensionHearsOfEachConcurrencyOverrideOnce() throws Exception {
+        List<String> heard = new ArrayList<>();
+        AtomicReference<ExtensionContext> context = new AtomicReference<>();
+        TopicExtension extension = new TopicExtension() {
+            @Override
+            public String name() {
+                return "listens";
+            }
+
+            @Override
+            public void onStart(ExtensionContext started) {
+                context.set(started);
+                started.onConcurrencyOverrideChanged((_, _) -> {
+                    throw new NoClassDefFoundError("simulated");
+                });
+                started.onConcurrencyOverrideChanged((topic, override) -> heard.add(topic + (override == null ? " none"
+                    : " " + override.perNode() + " " + override.updatedAt() + " " + override.updatedBy())));
+            }
+        };
+        try (VardeEngine varde = node(true, extension); CapturedLog log = new CapturedLog()) {
+            assertThat(heard).isEmpty();
+            assertThat(context.get().concurrencyOverride("mail")).isEmpty();
+            TestDb.update(ds, "UPDATE varde.topic SET concurrency = '{\"per_node\": 5, \"updated_at\": \"2026-01-01T00:00:00Z\","
+                + " \"updated_by\": \"kari\"}' WHERE name = 'mail'");
+            varde.lease.heartbeat();
+            varde.lease.heartbeat();
+            String five = "mail 5 2026-01-01T00:00:00Z kari";
+            assertThat(heard).containsExactly(five);
+            assertThat(varde.lease.healthy).isTrue();
+            assertThat(log.lines("Concurrency override listener failed for topic mail: java.lang.NoClassDefFoundError: simulated")).hasSize(1);
+            assertThat(context.get().concurrencyOverride("mail").orElseThrow().perNode()).isEqualTo(5);
+            assertThat(context.get().concurrencyOverride("done")).as("no task of it runs here").isEmpty();
+            assertThat(context.get().concurrencyOverride("unknown")).isEmpty();
+
+            varde.close();
+            varde.start();
+            assertThat(heard).as("the listeners of the first run are gone").containsExactly(five, five);
+            TestDb.update(ds, "UPDATE varde.topic SET concurrency = NULL WHERE name = 'mail'");
+            varde.lease.heartbeat();
+            assertThat(heard).containsExactly(five, five, "mail none");
+        }
+    }
+
+    /** The clock may count from anywhere, also from below zero. */
+    @Test
+    void aNodeIsFencedOnceItWasSilentForTooLong() {
+        AtomicLong nanos = new AtomicLong(-Duration.ofDays(1).toNanos());
+        NanoClock clock = new NanoClock() {
+            @Override
+            public long nanoTime() {
+                return nanos.get();
+            }
+
+            @Override
+            public Instant now() {
+                return Instant.now();
+            }
+        };
+        NodeLease lease = new NodeLease((VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false)
+            .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE).build(), clock);
+        lease.id = 1;
+        lease.renewed(nanos.get());
+        nanos.addAndGet(NodeLease.maxSilentNanos(Duration.ofMinutes(1), LEASE));
+        assertThat(lease.isFenced()).isFalse();
+        nanos.addAndGet(1);
+        assertThat(lease.isFenced()).isTrue();
+    }
+
+    /** The node no longer counts it as its own, but its slot still has it. */
+    @Test
+    void aForcedShutdownAlsoInterruptsAHandlerThatOutlivedTheLease() throws Exception {
+        AtomicInteger interrupts = new AtomicInteger();
+        VardeEngine varde = node(true);
+        try {
+            handler = _ -> {
+                while (interrupts.get() < 2) {
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException _) {
+                        interrupts.incrementAndGet();
+                    }
+                }
+                return Decision.success();
+            };
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "k", "v"));
+            assertRuns("k");
+            handler = _ -> Decision.success();
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
+            varde.lease.heartbeat();
+            TestDb.await(() -> interrupts.get() == 1);
+        } finally {
+            varde.close();
+        }
+        TestDb.await(() -> interrupts.get() == 2);
     }
 }

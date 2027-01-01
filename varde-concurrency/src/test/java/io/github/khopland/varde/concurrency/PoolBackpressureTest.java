@@ -1,6 +1,9 @@
 package io.github.khopland.varde.concurrency;
 
 import java.time.Duration;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.khopland.varde.TopicOptions;
@@ -268,6 +271,28 @@ class PoolBackpressureTest {
             h.finishBatch("reports", 5);
             assertThat(guard.snapshot().shedding()).isFalse();
             assertThat(guard.diagnostics()).containsEntry("pool", "unavailable");
+        }
+    }
+
+    /** Topics that were held back would otherwise wait for a claim that nobody makes. */
+    @Test
+    void theProbeGoesOnAfterAnyFailure() throws Exception {
+        PoolBackpressure guard = PoolBackpressure.builder().maxUtilization(0.75).resumeUtilization(0.65)
+            .probeInterval(Duration.ofMillis(5)).build();
+        try (ExtensionHarness h = ExtensionHarness.of(guard).topic("reports").poolUsage(PoolUsage.of(20, 20, 20, 0, Duration.ZERO)).start()) {
+            assertThat(h.claim("reports", 8, 8).deferred()).isTrue();
+            CountDownLatch failed = new CountDownLatch(1);
+            CountDownLatch recovered = new CountDownLatch(1);
+            h.poolUsage(() -> {
+                if (failed.getCount() > 0) {
+                    failed.countDown();
+                    throw new NoClassDefFoundError("simulated");
+                }
+                recovered.countDown();
+                return Optional.of(PoolUsage.of(20, 20, 0, 0, Duration.ZERO));
+            });
+            assertThat(failed.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(recovered.await(10, TimeUnit.SECONDS)).as("it looks again").isTrue();
         }
     }
 }

@@ -6,12 +6,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.BatchHandler;
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.TypeRef;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.BatchInterceptor;
+import io.github.khopland.varde.extension.ClaimContext;
+import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.InternalTopicRegistrar;
@@ -23,9 +28,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -454,5 +463,158 @@ class EngineLifecycleTest {
             varde.start();
             assertThat(seen).containsExactlyInAnyOrder("none", "both");
         }
+    }
+
+    /** A breakpoint must not end a handler, but whatever the application set itself stays as it is. */
+    @Test
+    void whatATopicDoesNotSayComesFromTheNode() {
+        Retention own = Retention.allOutcomes(Duration.ofDays(2));
+        Retention usual = Retention.allOutcomes(Duration.ofDays(3));
+        Duration strict = Duration.ofSeconds(5);
+        for (boolean debugging : new boolean[] {true, false}) {
+            Varde.Builder builder = node().debugging(debugging).defaultRetention(usual);
+            Map.of("sets nothing", TopicOptions.builder().build(), "sets retention", TopicOptions.builder().retention(own).build(),
+                "sets deadline", TopicOptions.builder().batchDeadline(strict).build(),
+                "sets both", TopicOptions.builder().retention(own).batchDeadline(strict).build())
+                .forEach((name, options) -> builder.internalTopic(InternalTopic.of(name, TestDb.STRING, options, _ -> Decision.success())));
+            try (VardeEngine varde = (VardeEngine) builder.build()) {
+                varde.start();
+                Duration deadline = debugging ? Debugger.DEADLINE : TopicOptions.DEFAULT_BATCH_DEADLINE;
+                Map<String, TopicOptions> topics = varde.lifecycle.workerTopics;
+                assertThat(topics.get("sets nothing")).returns(usual, TopicOptions::retention).returns(deadline, TopicOptions::batchDeadline);
+                assertThat(topics.get("sets retention")).returns(own, TopicOptions::retention).returns(deadline, TopicOptions::batchDeadline);
+                assertThat(topics.get("sets deadline")).returns(usual, TopicOptions::retention).returns(strict, TopicOptions::batchDeadline);
+                assertThat(topics.get("sets both")).returns(own, TopicOptions::retention).returns(strict, TopicOptions::batchDeadline);
+            }
+        }
+    }
+
+    @Test
+    void anExtensionSeesThePoolAndWhichTopicsRunBatches() {
+        AtomicReference<ExtensionContext> context = new AtomicReference<>();
+        TopicExtension looks = new TopicExtension() {
+            @Override
+            public String name() {
+                return "looks";
+            }
+
+            @Override
+            public void onStart(ExtensionContext started) {
+                context.set(started);
+            }
+        };
+        try (Varde varde = node().extension(looks).internalTopic(topic("single")).internalTopic(InternalTopic.producerOnly("out", TestDb.STRING, null))
+                .internalTopic(InternalTopic.batch("batch", TestDb.STRING, TopicOptions.defaults(), _ -> Map.of())).build()) {
+            varde.start();
+            assertThat(context.get().poolUsage().orElseThrow().maximumSize()).isEqualTo(4);
+            assertThat(List.of("batch", "single", "out", "unknown")).map(context.get()::isBatchTopic)
+                .containsExactly(true, false, false, false);
+        }
+    }
+
+    /** Heartbeats, deadlines and notifications must not wait for each other. */
+    @Test
+    void aNodeThatRunsTasksHasAThreadForEachOfItsTimers() {
+        for (boolean processes : new boolean[] {true, false}) {
+            Varde.Builder builder = node().internalTopic(topic("timers"));
+            try (VardeEngine varde = (VardeEngine) (processes ? builder : builder.producerOnly()).build()) {
+                varde.start();
+                assertThat(varde.lifecycle.timers()).isInstanceOfSatisfying(ScheduledThreadPoolExecutor.class,
+                    timers -> assertThat(timers.getCorePoolSize()).isEqualTo(processes ? 3 : 1));
+            }
+        }
+    }
+
+    private interface Mailer extends ClaimContext {}
+
+    private static InternalTopic<String> batchThatNeedsAMailer(List<ClaimContextRegistration<?>> has, List<Object> found) {
+        return InternalTopic.batch("batch", TestDb.STRING, TopicOptions.defaults(), new BatchHandler<>() {
+            @Override
+            public Map<Long, Decision> handle(List<Task<String>> batch) {
+                found.add(batch.getFirst().findContext(Mailer.class));
+                return Map.of();
+            }
+
+            @Override
+            public List<ClaimContextRegistration<?>> localContexts() {
+                return has;
+            }
+
+            @Override
+            public Set<Class<?>> requiredContexts() {
+                return Set.of(Mailer.class);
+            }
+        });
+    }
+
+    @Test
+    void aBatchHandlerBringsItsOwnContextsAndSaysWhichItNeeds() throws Exception {
+        Mailer mailer = new Mailer() {};
+        List<Object> found = new CopyOnWriteArrayList<>();
+        try (Varde varde = node().internalTopic(batchThatNeedsAMailer(List.of(ClaimContextRegistration.of(Mailer.class, (_, _) -> mailer)), found))
+                .build()) {
+            varde.start();
+            varde.push(TaskDraft.ofInternal("batch", TestDb.STRING, "k", "v"));
+            TestDb.await(() -> !found.isEmpty());
+            assertThat(found).containsExactly(Optional.of(mailer));
+        }
+        try (Varde varde = node().internalTopic(batchThatNeedsAMailer(List.of(), found)).build()) {
+            assertThatThrownBy(varde::start).isInstanceOf(IllegalStateException.class).hasMessage("The handler on topic 'batch' uses "
+                + Mailer.class.getName() + ", but no ClaimContextRegistration provides it for this topic");
+        }
+    }
+
+    /** An observer never fails what it observes, wherever the context of a task is put in place. */
+    @Test
+    void theContextOfAnObserverMayFail() {
+        List<String> heard = new ArrayList<>();
+        VardeObserver observer = new VardeObserver() {
+            @Override
+            public ContextSnapshot captureContext() {
+                return () -> {
+                    heard.add("attached");
+                    return () -> {
+                        heard.add("closed");
+                        throw new IllegalStateException("simulated");
+                    };
+                };
+            }
+        };
+        try (VardeEngine varde = (VardeEngine) node().producerOnly().observer(observer).build()) {
+            varde.captureContext().attach().close();
+        }
+        assertThat(heard).containsExactly("attached", "closed");
+        try (VardeEngine varde = (VardeEngine) node().producerOnly().build()) {
+            assertThat(varde.captureContext()).isSameAs(VardeObserver.ContextSnapshot.NOOP);
+        }
+    }
+
+    @Test
+    void aPushMayHaveASubtypeOfWhatTheHandlerTakes() {
+        try (VardeEngine varde = (VardeEngine) node().producerOnly()
+                .internalTopic(InternalTopic.producerOnly("text", TypeRef.of(CharSequence.class), null)).build()) {
+            varde.start();
+            assertThat(varde.registeredTopics()).containsExactly("text");
+            assertThat(varde.push(TaskDraft.ofInternal("text", TestDb.STRING, "sub", "v")).taskId()).isPositive();
+            assertThatThrownBy(() -> varde.push(TaskDraft.ofInternal("text", TypeRef.of(byte[].class), "sub", new byte[1])))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageStartingWith("Payload type mismatch for topic 'text'");
+        }
+    }
+
+    /** Its loops are told, and need not be interrupted after a second. */
+    @Test
+    void aNodeWithNothingToDoStopsAtOnce() throws Exception {
+        long fastest = Long.MAX_VALUE;
+        for (int i = 0; i < 5 && fastest > TimeUnit.MILLISECONDS.toNanos(900); i++) { // the machine may be slow now and then
+            VardeEngine varde = (VardeEngine) node().internalTopic(InternalTopic.of("quiet", TestDb.STRING,
+                TopicOptions.builder().pollInterval(Duration.ofHours(1)).build(), _ -> Decision.success())).build();
+            varde.start();
+            Thread poll = Objects.requireNonNull(varde.lifecycle.idlePoll);
+            TestDb.await(() -> varde.workers.values().stream().noneMatch(TopicWorker::isBusy) && poll.getState() == Thread.State.TIMED_WAITING);
+            long start = System.nanoTime();
+            varde.close();
+            fastest = Math.min(fastest, System.nanoTime() - start);
+        }
+        assertThat(Duration.ofNanos(fastest)).isLessThan(Duration.ofMillis(900));
     }
 }

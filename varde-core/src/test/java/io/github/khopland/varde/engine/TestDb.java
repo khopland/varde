@@ -58,6 +58,15 @@ public final class TestDb {
         return createFrom("template1", "test" + DATABASES.incrementAndGet(), poolSize);
     }
 
+    /** A new pool instead of {@code ds}. In its sessions a commit waits for the disk, unlike elsewhere on the server. */
+    static HikariDataSource waitingForTheDisk(HikariDataSource ds) {
+        HikariConfig config = new HikariConfig();
+        ds.copyStateTo(config);
+        ds.close();
+        config.setConnectionInitSql("SET synchronous_commit = on");
+        return new HikariDataSource(config);
+    }
+
     /**
      * A server of the test's own, for what reaches beyond one database, such as roles. It asks the server for its name, as
      * another test run may have taken the port meanwhile, and the embedded Postgres would use that one's server without a word.

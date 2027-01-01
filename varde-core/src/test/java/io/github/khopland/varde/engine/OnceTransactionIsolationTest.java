@@ -1,11 +1,13 @@
 package io.github.khopland.varde.engine;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.CommitHook;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
+import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TopicScope;
 import io.github.khopland.varde.TransactionBinding;
@@ -24,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,7 +34,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,11 +52,14 @@ class OnceTransactionIsolationTest {
     private final BlockingQueue<TaskEvent.Outcome> outcomes = new LinkedBlockingQueue<>();
     /** The scopes of pushes to "next" that are still open. */
     private final AtomicInteger openPushes = new AtomicInteger();
+    private final List<String> announced = new CopyOnWriteArrayList<>();
     private final VardeObserver observer = new VardeObserver() {
         @Override
         public void onEvent(TaskEvent event) {
             if (event instanceof TaskEvent.Outcome outcome && !outcome.run().topic().equals("next")) {
                 outcomes.add(outcome);
+            } else if (event instanceof TaskEvent.Pushed push && push.topic().equals("next")) {
+                announced.add(push.identifier());
             }
         }
 
@@ -92,15 +100,29 @@ class OnceTransactionIsolationTest {
         return tx;
     }
 
-    private Varde startNode(String topic, io.github.khopland.varde.TaskHandler<String> handler) {
-        TopicOptions options = TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
-            .retryPolicy(RetryPolicy.none()).succeededRetentionDays(1).build();
-        Varde varde = Varde.builder(ds).nodeName("once-tx").migrateSchema(false).listenNotifications(false)
-            .transactionBinding(() -> Optional.ofNullable(boundTx.get()))
-            .observer(observer).internalTopic(InternalTopic.producerOnly("next", TestDb.STRING, null))
-            .internalTopic(InternalTopic.of(topic, TestDb.STRING, options, handler)).build();
+    private static TopicOptions.Builder options() {
+        return TopicOptions.builder().concurrency(1).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .retryPolicy(RetryPolicy.none()).succeededRetentionDays(1);
+    }
+
+    private Varde.Builder node() {
+        return Varde.builder(ds).nodeName("once-tx").migrateSchema(false).listenNotifications(false)
+            .heartbeatInterval(Duration.ofMillis(100)).nodeLease(Duration.ofSeconds(30))
+            .transactionBinding(() -> Optional.ofNullable(boundTx.get())).observer(observer);
+    }
+
+    private static Varde started(Varde varde) {
         varde.start();
         return varde;
+    }
+
+    private Varde startNode(String topic, TaskHandler<String> handler) {
+        return started(node().internalTopic(InternalTopic.producerOnly("next", TestDb.STRING, null))
+            .internalTopic(InternalTopic.of(topic, TestDb.STRING, options().build(), handler)).build());
+    }
+
+    private static TaskDraft<String> draft(String topic, String key) {
+        return TaskDraft.ofInternal(topic, TestDb.STRING, key, "v");
     }
 
     private long query(String sql) {
@@ -294,9 +316,9 @@ class OnceTransactionIsolationTest {
 
     private static final String NEXT = "SELECT count(*) FROM varde.run_queue JOIN varde.topic t ON t.id = topic_id WHERE t.name = 'next'";
 
-    private TaskEvent.Outcome outcomeOf(io.github.khopland.varde.TaskHandler<String> handler) throws InterruptedException {
+    private TaskEvent.Outcome outcomeOf(TaskHandler<String> handler) throws InterruptedException {
         try (Varde varde = startNode("mail", handler)) {
-            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "k", "v"));
+            varde.push(draft("mail", "k"));
             return Objects.requireNonNull(outcomes.poll(10, TimeUnit.SECONDS), "the task has not ended");
         }
     }
@@ -305,7 +327,7 @@ class OnceTransactionIsolationTest {
     void aTaskThatItsHandlerFinishedIsNotFinishedAgain() throws Exception {
         TaskEvent.Outcome outcome = outcomeOf(task -> {
             try (ManualTx tx = beginTx()) {
-                task.push(TaskDraft.ofInternal("next", TestDb.STRING, "n", "v"));
+                task.push(draft("next", "n"));
                 task.complete();
                 tx.commit();
             }
@@ -321,7 +343,7 @@ class OnceTransactionIsolationTest {
         AtomicInteger hooks = new AtomicInteger();
         TaskEvent.Outcome outcome = outcomeOf(task -> {
             task.onCommit(_ -> hooks.incrementAndGet());
-            task.push(TaskDraft.ofInternal("next", TestDb.STRING, "n", "v"));
+            task.push(draft("next", "n"));
             try (ManualTx tx = beginTx()) {
                 task.saveCursor("1");
                 assertThat(hooks).hasValue(1);
@@ -343,7 +365,7 @@ class OnceTransactionIsolationTest {
         TaskEvent.Outcome outcome = outcomeOf(task -> {
             for (boolean own : new boolean[] {false, true}) {
                 task.onCommit(_ -> hooks.incrementAndGet());
-                task.push(TaskDraft.ofInternal("next", TestDb.STRING, "n" + own, "v"));
+                task.push(draft("next", "n" + own));
                 if (own) {
                     try (ManualTx tx = beginTx()) {
                         task.saveCursor("2");
@@ -368,19 +390,412 @@ class OnceTransactionIsolationTest {
         AtomicInteger hooks = new AtomicInteger();
         TaskEvent.Outcome outcome = outcomeOf(task -> {
             task.onCommit(_ -> {
-                task.push(TaskDraft.ofInternal("next", TestDb.STRING, "hook", "v"));
+                task.push(draft("next", "hook"));
                 if (hooks.incrementAndGet() == 1) {
                     throw new IllegalStateException("not now");
                 }
             });
             assertThatThrownBy(() -> task.saveCursor("1")).hasStackTraceContaining("not now");
             assertThat(openPushes).hasValue(0);
-            task.push(TaskDraft.ofInternal("next", TestDb.STRING, "handler", "v"));
+            task.push(draft("next", "handler"));
             return Decision.success();
         });
         assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
         assertThat(query(NEXT + " AND identifier = 'hook'")).isEqualTo(1);
         assertThat(query(NEXT + " AND identifier = 'handler'")).isEqualTo(1);
+    }
+
+    @Test
+    void aHookHearsHowTheHandlersTransactionEnded() throws Exception {
+        List<String> heard = new CopyOnWriteArrayList<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            for (String save : List.of("cursor", "task")) {
+                task.onCommit(_ -> TopicScope.afterCompletion(committed -> heard.add(save + " " + committed)));
+                for (boolean commits : new boolean[] {false, true}) {
+                    try (ManualTx tx = beginTx()) {
+                        if (save.equals("task")) {
+                            task.complete();
+                        } else {
+                            task.saveCursor("1");
+                        }
+                        assertThat(heard).as("before it has ended").hasSize((save.equals("task") ? 2 : 0) + (commits ? 1 : 0));
+                        if (commits) {
+                            tx.commit();
+                        } else {
+                            tx.rollback();
+                        }
+                    }
+                }
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(heard).containsExactly("cursor false", "cursor true", "task false", "task true");
+    }
+
+    /** Each time the commit starts over, and when it gives up. */
+    @Test
+    void aHookHearsOfEachTryToSave() throws Exception {
+        List<String> heard = new CopyOnWriteArrayList<>();
+        AtomicInteger hooks = new AtomicInteger();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            CommitHook hook = _ -> {
+                int run = hooks.incrementAndGet();
+                TopicScope.afterCompletion(committed -> heard.add(run + " " + committed));
+                if (run == 1 || run == 5) {
+                    throw new SQLException("could not serialize access", "40001");
+                } else if (run == 3) {
+                    throw new IllegalStateException("not now");
+                }
+            };
+            task.onCommit(hook);
+            task.saveCursor("1");
+            assertThat(heard).containsExactly("1 false", "2 true");
+            task.onCommit(hook);
+            assertThatThrownBy(() -> task.saveCursor("2")).hasStackTraceContaining("not now");
+            assertThat(heard).endsWith("2 true", "3 false");
+            task.saveCursor("2");
+            assertThat(heard).endsWith("3 false", "4 true");
+            task.onCommit(hook);
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(heard).containsExactly("1 false", "2 true", "3 false", "4 true", "5 false", "6 true");
+    }
+
+    @Test
+    void whatTheJvmThrowsAfterASaveReachesTheHandler() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.onCommit(_ -> TopicScope.afterCompletion(_ -> {
+                throw new OutOfMemoryError("simulated");
+            }));
+            try (ManualTx tx = beginTx()) {
+                task.saveCursor("1");
+                assertThatThrownBy(tx::commit).isInstanceOf(OutOfMemoryError.class);
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+    }
+
+    /** The hook fails, the handler catches that and commits what else it wrote: nothing of the task may be in there. */
+    @Test
+    void aHandlerCanCommitAfterItCouldNotFinishTheTask() throws Exception {
+        List<String> heard = new CopyOnWriteArrayList<>();
+        AtomicInteger hooks = new AtomicInteger();
+        TestDb.update(ds, "CREATE TABLE written (k text)");
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.onCommit(_ -> {
+                TopicScope.afterCompletion(committed -> heard.add("hook " + committed));
+                task.push(draft("next", "hook"));
+                if (hooks.incrementAndGet() == 1) {
+                    throw new IllegalStateException("not now");
+                }
+            });
+            try (ManualTx tx = beginTx()) {
+                try (Statement st = tx.conn.createStatement()) {
+                    st.execute("INSERT INTO written VALUES ('k')");
+                }
+                assertThatThrownBy(task::complete).hasMessage("not now");
+                assertThat(heard).containsExactly("hook false");
+                assertThat(openPushes).as("what the hook pushed is dropped").hasValue(0);
+                tx.commit();
+            }
+            assertThat(query("SELECT count(*) FROM written")).isEqualTo(1);
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(heard).containsExactly("hook false", "hook true");
+        assertThat(query(NEXT)).isEqualTo(1);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    @Test
+    void whatFailedFirstIsToldWhenTheConnectionIsGoneToo() throws Exception {
+        AtomicInteger hooks = new AtomicInteger();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.onCommit(conn -> {
+                if (hooks.incrementAndGet() == 1) {
+                    try (Statement st = conn.createStatement()) {
+                        assertThatThrownBy(() -> st.execute("SELECT pg_terminate_backend(pg_backend_pid())")).isInstanceOf(SQLException.class);
+                    }
+                    throw new IllegalStateException("the first failure");
+                }
+            });
+            try (ManualTx tx = beginTx()) {
+                assertThatThrownBy(task::complete).hasMessage("the first failure")
+                    .satisfies(e -> assertThat(e.getSuppressed()).hasSize(1).hasOnlyElementsOfType(SQLException.class));
+                tx.finished = true;
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(hooks).hasValue(2);
+    }
+
+    /** The transaction committed, but not what finished the task, which is still this node's. */
+    @Test
+    void aTaskWhoseEndWasRolledBackToASavepointRunsAgain() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        CountDownLatch again = new CountDownLatch(1);
+        try (Varde varde = startNode("mail", task -> {
+            if (runs.incrementAndGet() > 1) {
+                again.countDown();
+                return Decision.success();
+            }
+            try (ManualTx tx = beginTx()) {
+                Savepoint before = tx.conn.setSavepoint();
+                task.complete();
+                tx.conn.rollback(before);
+                tx.partlyRolledBack = true;
+                tx.commit();
+            }
+            return Decision.success();
+        })) {
+            varde.push(draft("mail", "k"));
+            assertThat(again.await(10, TimeUnit.SECONDS)).isTrue();
+            TestDb.await(() -> query("SELECT count(*) FROM varde.run_queue") == 0);
+        }
+    }
+
+    /** That is what wakes a worker for it. */
+    @Test
+    void aFollowUpIsAnnouncedOnceItIsCommitted() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.push(draft("next", "own"));
+            assertThat(announced).isEmpty();
+            task.saveCursor("1");
+            assertThat(announced).containsExactly("own");
+            for (String how : List.of("cursor", "complete")) {
+                announced.clear();
+                task.push(draft("next", how));
+                try (ManualTx tx = beginTx()) {
+                    if (how.equals("cursor")) {
+                        task.saveCursor("2");
+                    } else {
+                        task.complete();
+                    }
+                    assertThat(announced).isEmpty();
+                    tx.commit();
+                }
+                assertThat(announced).containsExactly(how);
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(announced).containsExactly("complete");
+    }
+
+    /** The topic does without waiting for the disk, but the handler's own writes are in the same transaction. */
+    @Test
+    void aSavedCursorLeavesItToTheHandlersTransactionWhetherItWaitsForTheDisk() throws Exception {
+        ds = TestDb.waitingForTheDisk(ds);
+        BlockingQueue<String> waits = new LinkedBlockingQueue<>();
+        try (Varde varde = started(node().internalTopic(InternalTopic.of("mail", TestDb.STRING,
+                options().synchronousCommit(false).build(), task -> {
+                    task.onCommit(conn -> waits.add("own " + TestDb.show(conn, "synchronous_commit")));
+                    task.saveCursor("1");
+                    try (ManualTx tx = beginTx()) {
+                        task.saveCursor("2");
+                        waits.add("bound " + TestDb.show(tx.conn, "synchronous_commit"));
+                        tx.commit();
+                    }
+                    return Decision.success();
+                })).build())) {
+            varde.push(draft("mail", "k"));
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(waits).containsExactly("own off", "bound on");
+        }
+    }
+
+    @Test
+    void aBatchEndsWithATaskThatItsHandlerFinished() throws Exception {
+        try (Varde varde = startNode("mail", task -> {
+            try (ManualTx tx = beginTx()) {
+                task.complete();
+                tx.commit();
+            }
+            return Decision.success();
+        })) {
+            varde.batches().pushAll("mails", List.of(draft("mail", "k")), draft("next", "all done"));
+            TestDb.await(() -> query(NEXT) == 1);
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(TaskEvent.Completed.class,
+                completed -> assertThat(completed.commitDuration()).isBetween(Duration.ZERO, Duration.ofMinutes(1)));
+        }
+    }
+
+    @Test
+    void tasksOfABatchCommitWhenTheHandlerFinishedAnotherOne() throws Exception {
+        try (Varde varde = node().internalTopic(InternalTopic.batch("mail", TestDb.STRING, options().batchSize(2).build(), tasks -> {
+            assertThat(tasks).hasSize(2);
+            try (ManualTx tx = beginTx()) {
+                tasks.getFirst().complete();
+                tx.commit();
+            }
+            return Map.of();
+        })).build()) {
+            TestDb.seed(ds, "mail", options().batchSize(2).build(), "a", "b");
+            varde.start();
+            for (int i = 0; i < 2; i++) {
+                assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOf(TaskEvent.Completed.class);
+            }
+            assertThat(query("SELECT count(*) FROM varde.run_queue")).isZero();
+        }
+    }
+
+    @Test
+    void aTaskIsNotFinishedByATransactionThatRolledBack() throws Exception {
+        IllegalStateException own = new IllegalStateException("the handler's own");
+        for (Decision decision : List.of(Decision.success(), Decision.deadLetter(own))) {
+            TaskEvent.Outcome outcome = outcomeOf(task -> {
+                try (ManualTx tx = beginTx()) {
+                    task.complete();
+                    tx.rollback();
+                }
+                return decision;
+            });
+            assertThat(outcome).isInstanceOfSatisfying(TaskEvent.DeadLettered.class, dead -> assertThat(dead.error())
+                .hasMessageContaining(decision instanceof Decision.Success ? "did not commit, so the task is not done" : "own"));
+        }
+    }
+
+    /** It is done, but somebody should know. */
+    @Test
+    void whatAHandlerDecidesAfterItFinishedTheTaskIsLogged() throws Exception {
+        List<Decision> decisions = List.of(Decision.success(), Decision.retry(new IllegalStateException("a retry")),
+            Decision.deadLetter(new IllegalStateException("a dead letter")), Decision.suspend("a pause"));
+        for (Decision decision : decisions) {
+            try (CapturedLog log = new CapturedLog()) {
+                assertThat(outcomeOf(task -> {
+                    try (ManualTx tx = beginTx()) {
+                        task.complete();
+                        tx.commit();
+                    }
+                    return decision;
+                })).isInstanceOf(TaskEvent.Completed.class);
+                assertThat(log.lines("so what came afterwards does not count")).hasSize(decision instanceof Decision.Success ? 0 : 1);
+                assertThat(log.text().lines().filter(line -> line.startsWith("java.lang.IllegalStateException: a "))).as("the cause")
+                    .hasSize(decision instanceof Decision.Retry || decision instanceof Decision.DeadLetter ? 1 : 0);
+            }
+        }
+    }
+
+    @Test
+    void nothingCanFollowATaskThatIsFinished() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            for (String zero : List.of("\0", "a\0")) {
+                assertThatThrownBy(() -> task.saveCursor(zero)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> task.once(zero, String.class, () -> {
+                    throw new AssertionError("nobody could tell that it has run");
+                })).isInstanceOf(IllegalArgumentException.class);
+            }
+            try (ManualTx tx = beginTx()) {
+                List<TopicScope.ScopedAction<RuntimeException>> late = List.of(
+                    () -> task.once("finishes", String.class, () -> {
+                        task.complete();
+                        return "x";
+                    }),
+                    task::complete, () -> task.saveCursor("1"), () -> task.once("late", String.class, () -> "x"),
+                    () -> task.onCommit(_ -> {}), () -> task.push(draft("next", "late")));
+                assertThat(late).allSatisfy(call -> assertThatThrownBy(call::run).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("after task.complete()"));
+                tx.commit();
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(query(NEXT)).isZero();
+    }
+
+    /** The second one waits until the first has written, and may then not do it once more. */
+    @Test
+    void onlyOneThreadOfAHandlerFinishesTheTask() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            AtomicReference<Throwable> refused = new AtomicReference<>();
+            Thread second = Thread.ofPlatform().daemon().unstarted(() -> {
+                try (ManualTx _ = beginTx()) {
+                    task.complete();
+                } catch (Throwable t) {
+                    refused.set(t);
+                }
+            });
+            task.onCommit(_ -> {
+                second.start();
+                try {
+                    TestDb.await(() -> second.getState() == Thread.State.WAITING);
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            try (ManualTx tx = beginTx()) {
+                task.complete();
+                assertThat(second.join(Duration.ofSeconds(10))).isTrue();
+                assertThat(refused.get()).isInstanceOf(IllegalStateException.class).hasMessageContaining("after task.complete()");
+                tx.commit();
+            }
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+    }
+
+    /** The hook waits for that thread, which would wait for the hook's transaction. */
+    @Test
+    void aThreadOfAHookCannotFinishTheTask() throws Exception {
+        AtomicReference<Throwable> refused = new AtomicReference<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            task.onCommit(_ -> {
+                TopicScope.Context context = TopicScope.capture();
+                Thread other = Thread.ofPlatform().daemon().start(() -> context.call(() -> {
+                    try {
+                        task.complete();
+                    } catch (Throwable t) {
+                        refused.set(t);
+                    }
+                    return "";
+                }));
+                try {
+                    assertThat(other.join(Duration.ofSeconds(10))).isTrue();
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            task.saveCursor("1");
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(refused.get()).isInstanceOf(IllegalStateException.class).hasMessageContaining("inside a task.onCommit hook");
+    }
+
+    /** As the test kit does it, which also hears where the handler has got to. */
+    @Test
+    void aTaskRunsAgainWhenItsNodeDiesAsTheHandlerFinishesIt() throws Exception {
+        List<String> places = new CopyOnWriteArrayList<>();
+        AtomicInteger commits = new AtomicInteger();
+        try (VardeEngine varde = (VardeEngine) startNode("mail", task -> {
+            try (ManualTx tx = beginTx()) {
+                task.complete();
+                tx.commit();
+            }
+            return Decision.success();
+        })) {
+            varde.testHooks.setProbe(new TaskProbe() {
+                @Override
+                public void reached(List<Task<?>> tasks, @Nullable String place) {
+                    if (place != null && place.contains("complete")) {
+                        places.add(place);
+                    }
+                }
+
+                @Override
+                public Fate commit(Task<?> task, Decision decision) {
+                    return commits.incrementAndGet() == 1 ? Fate.LOST : Fate.KEPT;
+                }
+            });
+            varde.push(draft("mail", "k"));
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOf(TaskEvent.Retried.class);
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(places).containsExactly("before task.complete()", "before task.complete()", "after task.complete()");
+        }
     }
 
     private final class ManualTx implements TransactionBinding.ActiveTransaction, AutoCloseable {

@@ -225,8 +225,7 @@ class PushScopeTest {
         TestDb.update(ds, "CREATE FUNCTION waits() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
             + "INSERT INTO waits VALUES (current_setting('synchronous_commit')); RETURN NULL; END $$");
         TestDb.update(ds, "CREATE TRIGGER waits AFTER INSERT ON varde.run_queue FOR EACH ROW EXECUTE FUNCTION waits()");
-        TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
-        ds.getHikariPoolMXBean().softEvictConnections();
+        ds = TestDb.waitingForTheDisk(ds);
         try (Varde varde = node().synchronousCommit(waits).producerOnly().build()) {
             varde.start();
             varde.push(draft("mail", "v"));

@@ -368,7 +368,7 @@ final class TopicWorker<T> {
     boolean isBusy() {
         lock.lock();
         try {
-            return inFlight.get() > 0 || committer.isBusy() || slots.stream().anyMatch(slot -> !slot.parked);
+            return inFlight.get() > 0 || slots.stream().anyMatch(slot -> !slot.parked);
         } finally {
             lock.unlock();
         }

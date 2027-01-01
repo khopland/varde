@@ -371,6 +371,31 @@ class CommitterTest {
         }
     }
 
+    /** Whoever pushes another task tells this node. So a claim that comes with the commit would only cost something. */
+    @Test
+    void aNodeThatHasEveryTaskCommitsWithoutAClaim() throws Exception {
+        AtomicInteger claims = new AtomicInteger();
+        TopicOptions options = options(o -> o.batchSize(2).pollInterval(HOUR).listeningPollInterval(HOUR));
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false).observer(observer)
+                .internalTopic(InternalTopic.batch("all", TestDb.STRING, options, _ -> {
+                    claims.set(0);
+                    return Map.of();
+                })).build()) {
+            probe.before = sql -> claims.addAndGet(HotPathTest.isClaim(sql) ? 1 : 0);
+            varde.start();
+            TopicWorker<?> worker = varde.workers.get(varde.topicIds.get("all"));
+            TestDb.await(() -> varde.isListening() && !worker.isBusy());
+            int tries = 0;
+            do { // a late wake-up, from when it began to listen, brings a claim
+                worker.startOver(); // or else the claim may go by some tasks, and the node has to look once more
+                varde.push(draft("all", "k"));
+                assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+                TestDb.await(() -> !worker.isBusy());
+            } while (claims.get() > 0 && ++tries < 5);
+            assertThat(claims).hasValue(0);
+        }
+    }
+
     /** A crash of Postgres may undo a claim that did not wait for the disk. That matters where two runs at once break a promise. */
     @Test
     void onlyClaimsThatLimitAKeyWaitForTheDisk() throws Exception {
@@ -379,8 +404,7 @@ class CommitterTest {
             + "INSERT INTO waits VALUES (NEW.topic_id, current_setting('synchronous_commit')); RETURN NULL; END $$");
         TestDb.update(ds, "CREATE TRIGGER waits AFTER UPDATE ON varde.run_queue FOR EACH ROW WHEN (NEW.node_id IS NOT NULL) "
             + "EXECUTE FUNCTION waits()");
-        TestDb.update(ds, "DO $$ BEGIN EXECUTE 'ALTER DATABASE ' || current_database() || ' SET synchronous_commit = on'; END $$");
-        ds.getHikariPoolMXBean().softEvictConnections();
+        ds = TestDb.waitingForTheDisk(ds);
         try {
             assertThat(waitsForTheDisk("disk-fifo", options(o -> o))).isFalse();
             assertThat(waitsForTheDisk("disk-fair", options(o -> o.ordering(Ordering.FAIR)))).isFalse();

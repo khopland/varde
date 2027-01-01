@@ -33,7 +33,7 @@ Checked with db-scheduler 17.3.
 | `cancel(instance)` | `varde.cancelPending(REMINDER, id)` |
 | [`onFailure(FailureHandler)`](https://github.com/kagkarlsson/db-scheduler#task-configuration) | [`RetryPolicy`](tasks.md#decisions). `maxRetries(4)` doesn't count the first try, so it is `attempts(5)` |
 | `thenRemove()` after the last retry | A dead letter |
-| [`Schedules.cron(...)`](https://github.com/kagkarlsson/db-scheduler#schedules), with seconds first | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring), without seconds: `0 0 3 * * *` becomes `0 3 * * *` |
+| [`Schedules.cron(...)`](https://github.com/kagkarlsson/db-scheduler#schedules), with seconds first | [`RecurringSchedule.cron(...)`](schedules.md#recurring-schedules-varde-recurring), without seconds: `0 0 3 * * *` becomes `0 3 * * *` |
 | `FixedDelay`, counted from the end of the last run | `RecurringSchedule.fixedRate(...)`, counted from start to start |
 | A recurring task never overlaps itself | Give its handler `Ordering.SINGULAR`, if a run can take longer than the time to the next |
 | [`Tasks.recurringWithPersistentSchedule`](https://github.com/kagkarlsson/db-scheduler#dynamic-recurring-task) | `VardeScheduler.register(...)` and `delete(name)` while the application runs |

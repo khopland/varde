@@ -33,8 +33,8 @@ Checked with Quartz 2.5, with its tables in Postgres, and Spring Boot 4.
 | `JobDataMap` | The payload, usually a record |
 | `JobKey` | The identifier. It is not unique: add `dedupKey(id)` if it has to be |
 | [Trigger](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/tutorial-lesson-04.html) with a `startAt` | `varde.topic(...).draft(id, payload).runAt(instant).push()` |
-| [`CronTrigger`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/crontrigger.html) | [`RecurringSchedule.cron(...)`](tasks.md#recurring-schedules-varde-recurring); see [below](#cron-expressions) |
-| Dynamic / per-tenant `CronTrigger`s created at runtime | [Dynamic and per-tenant schedules](tasks.md#dynamic-and-per-tenant-schedules), using `CronExpression` and `replace` |
+| [`CronTrigger`](https://www.quartz-scheduler.org/documentation/quartz-2.5.x/tutorials/crontrigger.html) | [`RecurringSchedule.cron(...)`](schedules.md#recurring-schedules-varde-recurring); see [below](#cron-expressions) |
+| Dynamic / per-tenant `CronTrigger`s created at runtime | [Dynamic and per-tenant schedules](schedules.md#dynamic-and-per-tenant-schedules), using `CronExpression` and `replace` |
 | `SimpleTrigger` that repeats | `RecurringSchedule.fixedRate(...)` |
 | `triggerJob(key)` | `varde.push(...)`, `VardeScheduler.triggerNow(name)`, or **Run now** in the dashboard |
 | `unscheduleJob`, `deleteJob` | `varde.cancelPending(REMINDER, id)` |

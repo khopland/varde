@@ -3,6 +3,9 @@
 A **topic** is a named queue. A **task** is one row in it, with an identifier (your business key), a payload and
 optional headers. A **handler** runs a topic's tasks and returns a **decision**.
 
+Two more guides go on from here: [long tasks, steps and signals](long-tasks.md), with timeouts and shutdowns, and
+[schedules and rate limits](schedules.md).
+
 ## Topics and handlers
 
 A topic is identified by a `TopicRef<T>` constant — one place for the topic name in Postgres and its payload type:
@@ -81,7 +84,7 @@ varde.draft(Topics.ORDERS, "order-42", order)
 
 `replace` needs the topic declared with `TopicOptions.builder().replaceable(true)` (or
 `varde.topics.<name>.replaceable=true`), and is refused on any other. That indexes the topic's queued tasks by key, which
-costs each of its pushes an index entry, so topics that never replace don't pay for it. [Signals](#wait-for-a-signal) need it too. `replace` also clears any dead
+costs each of its pushes an index entry, so topics that never replace don't pay for it. [Signals](long-tasks.md#wait-for-a-signal) need it too. `replace` also clears any dead
 letters of the key (recording them as `CANCELLED` with their `lastError` preserved), which pairs with `LaneBlocking` to unblock a key when fresh state arrives. To leave `SUSPENDED` tasks and dead letters alone, push a draft
 with `.insertion(Insertion.REPLACE_WAITING)`, which cancels only the `READY` and `SCHEDULED` ones.
 Changing `replaceable` is a stored-settings change: bump `settingsVersion` with it.
@@ -191,7 +194,7 @@ old node that can't read a new payload [puts the task back](#decisions) for a ne
 ## Follow-up tasks
 
 Pushing from inside a handler stages the task and inserts it in the transaction that completes the current one, only if
-that one succeeds. A retry, dead letter or lost claim leaves no orphans. ([`saveCursor`](#long-tasks) inserts them earlier.)
+that one succeeds. A retry, dead letter or lost claim leaves no orphans. ([`saveCursor`](long-tasks.md#long-tasks) inserts them earlier.)
 
 ```java
 @Override
@@ -249,7 +252,7 @@ transaction outside Varde's completion transaction.
 
 To prevent silent split-brain writes, `VardeCommitTransaction.bind(...)` fails fast with an `IllegalStateException` if an
 `EntityManagerHolder` is bound while Varde owns the completion transaction, rolling back the attempt. (When a Spring
-`@Transactional` transaction is already active — for example when calling [`saveCursor`](#long-tasks) inside a
+`@Transactional` transaction is already active — for example when calling [`saveCursor`](long-tasks.md#long-tasks) inside a
 `@Transactional` method — the active JPA transaction owns the connection and `bind(...)` passes through.)
 
 When a handler needs to update JPA-managed tables, [finish the task in the JPA transaction](#finish-in-your-own-transaction)
@@ -368,7 +371,7 @@ Tasks that are not in a batch never touch the batch table. [`examples/import`](.
 | `retry(cause)`, `retryAfter(delay, cause)` | Try again with backoff, or after `delay`. Throwing does the same as `retry` |
 | `retryUncounted(cause)` | Try again without using up an attempt |
 | `later(delay)` | Not now; run again after `delay` |
-| `waitFor(signal, timeout)` | [Wait for a signal](#wait-for-a-signal), and run again when it comes or when the timeout has passed |
+| `waitFor(signal, timeout)` | [Wait for a signal](long-tasks.md#wait-for-a-signal), and run again when it comes or when the timeout has passed |
 | `deadLetter(cause)` | Give up at once |
 | `suspend(reason)` | Park until an operator resumes it |
 | `cancelled()` | Finish as cancelled |
@@ -388,204 +391,6 @@ task, by the topic's retry policy. To give up on such tasks at once instead, use
 Delivery is at least once. Send `task.idempotencyKey()` to external systems: it stays the same when a task is retried, and
 when a dead letter is revived. A replayed task has a new one, and so has one that is revived with another payload.
 
-### Timeouts and progress
-
-`executionTimeout(Duration.ofMinutes(2))` (`varde.topics.<name>.execution-timeout`) caps how long one handler execution may
-run. Past it, the handler's virtual thread is interrupted and the attempt fails with a `TaskTimeoutException`, which the
-topic's retry policy treats like any other failure: the task is tried again, or becomes a dead letter once its attempts are
-used up. Unlike `batchDeadline`, a handler can't extend it with `task.extendDeadline(...)`. To give up on a task that times
-out at once, use `RetryPolicy.standard().deadLetterAt(TaskTimeoutException.class)`. A handler that ignores the interrupt
-runs on until it returns, so pass it on to the calls that wait: most blocking calls in the JDK end with an
-`InterruptedException`.
-
-A handler that runs long can say how far it has come:
-
-```java
-for (int i = 0; i < rows.size(); i++) {
-    write(rows.get(i));
-    task.reportProgress(100 * (i + 1) / rows.size(), "row " + (i + 1) + " of " + rows.size());
-}
-```
-
-The latest report of each task is kept in memory, and the node sends those of all its running tasks with its next
-heartbeat, in one row of `varde.node`. So it is cheap enough to call in a loop, and writes nothing to the database per call or
-per task. `VardeAdmin` (`activeTasks`, `queuedTasks`), `/varde/admin/topics/{topic}/active` and the dashboard's running
-tasks show it: at once on the node that runs the task, a heartbeat later on the others. It is gone when the attempt ends.
-
-### Long tasks
-
-A task that runs for minutes or hours should not have to start over after a failure, a deploy or a crash. Work in chunks, and
-save how far it has come after each one:
-
-```java
-@Override
-public Decision handle(Task<ImportFile> task) {
-    long last = task.cursor() != null ? Long.parseLong(task.cursor()) : 0; // null in the first attempt
-    while (true) {
-        List<Row> rows = readRowsAfter(last, 500);
-        if (rows.isEmpty()) {
-            return Decision.success();
-        }
-        task.onCommit(conn -> insertAll(conn, rows));
-        last = rows.getLast().id();
-        task.saveCursor(Long.toString(last));         // commits the rows and the cursor together
-        task.extendDeadline(Duration.ofMinutes(5));   // or batchDeadline interrupts it after 30 minutes
-        if (task.isShuttingDown()) {
-            return Decision.later(Duration.ZERO);     // another node goes on from the cursor
-        }
-    }
-}
-```
-
-- **`saveCursor` commits everything the task has staged so far** in one transaction with the cursor: the `task.onCommit` hooks
-  and the follow-up tasks. So each chunk is written once, however the attempt ends. What is staged later waits for the next
-  call, or for the task's success. An attempt that has lost its task gets an exception and writes nothing.
-- **With Spring**, or another `TransactionBinding`, call it inside your transaction instead: the cursor is then saved with
-  whatever your repositories write there. If the transaction rolls back, or goes back to an earlier savepoint, the hooks and
-  follow-up tasks wait again for the next call or the task's success. Leave savepoints to Spring: Varde doesn't hear of one that
-  you go back to on the JDBC connection itself. The hooks and follow-up tasks saved since are then lost, and a task that
-  `task.complete()` had finished counts as completed but stays in the queue as running, until its node stops at the latest.
-- **`task.isShuttingDown()`** is true from when the node begins to shut down, so the handler can stop between two chunks. It has
-  `shutdownDrainTimeout` for that. `later(Duration.ZERO)` uses up no attempt.
-- The cursor is any short text. Each call is a transaction that updates the task's row, so save every second or so, not for every row.
-- A revived dead letter goes on from its cursor, unless you revive it with another payload. A replayed task starts over.
-- For calls to other systems, add the cursor to `task.idempotencyKey()`, since that is the same for all chunks.
-- Failures still add up over the whole task. If it may meet many outages on its way, leave those out with
-  `RetryPolicy.notCounting(...)`.
-
-In a unit test, `TestTask` has `withCursor(...)`, `savedCursor()` and `requestShutdown()`. For work that is made of different
-steps rather than many rows, use [steps that run once](#steps-that-run-once) or [follow-up tasks](#follow-up-tasks).
-
-### Steps that run once
-
-A handler that calls two or three other systems should not call the first one again because the last one failed. Give each call
-a name, and its result is saved with the task:
-
-```java
-String charge = task.once("charge", String.class, () -> payments.charge(order, task.idempotencyKey() + ":charge"));
-String label = task.once("label", String.class, () -> shipping.label(order, charge));
-task.once("mail", () -> mail.sendReceipt(order, label));
-```
-
-The next attempt gets the saved results instead of running these steps again, after a failure, a crash or a revive.
-
-- **If the node dies between the call and the save, the step runs again.** So still send an idempotency key.
-- Each step costs one more round trip. No connection is held while its code runs. If you call `once` inside a `@Transactional`
-  method, the result is saved when that commits, and forgotten if it rolls back.
-- Hooks and follow-up tasks are not saved with a step, as they are with [`saveCursor`](#long-tasks). They wait for the task's success.
-- Results go through your `PayloadCodecs`. 32 steps and 64 KB of results are the most a task can have, so return an id and not
-  a document.
-- A replayed task starts without results, and so does one that is revived with another payload. If you change the type of a
-  result, change the step's name too.
-
-For more steps than this, or to wait between them, let each step be a task that pushes the next one. If a step fails for
-good, its handler can undo what came before, in `task.onCommit` or with a task of its own. [`examples/shop`](../examples/shop)
-gives the piece back that way when a card is declined.
-
-### Wait for a signal
-
-A task can wait for something that happens outside it: a payment, an approval, a file. `Decision.waitFor` puts it aside, and
-`varde.signal` gets it going again:
-
-```java
-static final SignalRef<Payment> PAID = SignalRef.of(Topics.ORDERS, "paid", Payment.class);
-
-@Override
-public void configure(TopicOptions.Builder options) {
-    options.replaceable(true); // lets signals find the task by its identifier
-}
-
-@Override
-public Decision handle(Task<OrderPlaced> task) {
-    return switch (task.signal(PAID)) {
-        case Signal.NotYet<Payment> _ -> {
-            task.once("ask", String.class, () -> payments.ask(task.payload(), task.idempotencyKey()));
-            yield Decision.waitFor(PAID, Duration.ofDays(3));
-        }
-        case Signal.Received<Payment>(var payment) -> Decision.next(Topics.SHIPMENTS, new Ship(payment.orderId()));
-        case Signal.TimedOut<Payment> _ -> Decision.next(Topics.CANCELLATIONS, new Cancel(task.identifier()));
-    };
-}
-```
-
-```java
-@Transactional // where the payment provider calls back
-public void paid(Payment payment) {
-    payments.save(payment);
-    if (varde.signal(PAID, payment.orderId(), payment) == 0) {
-        throw new NoSuchOrder(payment.orderId()); // no order waits, or the payment came too late
-    }
-}
-```
-
-Nothing runs while a task waits, on any node, so it may take months.
-
-- **The handler runs from the top** each time, and `task.signal` tells what has happened. Do what must happen only once in
-  [`task.once`](#steps-that-run-once).
-- **The signal joins your transaction**, like a push. With `varde.on(connection)`, call `afterCommit()` as you do for pushes.
-- **It may come before the task waits**, even before its first attempt. The task keeps it, and doesn't wait then.
-- **Either the signal or the timeout wins, for good.** A task that has timed out sees `TimedOut` in later attempts too, and
-  `varde.signal` returns 0. It also does so when no unfinished task has the identifier. A signal reaches all that have it.
-- **A task can wait for one signal after another.** It still sees the earlier ones. To get several of one name, wait for it again
-  after each. But a task keeps only the latest value of a name, so if two come at once, it sees one of them. Read what matters
-  from your own tables.
-- **On a `SINGULAR` topic, a waiting task holds back its key**, as one that waits for a retry does.
-- The value can take 48 kB. `varde.signal` locks the tasks until your transaction ends, so end it soon.
-- `VardeAdmin.explain` and the dashboard tell what a task waits for. `runNow` wakes it without a signal, `cancel` ends it, and a
-  push with `replace` puts a new one in its place.
-
-In tests, `tester.drain(...)` stops at tasks that wait for a signal. Signal them, or let the timeout pass with
-`tester.advanceClock(...)`. Without a database, `TestTask` has `withSignal(...)` and `withTimedOut(...)`, and
-`assertThat(decision).isWaitingFor(PAID)` checks what the handler returned.
-[`examples/plain-java`](../examples/plain-java) has a trial that ends when the customer pays, or after two weeks.
-
-### Several threads in one handler
-
-`TopicScope.capture()` gives other threads what belongs to the task: the scope that makes `varde.push(...)` a
-[follow-up](#follow-up-tasks), the logging context (MDC), and the current trace.
-
-```java
-TopicScope.Context context = TopicScope.capture();
-try (var threads = Executors.newThreadPerTaskExecutor(context.threadFactory(Thread.ofVirtual().factory()))) {
-    threads.submit(() -> stock.reserve(task.payload()));
-    threads.submit(() -> varde.push(Topics.RECEIPTS, task.identifier(), receipt)); // commits with the task
-}
-```
-
-With a `StructuredTaskScope`, pass the same factory to `withThreadFactory`. For a pool that others use too, wrap each piece of
-work with `context.wrap(...)` instead.
-
-Wait for the threads before the handler returns. After that, `push` and `onCommit` throw `IllegalStateException` in them, since
-nobody would commit it any more.
-
-### Shutdowns and outages
-
-A node that shuts down claims nothing more and gives its handlers `shutdownDrainTimeout` (30 seconds) to finish. Then it
-interrupts those that still run. If such a handler fails, by an exception or by returning a counted `retry`, the attempt doesn't
-count and the task is ready for another node at once. A handler that finishes in the next 2 seconds is committed as usual.
-A long handler can see the shutdown coming with `task.isShuttingDown()` and [go on elsewhere](#long-tasks).
-
-If the database is out of reach when a handler finishes, the node keeps the result and commits it when the database is back.
-It gives up when it loses its lease, or after `nodeLease` (30 seconds), and then the task runs again. `task.onCommit` hooks may
-be called more than once meanwhile, but their writes are committed once.
-
-### Breakpoints
-
-A breakpoint usually stops every thread, so the heartbeats too. With the usual lease, the node would lose the task that you are
-looking at: its handler is interrupted when you go on, and the task starts over. So a node that is being debugged keeps its tasks
-for five minutes without a heartbeat, and its handlers have a `batchDeadline` of a day. It logs a line that says so. A `nodeLease`,
-a deadline or an `executionTimeout` that you have set yourself still applies.
-
-- **It counts as being debugged** if a debugger started the JVM, as an IDE does, or if the JVM waited for one (`suspend=y`). With
-  Spring Boot DevTools, an open debug port is enough. In production it isn't: a node that crashed there would hold its tasks for
-  all five minutes.
-- **If you stop the program at a breakpoint**, the task waits until its lease has ended, for up to five minutes.
-- **If you look at it for longer than that**, set a longer `nodeLease` (`varde.node-lease=1h`).
-- **Other nodes** don't take the task over while you are looking at it. They go on with the rest.
-
-`varde.debugging`, or `Varde.Builder.debugging(...)`, turns this off with `false`, and on with `true` for a JVM that isn't
-recognized.
-
 ## Options
 
 | Option | Default | Meaning |
@@ -597,7 +402,7 @@ recognized.
 | `batchSize` | 10 | Most tasks one claim takes; never more than `concurrency` for a `TopicHandler` |
 | `batchWait` | 0 | How long a task may wait for others, so that one call to the database handles more; see below |
 | `batchDeadline` | 30 min | A handler is interrupted after this; extend with `task.extendDeadline(...)` |
-| `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see below |
+| `executionTimeout` | unset | A hard limit on one handler execution, which `extendDeadline` can't move past; see [timeouts](long-tasks.md#timeouts-and-progress) |
 | `retryPolicy` | `standard()` | See above |
 | `retention` | see below | How long finished tasks are kept |
 | `pollInterval` | 250 ms | How often to look for tasks while the node's `LISTEN` connection is down. One statement looks for all idle topics that are due |
@@ -633,7 +438,7 @@ database a wake-up, a claim and a commit of its own. If a topic's tasks can wait
   don't give one to tasks that can wait: if all have it, you save nothing.
 - Delayed tasks and retries start when they are due, and don't gather first.
 
-It can [halve what the tasks cost Postgres](operations.md#what-it-costs-on-kubernetes-and-azure). If you have several tasks to push at once,
+It can [halve what the tasks cost Postgres](database.md#what-it-costs-on-kubernetes-and-azure). If you have several tasks to push at once,
 `pushAll` does so without a wait.
 
 Under Spring you can let every topic wait and exempt those that can't:
@@ -649,7 +454,7 @@ varde:
 
 **A limit for all nodes together.** Use a `FAIR` topic, push all its tasks with the same `fairnessKey`, and set
 `maxConcurrencyPerKey`. For calls per second rather than at once, use a
-[rate limit](#rate-limits-varde-ratelimit).
+[rate limit](schedules.md#rate-limits-varde-ratelimit).
 
 `concurrency` can be [changed while nodes run](operations.md#change-the-concurrency).
 
@@ -732,138 +537,3 @@ builder.retentionPurgeCallback(Topics.ORDERS, (conn, batch) -> {
 
 Callbacks run only for non-empty batches of deleted `OUTCOME` or `DEAD_LETTER` rows. Throwing an exception rolls back
 the whole purge batch (both Varde's deletes and any callback writes) so Varde retries on the next maintenance cycle.
-
-## Recurring schedules (`varde-recurring`)
-
-Declare schedules as beans. They live in `varde.schedule`, and one node fires each of them:
-
-```java
-@Bean
-RecurringSchedule<String> nightlyDigest() {
-    return RecurringSchedule.cron("nightly-digest", Topics.DIGEST, "digest", "send",
-        "0 3 * * *", ZoneId.of("Europe/Oslo"));
-}
-```
-
-With Spring, `@VardeScheduled` runs a method of a bean on a schedule, once per time in the whole cluster:
-
-```java
-@VardeScheduled(cron = "0 7 * * 1-5", zone = "Europe/Oslo")
-void sendDailyDigest() { ... }
-
-@VardeScheduled(name = "refresh-rates", fixedRate = "${rates.refresh:15m}")
-void refreshRates() { ... }
-```
-
-Each such method has a topic `scheduled.<name>` of its own, with the default options and retries. The name is by default
-the bean's class and the method, such as `report-service.send-daily-digest`; give one that stays put with `name`, since
-a new name starts a new schedule. The method takes nothing or the `Task`.
-
-`RecurringSchedule.fixedRate(...)` takes a `Duration` instead. Cron expressions have five fields, with optional month
-and day names (`0 7 * * MON-FRI`) and nicknames such as `@hourly`, `@daily` and `@weekly`. A time skipped by a
-daylight-saving change fires once after the change. When clocks go back, a time in the repeated hour fires once, such as
-`30 2 * * *`, but an expression whose minute or hour starts with `*`, such as `*/10 * * * *`, fires in both hours. Schedules coalesce: if the previous
-task is still waiting, the new one merges into it. A schedule that was paused skips the times it missed and fires at its
-next regular one after it is resumed. Without Spring, create a `VardeScheduler`.
-
-`task.scheduledFor()` is the time that a task is for, which a report for a certain day should go by instead of the clock:
-
-```java
-Instant due = task.scheduledFor(); // 03:00, also when the task runs at 03:07, or is retried or revived the day after
-LocalDate day = due.atZone(ZoneId.of("Europe/Oslo")).toLocalDate().minusDays(1);
-```
-
-When one task makes up for times that were missed, it is the first of them. When a schedule fires while its last task is
-still waiting, the task that they merge into is for the later time. It is null for a task that no schedule pushed.
-
-**Run now** in the [dashboard](operations.md#dashboard-varde-ui) and `VardeScheduler.triggerNow(name)` push a schedule's task at
-once, also while the schedule is paused. Its next time stays as it is, and the task is for the time it was pushed.
-
-### Dynamic and per-tenant schedules
-
-`RecurringSchedule` and `@VardeScheduled` are for application-level schedules declared in code. When users or tenants
-configure their own cron expressions and time zones at runtime, keep each tenant's configuration (`cron`, `zone`,
-`enabled`) in your own table and drive it with a self-rescheduling `Ordering.SINGULAR` topic with `replaceable(true)`:
-
-```java
-static final TopicRef<Void> TENANT_REPORT = TopicRef.keyOnly("tenant-report");
-
-@Bean
-VardeConfigurer tenantReportTopic(TenantSchedules schedules, ReportService reports) {
-    return varde -> varde.topic(
-        TENANT_REPORT,
-        opts -> opts.ordering(Ordering.SINGULAR).replaceable(true),
-        task -> {
-            String tenantId = task.identifier();
-            reports.sendFor(tenantId);
-            task.onCommit(conn -> schedules.findEnabled(conn, tenantId).ifPresent(cfg -> {
-                Instant nextRun = CronExpression.parse(cfg.cron()).nextAfter(Instant.now(), cfg.zone());
-                task.push(TaskDraft.builder(TENANT_REPORT, tenantId)
-                    .replace()
-                    .runAt(nextRun)
-                    .build());
-            }));
-            return Decision.success();
-        });
-}
-```
-
-When a tenant creates, updates or disables their schedule, update the waiting task in the same `@Transactional` write:
-
-```java
-@Transactional
-public void saveSchedule(String tenantId, String cron, ZoneId zone, boolean enabled) {
-    CronExpression parsed = CronExpression.parse(cron); // validates before saving
-    schedules.upsert(tenantId, cron, zone.getId(), enabled);
-    if (!enabled) {
-        varde.cancelPending(TENANT_REPORT, tenantId);
-        return;
-    }
-    Instant nextRun = parsed.nextAfter(Instant.now(), zone);
-    varde.push(TaskDraft.builder(TENANT_REPORT, tenantId)
-        .replace()
-        .runAt(nextRun)
-        .build());
-}
-```
-
-- **Same cron engine.** `CronExpression` from `varde-recurring` exposes `parse(String)`, `nextAfter(Instant, ZoneId)` and
-  `nextAfter(ZonedDateTime)` with the same five-field Vixie syntax and DST handling as `VardeScheduler`.
-- **Atomic updates and cancellation.** Because the topic has `replaceable(true)`, `.replace()` cancels the previous
-  waiting firing (and any dead letter) and inserts the new one in your transaction, and `varde.cancelPending(...)` uses an
-  index instead of scanning the queue.
-- **No overlapping runs or duplicates.** `Ordering.SINGULAR` keeps at most one firing per tenant running at a time.
-  Reading the latest config in `task.onCommit(...)` stops the chain if the tenant disabled their schedule while a run was
-  in flight, and staging the next task with `.replace()` ensures a concurrent schedule edit never leaves two waiting tasks.
-- **Dead letters.** If a firing exhausts retries and becomes a dead letter, the chain pauses until an operator revives it
-  (which resumes the chain once it succeeds) or the tenant saves their schedule again (since `.replace()` clears the dead
-  letter and schedules the next firing).
-
-## Rate limits (`varde-ratelimit`)
-
-A `RateLimit` works in front of the claim, so tasks it holds back stay queued. Register it as a bean or with
-`Varde.Builder.extension(...)`.
-
-```java
-RateLimit.builder(100, Duration.ofSeconds(1)).burst(20).topics(Topics.EMAILS).build();
-```
-
-A `RateLimit` keeps its token buckets in Postgres (`varde.rate_limit_bucket`), so all nodes together share one rate and
-burst. Nodes that don't run a topic take nothing from its bucket. Each claim costs an extra statement or two, which don't
-wait for the disk: if Postgres crashes, a few tokens may be spent twice. Options:
-
-- `.name("partner-api").shared()` puts several topics on one bucket (a shared limit needs a name so another shared limit
-  doesn't use the same bucket).
-- `.syncFromDatabase()` picks up limits that an operator sets with `RateLimitAdmin.of(varde).set(...)`, on every node within
-  one sync interval. A worker the old limit held back waits at most that long before it looks again. A `.shared()` limit is
-  set by its own name, `set("partner-api", ...)`. No topic with a limit of its own may have the same name.
-- `limit.update(...)` changes the rate on the node you call it on.
-
-A worker without tokens sleeps until the next one is due. With more than 20 a second it sleeps for about 50 ms instead, and
-claims the few that came meanwhile together.
-
-It applies to every topic the node processes unless you narrow it with `.topics(Topics.EMAILS, ...)`,
-`.topicNames("name", ...)` or `.appliesTo((topic, options) -> ...)`.
-
-For something else that should hold back claims, such as a circuit breaker, implement `TopicExtension` and test it with
-`ExtensionHarness` from `varde-junit`. See [extensions](extensions.md).

@@ -61,11 +61,14 @@ final class Explained {
      *
      * @param ran      every change that was tried
      * @param survived those that no test noticed
+     * @param timedOut those that took too long, though no test failed. That says nothing against an explanation, since it may
+     *                 depend on how fast the machine is
      * @return whether the file and the run agree
      */
-    boolean check(Set<String> ran, Set<String> survived) {
+    boolean check(Set<String> ran, Set<String> survived, Set<String> timedOut) {
         List<String> unexplained = survived.stream().filter(name -> !reasons.containsKey(name)).toList();
-        List<String> outdated = reasons.keySet().stream().filter(name -> ran.contains(name) && !survived.contains(name)).toList();
+        List<String> outdated = reasons.keySet().stream().filter(name -> ran.contains(name) && !survived.contains(name))
+            .filter(name -> !timedOut.contains(name)).toList();
         System.out.printf("%n%d changes, %d noticed by a test, %d explained, %d not explained%n", ran.size(),
             ran.size() - survived.size(), survived.size() - unexplained.size(), unexplained.size());
         if (!unexplained.isEmpty()) {

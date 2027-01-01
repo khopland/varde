@@ -35,6 +35,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.PGConnection;
 import org.postgresql.copy.CopyDual;
@@ -499,6 +500,54 @@ class DiagnoseTest {
             TestDb.update(ds, "GRANT pg_read_all_stats TO " + own.getUsername());
             assertThat(diagnose(varde)).as("it sees that this has not been open for long").isEmpty();
             assertThat(only(soon(varde)).message()).containsPattern(OPEN_FOR_A_WHILE);
+        }
+    }
+
+    /** To Postgres, a snapshot is as old as the oldest transaction that was open when it was taken. */
+    @Test
+    void blamesTheSessionWhoseTransactionItIsAndNotThoseThatCameLater() throws Exception {
+        try (HikariDataSource own = unprivileged(); Connection before = session("postgres", null);
+             Connection forgotten = session("postgres", null); Connection after = session("postgres", null);
+             VardeEngine varde = (VardeEngine) Varde.builder(own).migrateSchema(false).listenNotifications(false).build()) {
+            varde.start();
+            forgotten.setAutoCommit(false);
+            execute(forgotten, "SELECT pg_current_xact_id()");
+            for (Connection reader : List.of(before, after)) {
+                reader.setAutoCommit(false);
+                reader.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                execute(reader, "SELECT 1");
+            }
+            assertThat(only(varde).message()).contains("The oldest is that of session " + pid(forgotten) + " (");
+        }
+    }
+
+    /**
+     * Autovacuum has a snapshot for a moment, which is as old as the oldest transaction. Its launcher has no database, as a
+     * standby. Here it keeps its snapshot, and can look like one of its workers, which have one.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, false", "true, true"})
+    void blamesNoProcessOfPostgresItself(boolean hidden, boolean worker) throws Exception {
+        new FakeServer(ds);
+        try (HikariDataSource own = unprivileged(); Connection forgotten = session("postgres", null);
+             VardeEngine varde = (VardeEngine) Varde.builder(hidden ? own : ds).migrateSchema(false).listenNotifications(false).build()) {
+            varde.start();
+            forgotten.setAutoCommit(false);
+            execute(forgotten, "SELECT pg_current_xact_id()");
+            TestDb.update(ds, "DO $$ BEGIN EXECUTE format('CREATE VIEW fake.pg_stat_activity AS"
+                + " SELECT COALESCE(a.datid, d.oid) AS datid, COALESCE(a.datname, d.datname) AS datname, pid, usename, application_name,"
+                + " state, xact_start, backend_xid, backend_type, CASE WHEN l.pid IS NULL THEN backend_xmin ELSE l.xmin END AS backend_xmin"
+                + " FROM pg_catalog.pg_stat_activity a LEFT JOIN (SELECT %s AS pid, %L::xid AS xmin) l USING (pid)"
+                + " LEFT JOIN pg_database d ON " + worker + " AND l.pid IS NOT NULL AND d.datname = current_database()',"
+                + " (SELECT pid FROM pg_catalog.pg_stat_activity WHERE backend_type = 'autovacuum launcher'),"
+                + " (SELECT backend_xid FROM pg_catalog.pg_stat_activity WHERE pid = " + pid(forgotten) + ")); END $$");
+            TestDb.update(ds, "GRANT USAGE ON SCHEMA fake TO PUBLIC");
+            TestDb.update(ds, "GRANT SELECT ON ALL TABLES IN SCHEMA fake TO PUBLIC");
+            for (int i = 0; i < 20; i++) {
+                TestDb.query(ds, "SELECT pg_current_xact_id()::text::bigint");
+            }
+            assertThat(soon(varde)).filteredOn(finding -> finding.problem() == Problem.CLEANUP_BLOCKED).singleElement()
+                .satisfies(finding -> assertThat(finding.message()).startsWith("Session " + pid(forgotten) + " "));
         }
     }
 

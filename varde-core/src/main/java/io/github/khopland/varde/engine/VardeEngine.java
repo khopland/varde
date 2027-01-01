@@ -180,7 +180,6 @@ public final class VardeEngine implements Varde {
         workers.clear();
         activeTasks.clear();
         topics.clear();
-        pushes.forgetInterceptors();
         topicIds.clear();
         lease.reset();
     }

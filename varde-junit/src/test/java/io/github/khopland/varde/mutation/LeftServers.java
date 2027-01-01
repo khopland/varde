@@ -37,6 +37,15 @@ final class LeftServers implements AutoCloseable {
         Runtime.getRuntime().addShutdownHook(new Thread(this::stopRun)); // for a run that is cut short
     }
 
+    /**
+     * For test JVMs whose servers this stops. They leave the deleting to it as well: a file that is gone before the embedded
+     * Postgres gets to it ends its cleanup with an empty directory, which looks as if initdb had failed.
+     */
+    static List<String> jvmArgs(Path tmp) {
+        return List.of("-Djava.io.tmpdir=" + tmp, "-Dot.epg.working-dir=" + Path.of(System.getProperty("java.io.tmpdir"), "embedded-pg"),
+            "-Dot.epg.no-cleanup=true");
+    }
+
     /** Ends the JVMs that still run tests, and then their servers. */
     private void stopRun() {
         List<ProcessHandle> running = ProcessHandle.current().descendants().toList();

@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -237,6 +238,27 @@ class WakeUpsTest {
             }
         }
         assertThat(heard).containsExactly("last");
+    }
+
+    /** They look twice a minute by themselves, so they need not hear of what is due later. */
+    @Test
+    void aNodeWithoutHousekeepingTellsTheOthersWhatIsDueSoon() throws Exception {
+        VardeEngine web = web();
+        List<Instant> due = new ArrayList<>();
+        try (Connection conn = ds.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("LISTEN " + web.config.schema().notifyChannel());
+            TaskDraft.Builder<String> draft = TaskDraft.ofInternal("mail", TestDb.STRING, "k", "k").toBuilder();
+            web.push(draft.delay(Duration.ofHours(1)).build());
+            web.push(draft.delay(Duration.ofSeconds(20)).build());
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (due.isEmpty() && System.nanoTime() < end) {
+                for (PGNotification each : conn.unwrap(PGConnection.class).getNotifications(1_000)) {
+                    Stream.of(each.getParameter().replaceFirst("^\\d+:", "").split(",")).filter(token -> token.startsWith("d"))
+                        .forEach(token -> due.add(Instant.ofEpochMilli(Long.parseLong(token.substring(1)))));
+                }
+            }
+        }
+        assertThat(due).singleElement().satisfies(at -> assertThat(at).isBefore(web.now().plusSeconds(21)));
     }
 
     @Test

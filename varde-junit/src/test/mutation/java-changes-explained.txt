@@ -3,7 +3,7 @@
 
 EngineSupport.micros: changed conditional boundary [Duration d = delay.compareTo(MAX_DELAY) > 0 ? MAX_DELAY : delay;]
 EngineSupport.formatText: changed conditional boundary [return clean.length() > MAX_TEXT ? clean.substring(0, MAX_TEXT) : clean;]
-EncodedPush.coalesce: changed conditional boundary [delay != null && (nextDelay == null || delay < nextDelay) ? delay : nextDelay, next.ttlMicros,]
+EncodedPush.coalesce: changed conditional boundary [delay != null && (nextDelay == null || delay < nextDelay) ? delay : nextDelay, null, next.ttlMicros,]
 FifoCursor.claimed: changed conditional boundary [last = position(row) > position(last) ? row : last;]
 FifoCursor.claimed: changed conditional boundary [if (from == START && rows.size() == limit && reached < position && reachedBand == positionBand) {]
     At the boundary, both sides give the same.
@@ -34,7 +34,6 @@ Sql.include: replaced return value with "" [return m.find() ? include(owner, m.r
     Runs while the class is loaded, which has happened by the time PIT makes the change. Otherwise no statement would work.
 
 AdminTasks.reschedule: changed conditional boundary [if (changed > 0) {]
-PushPath.announce: changed conditional boundary [if (ready > 0) {]
 VardeEngine.announce: changed conditional boundary [if (id > 0) {]
 VardeEngine.announce: changed conditional boundary [if (id > 0) {] #2
     Only wakes a thread that finds nothing to do. No topic has the id 0.
@@ -257,9 +256,6 @@ EngineLifecycle.startNode: negated conditional [if (config.debugging()) { // bef
 WakeUps.announce: changed conditional boundary [if (left > 0) {]
     It then asks the database to tell no node.
 
-VardeEngine.setTopics: removed call to PushPath::forgetInterceptors [pushes.forgetInterceptors();]
-    Only for a push on another thread while the node starts, which may ask for interceptors before the topics are known.
-
 VardeEngine.dueAt: changed conditional boundary [if (bus != null && !config.processingEnabled() && housekeeper.until(runAt).toMillis() <= Housekeeper.MAX_SLEEP_MS) {]
     Of a task that is due in exactly that time, the others may learn either way.
 
@@ -272,3 +268,6 @@ FreezeGuard.free: changed conditional boundary [for (long quiet = 0; !stuck.awai
 
 FreezeGuard.free: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     A thread of its own, which nobody interrupts and which ends right after.
+
+AdminCluster.queued: replaced boolean return with true [.filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());]
+    Then it also asks for the progress of tasks that wait. The database knows none, as they have no node, so that is only one more query.

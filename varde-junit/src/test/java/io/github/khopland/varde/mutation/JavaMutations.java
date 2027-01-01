@@ -80,12 +80,13 @@ public final class JavaMutations {
         }
         Set<String> ran = new LinkedHashSet<>();
         Set<String> survived = new LinkedHashSet<>();
+        Set<String> timedOut = new LinkedHashSet<>();
         for (Path xml : reports) {
-            read(xml, sources, ran, survived);
+            read(xml, sources, ran, survived, timedOut);
         }
         Explained explained = new Explained(Path.of(options.get("explained", "varde-junit/src/test/mutation/java-changes-explained.txt")));
         List<String> gone = explained.unknown(ran).stream().filter(name -> isIn(name, classes)).toList();
-        boolean agree = explained.check(ran, survived);
+        boolean agree = explained.check(ran, survived, timedOut);
         if (!gone.isEmpty()) {
             System.out.println("\nThese changes are explained, but the code doesn't have them anymore:");
             gone.forEach(name -> System.out.println("  " + name));
@@ -138,9 +139,9 @@ public final class JavaMutations {
 
     private static int runPit(Options options, Path core, List<String> classes, Path tmp, Path report) throws Exception {
         String classPath = System.getProperty("java.class.path");
-        List<String> jvm = List.of("-XX:ActiveProcessorCount=2", "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
-            "-Dvarde.random.seeds=1", "-Dvarde.random.steps=2000",
-            "-Djava.io.tmpdir=" + tmp, "-Dot.epg.working-dir=" + Path.of(System.getProperty("java.io.tmpdir"), "embedded-pg"));
+        List<String> jvm = new ArrayList<>(List.of("-XX:ActiveProcessorCount=2", "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
+            "-Dvarde.random.seeds=1", "-Dvarde.random.steps=2000"));
+        jvm.addAll(LeftServers.jvmArgs(tmp));
         List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", classPath,
             "org.pitest.mutationtest.commandline.MutationCoverageReport",
             "--classPath", classPath.replace(File.pathSeparatorChar, ','),
@@ -165,7 +166,8 @@ public final class JavaMutations {
     }
 
     /** Names each change by its place in words, which stays the same when lines move: class, method, what, and the line. */
-    private static void read(Path xml, Path sources, Set<String> ran, Set<String> survived) throws Exception {
+    private static void read(Path xml, Path sources, Set<String> ran, Set<String> survived, Set<String> timedOut)
+        throws Exception {
         NodeList all = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.toFile()).getElementsByTagName("mutation");
         List<Element> changes = IntStream.range(0, all.getLength()).mapToObj(i -> (Element) all.item(i))
             .sorted(Comparator.comparing((Element e) -> text(e, "sourceFile")).thenComparingInt(e -> Integer.parseInt(text(e, "lineNumber")))
@@ -193,6 +195,8 @@ public final class JavaMutations {
             outcomes.merge(status, 1, Integer::sum);
             if (status.equals("SURVIVED") || status.equals("NO_COVERAGE")) {
                 survived.add(name);
+            } else if (status.equals("TIMED_OUT")) {
+                timedOut.add(name);
             }
         }
         System.out.println("\n" + outcomes);

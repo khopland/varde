@@ -36,6 +36,7 @@ import io.github.khopland.varde.QueueState;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskSelector;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeAdmin;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
@@ -77,16 +78,22 @@ class SqlStateMachineRandomTest {
         int attempts,
         @Nullable Long budgetMs,
         @Nullable Integer maxPerKey,
-        int succeededRetentionDays
+        int succeededRetentionDays,
+        @Nullable String onDeadLetter
     ) {
         TopicConf(String name, Ordering ordering, LaneBlocking laneBlocking, boolean replaceable, long initialMs,
                   double multiplier, long maxMs, int attempts, @Nullable Long budgetMs) {
-            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, 7);
+            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, 7, null);
         }
 
         TopicConf(String name, Ordering ordering, LaneBlocking laneBlocking, boolean replaceable, long initialMs,
                   double multiplier, long maxMs, int attempts, @Nullable Long budgetMs, int succeededRetentionDays) {
-            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, succeededRetentionDays);
+            this(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, null, succeededRetentionDays, null);
+        }
+
+        TopicConf onDeadLetter(String topic) {
+            return new TopicConf(name, ordering, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs, maxPerKey,
+                succeededRetentionDays, topic);
         }
 
         boolean fair() {
@@ -114,13 +121,14 @@ class SqlStateMachineRandomTest {
                 .retryPolicy(rp)
                 .succeededRetentionDays(succeededRetentionDays)
                 .replaceable(replaceable)
+                .onDeadLetter(onDeadLetter != null ? TopicRef.keyOnly(onDeadLetter) : null)
                 .settingsVersion(0)
                 .build();
         }
 
         TopicConf withOrdering(Ordering other) {
             return new TopicConf(name, other, laneBlocking, replaceable, initialMs, multiplier, maxMs, attempts, budgetMs,
-                other == Ordering.FAIR ? maxPerKey : null, succeededRetentionDays);
+                other == Ordering.FAIR ? maxPerKey : null, succeededRetentionDays, onDeadLetter);
         }
     }
 
@@ -129,13 +137,14 @@ class SqlStateMachineRandomTest {
 
     private static final List<TopicConf> TOPICS = List.of(
         new TopicConf("rnd-fifo", Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 5, 2 * MINUTE, 0),
-        new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE, 7),
-        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 7),
+        new TopicConf("rnd-budget", Ordering.FIFO, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 6, MINUTE, 7).onDeadLetter("rnd-fair"),
+        new TopicConf("rnd-sing-a", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 7)
+            .onDeadLetter("rnd-sing"),
         new TopicConf("rnd-sing-b", Ordering.SINGULAR, LaneBlocking.ON_DEAD_LETTER_AND_SUSPENDED, true, MINUTE, 2.0, 4 * MINUTE, 2, null, 7),
         new TopicConf("rnd-sing", Ordering.SINGULAR, LaneBlocking.NONE, false, 2 * MINUTE, 1.0, 2 * MINUTE, 2, null, 0),
-        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 1, 7),
-        new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null, 0),
-        new TopicConf(SWITCHING, Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 3, 2 * MINUTE, 7)
+        new TopicConf("rnd-fair", Ordering.FAIR, LaneBlocking.NONE, true, MINUTE, 2.0, 4 * MINUTE, 3, MINUTE, 1, 7, null),
+        new TopicConf("rnd-fair-open", Ordering.FAIR, LaneBlocking.NONE, false, MINUTE, 1.0, MINUTE, 2, 2 * MINUTE, null, 0, "rnd-fair"),
+        new TopicConf(SWITCHING, Ordering.FIFO, LaneBlocking.NONE, false, MINUTE, 2.0, 4 * MINUTE, 3, 2 * MINUTE, 7).onDeadLetter("rnd-budget")
     );
 
     /** The fairness key a push may name in place of its identifier; it puts several identifiers in one line. */
@@ -148,7 +157,7 @@ class SqlStateMachineRandomTest {
         "push.replace", "push.replace-dead", "push.replace-waiting",
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
-        "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.budget", "fail.cancel-honoured",
+        "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.dead-follow-up", "fail.budget", "fail.cancel-honoured",
         "later", "wait", "wait.signalled-before", "wait.again", "wait.timed-out", "signal.wakes", "signal.kept", "signal.too-late",
         "signal.revived", "push.coalesce-keeps-signals", "save-once", "save-once.revived", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
@@ -878,10 +887,27 @@ class SqlStateMachineRandomTest {
             row.runAt = runAt;
         }
 
-        private void kill(Row row, int failures) {
+        private void kill(Row row, int failures) throws SQLException {
             queue.remove(row.id);
             openWindow(row);
             dead.put(row.id, new Dead(row.id, row.topic, row.ident, row.claims, failures, row.fairnessKey, row.once, row.signals));
+            String followUp = topics.get(row.topic).onDeadLetter();
+            if (followUp == null) {
+                return;
+            }
+            // Dead letters of one statement get their follow-ups in the order of their ids, in which the model kills them too
+            List<Long> pushed;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT min(task_id) FROM varde.run_queue WHERE parent_id = ?")) {
+                ps.setLong(1, row.id);
+                pushed = rows(ps, rs -> rs.getLong(1));
+            }
+            expectNewId(pushed.getFirst());
+            Row task = new Row(pushed.getFirst(), IntStream.range(0, topics.size()).filter(t -> topics.get(t).name().equals(followUp))
+                .findFirst().orElseThrow(), row.ident, false, null, now);
+            task.fairnessKey = row.fairnessKey;
+            task.runAt = now;
+            queue.put(task.id, task);
+            hit("fail.dead-follow-up");
         }
 
         private void later() throws SQLException {

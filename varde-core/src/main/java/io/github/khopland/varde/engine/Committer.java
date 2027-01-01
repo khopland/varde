@@ -344,7 +344,7 @@ final class Committer<T> {
         succeeded.forEach(task -> task.closeStaged(null));
         pushed.forEach(engine.pushes::announce);
         ended(completions, true);
-        engine.completeBatches(settled.values());
+        engine.followUp(settled.values());
         report(done, settled, start, null);
         if (contexts != null) {
             contexts.afterCommit(succeeded.stream().filter(task -> settled.containsKey(task.id())).toList());
@@ -582,7 +582,7 @@ final class Committer<T> {
                 open.add(task);
                 continue;
             }
-            engine.completeBatches(List.of(completion.settled()));
+            engine.followUp(List.of(completion.settled()));
             report(List.of(task), Map.of(task.id(), completion.settled()), System.nanoTime() - completion.nanos(), null);
         }
         return open;

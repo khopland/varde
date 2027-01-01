@@ -130,6 +130,21 @@ class AdminDeleteTopicTest {
         assertThat(ext.varde().admin().topic(RETIRED_NAME).delete()).isPresent();
     }
 
+    /** Its dead letters would have nowhere to go. */
+    @Test
+    void refusesTopicThatGetsTheDeadLettersOfAnother() {
+        try (Varde other = Varde.builder(ext.dataSource()).migrateSchema(false).nodeName("other")
+            .topic(TopicRef.of("delete-source", String.class), o -> o.onDeadLetter(RETIRED_TOPIC), _ -> Decision.success()).build()) {
+            other.start();
+        }
+        VardeAdmin admin = ext.varde().admin();
+        assertThatThrownBy(() -> admin.topic(RETIRED_NAME).delete())
+            .isInstanceOf(TopicInUseException.class)
+            .hasMessageContaining("dead letter of topic(s) [delete-source]");
+        assertThat(admin.topic("delete-source").delete()).isPresent();
+        assertThat(admin.topic(RETIRED_NAME).delete()).isPresent();
+    }
+
     @Test
     void refusesTopicTargetedByRecurringSchedule() throws SQLException {
         PushResult done = ext.varde().push(TaskDraft.of(RETIRED_TOPIC, "s-1", "x"));

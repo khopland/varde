@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -462,10 +463,14 @@ public final class VardeEngine implements Varde {
     void afterSettled(Collection<TaskStore.Settled> settled) {
         settled.stream().filter(s -> s.outcome() == TaskStore.DEAD).forEach(failures::crashed);
         announce(settled.stream().map(TaskStore.Settled::topicId).toList(), settled.size());
-        completeBatches(settled);
+        followUp(settled);
     }
 
-    void completeBatches(Collection<TaskStore.Settled> settled) {
+    /** Wakes the topics that got a task for a dead letter, and completes the batches that have no more tasks to wait for. */
+    void followUp(Collection<TaskStore.Settled> settled) {
+        settled.stream().filter(s -> s.followUp() > 0)
+            .collect(Collectors.groupingBy(TaskStore.Settled::followUp, Collectors.summingInt(_ -> 1)))
+            .forEach((topic, tasks) -> announce(List.of(topic), tasks));
         completeBatches(settled.stream().flatMap(s -> s.readyBatches().stream()).distinct().toList());
     }
 

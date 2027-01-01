@@ -97,7 +97,7 @@ class FailureLogTest {
         try (CapturedLog log = new CapturedLog(); VardeEngine varde = engine("mail", 3, _ -> Decision.success())) {
             varde.topicIds.putAll(Map.of("mail", 3, "sms", 4));
             for (int topic = 3; topic <= 5; topic++) {
-                varde.failures.crashed(new TaskStore.Settled(7, topic, TaskStore.DEAD, null, List.of()));
+                varde.failures.crashed(new TaskStore.Settled(7, topic, TaskStore.DEAD, null, 0, List.of()));
             }
             assertThat(log.lines("ERROR " + FailureLog.NAME)).hasSize(3);
             for (String topic : List.of("mail", "sms", "Topic 5")) {

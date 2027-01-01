@@ -10,6 +10,7 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.ExtensionContext;
@@ -146,6 +147,18 @@ class WakeUpTest {
 
             varde.batches().pushAll("b", List.of(waiting), draft("done", "replaced").build());
             runs(varde, "replaced", () -> varde.push(waiting.toBuilder().insertion(Insertion.REPLACE).build()));
+        }
+    }
+
+    @Test
+    void aDeadLetter() throws Exception {
+        handler = task -> task.topic().equals("undo") ? Decision.success() : Decision.deadLetter("no use");
+        try (VardeEngine varde = start(node("n").internalTopic(topic("undo", o -> o))
+                .internalTopic(topic("mail", o -> o.onDeadLetter(TopicRef.of("undo", String.class)))))) {
+            for (int round = 0; round < 2; round++) {
+                runs(varde, "k", () -> varde.push(draft("mail", "k").build()));
+                assertThat(ran.poll(10, TimeUnit.SECONDS)).as("the follow-up").isEqualTo("k");
+            }
         }
     }
 

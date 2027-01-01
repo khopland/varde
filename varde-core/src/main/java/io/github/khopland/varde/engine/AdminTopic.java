@@ -275,9 +275,10 @@ final class AdminTopic implements TopicAdmin {
         if (stored == null) {
             return null;
         }
-        record InUse(boolean queued, boolean batches, boolean hasSchedules, @Nullable String handledBy) {}
+        record InUse(boolean queued, boolean batches, List<String> deadLettersOf, boolean hasSchedules, @Nullable String handledBy) {}
         InUse use = admin.db.sql(IN_USE).set("topic", stored.id())
-            .list(conn, rs -> new InUse(rs.getBoolean(1), rs.getBoolean(2), rs.getBoolean(3), rs.getString(4)))
+            .list(conn, rs -> new InUse(rs.getBoolean(1), rs.getBoolean(2), List.of((String[]) rs.getArray(3).getArray()),
+                rs.getBoolean(4), rs.getString(5)))
             .getFirst();
         if (use.handledBy != null) {
             throw new TopicInUseException("Topic '" + name + "' is handled by the running node " + use.handledBy
@@ -290,6 +291,10 @@ final class AdminTopic implements TopicAdmin {
         if (use.batches) {
             throw new TopicInUseException("Topic '" + name + "' receives the onComplete task of a batch that has not "
                 + "completed; seal and finish or cancel the batch before deleting the topic");
+        }
+        if (!use.deadLettersOf.isEmpty()) {
+            throw new TopicInUseException("Topic '" + name + "' gets a task for each dead letter of topic(s) " + use.deadLettersOf
+                + "; take it out of their onDeadLetter option, or delete them, before deleting the topic");
         }
         List<String> schedules =
             use.hasSchedules ? admin.db.sql(SCHEDULES).set("topic", name).list(conn, rs -> rs.getString(1)) : List.of();

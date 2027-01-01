@@ -11,6 +11,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeSetupException;
 import io.github.khopland.varde.Task;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -134,6 +135,33 @@ class SetupErrorsTest {
         assertThat(e.diagnostic().code()).isEqualTo("VRD-E201");
         assertThat(e.problem()).contains("\"mail\"", "settingsVersion 0", "retention");
         assertThat(e.action()).contains("settingsVersion to 1", "varde.topics.mail.settings-version");
+    }
+
+    private static VardeSetupException failureOf(UnaryOperator<Varde.Builder> topics) {
+        return failure(() -> start(topics.apply(node())));
+    }
+
+    @Test
+    void aFollowUpForDeadLettersWithAnotherPayload() {
+        VardeSetupException e = failureOf(node -> node.topic(MAIL, o -> o.onDeadLetter(TopicRef.of("undo", Integer.class)), _ -> Decision.success()));
+        assertThat(e.diagnostic().code()).isEqualTo("VRD-E207");
+        assertThat(e.problem()).contains("\"mail\"", "\"undo\"", "java.lang.String", "java.lang.Integer");
+        assertThat(e.action()).contains("TopicRef.keyOnly(\"undo\")");
+    }
+
+    @Test
+    void deadLettersThatGoInACircle() {
+        VardeSetupException own = failureOf(node -> node.defaultTopicOptions(o -> o.onDeadLetter(TopicRef.keyOnly("mail")))
+            .topic(MAIL, _ -> Decision.success()));
+        assertThat(own.diagnostic().code()).isEqualTo("VRD-E208");
+        assertThat(own.problem()).contains("mail -> mail");
+        assertThat(own.action()).contains("onDeadLetter(null)");
+
+        VardeSetupException longer = failureOf(node -> node.topic(MAIL, o -> o.onDeadLetter(TopicRef.keyOnly("undo")), _ -> Decision.success())
+            .topic(TopicRef.keyOnly("undo"), o -> o.onDeadLetter(TopicRef.keyOnly("tell")), _ -> Decision.success())
+            .topic(TopicRef.keyOnly("tell"), o -> o.onDeadLetter(TopicRef.keyOnly("undo")), _ -> Decision.success()));
+        assertThat(longer.diagnostic().code()).isEqualTo("VRD-E208");
+        assertThat(longer.problem()).contains("undo -> tell -> undo");
     }
 
     /** Port 1 is not one that the system hands out, so the Postgres of another test never takes it. */

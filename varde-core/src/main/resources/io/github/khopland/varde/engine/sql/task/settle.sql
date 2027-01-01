@@ -79,7 +79,29 @@ back AS (
     CROSS JOIN LATERAL (SELECT CASE WHEN d.kind = -3 THEN 3 WHEN d.run_at > :now THEN 2 ELSE 0 END AS stage) s
     WHERE q.task_id = ANY (ARRAY(SELECT b.task_id FROM done b WHERE b.outcome IS NULL)) AND q.task_id = d.task_id
 ),
-{{> task/finish_tail}}
-SELECT d.task_id, d.topic_id, d.outcome, d.run_at,
+{{> task/finish_tail}},
+-- A task for each dead letter of a topic with onDeadLetter, in no batch, as its batch has counted the dead letter as finished.
+-- The ids are in the order of the dead letters, so that those of one key keep theirs.
+follow_up AS (
+    INSERT INTO varde.run_queue (
+        task_id, topic_id, created_at, run_at, parent_id, root_id, replaceable, identifier, lane_key, content_type, payload,
+        headers, system_meta
+    )
+    SELECT nextval('varde.task_id_seq'), n.*
+    FROM (
+        SELECT t.id, :now, :now, v.task_id, COALESCE(v.root_id, v.task_id), t.replaceable, v.identifier, {{> task/lane_key}},
+               v.content_type, v.payload, v.headers, v.system_meta
+        FROM (SELECT d.task_id, d.root_id, d.identifier, d.content_type, d.payload, d.headers, s.settings ->> 'on_dead_letter' AS target,
+                     d.system_meta - ARRAY['revived_from', 'first_run', 'cursor', 'once', 'signals'] AS system_meta
+              FROM done d
+              JOIN varde.topic s ON s.id = d.topic_id
+              WHERE d.outcome = 6) v
+        JOIN varde.topic t ON t.name = v.target
+        ORDER BY v.task_id
+    ) n
+    RETURNING parent_id, topic_id
+)
+SELECT d.task_id, d.topic_id, d.outcome, d.run_at, f.topic_id AS follow_up,
        ARRAY(SELECT c.batch_id FROM counted c WHERE c.ready) AS ready_batches
 FROM done d
+LEFT JOIN follow_up f ON f.parent_id = d.task_id

@@ -10,10 +10,12 @@ import io.github.khopland.varde.Retention;
 import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -110,6 +112,27 @@ class TaskStoreTest {
         }
         assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_outcome WHERE outcome = 6 AND last_error LIKE '%crash loop%'"
             + " AND task_id = " + task)).isEqualTo(1);
+    }
+
+    /** No handler gets to say anything about these, so only the database can push what follows. */
+    @Test
+    void tasksWhoseNodesKeepDyingGetTheirFollowUpsInOrder() throws SQLException {
+        int undo = topic(TopicOptions.builder().ordering(Ordering.SINGULAR));
+        String undoName = text("SELECT name FROM varde.topic WHERE id = " + undo);
+        int topic = topic(TopicOptions.builder().retryPolicy(RetryPolicy.standard().attempts(2)).onDeadLetter(TopicRef.keyOnly(undoName)));
+        long node = node();
+        List<Long> tasks = push(topic, append("k"), append("other"), append("k")).stream().map(PushResult::taskId).toList();
+        assertThat(claim(topic, 0, node, 3)).hasSize(3);
+        TestDb.update(ds, "UPDATE varde.run_queue SET lease_requeues = 5, system_meta = '{\"once\": \"{}\", \"cursor\": \"7\","
+            + " \"first_run\": \"1:2\", \"trace\": \"t\"}' WHERE topic_id = " + topic);
+        TestDb.update(ds, "UPDATE varde.run_queue SET root_id = " + tasks.getFirst() + " WHERE task_id = " + tasks.get(1));
+        TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second' WHERE id = " + node);
+        assertThat(engine.housekeeper.runOnce()).isEqualTo(3);
+
+        assertThat(text("SELECT string_agg(parent_id || ' ' || root_id || ' ' || identifier || ' ' || lane_key || ' ' || system_meta, ', '"
+            + " ORDER BY task_id) FROM varde.run_queue WHERE topic_id = " + undo))
+            .isEqualTo("%1$d %1$d k k {\"trace\": \"t\"}, %2$d %1$d other other {\"trace\": \"t\"}, %3$d %3$d k k {\"trace\": \"t\"}"
+                .formatted(tasks.toArray()));
     }
 
     /** RetryPolicy.FOREVER (Integer.MAX_VALUE attempts) must cap crash-loop requeues before smallint overflows. */
@@ -765,6 +788,13 @@ class TaskStoreTest {
     }
 
     // ---- helpers ----
+
+    private String text(String sql) throws SQLException {
+        try (Statement statement = conn.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
+            rs.next();
+            return rs.getString(1);
+        }
+    }
 
     private int topic(TopicOptions.Builder options) throws SQLException {
         return engine.topicStore.ensure(conn, "store-" + topics++, options.build());

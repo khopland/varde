@@ -32,7 +32,7 @@ Checked with db-scheduler 17.3.
 | `scheduleBatch(...)` | [`varde.pushAll(...)`](tasks.md#pushing), or a [batch](tasks.md#batches) if something has to happen when all are done |
 | `cancel(instance)` | `varde.cancelPending(REMINDER, id)` |
 | [`onFailure(FailureHandler)`](https://github.com/kagkarlsson/db-scheduler#task-configuration) | [`RetryPolicy`](tasks.md#decisions). `maxRetries(4)` doesn't count the first try, so it is `attempts(5)` |
-| `thenRemove()` after the last retry | A dead letter |
+| `thenRemove()` after the last retry | A dead letter, and a task on the topic's [`onDeadLetter`](tasks.md#when-a-task-fails-for-good) if it has one |
 | [`Schedules.cron(...)`](https://github.com/kagkarlsson/db-scheduler#schedules), with seconds first | [`RecurringSchedule.cron(...)`](schedules.md#recurring-schedules-varde-recurring), without seconds: `0 0 3 * * *` becomes `0 3 * * *` |
 | `FixedDelay`, counted from the end of the last run | `RecurringSchedule.fixedRate(...)`, counted from start to start |
 | A recurring task never overlaps itself | Give its handler `Ordering.SINGULAR`, if a run can take longer than the time to the next |

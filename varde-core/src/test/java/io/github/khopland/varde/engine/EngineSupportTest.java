@@ -8,6 +8,7 @@ import io.github.khopland.varde.VardeException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -86,5 +87,15 @@ class EngineSupportTest {
         long again = System.nanoTime();
         EngineSupport.sleepQuietly(20);
         assertThat(Duration.ofNanos(System.nanoTime() - again)).isGreaterThanOrEqualTo(Duration.ofMillis(19));
+    }
+
+    @Test
+    void whatStepsGaveAndSignalsBroughtIsNotForOthersToSee() {
+        Map<String, String> plain = Map.of("trace", "t");
+        assertThat(EngineSupport.visible(plain)).isSameAs(plain);
+        for (String secret : List.of(OnceResults.KEY, Signals.KEY)) {
+            assertThat(EngineSupport.visible(Map.of("trace", "t", secret, "x"))).isEqualTo(plain);
+        }
+        assertThat(EngineSupport.visible(Map.of("trace", "t", OnceResults.KEY, "x", Signals.KEY, "x"))).isEqualTo(plain);
     }
 }

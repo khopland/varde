@@ -186,7 +186,6 @@ public final class VardeEngine implements Varde {
 
     /** Installs the topics resolved for the current run and invalidates cached push interceptors. */
     void setTopics(Map<String, InternalTopic<?>> resolved) {
-        topics.clear();
         topics.putAll(resolved);
         pushes.forgetInterceptors();
     }

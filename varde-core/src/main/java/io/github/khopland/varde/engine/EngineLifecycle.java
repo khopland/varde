@@ -77,7 +77,7 @@ final class EngineLifecycle {
     private volatile @Nullable ScheduledExecutorService scheduler;
     private @Nullable ExecutorService slots;
     private @Nullable Thread housekeeper;
-    private @Nullable Thread idlePoll;
+    @Nullable Thread idlePoll;
 
     EngineLifecycle(VardeEngine engine) {
         this.engine = engine;
@@ -471,10 +471,7 @@ final class EngineLifecycle {
         for (BiConsumer<String, VardeAdmin.@Nullable ConcurrencyOverride> listener : overrideListeners) {
             try {
                 listener.accept(topic, override);
-            } catch (Throwable t) {
-                if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                    throw t;
-                }
+            } catch (Throwable t) { // the heartbeat calls this, and its timer would not run it again
                 VardeEngine.log.warn("Concurrency override listener failed for topic {}: {}", topic, t.toString());
             }
         }

@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -296,7 +297,7 @@ class AdaptiveConcurrencyTest {
             .initialConcurrency(4)
             .maxConcurrency(8)
             .backpressureOn(_ -> {
-                throw new IllegalStateException("predicate bug");
+                throw new NoClassDefFoundError("predicate bug");
             })
             .build();
         try (ExtensionHarness h = ExtensionHarness.of(brokenPred).topic("webhooks").start()) {
@@ -649,6 +650,34 @@ class AdaptiveConcurrencyTest {
         producerOnly.onStart(producerCtx);
         producerOnly.onClose();
         assertThat(adminCalls).hasValue(0);
+    }
+
+    @Test
+    void theClusterIsAskedAgainAfterAnyFailure() throws Exception {
+        AdaptiveConcurrency adaptive = AdaptiveConcurrency.builder().topics(WEBHOOKS).globalMaxConcurrency(10)
+            .nodeRefreshInterval(Duration.ofMillis(5)).build();
+        CountDownLatch asked = new CountDownLatch(3);
+        adaptive.onStart(new ExtensionContext() {
+            @Override public javax.sql.DataSource dataSource() { throw new UnsupportedOperationException(); }
+            @Override public long nodeId() { return 1L; }
+            @Override public java.time.InstantSource clock() { return java.time.InstantSource.system(); }
+            @Override public Duration clockOffset() { return Duration.ZERO; }
+            @Override public VardeAdmin admin() {
+                asked.countDown();
+                if (asked.getCount() == 2) { // while the node starts
+                    throw new IllegalStateException("simulated");
+                }
+                throw new NoClassDefFoundError("simulated");
+            }
+            @Override public Map<String, TopicOptions> workerTopics() { return Map.of("webhooks", TopicOptions.defaults()); }
+            @Override public void wakeTopic(String topic) {}
+            @Override public void announceReady(String topic) {}
+        });
+        try {
+            assertThat(asked.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            adaptive.onClose();
+        }
     }
 
     @Test

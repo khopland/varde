@@ -131,6 +131,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | [Long tasks, steps and signals](docs/long-tasks.md) | Timeouts, progress, steps that run once, waiting for a signal, shutdowns |
 | [Schedules and rate limits](docs/schedules.md) | Recurring schedules (`varde-recurring`) and calls per second (`varde-ratelimit`) |
 | [Pipelines and batches](docs/pipelines.md) | Multi-step handlers, one lookup or call per batch |
+| [Tidemark](docs/tidemark.md) | Pushing tasks, delivering signals, and appending published events with Tidemark (`varde-tidemark`) |
 | [Adaptive concurrency](docs/concurrency.md) | AIMD adaptive concurrency limits and DB pool headroom backpressure (`varde-concurrency`) |
 | [Kotlin](docs/kotlin.md) | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL builders (`varde-kotlin`) |
 | [Extensions](docs/extensions.md) | Writing custom `TopicExtension`s (claim gates, interceptors, observers, claim contexts) |
@@ -159,6 +160,7 @@ Varde runs on virtual threads, which don't keep a program alive, so `main` must 
 | `varde-ratelimit` | Rate limits that all nodes share |
 | `varde-concurrency` | Adaptive concurrency limits and DB pool headroom backpressure ([experimental](#experimental-modules)) |
 | `varde-pipeline` | Step-by-step batch pipelines on top of `BatchHandler` |
+| `varde-tidemark` | Helpers and Spring Boot auto-configuration for using Varde with [Tidemark](https://github.com/khopland/tidemark) |
 | `varde-kotlin` | Reified `TopicRef`/`SignalRef`, `suspend` handlers, and Kotlin DSL extensions |
 | `varde-ui` | Admin HTTP API and web dashboard |
 | `varde-bench` | Benchmark harness (not published) |

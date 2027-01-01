@@ -31,7 +31,7 @@ if [ "$sql_only" = "true" ]; then
   streams="varde-ratelimit,varde-recurring"
 else
   streams="varde-spring-boot-starter
-    varde-ui,varde-micrometer,varde-kotlin
+    varde-ui,varde-micrometer,varde-kotlin,varde-tidemark
     varde-ratelimit,varde-recurring,varde-pipeline,varde-concurrency"
   while IFS= read -r module; do
     case "$module" in varde-core|varde-junit|varde-bom|varde-bench) continue ;; esac

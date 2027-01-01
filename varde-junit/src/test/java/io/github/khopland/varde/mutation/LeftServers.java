@@ -1,11 +1,14 @@
 package io.github.khopland.varde.mutation;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -71,18 +74,40 @@ final class LeftServers implements AutoCloseable {
     }
 
     private synchronized void stopAll(long minAgeMs) {
-        if (!Files.isDirectory(tmp)) {
-            return;
-        }
-        try (Stream<Path> dirs = Files.list(tmp)) {
-            for (Path dir : dirs.filter(LeftServers::isData).toList()) {
+        List<Path> left = new ArrayList<>();
+        for (Path dir : Files.isDirectory(tmp) ? dataDirs() : List.<Path>of()) {
+            tryTo(dir, () -> {
                 Path lock = dir.resolve("epg-lock");
                 if (Files.exists(lock) && System.currentTimeMillis() - Files.getLastModifiedTime(lock).toMillis() >= minAgeMs && isLeft(lock)) {
                     stop(dir);
+                    left.add(dir);
                 }
-            }
-        } catch (IOException e) {
+            });
+        }
+        left.forEach(dir -> tryTo(dir, () -> delete(dir))); // takes a while, and the servers should go first
+    }
+
+    private List<Path> dataDirs() {
+        try (Stream<Path> dirs = Files.list(tmp)) {
+            return dirs.filter(LeftServers::isData).toList();
+        } catch (IOException | UncheckedIOException e) {
             System.err.println("Could not look for servers that were left running: " + e);
+            return List.of();
+        }
+    }
+
+    private interface Step {
+        void run() throws IOException;
+    }
+
+    /** What goes wrong with one must not end the search for the others: its JVM may delete the same directory just then. */
+    private static void tryTo(Path dir, Step step) {
+        try {
+            step.run();
+        } catch (NoSuchFileException e) {
+            // its JVM was faster
+        } catch (IOException | RuntimeException e) {
+            System.err.println("Could not clean up the server in " + dir + ": " + e);
         }
     }
 
@@ -106,7 +131,6 @@ final class LeftServers implements AutoCloseable {
                 }
             }
         }
-        delete(dir);
     }
 
     static void delete(Path dir) throws IOException {
